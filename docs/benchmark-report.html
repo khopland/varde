@@ -66,6 +66,13 @@
   th:first-child, td:first-child { text-align: left; font-family: var(--font-sans, sans-serif); }
   th { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground, #8e95a3); font-family: var(--font-sans, sans-serif); }
   tr:last-child td { border-bottom: 0; }
+  .card { overflow-x: auto; }
+  .section { margin: 8px 0 0; font-size: 14px; font-weight: 700; }
+  .section-note { margin: 0; font-size: 11.5px; color: var(--muted-foreground, #8e95a3); }
+  .findings { margin: 0 0 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+  .prose { margin: 12px 0 0; }
+  code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; }
+  table.narrow { max-width: 560px; }
 </style>
 </head>
 <body>
@@ -166,6 +173,141 @@
         <tr><td>wakeup-poll-50ms</td><td>40</td><td>40</td><td>—</td><td>p50 49.1ms</td><td>1,400</td><td>152</td><td>0</td></tr>
       </tbody>
     </table>
+  </div>
+
+  <h2 class="section">Sustained Load</h2>
+  <p class="section-note">December 2026 · <code>--duration=1h --rate=1000 --nodes=2</code> against Postgres 17.12 in Docker
+    (arm64 laptop, shared_buffers 320 MB, max_wal_size 2 GB, pg_stat_statements loaded). Short Maven test runs shared the
+    machine during minutes 2–8 of the hour.</p>
+  <div class="card">
+    <div class="head">
+      <h2>Sustained Load: 1 h at 1,000 tasks/s</h2>
+      <span class="note">PostgreSQL 17.12 · 2 nodes · 70% FIFO / 30% SINGULAR (1,000 keys) · 2% retried once · 256 B payloads · fsync, synchronous_commit, full_page_writes on</span>
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Executed</div>
+        <div class="kpi-val good">1,000/s</div>
+        <div class="kpi-sub">3,599,998 tasks · 71,998 retries · 0 overlaps</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Push → Start</div>
+        <div class="kpi-val good">p50 7.9 ms</div>
+        <div class="kpi-sub">p95 25.5 · p99 44.1 · max 1270 ms</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">WAL / Task</div>
+        <div class="kpi-val">1,709 B</div>
+        <div class="kpi-sub">17.9 records · 21,618 FPIs total</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Transactions / Task</div>
+        <div class="kpi-val">1.95</div>
+        <div class="kpi-sub">max backlog 87 ready · drained 1.1 s after stop</div>
+      </div>
+    </div>
+  </div>
+  <div class="grid-2">
+    <div class="card">
+      <div class="head"><h2>Function Calls per Task</h2><span class="note">pg_stat_user_functions</span></div>
+      <table>
+        <thead><tr><th>Function</th><th>Calls/task</th><th>ms/call</th></tr></thead>
+        <tbody>
+          <tr><td>_claim</td><td>0.945</td><td>1.629</td></tr>
+          <tr><td>_push_batch</td><td>0.463</td><td>0.101</td></tr>
+          <tr><td>_singular_candidates</td><td>0.308</td><td>0.334</td></tr>
+          <tr><td>_complete_batch</td><td>0.292</td><td>0.249</td></tr>
+          <tr><td>_promote_and_expire</td><td>0.044</td><td>0.302</td></tr>
+          <tr><td>_fail_batch</td><td>0.020</td><td>0.226</td></tr>
+          <tr><td>_complete_and_claim</td><td>0.003</td><td>1.596</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Table Churn per Task</h2><span class="note">pg_stat_user_tables (partitions rolled up)</span></div>
+      <table>
+        <thead><tr><th>Table</th><th>Ins</th><th>Upd</th><th>HOT</th><th>Del</th><th>Dead end</th><th>Autovac</th></tr></thead>
+        <tbody>
+          <tr><td>run_queue</td><td>1.00</td><td>1.06</td><td>0%</td><td>1.00</td><td>69,507</td><td>60</td></tr>
+          <tr><td>task_body</td><td>1.00</td><td>0.00</td><td>—</td><td>0.00</td><td>0</td><td>16</td></tr>
+          <tr><td>task_outcome</td><td>1.00</td><td>0.00</td><td>—</td><td>0.00</td><td>0</td><td>16</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="card">
+    <div class="head">
+      <h2>B-tree Index Cost</h2>
+      <span class="note">leaf inserts from a 60 s pg_walinspect window (60,000 tasks, 10.15 per task in all) · run_queue scans and sizes over the whole run</span>
+    </div>
+    <table>
+      <thead><tr><th>Index</th><th>Inserts/task</th><th>Other B-tree WAL/task</th><th>Scans/task</th><th>Peak KB</th></tr></thead>
+      <tbody>
+        <tr><td>run_queue_pkey</td><td>2.06</td><td>0.033</td><td>1.66</td><td>2,592</td></tr>
+        <tr><td>run_queue_active_ident_idx</td><td>1.02</td><td>0.019</td><td>0.59</td><td>744</td></tr>
+        <tr><td>run_queue_fifo_ready_idx</td><td>1.02</td><td>0.024</td><td>16.45</td><td>1,344</td></tr>
+        <tr><td>run_queue_active_node_idx</td><td>1.02</td><td>0.012</td><td>0.08</td><td>3,144</td></tr>
+        <tr><td>run_queue_shard_ready_idx</td><td>1.02</td><td>0.046</td><td>0.95</td><td>3,976</td></tr>
+        <tr><td>task_outcome_topic_idx</td><td>1.00</td><td>0.045</td><td>—</td><td>—</td></tr>
+        <tr><td>task_outcome_pkey</td><td>1.00</td><td>0.015</td><td>—</td><td>—</td></tr>
+        <tr><td>task_body_pkey</td><td>1.00</td><td>0.015</td><td>—</td><td>—</td></tr>
+        <tr><td>task_outcome_ident_idx</td><td>0.99</td><td>0.051</td><td>—</td><td>—</td></tr>
+        <tr><td>run_queue_sched_idx</td><td>0.02</td><td>0.000</td><td>0.09</td><td>16</td></tr>
+        <tr><td>run_queue_lane_wait_idx</td><td>0.02</td><td>0.001</td><td>0.33</td><td>112</td></tr>
+        <tr><td>run_queue_cancel_ready_idx</td><td>0.00</td><td>0.000</td><td>0.62</td><td>8</td></tr>
+        <tr><td>run_queue_ttl_idx</td><td>0.00</td><td>0.000</td><td>0.09</td><td>8</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="card">
+    <div class="head">
+      <h2>What the Hour Shows</h2>
+      <span class="note">run_queue holds a few dozen live rows throughout; everything else is churn</span>
+    </div>
+    <ul class="findings">
+      <li><strong>Per-task cost is flat.</strong> About 2 transactions, 1.7 KB of WAL, 18 WAL records and
+        10 B-tree leaf inserts per task over the hour, matching a 3-minute run on the same server. Full-page
+        images are rare (0.006 per task) because run_queue stays small and hot in shared buffers.</li>
+      <li><strong>run_queue reaches a steady size.</strong> Heap and indexes grow to about 22 MB in the first
+        8 minutes, then stay there. Autovacuum runs on it every minute (60 times) and keeps up; HOT updates
+        are 0% because every state change touches an indexed column, as expected for this table.</li>
+      <li><strong>Claim time per call is noisy, with no upward trend.</strong> <code>_claim</code> averaged 1.6 ms
+        per call over the hour, against 0.47 ms in a 3-minute trial. A separate 10-minute run, sampled every minute
+        (table below), swung between 0.42 and 1.96 ms with no trend, so the trial landed on a quiet stretch.
+        Buffer hits per claim moved with it in most minutes, so part of the swing is claims stepping over dead index
+        entries between autovacuums; the rest is most likely the host (Postgres in Docker on a laptop).</li>
+      <li><strong>About 1.4 index inserts per task go to indexes the task's ordering never reads.</strong> Every
+        ready row is in both <code>run_queue_fifo_ready_idx</code> and <code>run_queue_shard_ready_idx</code>,
+        and every active row is in <code>run_queue_active_ident_idx</code>, which only SINGULAR's
+        eligibility check reads. At this 70/30 mix, FIFO rows add 0.7 inserts per task to
+        <code>shard_ready</code> and 0.7 to <code>active_ident</code>.</li>
+      <li><strong>The SINGULAR shard probe reads the wrong index.</strong> The cached generic plan for
+        <code>_claim</code>'s one-row probe per shard (<code>lane_shard = $2 AND state = 0</code>) uses a bitmap
+        scan of <code>fifo_ready_idx</code> on <code>topic_id</code> and then filters on <code>lane_shard</code>,
+        instead of a seek into <code>shard_ready_idx</code>. A SINGULAR claim with a short backlog probes all
+        64 shards, which accounts for most of the 16.4 <code>fifo_ready_idx</code> scans per task.</li>
+    </ul>
+    <table class="narrow">
+      <thead><tr><th>Minute (10-min run)</th><th>Claims</th><th>ms/claim</th><th>Buffer hits/claim</th></tr></thead>
+      <tbody>
+          <tr><td>1</td><td>55,516</td><td>0.52</td><td>90</td></tr>
+          <tr><td>2</td><td>55,337</td><td>0.83</td><td>334</td></tr>
+          <tr><td>3</td><td>53,253</td><td>1.47</td><td>420</td></tr>
+          <tr><td>4</td><td>54,697</td><td>0.69</td><td>186</td></tr>
+          <tr><td>5</td><td>53,329</td><td>1.40</td><td>536</td></tr>
+          <tr><td>6</td><td>55,017</td><td>0.47</td><td>120</td></tr>
+          <tr><td>7</td><td>55,676</td><td>0.42</td><td>93</td></tr>
+          <tr><td>8</td><td>54,761</td><td>0.57</td><td>102</td></tr>
+          <tr><td>9</td><td>51,588</td><td>1.96</td><td>192</td></tr>
+          <tr><td>10</td><td>52,776</td><td>1.41</td><td>186</td></tr>
+      </tbody>
+    </table>
+    <p class="prose"><strong>Suggested follow-up (not part of this change):</strong> leave <code>lane_shard</code>
+      NULL for FIFO rows and make <code>shard_ready_idx</code> and <code>active_ident_idx</code> partial on
+      <code>lane_shard IS NOT NULL</code> and <code>fifo_ready_idx</code> on <code>lane_shard IS NULL</code>. That
+      saves about 1.7 index inserts per task at this mix (the 1.4 above, plus SINGULAR rows in
+      <code>fifo_ready_idx</code>) and leaves the shard probe no index but the right one. Switching a
+      topic's ordering would then need a backfill of <code>lane_shard</code> for the rows it already has.</p>
   </div>
 </div>
 </body>

@@ -256,7 +256,7 @@ These are deliberate choices, not omissions:
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, and GDPR crypto-shredding.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
-- `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency).
+- `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.
 - `examples/quickstart` — Standalone Spring Boot 4 quickstart app importing `varde-bom`.
 
 ## Build, Test & Benchmark
@@ -266,6 +266,13 @@ mvn install
 mvn verify -f examples/quickstart
 mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
 ```
+
+`--duration=1h --rate=1000` switches `varde-bench` to sustained load: a fixed-rate FIFO/SINGULAR mix (with 2% retries)
+for the given time, reporting push-to-start latency and, per task, transactions, WAL, `varde._*` function calls,
+statements, table churn and autovacuum, `run_queue` index scans and sizes, and a 60-second `pg_walinspect` window
+that attributes WAL records and B-tree inserts to each relation. Point it at a real server with `--jdbc-url`
+(it enables `track_functions` and `pg_walinspect`, and uses `pg_stat_statements` when preloaded) and write the
+numbers with `--json-out=<file>`. [`docs/benchmark-report.html`](docs/benchmark-report.html) has the latest results.
 
 `SqlStateMachineRandomTest` (in `varde-junit`) runs seeded random sequences of every SQL state-machine operation
 (push in all insertion modes, claim, complete, fail, later, filter, cancel, revive, discard, run-now, replay,

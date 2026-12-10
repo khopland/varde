@@ -28,18 +28,20 @@ final class NodeLeaseStore {
     }
 
     long registerNode(Connection conn, String name, Duration lease) throws SQLException {
-        Instant now = clock.clockNow(conn);
-        Instant expiresAt = now.plus(lease);
+        long offsetMicros = clock.offsetMicros();
         String sql = """
+            WITH clk AS (
+                SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS ts
+            )
             INSERT INTO varde.node (name, started_at, heartbeat_at, expires_at)
-            VALUES (?, ?, ?, ?)
+            SELECT ?, clk.ts, clk.ts, clk.ts + (?::bigint * interval '1 millisecond')
+            FROM clk
             RETURNING id
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, name);
-            ps.setTimestamp(2, Timestamp.from(now));
-            ps.setTimestamp(3, Timestamp.from(now));
-            ps.setTimestamp(4, Timestamp.from(expiresAt));
+            ps.setLong(1, offsetMicros);
+            ps.setString(2, name);
+            ps.setLong(3, lease.toMillis());
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
@@ -48,21 +50,18 @@ final class NodeLeaseStore {
     }
 
     int unregisterNode(Connection conn, long nodeId) throws SQLException {
-        Instant now = clock.clockNow(conn);
-        String stopNodeSql = """
-            UPDATE varde.node
-            SET stopped_at = COALESCE(stopped_at, ?),
-                expires_at = LEAST(expires_at, ?)
-            WHERE id = ?
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(stopNodeSql)) {
-            Timestamp ts = Timestamp.from(now);
-            ps.setTimestamp(1, ts);
-            ps.setTimestamp(2, ts);
-            ps.setLong(3, nodeId);
-            ps.executeUpdate();
-        }
-        String requeueSql = """
+        long offsetMicros = clock.offsetMicros();
+        String sql = """
+            WITH clk AS (
+                SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS ts
+            ),
+            stop_node AS (
+                UPDATE varde.node
+                SET stopped_at = COALESCE(stopped_at, clk.ts),
+                    expires_at = LEAST(expires_at, clk.ts)
+                FROM clk
+                WHERE id = ?
+            )
             UPDATE varde.run_queue
             SET state            = 0,
                 node_id          = NULL,
@@ -71,34 +70,46 @@ final class NodeLeaseStore {
                 progress_at      = NULL
             WHERE node_id = ? AND state = 1
             """;
-        try (PreparedStatement ps = conn.prepareStatement(requeueSql)) {
-            ps.setLong(1, nodeId);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, offsetMicros);
+            ps.setLong(2, nodeId);
+            ps.setLong(3, nodeId);
             return ps.executeUpdate();
         }
     }
 
     TickResult nodeTick(Connection conn, long nodeId, Duration lease, List<ProgressUpdate> progress)
             throws SQLException {
-        Instant now = clock.clockNow(conn);
-        Instant newExpires = now.plus(lease);
-
+        long offsetMicros = clock.offsetMicros();
         String renewSql = """
-            UPDATE varde.node
-            SET heartbeat_at = ?,
-                expires_at   = ?
-            WHERE id = ?
-              AND stopped_at IS NULL
-              AND expires_at > ?
+            WITH clk AS (
+                SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS ts
+            ),
+            upd AS (
+                UPDATE varde.node n
+                SET heartbeat_at = clk.ts,
+                    expires_at   = clk.ts + (?::bigint * interval '1 millisecond')
+                FROM clk
+                WHERE n.id = ?
+                  AND n.stopped_at IS NULL
+                  AND n.expires_at > clk.ts
+                RETURNING n.id
+            )
+            SELECT EXISTS(SELECT 1 FROM upd) AS alive, clk.ts FROM clk
             """;
-        int updated;
+        boolean alive;
+        Instant now;
         try (PreparedStatement ps = conn.prepareStatement(renewSql)) {
-            ps.setTimestamp(1, Timestamp.from(now));
-            ps.setTimestamp(2, Timestamp.from(newExpires));
+            ps.setLong(1, offsetMicros);
+            ps.setLong(2, lease.toMillis());
             ps.setLong(3, nodeId);
-            ps.setTimestamp(4, Timestamp.from(now));
-            updated = ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                alive = rs.getBoolean(1);
+                now = rs.getTimestamp(2).toInstant();
+            }
         }
-        if (updated == 0) {
+        if (!alive) {
             return new TickResult(false, now, Set.of(), new long[0], new int[0]);
         }
 

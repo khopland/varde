@@ -33,8 +33,6 @@ final class TaskPusher {
         if (items.isEmpty()) {
             return List.of();
         }
-        Instant now = clock.txNow(conn);
-        boolean isSingular = isSingularTopic(conn, topicId);
 
         boolean allSimple = true;
         for (EncodedPush item : items) {
@@ -44,9 +42,11 @@ final class TaskPusher {
             }
         }
         if (allSimple) {
-            return pushSimpleBatch(conn, topicId, isSingular, items, now);
+            return pushSimpleBatch(conn, topicId, items, clock.offsetMicros());
         }
 
+        Instant now = clock.txNow(conn);
+        boolean isSingular = isSingularTopic(conn, topicId);
         List<PushResult> results = new ArrayList<>(items.size());
         for (EncodedPush item : items) {
             if (item.dedupKey() != null) {
@@ -69,12 +69,12 @@ final class TaskPusher {
         }
     }
 
+    /** Single round-trip CTE for plain appends (no extra SELECT now() or topic lookup RTT). */
     private static List<PushResult> pushSimpleBatch(
         Connection conn,
         short topicId,
-        boolean isSingular,
         List<EncodedPush> items,
-        Instant now
+        long offsetMicros
     ) throws SQLException {
         int n = items.size();
         String[] identifiers = new String[n];
@@ -103,23 +103,28 @@ final class TaskPusher {
         }
 
         String sql = """
-            WITH items AS MATERIALIZED (
+            WITH ctx AS (
+                SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
+                       COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
+            ),
+            items AS MATERIALIZED (
                 SELECT
-                    u.ord::int                           AS idx,
-                    nextval('varde.task_id_seq')         AS id,
-                    ?::timestamptz                       AS created_at,
-                    u.ident                                                                        AS identifier,
-                    CASE WHEN ? THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END    AS lane_shard,
-                    COALESCE(u.ctype, 'bin')                                                       AS content_type,
-                    u.payload                            AS payload,
-                    COALESCE(u.hdrs, '{}'::jsonb)        AS headers,
-                    COALESCE(u.smeta, '{}'::jsonb)       AS system_meta,
-                    u.parent_id                          AS parent_id,
-                    u.root_id                            AS root_id,
-                    COALESCE(u.prio, 0::smallint)        AS priority,
-                    COALESCE(u.rat, ?::timestamptz)      AS run_at,
-                    u.eat                                AS expires_at
-                FROM unnest(?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?)
+                    u.ord::int                                                                          AS idx,
+                    nextval('varde.task_id_seq')                                                        AS id,
+                    ctx.ts_now                                                                          AS created_at,
+                    u.ident                                                                             AS identifier,
+                    CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
+                    COALESCE(u.ctype, 'bin')                                                            AS content_type,
+                    u.payload                                                                           AS payload,
+                    COALESCE(u.hdrs, '{}'::jsonb)                                                       AS headers,
+                    COALESCE(u.smeta, '{}'::jsonb)                                                      AS system_meta,
+                    u.parent_id                                                                         AS parent_id,
+                    u.root_id                                                                           AS root_id,
+                    COALESCE(u.prio, 0::smallint)                                                       AS priority,
+                    COALESCE(u.rat, ctx.ts_now)                                                         AS run_at,
+                    u.eat                                                                               AS expires_at
+                FROM ctx,
+                     unnest(?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?)
                      WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, eat, parent_id, root_id, ord)
             ),
             ins_body AS (
@@ -150,23 +155,21 @@ final class TaskPusher {
             ORDER BY items.idx
             """;
 
-        Timestamp nowTs = Timestamp.from(now);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setTimestamp(1, nowTs);
-            ps.setBoolean(2, isSingular);
-            ps.setTimestamp(3, nowTs);
-            ps.setArray(4, conn.createArrayOf("text", identifiers));
-            ps.setArray(5, conn.createArrayOf("text", contentTypes));
-            ps.setArray(6, conn.createArrayOf("bytea", payloads));
-            ps.setArray(7, conn.createArrayOf("text", headers));
-            ps.setArray(8, conn.createArrayOf("text", systemMetas));
-            ps.setArray(9, conn.createArrayOf("int2", priorities));
-            ps.setArray(10, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(11, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(12, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(13, conn.createArrayOf("bigint", rootIds));
+            ps.setLong(1, offsetMicros);
+            ps.setShort(2, topicId);
+            ps.setArray(3, conn.createArrayOf("text", identifiers));
+            ps.setArray(4, conn.createArrayOf("text", contentTypes));
+            ps.setArray(5, conn.createArrayOf("bytea", payloads));
+            ps.setArray(6, conn.createArrayOf("text", headers));
+            ps.setArray(7, conn.createArrayOf("text", systemMetas));
+            ps.setArray(8, conn.createArrayOf("int2", priorities));
+            ps.setArray(9, conn.createArrayOf("timestamptz", runAts));
+            ps.setArray(10, conn.createArrayOf("timestamptz", expiresAts));
+            ps.setArray(11, conn.createArrayOf("bigint", parentIds));
+            ps.setArray(12, conn.createArrayOf("bigint", rootIds));
+            ps.setShort(13, topicId);
             ps.setShort(14, topicId);
-            ps.setShort(15, topicId);
 
             List<PushResult> results = new ArrayList<>(n);
             try (ResultSet rs = ps.executeQuery()) {

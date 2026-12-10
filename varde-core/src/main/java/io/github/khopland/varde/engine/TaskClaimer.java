@@ -20,12 +20,12 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Every state transition is plain Java + standard SQL (no PL/pgSQL functions):
  * <ul>
- *   <li>{@code FIFO}: drains any cancel-requested ready rows, then claims a batch in one CTE using
- *       {@code FOR UPDATE SKIP LOCKED}.</li>
- *   <li>{@code SINGULAR}: finds shards with ready work, acquires each shard's transaction advisory lock
- *       ({@code pg_try_advisory_xact_lock(1001, (topicId << 8) | shard)}), reads eligible head candidates
- *       in a fresh {@code READ COMMITTED} snapshot, locks each head with {@code FOR UPDATE SKIP LOCKED},
- *       and marks picked rows active.</li>
+ *   <li>Preamble checks node liveness and loads topic mode in 1 RTT.</li>
+ *   <li>{@code FIFO}: drains any cancel-requested ready rows and claims a batch in 1 combined CTE
+ *       using {@code FOR UPDATE SKIP LOCKED}.</li>
+ *   <li>{@code SINGULAR}: finds shards with ready work in 1 query, acquires each shard's transaction
+ *       advisory lock ({@code pg_try_advisory_xact_lock(1001, (topicId << 8) | shard)}), reads eligible
+ *       head candidates in a fresh {@code READ COMMITTED} snapshot, and locks + activates each head in 1 RTT.</li>
  * </ul>
  */
 final class TaskClaimer {
@@ -41,55 +41,62 @@ final class TaskClaimer {
         if (limit <= 0) {
             return List.of();
         }
-        Instant txNow = clock.txNow(conn);
-        Instant clockNow = clock.clockNow(conn);
+        long offsetMicros = clock.offsetMicros();
 
-        // Refuse to claim if this node is stopped or its lease has expired
-        if (!isNodeAlive(conn, nodeId, clockNow)) {
+        // Single RTT: verify node liveness, load topic ordering/pause state, and get txNow
+        ClaimContext ctx = loadClaimContext(conn, topicId, nodeId, offsetMicros);
+        if (ctx == null || !ctx.nodeAlive() || ctx.paused()) {
             return List.of();
         }
 
-        TopicMode topic = loadTopicMode(conn, topicId);
-        if (topic == null || topic.paused()) {
-            return List.of();
+        if (ctx.ordering() == 0) {
+            return claimFifo(conn, topicId, nodeId, limit, ctx.txNow());
         }
-
-        if (topic.ordering() == 0) {
-            return claimFifo(conn, topicId, nodeId, limit, txNow);
-        }
-        return claimSingular(conn, topicId, topic.blockLaneOnDeadLetter(), nodeId, limit, startShard, txNow);
+        return claimSingular(conn, topicId, ctx.blockLaneOnDeadLetter(), nodeId, limit, startShard, ctx.txNow());
     }
 
-    private static boolean isNodeAlive(Connection conn, long nodeId, Instant clockNow) throws SQLException {
+    private static @Nullable ClaimContext loadClaimContext(
+        Connection conn,
+        short topicId,
+        long nodeId,
+        long offsetMicros
+    ) throws SQLException {
         String sql = """
-            SELECT EXISTS(
-                SELECT 1 FROM varde.node n
-                WHERE n.id = ? AND n.stopped_at IS NULL AND n.expires_at > ?
-            )
+            SELECT
+                EXISTS(
+                    SELECT 1 FROM varde.node n
+                    WHERE n.id = ?
+                      AND n.stopped_at IS NULL
+                      AND n.expires_at > (clock_timestamp() + (?::bigint * interval '1 microsecond'))
+                ) AS node_alive,
+                t.ordering,
+                t.block_lane_on_dead_letter,
+                (t.paused_at IS NOT NULL) AS paused,
+                (now() + (?::bigint * interval '1 microsecond')) AS tx_now
+            FROM varde.topic t
+            WHERE t.id = ?
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, nodeId);
-            ps.setTimestamp(2, Timestamp.from(clockNow));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getBoolean(1);
-            }
-        }
-    }
-
-    private static @Nullable TopicMode loadTopicMode(Connection conn, short topicId) throws SQLException {
-        String sql = "SELECT ordering, block_lane_on_dead_letter, paused_at IS NOT NULL FROM varde.topic WHERE id = ?";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, topicId);
+            ps.setLong(2, offsetMicros);
+            ps.setLong(3, offsetMicros);
+            ps.setShort(4, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
                 }
-                return new TopicMode(rs.getShort(1), rs.getBoolean(2), rs.getBoolean(3));
+                return new ClaimContext(
+                    rs.getBoolean(1),
+                    rs.getShort(2),
+                    rs.getBoolean(3),
+                    rs.getBoolean(4),
+                    rs.getTimestamp(5).toInstant()
+                );
             }
         }
     }
 
+    /** Single RTT FIFO claim: drains cancel-requested ready rows and claims up to {@code limit} ready tasks. */
     private static List<ClaimedRow> claimFifo(
         Connection conn,
         short topicId,
@@ -97,8 +104,7 @@ final class TaskClaimer {
         int limit,
         Instant now
     ) throws SQLException {
-        // Drain cancel-requested ready rows using the tiny partial index run_queue_cancel_ready_idx
-        String drainCancelSql = """
+        String sql = """
             WITH cancelled AS (
                 DELETE FROM varde.run_queue q
                 WHERE q.task_id IN (
@@ -112,22 +118,15 @@ final class TaskClaimer {
                     FOR UPDATE SKIP LOCKED
                 )
                 RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
-            )
-            INSERT INTO varde.task_outcome (
-                task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
-            )
-            SELECT c.task_id, c.created_at, ?, c.topic_id, c.identifier, 2, c.claims, c.failures
-            FROM cancelled c
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(drainCancelSql)) {
-            ps.setShort(1, topicId);
-            ps.setInt(2, limit);
-            ps.setTimestamp(3, Timestamp.from(now));
-            ps.executeUpdate();
-        }
-
-        String claimSql = """
-            WITH picked AS (
+            ),
+            ins_cancelled AS (
+                INSERT INTO varde.task_outcome (
+                    task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+                )
+                SELECT c.task_id, c.created_at, ?, c.topic_id, c.identifier, 2, c.claims, c.failures
+                FROM cancelled c
+            ),
+            picked AS (
                 SELECT q.task_id
                 FROM varde.run_queue q
                 WHERE q.topic_id = ?
@@ -156,10 +155,13 @@ final class TaskClaimer {
             JOIN varde.task_body b ON b.created_at = c.created_at AND b.id = c.task_id
             ORDER BY c.task_id ASC
             """;
-        try (PreparedStatement ps = conn.prepareStatement(claimSql)) {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setShort(1, topicId);
             ps.setInt(2, limit);
-            ps.setLong(3, nodeId);
+            ps.setTimestamp(3, Timestamp.from(now));
+            ps.setShort(4, topicId);
+            ps.setInt(5, limit);
+            ps.setLong(6, nodeId);
             return PostgresProtocol.readClaimedRows(ps);
         }
     }
@@ -203,7 +205,8 @@ final class TaskClaimer {
                     continue;
                 }
 
-                LockedHead head = lockHeadSkipLocked(conn, cand.taskId());
+                // 1 RTT: lock head with FOR UPDATE SKIP LOCKED and activate immediately unless cancel was requested
+                LockedHead head = lockAndActivateHead(conn, cand.taskId(), nodeId);
                 if (head == null) {
                     continue;
                 }
@@ -215,7 +218,6 @@ final class TaskClaimer {
                     continue;
                 }
 
-                markActive(conn, cand.taskId(), nodeId);
                 pickedIds.add(cand.taskId());
             }
         }
@@ -316,15 +318,34 @@ final class TaskClaimer {
         return out;
     }
 
-    private static @Nullable LockedHead lockHeadSkipLocked(Connection conn, long taskId) throws SQLException {
+    /** Locks the head row with {@code FOR UPDATE SKIP LOCKED} and activates it in 1 RTT unless cancel was requested. */
+    private static @Nullable LockedHead lockAndActivateHead(Connection conn, long taskId, long nodeId)
+            throws SQLException {
         String sql = """
-            SELECT created_at, claims, failures, cancel_requested_at IS NOT NULL
-            FROM varde.run_queue
-            WHERE task_id = ? AND state = 0
-            FOR UPDATE SKIP LOCKED
+            WITH head AS (
+                SELECT task_id, created_at, claims, failures, (cancel_requested_at IS NOT NULL) AS cancel_req
+                FROM varde.run_queue
+                WHERE task_id = ? AND state = 0
+                FOR UPDATE SKIP LOCKED
+            ),
+            upd AS (
+                UPDATE varde.run_queue q
+                SET state            = 1,
+                    node_id          = ?,
+                    claims           = q.claims + 1,
+                    progress         = NULL,
+                    progress_message = NULL,
+                    progress_at      = NULL
+                FROM head h
+                WHERE q.task_id = h.task_id AND NOT h.cancel_req
+                RETURNING q.task_id
+            )
+            SELECT h.created_at, h.claims, h.failures, h.cancel_req
+            FROM head h
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, taskId);
+            ps.setLong(2, nodeId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -341,41 +362,23 @@ final class TaskClaimer {
         LockedHead head,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.run_queue WHERE task_id = ?")) {
-            ps.setLong(1, cand.taskId());
-            ps.executeUpdate();
-        }
-        String insertSql = """
+        String sql = """
+            WITH del AS (
+                DELETE FROM varde.run_queue WHERE task_id = ?
+            )
             INSERT INTO varde.task_outcome (
                 task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
             ) VALUES (?, ?, ?, ?, ?, 2, ?, ?)
             """;
-        try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-            ps.setLong(1, cand.taskId());
-            ps.setTimestamp(2, Timestamp.from(head.createdAt()));
-            ps.setTimestamp(3, Timestamp.from(now));
-            ps.setShort(4, topicId);
-            ps.setString(5, cand.identifier());
-            ps.setInt(6, head.claims());
-            ps.setInt(7, head.failures());
-            ps.executeUpdate();
-        }
-    }
-
-    private static void markActive(Connection conn, long taskId, long nodeId) throws SQLException {
-        String sql = """
-            UPDATE varde.run_queue
-            SET state            = 1,
-                node_id          = ?,
-                claims           = claims + 1,
-                progress         = NULL,
-                progress_message = NULL,
-                progress_at      = NULL
-            WHERE task_id = ?
-            """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, nodeId);
-            ps.setLong(2, taskId);
+            ps.setLong(1, cand.taskId());
+            ps.setLong(2, cand.taskId());
+            ps.setTimestamp(3, Timestamp.from(head.createdAt()));
+            ps.setTimestamp(4, Timestamp.from(now));
+            ps.setShort(5, topicId);
+            ps.setString(6, cand.identifier());
+            ps.setInt(7, head.claims());
+            ps.setInt(8, head.failures());
             ps.executeUpdate();
         }
     }
@@ -395,7 +398,13 @@ final class TaskClaimer {
         }
     }
 
-    private record TopicMode(short ordering, boolean blockLaneOnDeadLetter, boolean paused) {}
+    private record ClaimContext(
+        boolean nodeAlive,
+        short ordering,
+        boolean blockLaneOnDeadLetter,
+        boolean paused,
+        Instant txNow
+    ) {}
 
     record SingularCandidate(long taskId, Instant createdAt, String identifier) {}
 

@@ -48,7 +48,6 @@ final class TaskCompleter {
         if (taskIds.length == 0) {
             return 0;
         }
-        Instant now = clock.txNow(conn);
         String sql = """
             WITH uniq AS (
                 SELECT DISTINCT u.id, u.claims
@@ -66,14 +65,15 @@ final class TaskCompleter {
             INSERT INTO varde.task_outcome (
                 task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
             )
-            SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, ?, d.claims, d.failures
+            SELECT d.task_id, d.created_at, (now() + (?::bigint * interval '1 microsecond')),
+                   d.topic_id, d.identifier, ?, d.claims, d.failures
             FROM del d
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setLong(3, nodeId);
-            ps.setTimestamp(4, Timestamp.from(now));
+            ps.setLong(4, clock.offsetMicros());
             ps.setShort(5, outcomeCode);
             return ps.executeUpdate();
         }
@@ -84,7 +84,6 @@ final class TaskCompleter {
         if (taskIds.length == 0) {
             return 0;
         }
-        Instant now = clock.txNow(conn);
         String sql = """
             WITH uniq AS (
                 SELECT DISTINCT ON (u.id) u.id, u.claims, u.reason
@@ -103,7 +102,8 @@ final class TaskCompleter {
             INSERT INTO varde.task_outcome (
                 task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
             )
-            SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 5, d.claims, d.failures, d.reason
+            SELECT d.task_id, d.created_at, (now() + (?::bigint * interval '1 microsecond')),
+                   d.topic_id, d.identifier, 5, d.claims, d.failures, d.reason
             FROM del d
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -111,7 +111,7 @@ final class TaskCompleter {
             ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setArray(3, conn.createArrayOf("text", reasons));
             ps.setLong(4, nodeId);
-            ps.setTimestamp(5, Timestamp.from(now));
+            ps.setLong(5, clock.offsetMicros());
             return ps.executeUpdate();
         }
     }
@@ -221,14 +221,13 @@ final class TaskCompleter {
         if (taskIds.length == 0) {
             return 0;
         }
-        Instant now = clock.txNow(conn);
         Timestamp[] ts = new Timestamp[runAts.length];
         for (int i = 0; i < runAts.length; i++) {
             ts[i] = Timestamp.from(runAts[i]);
         }
         String sql = """
             UPDATE varde.run_queue q
-            SET state               = CASE WHEN u.run_at <= ? THEN 0 ELSE 2 END,
+            SET state               = CASE WHEN u.run_at <= (now() + (?::bigint * interval '1 microsecond')) THEN 0 ELSE 2 END,
                 node_id             = NULL,
                 run_at              = u.run_at,
                 cancel_requested_at = NULL,
@@ -242,7 +241,7 @@ final class TaskCompleter {
               AND q.state   = 1
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setTimestamp(1, Timestamp.from(now));
+            ps.setLong(1, clock.offsetMicros());
             ps.setArray(2, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(3, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setArray(4, conn.createArrayOf("timestamptz", ts));

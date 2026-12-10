@@ -40,6 +40,15 @@ final class DbClock {
         return offset != null ? offset : Duration.ZERO;
     }
 
+    /** Test clock offset in microseconds (0 in production), for inline Postgres timestamp arithmetic. */
+    long offsetMicros() {
+        Duration offset = clockOffsetSupplier.get();
+        if (offset == null || offset.isZero()) {
+            return 0L;
+        }
+        return Math.addExact(Math.multiplyExact(offset.getSeconds(), 1_000_000L), offset.getNano() / 1_000L);
+    }
+
     private Instant applyOffset(Instant serverInstant) {
         Duration offset = clockOffsetSupplier.get();
         if (offset != null && !offset.isZero()) {

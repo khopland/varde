@@ -144,10 +144,14 @@ CREATE INDEX IF NOT EXISTS run_queue_shard_ready_idx
     ON varde.run_queue (topic_id, lane_shard, priority DESC, task_id ASC)
     WHERE state = 0;
 
--- Partial index for retrying tasks on SINGULAR topics (M2: preserves order across retries)
-CREATE INDEX IF NOT EXISTS run_queue_retrying_ident_idx
+-- SINGULAR lane-wait index (M2: preserves order across retries). A task that was claimed and
+-- is now waiting to run again (retry backoff, uncounted retry, or Decision.later) still holds
+-- its key's place in line, so _claim must find it whatever block_lane_on_dead_letter says.
+-- Every such row has claims > 0 (failures > 0 implies claims > 0), so the predicate is
+-- claims > 0 rather than failures > 0, which would miss uncounted retries and Decision.later.
+CREATE INDEX IF NOT EXISTS run_queue_lane_wait_idx
     ON varde.run_queue (topic_id, identifier, task_id)
-    WHERE state = 2 AND failures > 0;
+    WHERE state = 2 AND claims > 0;
 
 -- Scheduled promotion & TTL expiry
 CREATE INDEX IF NOT EXISTS run_queue_sched_idx
@@ -222,7 +226,8 @@ CREATE TABLE IF NOT EXISTS varde.task_outcome (
     failures      int NOT NULL,
     last_error    text,
     PRIMARY KEY (completed_at, task_id),
-    CONSTRAINT task_outcome_chk CHECK (outcome IN (1, 2, 3, 4))
+    -- 1 succeeded, 2 cancelled, 3 expired, 4 discarded, 5 filtered (reason in last_error)
+    CONSTRAINT task_outcome_chk CHECK (outcome IN (1, 2, 3, 4, 5))
 ) PARTITION BY RANGE (completed_at);
 
 CREATE INDEX IF NOT EXISTS task_outcome_topic_idx
@@ -230,6 +235,13 @@ CREATE INDEX IF NOT EXISTS task_outcome_topic_idx
 
 CREATE INDEX IF NOT EXISTS task_outcome_ident_idx
     ON varde.task_outcome (topic_id, identifier, completed_at DESC);
+
+-- BRIN on created_at. find_expired_partitions uses it to keep a task_body partition while a
+-- retained outcome still points into it (a task created long before it finished), so replay
+-- works for the whole retention window. created_at tracks completed_at closely for almost every
+-- row, which is what BRIN needs, and it costs next to nothing on insert.
+CREATE INDEX IF NOT EXISTS task_outcome_created_brin
+    ON varde.task_outcome USING brin (created_at);
 
 -- ---------------------------------------------------------------------------
 -- Partition management helper (can be invoked by Varde or externally by DBA/pg_partman)

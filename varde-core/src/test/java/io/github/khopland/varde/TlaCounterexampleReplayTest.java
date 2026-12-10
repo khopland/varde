@@ -324,20 +324,27 @@ class TlaCounterexampleReplayTest {
     }
 
     /**
-     * Replays the Shards.tla counterexample to "priority first": priority orders the tasks that are free to
-     * run. A higher-priority task pushed after a claimed task that waits to retry is held behind that retry,
-     * and does not hold back an earlier lower-priority task, which runs first. Once the retry is due, priority
-     * decides again, so the higher-priority task also runs before the retry.
+     * Replays the Shards.tla counterexample to "priority first": a waiting retry holds back only tasks behind
+     * it in {@code (priority DESC, task_id ASC)} order, matching claim order when it becomes due.
+     *
+     * <p>Covers both halves of the rule:
+     * <ul>
+     *   <li>A higher-priority task pushed after a lower-priority waiting retry is not held behind it and runs
+     *       ahead of both the retry and an earlier lower-priority task.</li>
+     *   <li>A higher-priority waiting retry holds back an earlier lower-priority task, and a same-priority
+     *       waiting retry still holds back tasks pushed after it.</li>
+     * </ul>
      */
     @Test
-    void higherPriorityTaskHeldBehindRetryDoesNotHoldBackEarlierTasks() throws SQLException {
-        String topic = "tla-held-behind-retry";
+    void waitingRetryOrdersByPriorityAndTaskId() throws SQLException {
+        String topic = "tla-waiting-retry-order";
         try (Connection conn = ds.getConnection()) {
             short topicId = ensureTopic(conn, topic, 1, 0);
             long node = registerNode(conn, "held-node", 60_000);
 
             long delayed = pushWithPriority(conn, topic, 0, true);
             long first = pushWithPriority(conn, topic, 0, false);
+            long afterFirst = pushWithPriority(conn, topic, 0, false);
             // A delayed task that has never run does not block its identifier
             assertThat(claimIds(conn, topicId, node)).containsExactly(first);
             failWithRetry(conn, node, first, 3_600_000);
@@ -345,16 +352,27 @@ class TlaCounterexampleReplayTest {
             runNow(conn, delayed);
             long urgent = pushWithPriority(conn, topic, 1, false);
 
-            // urgent waits behind the retry; the earlier, lower-priority task is not held back
+            // urgent (prio 1) beats both first (prio 0, retrying) and delayed (prio 0, earlier id)
+            assertThat(claimIds(conn, topicId, node)).containsExactly(urgent);
+            // If urgent itself fails and retries, it holds back delayed (prio 0) and afterFirst (prio 0)
+            failWithRetry(conn, node, urgent, 3_600_000);
+            assertThat(claimIds(conn, topicId, node)).isEmpty();
+
+            runNow(conn, urgent);
+            assertThat(claimIds(conn, topicId, node)).containsExactly(urgent);
+            complete(conn, node, urgent, 2);
+
+            // With urgent done, delayed (id < first) is ahead of the retrying first; afterFirst (id > first) waits
             assertThat(claimIds(conn, topicId, node)).containsExactly(delayed);
             complete(conn, node, delayed, 1);
             assertThat(claimIds(conn, topicId, node)).isEmpty();
 
-            // Once the retry is due, priority decides between the two ready tasks
+            // Once first is due, it runs ahead of afterFirst
             runNow(conn, first);
-            assertThat(claimIds(conn, topicId, node)).containsExactly(urgent);
-            complete(conn, node, urgent, 1);
             assertThat(claimIds(conn, topicId, node)).containsExactly(first);
+            complete(conn, node, first, 2);
+            assertThat(claimIds(conn, topicId, node)).containsExactly(afterFirst);
+            complete(conn, node, afterFirst, 1);
         }
     }
 

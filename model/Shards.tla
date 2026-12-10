@@ -29,13 +29,12 @@
 (*  - Mutex: at most one active (or being-activated) task per key.          *)
 (*  - ExecMutex, ExecHeld: a live node's execution is the only one for its  *)
 (*    key, and no requeue or stale command takes it from under the node.    *)
-(*  - Order: a claim never takes a task while a task that precedes it       *)
-(*    (higher priority, or same priority and lower id, among ready tasks;   *)
-(*    any lower id among claimed tasks waiting to run again; a blocking     *)
-(*    dead letter) was visible to the claim's snapshot and still precedes   *)
-(*    it. Tasks that only reached that position after the snapshot (a push  *)
-(*    or COALESCE committed later, a promotion) are the documented          *)
-(*    commit-order caveat.                                                  *)
+(*  - Order: a claim never takes a task while a task that precedes it in    *)
+(*    (priority DESC, task_id ASC) order (whether ready or a claimed task   *)
+(*    waiting to run again), or a blocking dead letter, was visible to the  *)
+(*    claim's snapshot and still precedes it. Tasks that only reached that  *)
+(*    position after the snapshot (a push or COALESCE committed later, a    *)
+(*    promotion) are the documented commit-order caveat.                    *)
 (*  - NoLostTask: every pushed task id is exactly one of queued, dead       *)
 (*    letter, settled, or an open insert.                                   *)
 (*  - Drains (ShardsLiveness.cfg): once pushing stops, with fair workers,  *)
@@ -98,15 +97,15 @@ Drop(f, i) == [j \in DOMAIN f \ {i} |-> f[j]]
 
 KeyOf(i) == rows[i].key
 
-\* _singular_candidates: ready, no active task for the key, no earlier claimed task waiting to run
-\* again, and no dead letter when the lane blocks on one
+\* _singular_candidates: ready, no active task for the key, no claimed task ahead of it in
+\* (priority DESC, task_id ASC) order waiting to run again, and no dead letter when the lane blocks on one
+ClaimsBefore(R, i, j) == R[i].prio > R[j].prio \/ (R[i].prio = R[j].prio /\ i < j)
+
 Eligible(R, D, i) ==
     /\ R[i].st = "ready"
     /\ ~\E a \in DOMAIN R : R[a].key = R[i].key /\ R[a].st = "active"
-    /\ ~\E w \in DOMAIN R : R[w].key = R[i].key /\ R[w].st = "waiting" /\ R[w].claims > 0 /\ w < i
+    /\ ~\E w \in DOMAIN R : R[w].key = R[i].key /\ R[w].st = "waiting" /\ R[w].claims > 0 /\ ClaimsBefore(R, w, i)
     /\ ~(BlockDL /\ \E d \in DOMAIN D : D[d] = R[i].key)
-
-ClaimsBefore(R, i, j) == R[i].prio > R[j].prio \/ (R[i].prio = R[j].prio /\ i < j)
 
 RECURSIVE SortCand(_, _)
 SortCand(R, S) ==
@@ -114,18 +113,11 @@ SortCand(R, S) ==
     ELSE LET b == CHOOSE i \in S : \A j \in S : i = j \/ ClaimsBefore(R, i, j)
          IN <<b>> \o SortCand(R, S \ {b})
 
-\* A claimed task waiting to run again keeps its place: tasks pushed after it wait too
-HeldBehindRetry(R, u) ==
-    \E w \in DOMAIN R : R[w].key = R[u].key /\ R[w].st = "waiting" /\ R[w].claims > 0 /\ w < u
-
-\* u must run before t (same key), per Ordering.SINGULAR. Priority, then id, orders the ready tasks
-\* that are free to run; a ready task held behind a waiting retry does not hold back earlier tasks
-\* (see TlaCounterexampleReplayTest#higherPriorityTaskHeldBehindRetryDoesNotHoldBackEarlierTasks).
+\* u must run before t (same key), per Ordering.SINGULAR:
+\* priority first, then push order (task_id), across ready tasks and claimed tasks waiting to run again.
 Precedes(R, u, t) ==
-    \/ /\ R[u].st = "ready"
-       /\ ~HeldBehindRetry(R, u)
-       /\ R[u].prio > R[t].prio \/ (R[u].prio = R[t].prio /\ u < t)
-    \/ R[u].st = "waiting" /\ R[u].claims > 0 /\ u < t
+    /\ (R[u].st = "ready" \/ (R[u].st = "waiting" /\ R[u].claims > 0))
+    /\ ClaimsBefore(R, u, t)
 
 \* Activating t now breaks the order if a task the claim saw ahead of t, and that has not
 \* changed position since, is still ahead of it; or a blocking dead letter it saw is still there.

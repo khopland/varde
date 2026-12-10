@@ -156,7 +156,8 @@ class PlanAuditTest {
                   AND NOT EXISTS (
                       SELECT 1 FROM varde.run_queue r
                       WHERE r.topic_id = ? AND r.identifier = q.identifier
-                        AND r.state = 2 AND r.claims > 0 AND r.task_id < q.task_id
+                        AND r.state = 2 AND r.claims > 0
+                        AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
                   )
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10

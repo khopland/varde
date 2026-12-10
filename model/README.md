@@ -32,8 +32,9 @@ java -cp tla2tools.jar tlc2.TLC -workers auto -config ShardsLiveness.cfg Shards.
 
 Each counterexample is replayed against Postgres in `TlaCounterexampleReplayTest`.
 
-- **Priority vs. a waiting retry** (`higherPriorityTaskHeldBehindRetryDoesNotHoldBackEarlierTasks`). A
-  higher-priority task pushed after a claimed task that waits to retry is held behind it, while an earlier
-  lower-priority task is not, so the lower-priority task runs first. The SQL compares only `task_id` in the
-  waiting-retry rule. The `Ordering` Javadoc now says priority orders the tasks that are free to run, and the
-  model's `Order` property says the same.
+- **Priority vs. a waiting retry** (`waitingRetryOrdersByPriorityAndTaskId`). Previously, `_singular_candidates`
+  compared only `task_id` in the waiting-retry check, which held a higher-priority task behind a lower-priority
+  waiting retry while letting an earlier lower-priority task run ahead of it (and then ran the higher-priority
+  task ahead of the retry anyway once due). `_singular_candidates` now compares `(priority DESC, task_id ASC)`
+  consistently across ready tasks and waiting retries, and `run_queue_lane_wait_idx` indexes
+  `(topic_id, identifier, priority DESC, task_id ASC)`.

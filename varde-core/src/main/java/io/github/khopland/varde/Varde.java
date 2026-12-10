@@ -40,7 +40,12 @@ public interface Varde extends AutoCloseable {
     /** Enqueues a single task, joining the active {@link TransactionBinding} if one exists. */
     <T> PushResult push(TaskDraft<T> draft);
 
-    /** Enqueues a batch of tasks on the same topic in a single round trip. */
+    /**
+     * Enqueues a batch of tasks on the same topic in one transaction (the caller's, if one is bound).
+     * Large batches are sent in chunks of up to 1,000 drafts per statement, all on the same
+     * connection, so the batch still commits or rolls back as a whole. Every draft is encoded and
+     * validated before the first chunk is sent. Results are in draft order.
+     */
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
     /**
@@ -63,6 +68,7 @@ public interface Varde extends AutoCloseable {
     interface Pusher {
         <T> PushResult push(TaskDraft<T> draft);
 
+        /** Same chunking as {@link Varde#pushAll}; every chunk runs on this pusher's connection. */
         <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
         /**

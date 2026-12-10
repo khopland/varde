@@ -75,6 +75,12 @@ public final class VardeEngine implements Varde {
     private static final Duration MAX_SAFE_DELAY = Duration.ofDays(3650);
     private static final Duration MAX_GATE_SLEEP = Duration.ofDays(1);
     private static final int PURGE_BATCH = 5000;
+    /**
+     * Largest number of drafts sent to Postgres in one statement. Bigger {@code pushAll} calls are
+     * split into chunks of this size on the same connection and transaction, so a 50,000-draft push
+     * never builds giant bind arrays or one huge statement.
+     */
+    private static final int PUSH_CHUNK_SIZE = 1000;
 
     private final DataSource dataSource;
     private final DataSource heartbeatDataSource;
@@ -976,7 +982,14 @@ public final class VardeEngine implements Varde {
                 ));
             }
 
-            List<PushResult> results = protocol.pushBatch(conn, topicId, encoded);
+            // Every draft is encoded and validated above before any SQL runs, so a bad draft fails the
+            // whole call without leaving earlier chunks in a caller transaction that might still commit.
+            List<PushResult> results = new ArrayList<>(encoded.size());
+            for (int from = 0; from < encoded.size(); from += PUSH_CHUNK_SIZE) {
+                int to = Math.min(from + PUSH_CHUNK_SIZE, encoded.size());
+                results.addAll(protocol.pushBatch(conn, topicId, encoded.subList(from, to)));
+            }
+
             for (PushResult r : results) {
                 safeObserve(() -> observer.onPush(topic.name(), r.status()));
             }

@@ -1,5 +1,6 @@
 package io.github.khopland.varde.crypto;
 
+import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -179,7 +180,9 @@ public final class VardeCrypto {
             }
             Map<Long, Decision> handled;
             try {
-                handled = handler.handle(Collections.unmodifiableList(opened));
+                handled = Objects.requireNonNull(
+                    handler.handle(Collections.unmodifiableList(opened)),
+                    "BatchHandler returned null");
             } catch (Throwable t) {
                 Decision failure = handlerFailure(t);
                 for (Task<T> task : opened) {
@@ -228,7 +231,11 @@ public final class VardeCrypto {
             });
         } catch (Throwable t) {
             rethrowIfFatal(t);
-            return new Opening.Rejected<>(Decision.deadLetter(errorScrubber.apply(t)));
+            if (isPermanentCryptoError(t)) {
+                return new Opening.Rejected<>(Decision.deadLetter(errorScrubber.apply(t)));
+            }
+            // Transient KeyProvider / DB / KMS outage: retry with scrubbed error instead of dead-lettering
+            return new Opening.Rejected<>(Decision.retry(errorScrubber.apply(t)));
         }
 
         // M-1: Scrub decode failures too (e.g., Jackson errors echoing offending PII values)
@@ -268,10 +275,24 @@ public final class VardeCrypto {
         record Rejected<T>(Decision decision) implements Opening<T> {}
     }
 
+    private static boolean isPermanentCryptoError(Throwable t) {
+        if (t instanceof EnvelopeCrypto.EnvelopeFormatException || t instanceof IllegalArgumentException) {
+            return true;
+        }
+        Throwable cur = t;
+        for (int depth = 0; cur != null && depth < 16; depth++, cur = cur.getCause()) {
+            if (cur instanceof GeneralSecurityException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Decision scrubDecision(Decision decision) {
         return switch (decision) {
             case Decision.Retry r -> new Decision.Retry(errorScrubber.apply(r.cause()), r.retryAfter(), r.counted());
             case Decision.DeadLetter dl -> Decision.deadLetter(errorScrubber.apply(dl.cause()));
+            case Decision.Filtered f -> f.reason() != null ? Decision.filtered("Redacted") : f;
             default -> decision;
         };
     }
@@ -385,9 +406,10 @@ public final class VardeCrypto {
             return wire.isCancelRequested();
         }
 
+        /** Reports percentage only; free-form messages are omitted so PII cannot reach {@code run_queue.progress_message}. */
         @Override
         public void reportProgress(int percent, @Nullable String message) {
-            wire.reportProgress(percent, message);
+            wire.reportProgress(percent, null);
         }
 
         @Override

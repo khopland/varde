@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
@@ -315,6 +316,74 @@ class VardeCryptoTest {
             assertThatThrownBy(() -> VardeCrypto.decrypted(TestTask.of("plain", "x")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("decryptingBatchHandler");
+        }
+    }
+
+    @Test
+    void scrubsFilteredReasonsProgressMessagesNullBatchResultsAndRetriesTransientKeyErrors() throws Exception {
+        TopicRef<String> filteredTopic = TopicRef.of("tax-filtered", String.class);
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            PostgresKeyStore keyStore = new PostgresKeyStore(db.dataSource(), KeyWrapper.aesGcm(KEK_1), SUBJECT_HASH_KEY);
+            PostgresKeyStore.migrate(db.dataSource());
+            VardeCrypto crypto = new VardeCrypto(keyStore, PayloadCodecs.builtIn());
+
+            // 1) Decision.filtered reason is redacted so PII never reaches task_outcome.last_error,
+            //    and DecryptedView.reportProgress omits free-form messages.
+            var singleHandler = crypto.decryptingHandler(filteredTopic, task ->
+                Decision.filtered("Customer 11223344556 Ola Nordmann inactive"));
+            TaskDraft<byte[]> draft = crypto.encryptDraft(filteredTopic, "subj-1", "11223344556", "hello", Map.of());
+            TestTask<byte[]> wire = TestTask.of(VardeCrypto.wireTopic(filteredTopic), draft.identifier(), draft.payload());
+            Decision filteredDecision = singleHandler.handle(wire);
+            assertThat(filteredDecision).isInstanceOfSatisfying(Decision.Filtered.class, f ->
+                assertThat(f.reason()).isEqualTo("Redacted"));
+
+            var batchProgressAndFilter = crypto.decryptingBatchHandler(filteredTopic, batch -> {
+                batch.getFirst().reportProgress(50, "Processing Ola Nordmann 11223344556");
+                return Map.of(batch.getFirst().id(), Decision.filtered("Skip 11223344556"));
+            });
+            Map<Long, Decision> batchOut = batchProgressAndFilter.handle(List.of(wire));
+            assertThat(batchOut.get(wire.id())).isInstanceOfSatisfying(Decision.Filtered.class, f ->
+                assertThat(f.reason()).isEqualTo("Redacted"));
+
+            // 2) BatchHandler returning null is caught, scrubbed, and preserves rejections for unreadable tasks
+            TestTask<byte[]> forged = TestTask.of(VardeCrypto.wireTopic(filteredTopic), "tok:forged", new byte[] {1, 2, 3});
+            var nullReturning = crypto.decryptingBatchHandler(filteredTopic, batch -> null);
+            Map<Long, Decision> nullOut = nullReturning.handle(List.of(wire, forged));
+            assertThat(nullOut.get(forged.id())).isInstanceOf(Decision.DeadLetter.class);
+            assertThat(nullOut.get(wire.id())).isInstanceOfSatisfying(Decision.Retry.class, r ->
+                assertThat(r.cause()).isInstanceOf(VardeCrypto.RedactedException.class));
+
+            // 3) Transient KeyProvider outage retries with a scrubbed error instead of permanently dead-lettering
+            KeyProvider flakyKeys = new KeyProvider() {
+                @Override
+                public SubjectKey activeKeyFor(String subjectId) {
+                    return keyStore.activeKeyFor(subjectId);
+                }
+
+                @Override
+                public byte[] keyForHash(String subjectHash, int keyVersion) {
+                    throw new IllegalStateException("KMS 503 timeout for " + subjectHash);
+                }
+
+                @Override
+                public byte[] tokenizationKeyFor(String subjectId) {
+                    return keyStore.tokenizationKeyFor(subjectId);
+                }
+
+                @Override
+                public SubjectKey rotate(String subjectId) {
+                    return keyStore.rotate(subjectId);
+                }
+
+                @Override
+                public void shred(String subjectId) {
+                    keyStore.shred(subjectId);
+                }
+            };
+            VardeCrypto flakyCrypto = new VardeCrypto(flakyKeys, PayloadCodecs.builtIn());
+            Decision outageDecision = flakyCrypto.decryptingHandler(filteredTopic, t -> Decision.success()).handle(wire);
+            assertThat(outageDecision).isInstanceOfSatisfying(Decision.Retry.class, r ->
+                assertThat(r.cause()).isInstanceOf(VardeCrypto.RedactedException.class));
         }
     }
 }

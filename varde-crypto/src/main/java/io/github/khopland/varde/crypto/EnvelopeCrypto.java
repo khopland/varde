@@ -1,5 +1,6 @@
 package io.github.khopland.varde.crypto;
 
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -78,6 +79,16 @@ final class EnvelopeCrypto {
         return out.array();
     }
 
+    static final class EnvelopeFormatException extends VardeException {
+        EnvelopeFormatException(String message) {
+            super(message);
+        }
+
+        EnvelopeFormatException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     static DecryptedInner open(
         KeyProvider keyProvider,
         String topic,
@@ -86,19 +97,19 @@ final class EnvelopeCrypto {
     ) {
         ByteBuffer in = ByteBuffer.wrap(envelope);
         if (in.remaining() < 1 + 4 + 4 + IV_LENGTH) {
-            throw new VardeException("Truncated encrypted envelope");
+            throw new EnvelopeFormatException("Truncated encrypted envelope");
         }
         byte version = in.get();
         if (version != VERSION_2) {
-            throw new VardeException("Unsupported envelope version: " + version);
+            throw new EnvelopeFormatException("Unsupported envelope version: " + version);
         }
         int keyVersion = in.getInt();
         if (keyVersion < 1) {
-            throw new VardeException("Invalid key version in envelope");
+            throw new EnvelopeFormatException("Invalid key version in envelope");
         }
         int hashLen = in.getInt();
         if (hashLen <= 0 || hashLen > in.remaining() - IV_LENGTH) {
-            throw new VardeException("Corrupt subject hash length in envelope");
+            throw new EnvelopeFormatException("Corrupt subject hash length in envelope");
         }
         byte[] hashBytes = new byte[hashLen];
         in.get(hashBytes);
@@ -122,10 +133,14 @@ final class EnvelopeCrypto {
             cipher.updateAAD(aad);
             plaintext = cipher.doFinal(ciphertext);
         } catch (GeneralSecurityException e) {
-            throw new VardeException("Failed to decrypt or authenticate Varde envelope", e);
+            throw new EnvelopeFormatException("Failed to decrypt or authenticate Varde envelope", e);
         }
 
-        return decodeInner(plaintext);
+        try {
+            return decodeInner(plaintext);
+        } catch (BufferUnderflowException e) {
+            throw new EnvelopeFormatException("Truncated decrypted envelope payload", e);
+        }
     }
 
     private static byte[] buildHeader(int keyVersion, byte[] subjectHashBytes) {
@@ -185,7 +200,7 @@ final class EnvelopeCrypto {
 
         int hdrCount = buf.getInt();
         if (hdrCount < 0) {
-            throw new VardeException("Corrupt header count in decrypted envelope");
+            throw new EnvelopeFormatException("Corrupt header count in decrypted envelope");
         }
         Map<String, String> headers = hdrCount == 0 ? Map.of() : new LinkedHashMap<>(hdrCount);
         for (int i = 0; i < hdrCount; i++) {
@@ -198,7 +213,7 @@ final class EnvelopeCrypto {
         byte[] payload = null;
         if (payloadLen >= 0) {
             if (payloadLen > buf.remaining()) {
-                throw new VardeException("Corrupt payload length in decrypted envelope");
+                throw new EnvelopeFormatException("Corrupt payload length in decrypted envelope");
             }
             payload = new byte[payloadLen];
             buf.get(payload);
@@ -209,7 +224,7 @@ final class EnvelopeCrypto {
     private static String readString(ByteBuffer buf) {
         int len = buf.getInt();
         if (len < 0 || len > buf.remaining()) {
-            throw new VardeException("Corrupt string length in decrypted envelope");
+            throw new EnvelopeFormatException("Corrupt string length in decrypted envelope");
         }
         byte[] bytes = new byte[len];
         buf.get(bytes);

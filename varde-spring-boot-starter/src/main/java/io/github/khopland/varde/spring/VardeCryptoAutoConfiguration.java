@@ -1,7 +1,9 @@
 package io.github.khopland.varde.spring;
 
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
 
@@ -42,7 +44,10 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
  * </ul>
  * With no KEKs, no {@link KeyWrapper} and no {@link KeyProvider}, nothing is created.
  */
-@AutoConfiguration(afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration")
+@AutoConfiguration(
+    after = VardeAutoConfiguration.class,
+    afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration"
+)
 @ConditionalOnClass(VardeCrypto.class)
 @ConditionalOnProperty(prefix = "varde.crypto", name = "enabled", havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties({VardeProperties.class, VardeCryptoProperties.class})
@@ -111,7 +116,9 @@ public class VardeCryptoAutoConfiguration {
         ObjectProvider<PayloadCodecs> codecProviders,
         VardeCryptoProperties crypto
     ) {
-        PayloadCodecs codecs = PayloadCodecs.chain(codecProviders.orderedStream().toList());
+        List<PayloadCodecs> resolvers = new ArrayList<>(codecProviders.orderedStream().toList());
+        resolvers.add(PayloadCodecs.builtIn());
+        PayloadCodecs codecs = PayloadCodecs.chain(resolvers);
         return new VardeCrypto(keyProvider, codecs, crypto.getOnShredded());
     }
 

@@ -15,6 +15,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.crypto.KeyProvider;
 import io.github.khopland.varde.crypto.KeyWrapper;
 import io.github.khopland.varde.crypto.PostgresKeyStore;
@@ -61,8 +62,61 @@ class VardeCryptoAutoConfigTest {
         return new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(VardeCryptoAutoConfiguration.class))
             // Wrapped so closing the context leaves the shared pool open
-            .withBean(DataSource.class, () -> new DelegatingDataSource(dataSource))
-            .withBean(PayloadCodecs.class, PayloadCodecs::builtIn);
+            .withBean(DataSource.class, () -> new DelegatingDataSource(dataSource));
+    }
+
+    record SampleRecord(String label, int count) {}
+
+    @Test
+    void supportsBuiltInAndJacksonCodecsTogetherWithVardeAutoConfiguration() {
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeCryptoAutoConfiguration.class))
+            .withBean(DataSource.class, () -> new DelegatingDataSource(dataSource()))
+            .withPropertyValues(
+                "varde.auto-start=false",
+                "varde.crypto.keks.kek-a=" + KEK_A,
+                "varde.crypto.subject-hash-key=" + SUBJECT_HASH_KEY)
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx).hasSingleBean(Varde.class);
+                VardeCrypto crypto = ctx.getBean(VardeCrypto.class);
+
+                // Built-in codecs (String, byte[], Void) work even though JacksonPayloadCodecs defers byte[] and Void
+                TopicRef<byte[]> binTopic = TopicRef.of("crypto-bin", byte[].class);
+                TopicRef<Void> voidTopic = TopicRef.of("crypto-void", Void.class);
+                TopicRef<SampleRecord> jsonTopic = TopicRef.of("crypto-json", SampleRecord.class);
+
+                TaskDraft<byte[]> strDraft = crypto.encryptDraft(NOTES, "subj-all", "raw-s", "plain-text", Map.of());
+                TaskDraft<byte[]> binDraft = crypto.encryptDraft(binTopic, "subj-all", "raw-b", new byte[] {9, 8, 7}, Map.of());
+                TaskDraft<byte[]> voidDraft = crypto.encryptDraft(voidTopic, "subj-all", "raw-v", null, Map.of());
+                TaskDraft<byte[]> jsonDraft = crypto.encryptDraft(jsonTopic, "subj-all", "raw-j", new SampleRecord("ok", 42), Map.of());
+
+                List<Object> decoded = new ArrayList<>();
+                assertThat(crypto.decryptingHandler(NOTES, t -> {
+                    decoded.add(t.payload());
+                    return Decision.success();
+                }).handle(wireTask(strDraft))).isEqualTo(Decision.success());
+                assertThat(crypto.decryptingHandler(binTopic, t -> {
+                    decoded.add(t.payload());
+                    return Decision.success();
+                }).handle(TestTask.of(VardeCrypto.wireTopic(binTopic), binDraft.identifier(), binDraft.payload())))
+                    .isEqualTo(Decision.success());
+                assertThat(crypto.decryptingHandler(voidTopic, t -> {
+                    decoded.add(t.payload());
+                    return Decision.success();
+                }).handle(TestTask.of(VardeCrypto.wireTopic(voidTopic), voidDraft.identifier(), voidDraft.payload())))
+                    .isEqualTo(Decision.success());
+                assertThat(crypto.decryptingHandler(jsonTopic, t -> {
+                    decoded.add(t.payload());
+                    return Decision.success();
+                }).handle(TestTask.of(VardeCrypto.wireTopic(jsonTopic), jsonDraft.identifier(), jsonDraft.payload())))
+                    .isEqualTo(Decision.success());
+
+                assertThat(decoded.get(0)).isEqualTo("plain-text");
+                assertThat((byte[]) decoded.get(1)).containsExactly(9, 8, 7);
+                assertThat(decoded.get(2)).isNull();
+                assertThat(decoded.get(3)).isEqualTo(new SampleRecord("ok", 42));
+            });
     }
 
     @Test

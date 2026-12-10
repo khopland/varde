@@ -249,6 +249,14 @@ public final class PostgresProtocol {
         return adminStore.resumeTopic(conn, topicId);
     }
 
+    Optional<AdminStore.DroppedTopic> dropTopic(Connection conn, String name) throws SQLException {
+        return adminStore.dropTopic(conn, name);
+    }
+
+    int purgeDroppedTopicOutcomes(Connection conn, short topicId, int limit) throws SQLException {
+        return adminStore.purgeDroppedTopicOutcomes(conn, topicId, limit);
+    }
+
     Optional<VardeAdmin.TaskSummary> findTask(Connection conn, long taskId) throws SQLException {
         return adminStore.findTask(conn, taskId);
     }

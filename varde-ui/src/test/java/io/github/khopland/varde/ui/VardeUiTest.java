@@ -248,6 +248,36 @@ class VardeUiTest {
         }
     }
 
+    @Test
+    void deletesRetiredTopicAndRefusesRegisteredOrBusyTopics() throws Exception {
+        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0)
+            .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
+            .build()) {
+            ui.start();
+            String base = "http://127.0.0.1:" + ui.port();
+            HttpClient client = HttpClient.newHttpClient();
+            assertThat(get(client, base + "/app.js").body()).contains("/delete");
+
+            // A topic this node registers is refused with the reason in the error
+            HttpResponse<String> registered = post(client, base + "/api/topics/ui+orders/delete");
+            assertThat(registered.statusCode()).isEqualTo(409);
+            assertThat(registered.body()).contains("registered on this node");
+
+            // A producer-only topic with a queued task is refused until the task is cancelled
+            TopicRef<String> retired = TopicRef.of("ui-retired", String.class);
+            PushResult queued = ext.varde().push(TaskDraft.of(retired, "r-1", "x"));
+            assertThat(post(client, base + "/api/topics/ui-retired/delete").statusCode()).isEqualTo(409);
+            assertThat(ext.varde().admin().cancel(queued.taskId())).isEqualTo(1);
+
+            HttpResponse<String> deleted = post(client, base + "/api/topics/ui-retired/delete");
+            assertThat(deleted.statusCode()).isEqualTo(200);
+            assertThat(deleted.body()).contains("\"deleted\":true", "\"outcomes\":1");
+            assertThat(get(client, base + "/api/topics").body()).doesNotContain("ui-retired");
+            assertThat(post(client, base + "/api/topics/ui-retired/delete").statusCode()).isEqualTo(404);
+        }
+    }
+
     private static HttpResponse<String> get(HttpClient client, String url) throws Exception {
         return client.send(
             HttpRequest.newBuilder(URI.create(url)).header("Authorization", "Bearer secret").GET().build(),

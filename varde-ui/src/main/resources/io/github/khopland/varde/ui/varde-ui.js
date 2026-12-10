@@ -95,6 +95,24 @@ async function postAction(url, label) {
   }
 }
 
+async function deleteTopic(name) {
+  if (!confirm('Delete topic "' + name + '" with its dead letters and outcomes? This cannot be undone.')) {
+    return;
+  }
+  try {
+    await apiFetch('/api/topics/' + encodeURIComponent(name) + '/delete', { method: 'POST' });
+  } catch (err) {
+    setError('Delete topic failed: ' + err.message);
+    return;
+  }
+  if (selectedTopic === name) {
+    selectedTopic = null;
+    queueRows = [];
+    document.getElementById('detailCard').style.display = 'none';
+  }
+  await refresh();
+}
+
 async function refresh(fromTimer) {
   if (fromTimer && refreshInFlight) {
     return;
@@ -151,6 +169,9 @@ function renderTopics(topics) {
         ? actionButton('Resume', () => postAction('/api/topics/' + enc + '/resume', 'Resume'))
         : actionButton('Pause', () => postAction('/api/topics/' + enc + '/pause', 'Pause'), 'secondary')
     ]);
+    if (t.ready === 0 && t.active === 0 && t.scheduled === 0) {
+      claiming.appendChild(actionButton('Delete', () => deleteTopic(t.name), 'secondary'));
+    }
     if (t.paused) {
       const label = document.createElement('span');
       label.className = 'warn';

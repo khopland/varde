@@ -323,6 +323,130 @@ final class AdminStore {
         }
     }
 
+    /**
+     * Phase one of topic deletion: locks the topic row, refuses while the topic still has queue rows or a
+     * {@code varde.schedule} targets it, then deletes its dead letters (with their task bodies) and the topic row.
+     * Returns empty when no topic has this name.
+     */
+    Optional<DroppedTopic> dropTopic(Connection conn, String name) throws SQLException {
+        short topicId;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ? FOR UPDATE")) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                topicId = rs.getShort(1);
+            }
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT EXISTS(SELECT 1 FROM varde.run_queue WHERE topic_id = ?)")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                if (rs.getBoolean(1)) {
+                    throw new VardeAdmin.TopicInUseException("Topic '" + name
+                        + "' still has ready, scheduled or active tasks; cancel them or let them finish before deleting the topic");
+                }
+            }
+        }
+
+        List<String> schedules = schedulesTargeting(conn, name);
+        if (!schedules.isEmpty()) {
+            throw new VardeAdmin.TopicInUseException("Topic '" + name
+                + "' is the target of recurring schedule(s) " + schedules
+                + "; delete them before deleting the topic");
+        }
+
+        // Dead letters carry their own payload copy; their original task_body rows go in the same statement.
+        String deleteDeadSql = """
+            WITH dl AS (
+                DELETE FROM varde.dead_letter WHERE topic_id = ?
+                RETURNING task_id, created_at
+            ),
+            body AS (
+                DELETE FROM varde.task_body b
+                USING dl
+                WHERE b.created_at = dl.created_at AND b.id = dl.task_id
+            )
+            SELECT count(*) FROM dl
+            """;
+        long deadLetters;
+        try (PreparedStatement ps = conn.prepareStatement(deleteDeadSql)) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                deadLetters = rs.getLong(1);
+            }
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.topic WHERE id = ?")) {
+            ps.setShort(1, topicId);
+            ps.executeUpdate();
+        }
+        return Optional.of(new DroppedTopic(topicId, deadLetters));
+    }
+
+    /** Names of {@code varde-recurring} schedules targeting a topic; empty when that module's table is absent. */
+    private static List<String> schedulesTargeting(Connection conn, String topicName) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT to_regclass('varde.schedule') IS NOT NULL");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            if (!rs.getBoolean(1)) {
+                return List.of();
+            }
+        }
+        List<String> names = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT name FROM varde.schedule WHERE topic_name = ? ORDER BY name LIMIT 10")) {
+            ps.setString(1, topicName);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    names.add(rs.getString(1));
+                }
+            }
+        }
+        return names;
+    }
+
+    /**
+     * Phase two of topic deletion: deletes up to {@code limit} outcomes of an already-dropped topic id, with the
+     * task bodies they point to. Walks {@code task_outcome_topic_idx}. Returns the number of outcomes deleted.
+     */
+    int purgeDroppedTopicOutcomes(Connection conn, short topicId, int limit) throws SQLException {
+        String sql = """
+            WITH doomed AS (
+                SELECT o.completed_at, o.task_id
+                FROM varde.task_outcome o
+                WHERE o.topic_id = ?
+                LIMIT ?
+            ),
+            outcomes AS (
+                DELETE FROM varde.task_outcome o
+                USING doomed d
+                WHERE o.completed_at = d.completed_at AND o.task_id = d.task_id
+                RETURNING o.task_id, o.created_at
+            ),
+            bodies AS (
+                DELETE FROM varde.task_body b
+                USING outcomes x
+                WHERE b.created_at = x.created_at AND b.id = x.task_id
+            )
+            SELECT count(*)::int FROM outcomes
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    record DroppedTopic(short topicId, long deadLetters) {}
+
     Optional<NewTask> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
         Instant now = clock.txNow(conn);
         String selectSql = """

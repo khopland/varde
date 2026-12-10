@@ -58,6 +58,37 @@ public interface VardeAdmin {
 
     boolean resume(String topic);
 
+    /**
+     * Permanently deletes a retired or renamed topic: its {@code varde.topic} row, its dead letters, and its
+     * completed outcomes together with the {@code task_body} rows they point to.
+     *
+     * <p>The call is strict. It throws {@link VardeException} and changes nothing when
+     * <ul>
+     *   <li>this node registers the topic (as a worker, producer-only or settings-owning topic),</li>
+     *   <li>the topic still has ready, scheduled or active tasks in {@code varde.run_queue} (cancel or let them
+     *       finish first), or</li>
+     *   <li>a {@code varde-recurring} schedule (paused or not) targets the topic.</li>
+     * </ul>
+     *
+     * <p>Postgres does not record which topics other nodes register or push to, so this check is local. Delete a
+     * topic only after every node that consumes or produces it has been redeployed without it: a node that still
+     * has the topic cached would otherwise keep pushing to the deleted topic id, and those tasks are never claimed
+     * or shown. Pushing to or registering the same name afterwards creates a new topic with a new id.
+     *
+     * <p>The topic row and its dead letters are deleted in one transaction, so the topic disappears from
+     * {@link #topics()}, {@link #queueSnapshots()} and {@code varde.task_view} atomically. Outcomes and their task
+     * bodies are then deleted in bounded batches, one transaction per batch. If that cleanup is interrupted, the
+     * remaining rows are unreachable and age out with their daily partitions. Payload bodies not referenced by
+     * any outcome or dead letter (for example the original body of a revived task) also age out with their
+     * partition. Topic ids are never reused.
+     *
+     * @return what was deleted, or empty if no topic has this name
+     * @throws TopicInUseException if the topic is still in use
+     */
+    Optional<DeletedTopic> deleteTopic(TopicRef<?> topic);
+
+    Optional<DeletedTopic> deleteTopic(String topic);
+
     Optional<Long> replay(long taskId, Instant completedAt);
 
     List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit);
@@ -94,6 +125,19 @@ public interface VardeAdmin {
     List<TopicQueueSnapshot> queueSnapshots();
 
     record TopicStats(long ready, long active, long scheduled, long deadLetter) {}
+
+    /** Result of {@link #deleteTopic(String)}: the deleted topic and how many rows went with it. */
+    record DeletedTopic(String topic, long deadLetters, long outcomes) {}
+
+    /** Thrown by {@link #deleteTopic(String)} when the topic is still in use; nothing was changed. */
+    final class TopicInUseException extends VardeException {
+
+        private static final long serialVersionUID = 1L;
+
+        public TopicInUseException(String message) {
+            super(message);
+        }
+    }
 
     /** Point-in-time queue counts and SLA ages for one topic. */
     record TopicQueueSnapshot(

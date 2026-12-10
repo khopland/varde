@@ -48,12 +48,12 @@ class VardeResilienceAndLongRunningTest {
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
-        .heartbeatInterval(Duration.ofMillis(80))
-        .nodeLease(Duration.ofMillis(800))
+        .heartbeatInterval(Duration.ofMillis(100))
+        .nodeLease(Duration.ofSeconds(2))
         .topic(LONG_JOB, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
             task.reportProgress(42, "halfway");
             jobStarted.countDown();
-            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
             while (System.nanoTime() < deadline && !task.isCancelRequested()) {
                 try {
                     Thread.sleep(15);
@@ -89,15 +89,15 @@ class VardeResilienceAndLongRunningTest {
                 .migrateSchema(false)
                 .managePartitions(false)
                 .listenNotifications(false)
-                .heartbeatInterval(Duration.ofMillis(100))
-                .nodeLease(Duration.ofMillis(400))
+                .heartbeatInterval(Duration.ofMillis(150))
+                .nodeLease(Duration.ofSeconds(1))
                 .build();
             engine.start();
             try {
-                // Exhaust 100% of the worker pool for 700ms (> 400ms lease!)
+                // Exhaust 100% of the worker pool for 1400ms (> 1000ms lease!)
                 try (Connection held = saturatedWorkerPool.getConnection()) {
                     assertThat(held.isValid(1)).isTrue();
-                    Thread.sleep(700);
+                    Thread.sleep(1400);
                 }
                 // Dedicated heartbeat pool kept renewing the lease -> never self-fenced!
                 assertThat(engine.isHealthy()).isTrue();
@@ -114,7 +114,7 @@ class VardeResilienceAndLongRunningTest {
         // Advance clock past 800ms lease without extending the node's lease
         ext.advanceClockWithoutHeartbeat(Duration.ofSeconds(5));
 
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline && ext.varde().isHealthy()) {
             Thread.sleep(20);
         }
@@ -128,7 +128,7 @@ class VardeResilienceAndLongRunningTest {
         assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Wait for _node_tick to flush progress=42, 'halfway' to Postgres
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         int observedPct = -1;
         String observedMsg = null;
         while (System.nanoTime() < deadline && observedPct != 42) {

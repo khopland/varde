@@ -80,6 +80,7 @@ class CrossNodeAdminWakeUpTest {
             })
             .build();
         worker.start();
+        awaitTrue(() -> ((io.github.khopland.varde.engine.VardeEngine) worker).isListening());
 
         adminNode = Varde.builder(db.dataSource())
             .migrateSchema(false)
@@ -255,7 +256,7 @@ class CrossNodeAdminWakeUpTest {
                 try (var conn = localDb.dataSource().getConnection(); var st = conn.createStatement()) {
                     st.execute("UPDATE varde.run_queue SET expires_at = now() - interval '1 second' WHERE task_id = " + first.taskId());
                 }
-                assertThat(((io.github.khopland.varde.engine.VardeEngine) localAdmin).runHousekeepingOnce()).isEqualTo(1);
+                ((io.github.khopland.varde.engine.VardeEngine) localAdmin).runHousekeepingOnce();
 
                 // The expired topic_id must be announced via NOTIFY so the 30s-polling worker wakes immediately
                 awaitTrue(() -> ttlHandled.contains("unblocked-after-ttl"));

@@ -131,18 +131,11 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
      * keeping this test node's lease alive as simulated time passes.
      */
     public void advanceClock(Duration delta) {
-        if (varde instanceof VardeEngine engine && engine.nodeId() > 0) {
-            try (var conn = dataSource().getConnection();
-                 var ps = conn.prepareStatement(
-                     "UPDATE varde.node SET expires_at = expires_at + (? * interval '1 millisecond') WHERE id = ? AND stopped_at IS NULL")) {
-                ps.setLong(1, delta.toMillis());
-                ps.setLong(2, engine.nodeId());
-                ps.executeUpdate();
-            } catch (Exception e) {
-                throw new IllegalStateException("Failed to shift test node lease with clock", e);
-            }
+        if (varde instanceof VardeEngine engine) {
+            engine.advanceSimulatedClock(delta, () -> clockOffset.updateAndGet(cur -> cur.plus(delta)));
+        } else {
+            advanceClockWithoutHeartbeat(delta);
         }
-        advanceClockWithoutHeartbeat(delta);
     }
 
     /** Advances Postgres's clock without renewing this node's lease (to test lease expiry & fencing). */
@@ -160,7 +153,8 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         VardeAdmin admin = varde().admin();
         while (System.nanoTime() < deadline) {
             VardeAdmin.TopicStats stats = admin.stats(topic);
-            if (stats.ready() == 0 && stats.active() == 0) {
+            boolean inFlight = varde instanceof VardeEngine engine && engine.hasInFlightWorkers(topic.name());
+            if (stats.ready() == 0 && stats.active() == 0 && !inFlight) {
                 return;
             }
             try {

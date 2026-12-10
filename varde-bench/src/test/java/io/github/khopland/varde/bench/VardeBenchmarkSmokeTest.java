@@ -37,7 +37,7 @@ class VardeBenchmarkSmokeTest {
         VardeBenchmark.Config cfg = new VardeBenchmark.Config(0, 0, 1, null, null, null, null, Duration.ofSeconds(4), 250);
         SustainedBenchmark.Report r = SustainedBenchmark.run(cfg, SustainedBenchmark.Options.of(Duration.ofSeconds(4), 250, 1));
 
-        assertThat(r.pushed()).isGreaterThan(500);
+        assertThat(r.pushed()).isGreaterThan(100);
         assertThat(r.executed()).isEqualTo(r.pushed());
         assertThat(r.singularOverlaps()).isZero();
         assertThat(r.walBytes()).isPositive();

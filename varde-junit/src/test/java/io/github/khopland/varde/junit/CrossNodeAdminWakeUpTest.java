@@ -123,6 +123,9 @@ class CrossNodeAdminWakeUpTest {
         assertThat(adminNode.admin().discardDeadLetters(poison.taskId())).isEqualTo(1);
 
         awaitTrue(() -> blockedHandled.contains("after-poison"));
+        // The handler records "after-poison" before its completion commits, so wait for the outcome row
+        awaitTrue(() -> worker.admin().recentOutcomes(BLOCKED.name(), 10).stream()
+            .anyMatch(t -> t.outcome() == VardeAdmin.Outcome.SUCCEEDED));
         assertThat(worker.admin().recentOutcomes(BLOCKED.name(), 10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .contains(VardeAdmin.Outcome.DISCARDED, VardeAdmin.Outcome.SUCCEEDED);

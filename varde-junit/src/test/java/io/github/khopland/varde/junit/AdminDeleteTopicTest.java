@@ -1,0 +1,197 @@
+package io.github.khopland.varde.junit;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * {@link VardeAdmin#deleteTopic(String)}: removes a retired topic with its dead letters, outcomes and task bodies,
+ * and refuses while the topic is registered locally, has queued tasks, or is targeted by a recurring schedule.
+ */
+class AdminDeleteTopicTest {
+
+    private static final TopicRef<String> LIVE = TopicRef.of("delete-live", String.class);
+    private static final TopicRef<String> RETIRED = TopicRef.of("delete-retired", String.class);
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create().configure(b -> b
+        .topic(LIVE, TopicOptions.builder()
+            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+            .build(), task -> Decision.success())
+    );
+
+    @Test
+    void deletesIdleRetiredTopicWithDeadLettersOutcomesAndBodies() throws Exception {
+        // A former consumer of RETIRED leaves one outcome and one dead letter behind, then is redeployed without it
+        try (Varde retiring = Varde.builder(ext.dataSource())
+            .migrateSchema(false)
+            .managePartitions(false)
+            .nodeName("retiring")
+            .topic(RETIRED, TopicOptions.builder()
+                .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retryPolicy(RetryPolicy.none())
+                .build(), task -> "bad".equals(task.payload())
+                    ? Decision.deadLetter(new IllegalStateException("bad"))
+                    : Decision.success())
+            .build()) {
+            retiring.start();
+            retiring.push(TaskDraft.of(RETIRED, "ok-1", "ok"));
+            retiring.push(TaskDraft.of(RETIRED, "bad-1", "bad"));
+            awaitTrue(() -> retiring.admin().recentOutcomes(RETIRED, 5).size() == 1
+                && retiring.admin().deadLetters(RETIRED, 5).size() == 1);
+        }
+
+        VardeAdmin admin = ext.varde().admin();
+        short oldId = topicId(RETIRED.name());
+        assertThat(bodyRows(oldId)).isEqualTo(2);
+        assertThat(admin.topics()).extracting(VardeAdmin.TopicInfo::name).contains(RETIRED.name());
+
+        Optional<VardeAdmin.DeletedTopic> deleted = admin.deleteTopic(RETIRED);
+
+        assertThat(deleted).contains(new VardeAdmin.DeletedTopic(RETIRED.name(), 1, 1));
+        assertThat(admin.topics()).extracting(VardeAdmin.TopicInfo::name)
+            .contains(LIVE.name()).doesNotContain(RETIRED.name());
+        assertThat(admin.queueSnapshots()).extracting(VardeAdmin.TopicQueueSnapshot::topic)
+            .doesNotContain(RETIRED.name());
+        assertThat(countWhere("varde.dead_letter", oldId)).isZero();
+        assertThat(countWhere("varde.task_outcome", oldId)).isZero();
+        assertThat(bodyRows(oldId)).isZero();
+        assertThat(admin.searchByIdentifier("ok-1", 5)).isEmpty();
+        assertThat(admin.deleteTopic(RETIRED)).isEmpty();
+    }
+
+    @Test
+    void refusesTopicWithQueuedTasksUntilTheyAreCancelled() {
+        VardeAdmin admin = ext.varde().admin();
+        PushResult ready = ext.varde().push(TaskDraft.of(RETIRED, "q-1", "x"));
+        PushResult scheduled = ext.varde().push(
+            TaskDraft.builder(RETIRED, "q-2").payload("y").delay(Duration.ofHours(1)).build());
+
+        assertThatThrownBy(() -> admin.deleteTopic(RETIRED.name()))
+            .isInstanceOf(VardeAdmin.TopicInUseException.class)
+            .hasMessageContaining("ready, scheduled or active");
+        assertThat(admin.stats(RETIRED).ready()).isEqualTo(1);
+        assertThat(admin.stats(RETIRED).scheduled()).isEqualTo(1);
+
+        assertThat(admin.cancel(ready.taskId(), scheduled.taskId())).isEqualTo(2);
+        assertThat(admin.deleteTopic(RETIRED.name()))
+            .contains(new VardeAdmin.DeletedTopic(RETIRED.name(), 0, 2));
+    }
+
+    @Test
+    void refusesTopicRegisteredOnThisNode() {
+        assertThatThrownBy(() -> ext.varde().admin().deleteTopic(LIVE))
+            .isInstanceOf(VardeAdmin.TopicInUseException.class)
+            .hasMessageContaining("registered on this node");
+        assertThat(ext.varde().admin().topics()).extracting(VardeAdmin.TopicInfo::name).contains(LIVE.name());
+    }
+
+    @Test
+    void refusesTopicTargetedByRecurringSchedule() throws SQLException {
+        PushResult done = ext.varde().push(TaskDraft.of(RETIRED, "s-1", "x"));
+        ext.varde().admin().cancel(done.taskId());
+        // Minimal stand-in for varde-recurring's table: only the columns deleteTopic reads
+        execute("CREATE TABLE varde.schedule (name text PRIMARY KEY, topic_name text NOT NULL)");
+        execute("INSERT INTO varde.schedule (name, topic_name) VALUES ('nightly', '" + RETIRED.name() + "')");
+
+        assertThatThrownBy(() -> ext.varde().admin().deleteTopic(RETIRED))
+            .isInstanceOf(VardeAdmin.TopicInUseException.class)
+            .hasMessageContaining("nightly");
+
+        execute("DELETE FROM varde.schedule");
+        assertThat(ext.varde().admin().deleteTopic(RETIRED)).isPresent();
+    }
+
+    @Test
+    void sameNameCanBeReusedAfterDelete() throws InterruptedException {
+        VardeAdmin admin = ext.varde().admin();
+        PushResult first = ext.varde().push(TaskDraft.of(RETIRED, "r-1", "x"));
+        admin.cancel(first.taskId());
+        short oldId = topicId(RETIRED.name());
+        assertThat(admin.deleteTopic(RETIRED)).isPresent();
+
+        // This node cached the old id from its push; the next push must create a fresh topic row
+        ext.varde().push(TaskDraft.of(RETIRED, "r-2", "y"));
+        assertThat(topicId(RETIRED.name())).isNotEqualTo(oldId);
+        assertThat(admin.stats(RETIRED).ready()).isEqualTo(1);
+        assertThat(admin.queueSnapshots()).anySatisfy(s -> {
+            assertThat(s.topic()).isEqualTo(RETIRED.name());
+            assertThat(s.ready()).isEqualTo(1);
+        });
+
+        // A node registering the name again (as a consumer) adopts the new row and drains it
+        try (Varde reborn = Varde.builder(ext.dataSource())
+            .migrateSchema(false)
+            .managePartitions(false)
+            .nodeName("reborn")
+            .topic(RETIRED, TopicOptions.builder()
+                .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .build(), task -> Decision.success())
+            .build()) {
+            reborn.start();
+            awaitTrue(() -> admin.stats(RETIRED).ready() == 0 && admin.recentOutcomes(RETIRED, 5).size() == 1);
+        }
+    }
+
+    private short topicId(String name) {
+        try (Connection conn = ext.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                return rs.getShort(1);
+            }
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private long bodyRows(short topicId) throws SQLException {
+        return countWhere("varde.task_body", topicId);
+    }
+
+    private long countWhere(String table, short topicId) throws SQLException {
+        try (Connection conn = ext.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM " + table + " WHERE topic_id = ?")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private void execute(String sql) throws SQLException {
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            st.execute(sql);
+        }
+    }
+
+    private static void awaitTrue(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline && !condition.getAsBoolean()) {
+            Thread.sleep(20);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
+    }
+}

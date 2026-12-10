@@ -126,7 +126,12 @@ class DmlOnlyAndFlywayParityTest {
                 }
                 assertThat(handled).containsExactly("hello-dml");
 
-                // Replay succeeded outcome under DML-only role
+                // Replay succeeded outcome under DML-only role. The handler adds to `handled` before its
+                // completion commits, so wait for the SUCCEEDED row rather than reading it straight away.
+                deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (System.nanoTime() < deadline && varde.admin().recentOutcomes(topic, 10).isEmpty()) {
+                    Thread.sleep(20);
+                }
                 List<VardeAdmin.CompletedTask> outcomes = varde.admin().recentOutcomes(topic, 10);
                 assertThat(outcomes).hasSize(1);
                 assertThat(varde.admin().replay(outcomes.getFirst().taskId(), outcomes.getFirst().completedAt())).isPresent();

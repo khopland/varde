@@ -318,15 +318,55 @@ final class PostgresProtocol {
         }
     }
 
-    void maintainPartitions(Connection conn, int retentionDays) throws SQLException {
+    void ensurePartitions(Connection conn) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement("SELECT varde.ensure_partitions(varde.tx_now(), 1, 14)")) {
             ps.execute();
         }
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.drop_expired_partitions(varde.tx_now(), ?)")) {
+    }
+
+    List<ExpiredPartition> findExpiredPartitions(Connection conn, int retentionDays) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT parent_rel, partition_rel FROM varde.find_expired_partitions(varde.tx_now(), ?)")) {
             ps.setInt(1, retentionDays);
-            ps.execute();
+            List<ExpiredPartition> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new ExpiredPartition(rs.getString(1), rs.getString(2)));
+                }
+            }
+            return result;
         }
+    }
+
+    /**
+     * Detaches and drops an expired partition concurrently outside a transaction block,
+     * avoiding an {@code ACCESS EXCLUSIVE} lock on the parent partitioned table.
+     */
+    void detachAndDropPartitionConcurrently(Connection autoCommitConn, ExpiredPartition part) throws SQLException {
+        if (!autoCommitConn.getAutoCommit()) {
+            throw new IllegalStateException("DETACH PARTITION CONCURRENTLY requires autoCommit=true");
+        }
+        if (!isSafePartitionIdent(part.parentRel()) || !isSafePartitionIdent(part.partitionRel())) {
+            throw new IllegalArgumentException("Unexpected partition identifier: " + part);
+        }
+        try (var st = autoCommitConn.createStatement()) {
+            try {
+                st.execute("ALTER TABLE varde." + part.parentRel()
+                    + " DETACH PARTITION varde." + part.partitionRel() + " CONCURRENTLY");
+            } catch (SQLException e) {
+                // Concurrent node may already have detached/dropped it (undefined_table / invalid_object_definition)
+                if (!"42P01".equals(e.getSQLState()) && !"42P17".equals(e.getSQLState())) {
+                    throw e;
+                }
+            }
+            st.execute("DROP TABLE IF EXISTS varde." + part.partitionRel());
+        }
+    }
+
+    private static boolean isSafePartitionIdent(String ident) {
+        return ident.matches("^(task_body|task_outcome)(_[0-9]{8})?$");
     }
 
     Instant dbNow(Connection conn) throws SQLException {
@@ -535,4 +575,6 @@ final class PostgresProtocol {
     record TickResult(boolean alive, Instant serverNow, Set<Long> cancelRequestedIds) {}
 
     record HousekeepResult(int promoted, int expiredTtl, int requeued, @Nullable Instant nextWakeAt) {}
+
+    record ExpiredPartition(String parentRel, String partitionRel) {}
 }

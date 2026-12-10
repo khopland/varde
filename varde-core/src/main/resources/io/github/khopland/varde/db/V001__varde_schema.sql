@@ -276,25 +276,28 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION varde.drop_expired_partitions(
+-- Lists partitions eligible for safe DETACH PARTITION CONCURRENTLY + DROP.
+-- Includes a 1-day grace buffer beyond retention so in-flight tx_now() transactions near UTC midnight
+-- never race with partition detachment, and skips task_body partitions still referenced by run_queue.
+CREATE OR REPLACE FUNCTION varde.find_expired_partitions(
     p_now             timestamptz DEFAULT varde.tx_now(),
     p_retention_days  int DEFAULT 7
-) RETURNS int
+) RETURNS TABLE(
+    parent_rel    text,
+    partition_rel text
+)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
+#variable_conflict use_column
 DECLARE
-    v_cutoff   date := ((p_now AT TIME ZONE 'UTC')::date - p_retention_days);
-    v_rec      record;
-    v_part_day date;
+    v_cutoff    date := ((p_now AT TIME ZONE 'UTC')::date - (p_retention_days + 1));
+    v_rec       record;
+    v_part_day  date;
     v_day_start timestamptz;
     v_day_end   timestamptz;
-    v_dropped  int := 0;
-    v_in_use   boolean;
+    v_in_use    boolean;
 BEGIN
-    PERFORM pg_advisory_xact_lock(1003, 1);
-
-    -- Drop expired task_outcome partitions safely
     FOR v_rec IN
         SELECT c.relname
         FROM pg_inherits i
@@ -304,15 +307,14 @@ BEGIN
         WHERE n.nspname = 'varde'
           AND p.relname = 'task_outcome'
           AND c.relname ~ '^task_outcome_[0-9]{8}$'
+        ORDER BY c.relname
     LOOP
         v_part_day := to_date(substring(v_rec.relname FROM 14 FOR 8), 'YYYYMMDD');
         IF v_part_day < v_cutoff THEN
-            EXECUTE format('DROP TABLE IF EXISTS varde.%I', v_rec.relname);
-            v_dropped := v_dropped + 1;
+            RETURN QUERY SELECT 'task_outcome'::text, v_rec.relname::text;
         END IF;
     END LOOP;
 
-    -- Drop expired task_body partitions ONLY when no live run_queue row still references that day
     FOR v_rec IN
         SELECT c.relname
         FROM pg_inherits i
@@ -322,6 +324,7 @@ BEGIN
         WHERE n.nspname = 'varde'
           AND p.relname = 'task_body'
           AND c.relname ~ '^task_body_[0-9]{8}$'
+        ORDER BY c.relname
     LOOP
         v_part_day := to_date(substring(v_rec.relname FROM 11 FOR 8), 'YYYYMMDD');
         IF v_part_day < v_cutoff THEN
@@ -332,12 +335,29 @@ BEGIN
                 WHERE created_at >= v_day_start AND created_at < v_day_end
             ) INTO v_in_use;
             IF NOT v_in_use THEN
-                EXECUTE format('DROP TABLE IF EXISTS varde.%I', v_rec.relname);
-                v_dropped := v_dropped + 1;
+                RETURN QUERY SELECT 'task_body'::text, v_rec.relname::text;
             END IF;
         END IF;
     END LOOP;
+END;
+$$;
 
+CREATE OR REPLACE FUNCTION varde.drop_expired_partitions(
+    p_now             timestamptz DEFAULT varde.tx_now(),
+    p_retention_days  int DEFAULT 7
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_rec     record;
+    v_dropped int := 0;
+BEGIN
+    PERFORM pg_advisory_xact_lock(1003, 1);
+    FOR v_rec IN SELECT * FROM varde.find_expired_partitions(p_now, p_retention_days) LOOP
+        EXECUTE format('DROP TABLE IF EXISTS varde.%I', v_rec.partition_rel);
+        v_dropped := v_dropped + 1;
+    END LOOP;
     RETURN v_dropped;
 END;
 $$;

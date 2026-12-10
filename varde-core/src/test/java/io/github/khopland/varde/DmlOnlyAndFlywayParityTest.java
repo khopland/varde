@@ -1,0 +1,157 @@
+package io.github.khopland.varde;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.khopland.varde.engine.VardeEngine;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Verifies Flyway fresh-install compatibility using Varde's exact SQL resources and full runtime
+ * operation under a restricted DML-only PostgreSQL role (zero DDL privileges).
+ */
+class DmlOnlyAndFlywayParityTest {
+
+    private static EmbeddedPostgres pg;
+
+    @BeforeAll
+    static void startPostgres() throws Exception {
+        pg = EmbeddedPostgres.builder()
+            .setServerConfig("fsync", "off")
+            .setServerConfig("synchronous_commit", "off")
+            .start();
+    }
+
+    @AfterAll
+    static void stopPostgres() throws Exception {
+        if (pg != null) {
+            pg.close();
+        }
+    }
+
+    @Test
+    void flywayAppliesSchemaAndFunctionsAndDmlOnlyRoleRunsFullLifecycle() throws Exception {
+        String dbName = "flyway_dml_test";
+        try (Connection admin = pg.getPostgresDatabase().getConnection(); Statement st = admin.createStatement()) {
+            st.execute("CREATE DATABASE " + dbName);
+            st.execute("CREATE ROLE varde_dml_only LOGIN PASSWORD 'dmlpass'");
+        }
+
+        String jdbcUrl = "jdbc:postgresql://localhost:" + pg.getPort() + "/" + dbName;
+        try (HikariDataSource adminDs = pool(jdbcUrl, "postgres", "")) {
+            // 1) Apply Varde's exact SQL resources directly via Flyway (DBA pipeline parity)
+            var result = Flyway.configure()
+                .dataSource(adminDs)
+                .locations("classpath:io/github/khopland/varde/db")
+                .schemas("varde")
+                .createSchemas(true)
+                .load()
+                .migrate();
+            assertThat(result.migrationsExecuted).isEqualTo(2);
+
+            // 2) Grant strictly DML privileges (NO CREATE on schema, NO superuser)
+            try (Connection conn = adminDs.getConnection(); Statement st = conn.createStatement()) {
+                st.execute("GRANT USAGE ON SCHEMA varde TO varde_dml_only");
+                st.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA varde TO varde_dml_only");
+                st.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA varde TO varde_dml_only");
+                st.execute("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA varde TO varde_dml_only");
+            }
+        }
+
+        // 3) Connect strictly as varde_dml_only
+        try (HikariDataSource dmlDs = pool(jdbcUrl, "varde_dml_only", "dmlpass")) {
+            // Prove the role genuinely cannot execute DDL
+            assertThatThrownBy(() -> {
+                try (Connection conn = dmlDs.getConnection(); Statement st = conn.createStatement()) {
+                    st.execute("CREATE TABLE varde.forbidden_ddl (id int)");
+                }
+            }).isInstanceOf(SQLException.class)
+              .extracting(e -> ((SQLException) e).getSQLState())
+              .isEqualTo("42501");
+
+            // Run full Varde engine lifecycle with migrateSchema=false & managePartitions=false
+            TopicRef<String> topic = TopicRef.of("dml-topic", String.class);
+            AtomicBoolean failOnce = new AtomicBoolean(true);
+            List<String> handled = new CopyOnWriteArrayList<>();
+
+            Varde varde = Varde.builder(dmlDs)
+                .migrateSchema(false)
+                .managePartitions(false)
+                .heartbeatInterval(Duration.ofMillis(100))
+                .nodeLease(Duration.ofSeconds(2))
+                .topic(topic, TopicOptions.builder()
+                    .ordering(Ordering.SINGULAR)
+                    .retryPolicy(RetryPolicy.none())
+                    .concurrency(2)
+                    .batchSize(1)
+                    .pollInterval(Duration.ofMillis(20))
+                    .build(), task -> {
+                    if (failOnce.compareAndSet(true, false)) {
+                        return Decision.deadLetter(new IllegalStateException("first-fail"));
+                    }
+                    handled.add(task.payload());
+                    return Decision.success();
+                })
+                .build();
+
+            varde.start();
+            try {
+                PushResult pushed = varde.push(TaskDraft.of(topic, "entity-1", "hello-dml"));
+                // Wait for dead-letter
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (System.nanoTime() < deadline && varde.admin().deadLetters(topic, 10).isEmpty()) {
+                    Thread.sleep(20);
+                }
+                assertThat(varde.admin().deadLetters(topic, 10)).hasSize(1);
+
+                // Revive dead-letter and wait for success
+                assertThat(varde.admin().reviveDeadLetters(pushed.taskId())).isEqualTo(1);
+                deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (System.nanoTime() < deadline && handled.isEmpty()) {
+                    Thread.sleep(20);
+                }
+                assertThat(handled).containsExactly("hello-dml");
+
+                // Replay succeeded outcome under DML-only role
+                List<VardeAdmin.CompletedTask> outcomes = varde.admin().recentOutcomes(topic, 10);
+                assertThat(outcomes).hasSize(1);
+                assertThat(varde.admin().replay(outcomes.getFirst().taskId(), outcomes.getFirst().completedAt())).isPresent();
+                deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (System.nanoTime() < deadline && handled.size() < 2) {
+                    Thread.sleep(20);
+                }
+                assertThat(handled).containsExactly("hello-dml", "hello-dml");
+
+                // Housekeeper promote/expire pass works under DML-only role
+                ((VardeEngine) varde).runHousekeepingOnce();
+                assertThat(varde.isHealthy()).isTrue();
+            } finally {
+                varde.close();
+            }
+        }
+    }
+
+    private static HikariDataSource pool(String url, String user, String pass) {
+        HikariConfig cfg = new HikariConfig();
+        cfg.setJdbcUrl(url);
+        cfg.setUsername(user);
+        cfg.setPassword(pass);
+        cfg.setMaximumPoolSize(8);
+        return new HikariDataSource(cfg);
+    }
+}

@@ -137,7 +137,7 @@ public final class VardeEngine implements Varde {
         // Register topics & node in one startup pass
         long id = inTransaction(dataSource, conn -> {
             if (managePartitions) {
-                protocol.maintainPartitions(conn, maxRetentionDays());
+                protocol.ensurePartitions(conn);
             }
             for (TopicRegistration<?> reg : registrations) {
                 short tid = protocol.ensureTopic(conn, reg.ref().name(), reg.options());
@@ -494,12 +494,39 @@ public final class VardeEngine implements Varde {
         }
     }
 
+    /** Runs one partition maintenance pass (ensure upcoming + DETACH PARTITION CONCURRENTLY on expired). */
+    public int maintainPartitionsOnce() {
+        inTransactionVoid(dataSource, protocol::ensurePartitions);
+        List<PostgresProtocol.ExpiredPartition> expired = inTransaction(
+            dataSource,
+            conn -> protocol.findExpiredPartitions(conn, maxRetentionDays())
+        );
+        int dropped = 0;
+        if (!expired.isEmpty()) {
+            try (Connection conn = dataSource.getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
+                conn.setAutoCommit(true);
+                try {
+                    for (PostgresProtocol.ExpiredPartition part : expired) {
+                        protocol.detachAndDropPartitionConcurrently(conn, part);
+                        dropped++;
+                    }
+                } finally {
+                    conn.setAutoCommit(prevAuto);
+                }
+            } catch (SQLException e) {
+                throw new VardeException("Failed to detach expired partitions", e);
+            }
+        }
+        return dropped;
+    }
+
     private void runPartitionMaintenance() {
         if (stopping.get() || fenced.get()) {
             return;
         }
         try {
-            inTransactionVoid(dataSource, conn -> protocol.maintainPartitions(conn, maxRetentionDays()));
+            maintainPartitionsOnce();
         } catch (RuntimeException e) {
             log.warn("Partition maintenance failed: {}", e.getMessage());
         }
@@ -529,6 +556,36 @@ public final class VardeEngine implements Varde {
     // -----------------------------------------------------------------------
     // Transaction helpers with strict dbInFlight semaphore discipline
     // -----------------------------------------------------------------------
+    /**
+     * Retries transient Postgres errors with bounded exponential backoff, releasing {@code dbInFlight}
+     * before sleeping and aborting immediately if the node becomes fenced or stopping.
+     */
+    private <R> R inTransactionRetrying(DataSource ds, SqlWork<R> work) {
+        long backoffMs = 25L;
+        for (int attempt = 1; ; attempt++) {
+            if (fenced.get() || stopping.get()) {
+                throw new VardeException("Aborted DB retry because node is fenced or stopping");
+            }
+            try {
+                return inTransaction(ds, work);
+            } catch (VardeException e) {
+                if (attempt >= 4 || !TransientSql.isTransient(e) || fenced.get() || stopping.get()) {
+                    throw e;
+                }
+                log.debug("Transient DB error on attempt {}, backing off {}ms: {}", attempt, backoffMs, e.getMessage());
+                sleepQuietly(backoffMs);
+                backoffMs = Math.min(backoffMs * 2, 500L);
+            }
+        }
+    }
+
+    private void inTransactionVoidRetrying(DataSource ds, SqlAction action) {
+        inTransactionRetrying(ds, conn -> {
+            action.run(conn);
+            return Boolean.TRUE;
+        });
+    }
+
     private void inTransactionVoid(DataSource ds, SqlAction action) {
         inTransaction(ds, conn -> {
             action.run(conn);
@@ -643,7 +700,7 @@ public final class VardeEngine implements Varde {
                         prefetched = List.of();
                     } else {
                         int shard = shardCursor.getAndIncrement() & 63;
-                        rows = inTransaction(
+                        rows = inTransactionRetrying(
                             dataSource,
                             conn -> protocol.claim(conn, topicId, nodeId.get(), options.batchSize(), shard)
                         );
@@ -766,7 +823,7 @@ public final class VardeEngine implements Varde {
                 }
                 int nextShard = shardCursor.getAndIncrement() & 63;
                 try {
-                    return inTransaction(dataSource, conn ->
+                    return inTransactionRetrying(dataSource, conn ->
                         protocol.completeAndClaim(conn, nodeId.get(), ids, claims, topicId, options.batchSize(), nextShard));
                 } catch (VardeException e) {
                     if (isFencedSqlError(e)) {
@@ -778,7 +835,7 @@ public final class VardeEngine implements Varde {
             }
 
             // General atomic completion transaction (including CommitHooks)
-            inTransactionVoid(dataSource, conn -> {
+            inTransactionVoidRetrying(dataSource, conn -> {
                 if (!succeeded.isEmpty()) {
                     long[] ids = new long[succeeded.size()];
                     int[] claims = new int[succeeded.size()];

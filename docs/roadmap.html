@@ -352,9 +352,9 @@
       <div class="kpi-sub">Down from 27 in pgtasks</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Baseline Suite</div>
-      <div class="kpi-value kpi-good">13 / 13</div>
-      <div class="kpi-sub">NullAway · 9.8s embedded PG</div>
+      <div class="kpi-label">Test Suite</div>
+      <div class="kpi-value kpi-good">24 / 24</div>
+      <div class="kpi-sub">NullAway · 17.9s embedded PG</div>
     </div>
   </div>
 
@@ -452,18 +452,18 @@
     </div>
 
     <!-- Phase 1 -->
-    <div class="phase" data-group="next">
+    <div class="phase" data-group="done">
       <div class="phase-header">
         <div class="phase-left">
           <span class="phase-num">PHASE 1</span>
           <h3 class="phase-name">Correctness, Resilience &amp; Formal Verification</h3>
         </div>
-        <span class="pill pill-next">Next Up · Priority 1</span>
+        <span class="pill pill-done">Complete · 24/24 green</span>
       </div>
       <ul class="items">
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
               <div class="item-title">1.1 TLA+ Counterexample Replay Suite</div>
               <div class="item-desc">Replay <code>ClaimRequeueUnfenced</code>, <code>GroupsCountFirst</code>, <code>CompleteAndClaimUnfenced</code>, <code>CoalesceWaitingIndex</code>, and <code>GroupsE1Unlocked</code> directly against <code>varde._*</code> SQL functions in Postgres tests.</div>
@@ -471,9 +471,9 @@
           </div>
           <span class="src-tag">Core Rethink</span>
         </li>
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
               <div class="item-title">1.2 Transient DB Retry &amp; Self-Fencing Isolation</div>
               <div class="item-desc">Retry transient SQLSTATEs (<code>08*</code>, <code>40001</code>, <code>40P01</code>, <code>57P01</code>) with backoff <em>outside</em> <code>dbInFlight</code> semaphore; add integration test proving dedicated <code>heartbeatDataSource</code> prevents self-fencing when worker pool is saturated.</div>
@@ -481,9 +481,9 @@
           </div>
           <span class="src-tag">Clean-Slate</span>
         </li>
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
               <div class="item-title">1.3 Safe Partition Detach &amp; Long-Running Task Tests</div>
               <div class="item-desc">Use <code>DETACH PARTITION CONCURRENTLY</code> with a safety buffer against in-flight <code>tx_now()</code> transactions; add end-to-end tests for cooperative <code>isCancelRequested()</code> and batched <code>reportProgress()</code> via <code>_node_tick</code>.</div>
@@ -491,9 +491,9 @@
           </div>
           <span class="src-tag">Both Plans</span>
         </li>
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
               <div class="item-title">1.4 DML-Only Role &amp; Flyway / Liquibase Parity</div>
               <div class="item-desc">Verify runtime under a restricted Postgres role (DML-only, zero DDL) with <code>migrateSchema=false</code> and <code>managePartitions=false</code>, plus Flyway/Liquibase fresh-install migration tests.</div>
@@ -511,7 +511,7 @@
           <span class="phase-num">PHASE 2</span>
           <h3 class="phase-name">Observability, Actuator &amp; Sustained Benchmarks</h3>
         </div>
-        <span class="pill pill-later">Before 1.0</span>
+        <span class="pill pill-next">Next Up · Priority 1</span>
       </div>
       <ul class="items">
         <li class="item">

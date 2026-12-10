@@ -49,6 +49,11 @@ takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
+Idle workers poll every `pollInterval` (250 ms) only while the node's `LISTEN` connection is down. While it is up,
+pushes, completions, admin actions, and housekeeping on any node wake workers directly, so an idle worker re-polls
+only every `listeningPollInterval` (2 s, never shorter than `pollInterval`) as a safety net. Topics fed mainly by SQL
+pushes or CDC triggers, which do not notify, should set `listeningPollInterval` to their `pollInterval`.
+
 A handler can enqueue follow-up work with `task.push(...)` / `task.pushAll(...)` / `task.coalesce(...)`. The drafts
 are staged in memory and inserted inside the task's completion transaction only when it returns
 `Decision.success()`, so a retry, dead letter, or lost claim never leaves orphaned children. Each child records
@@ -177,7 +182,7 @@ SELECT varde.drop_trigger('public.orders', 'orders-paid');
 ```
 
 SQL pushes never `NOTIFY` (that would take Postgres's global notify lock inside your transaction), so workers pick
-them up on their next poll. `varde.create_trigger` / `drop_trigger` run DDL and are revoked from `PUBLIC`.
+them up on their next idle poll (every `listeningPollInterval`, 2 s by default, while `LISTEN` is connected). `varde.create_trigger` / `drop_trigger` run DDL and are revoked from `PUBLIC`.
 
 **Inspecting:** `varde.task_view` is one row per task across `run_queue`, `dead_letter`, and `task_outcome`
 (`state` is `ready`, `active`, `scheduled`, `dead_letter`, `succeeded`, `cancelled`, `expired`, `discarded`, or
@@ -192,7 +197,7 @@ node. These functions are not covered by 1.0 compatibility and may change in a m
 | Stay alive | `varde.heartbeat(node_id, lease_ms)` well within the lease; stop working if `alive` is false, and honour `cancel_requested_ids` |
 | Take work | `varde.claim(topic, node_id, limit)` returns tasks with their `claims` token |
 | Finish | `varde.complete(node_id, task_id, claims)` or `varde.fail(node_id, task_id, claims, error, dead_letter, retry_in_ms)`; both return false when the claim was fenced (the task was requeued to someone else) |
-| Housekeep | `varde.housekeep(limit)` promotes due delayed/retrying tasks, expires TTLs, and requeues dead nodes' tasks; call it again at `next_wake_at`. Only needed when no JVM node is running, but safe alongside them |
+| Housekeep | `varde.housekeep(limit)` promotes due delayed/retrying tasks, expires TTLs, and requeues dead nodes' tasks; sleep until `next_wake_at` (compare with the returned `server_now`) and call it again. Only needed when no JVM node is running, but safe alongside them |
 | Leave | `varde.unregister_node(node_id)` requeues anything still active |
 
 There is no SQL `later`, `filter`, progress, or batch API; those stay on the JVM `Task` / `Decision` API.
@@ -230,7 +235,7 @@ These are deliberate choices, not omissions:
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys propagated across task hops via `system_meta` (headers stay untouched) |
 | `varde.processing.enabled` | `true` | Set `false` for push-only pods (no local workers or `LISTEN` connection) |
 | `varde.processing.include` / `exclude` | `[]` | Topic names or `*` globs processed by this deployment (`exclude` wins; unmatched fails fast) |
-| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `retry.*`, etc.; unknown topic fails fast) |
+| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, etc.; unknown topic fails fast) |
 | `varde.metrics.queue-gauges-enabled` | `true` | Expose cached per-topic queue depth and `oldest.ready`/`oldest.failing` gauges |
 | `varde.metrics.queue-refresh-interval` | `10s` | Minimum interval between DB snapshots backing queue gauges |
 | `varde.recurring.enabled` | `true` | Auto-configure `VardeScheduler` when `varde-recurring` is on classpath |

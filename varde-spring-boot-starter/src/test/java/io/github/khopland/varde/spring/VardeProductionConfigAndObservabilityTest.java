@@ -174,6 +174,7 @@ class VardeProductionConfigAndObservabilityTest {
                     "varde.topics.[reports.fast].batch-size=25",
                     "varde.topics.[reports.fast].ordering=SINGULAR",
                     "varde.topics.[reports.fast].batch-deadline=5m",
+                    "varde.topics.[reports.fast].listening-poll-interval=250ms",
                     "varde.topics.[reports.fast].succeeded-retention-days=14",
                     "varde.topics.[reports.fast].retry.max-attempts=8",
                     "varde.topics.[reports.fast].retry.initial-delay=2s",
@@ -188,6 +189,7 @@ class VardeProductionConfigAndObservabilityTest {
                     assertThat(opts.batchSize()).isEqualTo(25);
                     assertThat(opts.ordering()).isEqualTo(Ordering.SINGULAR);
                     assertThat(opts.batchDeadline()).isEqualTo(Duration.ofMinutes(5));
+                    assertThat(opts.listeningPollInterval()).isEqualTo(Duration.ofMillis(250));
                     assertThat(opts.succeededRetentionDays()).isEqualTo(14);
                     assertThat(opts.retryPolicy().maxAttempts()).isEqualTo(8);
                     assertThat(opts.retryPolicy().initialDelay()).isEqualTo(Duration.ofSeconds(2));

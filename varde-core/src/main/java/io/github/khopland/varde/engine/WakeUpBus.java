@@ -40,11 +40,13 @@ final class WakeUpBus implements AutoCloseable {
     private final boolean notifyEnabled;
     private final boolean listenEnabled;
     private final Consumer<Short> onTopicReady;
+    private final Runnable onListenEstablished;
     private final Set<Short> pendingTopics = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final ScheduledExecutorService scheduler;
     private volatile boolean listenFromPool;
+    private volatile boolean listening;
     private volatile @Nullable Thread listenerThread;
 
     WakeUpBus(
@@ -53,7 +55,8 @@ final class WakeUpBus implements AutoCloseable {
         boolean notifyEnabled,
         boolean listenEnabled,
         ScheduledExecutorService scheduler,
-        Consumer<Short> onTopicReady
+        Consumer<Short> onTopicReady,
+        Runnable onListenEstablished
     ) {
         this.dataSource = dataSource;
         this.directListen = listenEnabled ? PoolInfo.direct(dataSource).orElse(null) : null;
@@ -63,6 +66,7 @@ final class WakeUpBus implements AutoCloseable {
         this.listenEnabled = listenEnabled;
         this.scheduler = scheduler;
         this.onTopicReady = onTopicReady;
+        this.onListenEstablished = onListenEstablished;
         if (listenEnabled && this.directListen == null && !PoolInfo.unpooled(dataSource)) {
             log.info("LISTEN wake-up loop holds a connection from {}; size the pool accordingly",
                 dataSource.getClass().getSimpleName());
@@ -75,6 +79,14 @@ final class WakeUpBus implements AutoCloseable {
         }
         Thread t = Thread.ofVirtual().name("varde-listen-" + originNodeId).start(this::listenLoop);
         this.listenerThread = t;
+    }
+
+    /**
+     * True while the {@code LISTEN} connection is up, so pushes and admin actions from other nodes reach this
+     * node's workers without polling. Workers poll less often while this holds.
+     */
+    boolean isListening() {
+        return listening;
     }
 
     /** True when the LISTEN loop is configured to bypass the connection pool. */
@@ -157,14 +169,21 @@ final class WakeUpBus implements AutoCloseable {
                 try (Statement stmt = conn.createStatement()) {
                     stmt.execute("LISTEN " + CHANNEL);
                 }
+                listening = true;
+                // Anything announced while LISTEN was down was missed: let every local worker poll once
+                onListenEstablished.run();
                 PGConnection pg = conn.unwrap(PGConnection.class);
-                while (!closed.get()) {
-                    PGNotification[] notes = pg.getNotifications(100);
-                    if (notes != null) {
-                        for (PGNotification note : notes) {
-                            handlePayload(note.getParameter());
+                try {
+                    while (!closed.get()) {
+                        PGNotification[] notes = pg.getNotifications(100);
+                        if (notes != null) {
+                            for (PGNotification note : notes) {
+                                handlePayload(note.getParameter());
+                            }
                         }
                     }
+                } finally {
+                    listening = false;
                 }
                 try (Statement stmt = conn.createStatement()) {
                     stmt.execute("UNLISTEN " + CHANNEL);

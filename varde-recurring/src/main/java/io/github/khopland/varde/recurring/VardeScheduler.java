@@ -33,6 +33,7 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.PostgresProtocol;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
@@ -42,8 +43,8 @@ import org.slf4j.LoggerFactory;
 /**
  * SQL-native recurring scheduler backed by {@code varde.schedule}.
  *
- * <p>Claims due schedules using {@code WHERE NOT paused AND next_fire_at <= varde.tx_now()
- * FOR UPDATE SKIP LOCKED}, enqueues each task via {@code varde.push(..., coalesce => true)}
+ * <p>Claims due schedules using {@code WHERE NOT paused AND next_fire_at <= ?
+ * FOR UPDATE SKIP LOCKED}, enqueues each task via {@link PostgresProtocol#pushBatch} (coalescing)
  * in the same transaction with per-row savepoint isolation, wakes workers post-commit,
  * and sleeps event-driven until {@code min(next_fire_at)}.
  */
@@ -57,7 +58,7 @@ public final class VardeScheduler implements AutoCloseable {
     private final DataSource dataSource;
     private final Varde varde;
     private final PayloadCodecs codecs;
-    private final Supplier<Duration> clockOffsetSupplier;
+    private final PostgresProtocol protocol;
     private final boolean migrateSchema;
 
     private final AtomicBoolean started = new AtomicBoolean();
@@ -77,7 +78,7 @@ public final class VardeScheduler implements AutoCloseable {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.varde = Objects.requireNonNull(varde, "varde");
         this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
-        this.clockOffsetSupplier = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
+        this.protocol = PostgresProtocol.create(Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier"));
         this.migrateSchema = migrateSchema;
     }
 
@@ -125,8 +126,7 @@ public final class VardeScheduler implements AutoCloseable {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                applyClockOffset(conn);
-                Instant now = dbNow(conn);
+                Instant now = protocol.dbNow(conn);
                 Instant nextFire = computeNextFire(schedule.cron(), schedule.interval(), schedule.zone(), now, null);
                 try (PreparedStatement ps = conn.prepareStatement("""
                     INSERT INTO varde.schedule (
@@ -239,18 +239,18 @@ public final class VardeScheduler implements AutoCloseable {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                applyClockOffset(conn);
-                Instant now = dbNow(conn);
+                Instant now = protocol.dbNow(conn);
                 try (PreparedStatement sel = conn.prepareStatement("""
                     SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
                            content_type, payload, headers::text, next_fire_at
                     FROM varde.schedule
-                    WHERE NOT paused AND next_fire_at <= varde.tx_now()
+                    WHERE NOT paused AND next_fire_at <= ?
                     ORDER BY next_fire_at ASC
                     LIMIT 50
                     FOR UPDATE SKIP LOCKED
-                    """);
-                     ResultSet rs = sel.executeQuery()) {
+                    """)) {
+                    sel.setTimestamp(1, Timestamp.from(now));
+                    try (ResultSet rs = sel.executeQuery()) {
                     while (rs.next()) {
                         String name = rs.getString(1);
                         String topicName = rs.getString(2);
@@ -276,16 +276,22 @@ public final class VardeScheduler implements AutoCloseable {
                                 prevFire
                             );
 
-                            // Enqueue pre-encoded bytes atomically via varde.push(..., coalesce => true) (D3/D7)
-                            try (PreparedStatement pushPs = conn.prepareStatement(
-                                "SELECT varde.push(?, ?, ?, ?, ?::jsonb, true)")) {
-                                pushPs.setString(1, topicName);
-                                pushPs.setString(2, identifier);
-                                pushPs.setBytes(3, payload);
-                                pushPs.setString(4, contentType);
-                                pushPs.setString(5, headersJson != null ? headersJson : "{}");
-                                pushPs.execute();
-                            }
+                            // Enqueue pre-encoded bytes atomically via coalescing push
+                            short topicId = protocol.getOrCreateTopic(conn, topicName);
+                            protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                                identifier,
+                                contentType,
+                                payload,
+                                headersJson != null ? headersJson : "{}",
+                                "{}",
+                                true,
+                                (short) 0,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null
+                            )));
 
                             try (PreparedStatement upd = conn.prepareStatement(
                                 "UPDATE varde.schedule SET last_fired_at = ?, next_fire_at = ?, updated_at = ? WHERE name = ?")) {
@@ -314,6 +320,7 @@ public final class VardeScheduler implements AutoCloseable {
                                 backoffUpd.executeUpdate();
                             }
                         }
+                    }
                     }
                 }
                 conn.commit();
@@ -410,38 +417,27 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     private void setPaused(String name, boolean paused) {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(
-                 "UPDATE varde.schedule SET paused = ?, updated_at = varde.tx_now() WHERE name = ?")) {
-            ps.setBoolean(1, paused);
-            ps.setString(2, name);
-            ps.executeUpdate();
+        try (Connection conn = dataSource.getConnection()) {
+            Instant now = protocol.dbNow(conn);
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.schedule SET paused = ?, updated_at = ? WHERE name = ?")) {
+                ps.setBoolean(1, paused);
+                ps.setTimestamp(2, Timestamp.from(now));
+                ps.setString(3, name);
+                ps.executeUpdate();
+            }
         } catch (SQLException e) {
             throw new VardeException("Failed to update paused state for schedule " + name, e);
         }
     }
 
     private @Nullable Instant queryNextFire() {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                applyClockOffset(conn);
-                try (PreparedStatement ps = conn.prepareStatement("SELECT min(next_fire_at) FROM varde.schedule WHERE NOT paused");
-                     ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    Timestamp ts = rs.getTimestamp(1);
-                    conn.commit();
-                    return ts != null ? ts.toInstant() : null;
-                }
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
-            }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT min(next_fire_at) FROM varde.schedule WHERE NOT paused");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            Timestamp ts = rs.getTimestamp(1);
+            return ts != null ? ts.toInstant() : null;
         } catch (SQLException e) {
             throw new VardeException("Failed to query next_fire_at", e);
         }
@@ -449,41 +445,9 @@ public final class VardeScheduler implements AutoCloseable {
 
     private Instant queryNow() {
         try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                applyClockOffset(conn);
-                Instant now = dbNow(conn);
-                conn.commit();
-                return now;
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
-            }
+            return protocol.dbNow(conn);
         } catch (SQLException e) {
             throw new VardeException("Failed to query db now", e);
-        }
-    }
-
-    private void applyClockOffset(Connection conn) throws SQLException {
-        Duration offset = clockOffsetSupplier.get();
-        if (offset != null && !offset.isZero()) {
-            try (PreparedStatement ps = conn.prepareStatement("SELECT set_config('varde.clock_offset', ?, true)")) {
-                ps.setString(1, offset.toMillis() + " milliseconds");
-                ps.execute();
-            }
-        }
-    }
-
-    private static Instant dbNow(Connection conn) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.tx_now()");
-             ResultSet rs = ps.executeQuery()) {
-            rs.next();
-            return rs.getTimestamp(1).toInstant();
         }
     }
 

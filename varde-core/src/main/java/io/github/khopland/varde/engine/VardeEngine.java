@@ -965,7 +965,6 @@ public final class VardeEngine implements Varde {
                     HeadersJson.encode(capturedMeta),
                     draft.insertion() == Insertion.COALESCE,
                     draft.priority(),
-                    draft.groupKey(),
                     draft.dedupKey(),
                     runAt,
                     expiresAt,
@@ -2608,11 +2607,6 @@ public final class VardeEngine implements Varde {
         @Override
         public int failures() {
             return row.failures();
-        }
-
-        @Override
-        public @Nullable String groupKey() {
-            return row.groupKey();
         }
 
         @Override

@@ -409,11 +409,6 @@ public final class VardeCrypto {
         }
 
         @Override
-        public @Nullable String groupKey() {
-            return wire.groupKey();
-        }
-
-        @Override
         public @Nullable T payload() {
             return decrypted.payload();
         }

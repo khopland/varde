@@ -16,7 +16,7 @@ import org.slf4j.LoggerFactory;
 /**
  * Exponential backoff, dead-letter, and exception classification policy.
  *
- * <p>Backoff and attempt/time-budget limits are evaluated inside Postgres ({@code varde._fail_batch}).
+ * <p>Backoff and attempt/time-budget limits are evaluated in Java ({@code TaskCompleter}).
  * Exception classification ({@link #deadLetterAt}, {@link #deadLetterWhen}, {@link #notCounting},
  * {@link #notCountingWhen}) runs in the JVM before reporting failures, walking the full cause chain
  * with cycle protection.

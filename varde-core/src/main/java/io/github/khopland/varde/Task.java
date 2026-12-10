@@ -36,8 +36,6 @@ public interface Task<T> {
 
     int failures();
 
-    @Nullable String groupKey();
-
     @Nullable T payload();
 
     /** Pure user headers (never contains internal engine metadata). */

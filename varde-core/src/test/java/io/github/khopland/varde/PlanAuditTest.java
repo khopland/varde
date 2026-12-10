@@ -1,14 +1,14 @@
 package io.github.khopland.varde;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
 
+import io.github.khopland.varde.engine.PostgresProtocol;
 import io.github.khopland.varde.engine.SchemaMigrator;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -21,13 +21,13 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Verifies query plans after crossing Postgres's 5-call PL/pgSQL generic plan cache threshold,
- * with {@code auto_explain} loaded and realistic table statistics.
+ * Verifies query plans under forced generic plans with realistic table statistics.
  */
 class PlanAuditTest {
 
     private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
+    private static final PostgresProtocol PROTOCOL = PostgresProtocol.create(() -> Duration.ZERO);
 
     @BeforeAll
     static void startPostgres() throws Exception {
@@ -60,31 +60,31 @@ class PlanAuditTest {
     @Test
     void fifoAndSingularClaimsAndTaskBodyJoinUseIndexesAfterGenericPlanThreshold() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short fifoTopic = ensureTopic(conn, "audit-fifo", 0);
-            short singularTopic = ensureTopic(conn, "audit-singular", 1);
-            long nodeId = registerNode(conn, "audit-node");
+            short fifoTopic = PROTOCOL.ensureTopic(conn, "audit-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            short singularTopic = PROTOCOL.ensureTopic(conn, "audit-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long nodeId = PROTOCOL.registerNode(conn, "audit-node", Duration.ofSeconds(60));
 
             // Seed 500 tasks per topic so Postgres planner sees realistic row counts
             try (Statement st = conn.createStatement()) {
                 st.execute("""
                     INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), varde.tx_now(), %d, 'f-' || g, 'text', '\\x616263'::bytea
+                    SELECT nextval('varde.task_id_seq'), now(), %d, 'f-' || g, 'text', '\\x616263'::bytea
                     FROM generate_series(1, 500) g
                     """.formatted(fifoTopic));
                 st.execute("""
                     INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, (abs(hashtext(identifier)) %% 64)::smallint, identifier, 0, created_at
+                    SELECT id, created_at, topic_id, NULL, identifier, 0, created_at
                     FROM varde.task_body WHERE topic_id = %d
                     """.formatted(fifoTopic));
 
                 st.execute("""
                     INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), varde.tx_now(), %d, 's-' || g, 'text', '\\x616263'::bytea
+                    SELECT nextval('varde.task_id_seq'), now(), %d, 's-' || g, 'text', '\\x616263'::bytea
                     FROM generate_series(1, 500) g
                     """.formatted(singularTopic));
                 st.execute("""
                     INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, (abs(hashtext(identifier)) %% 64)::smallint, identifier, 0, created_at
+                    SELECT id, created_at, topic_id, (hashtext(identifier) & 63)::smallint, identifier, 0, created_at
                     FROM varde.task_body WHERE topic_id = %d
                     """.formatted(singularTopic));
 
@@ -92,41 +92,21 @@ class PlanAuditTest {
                 st.execute("ANALYZE varde.task_body");
             }
 
-            // Cross Postgres's 5-call generic plan threshold on both FIFO and SINGULAR _claim + _complete_and_claim
             long lastFifoId = 0;
             int lastFifoClaim = 0;
             for (int i = 0; i < 10; i++) {
-                try (PreparedStatement ps = conn.prepareStatement("SELECT task_id, claims FROM varde._claim(?, ?, 5, ?)")) {
-                    ps.setShort(1, fifoTopic);
-                    ps.setLong(2, nodeId);
-                    ps.setInt(3, i);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        assertThat(rs.next()).isTrue();
-                        lastFifoId = rs.getLong(1);
-                        lastFifoClaim = rs.getInt(2);
-                    }
-                }
-                try (PreparedStatement ps = conn.prepareStatement("SELECT task_id FROM varde._claim(?, ?, 5, ?)")) {
-                    ps.setShort(1, singularTopic);
-                    ps.setLong(2, nodeId);
-                    ps.setInt(3, i);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        assertThat(rs.next()).isTrue();
-                    }
-                }
+                List<PostgresProtocol.ClaimedRow> fifo = PROTOCOL.claim(conn, fifoTopic, nodeId, 5, i);
+                assertThat(fifo).isNotEmpty();
+                lastFifoId = fifo.getFirst().taskId();
+                lastFifoClaim = fifo.getFirst().claimToken();
+
+                List<PostgresProtocol.ClaimedRow> singular = PROTOCOL.claim(conn, singularTopic, nodeId, 5, i);
+                assertThat(singular).isNotEmpty();
             }
 
-            // Exercise _complete_and_claim as well
-            try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT task_id FROM varde._complete_and_claim(?, ARRAY[?]::bigint[], ARRAY[?]::int[], ?, 5, 0)")) {
-                ps.setLong(1, nodeId);
-                ps.setLong(2, lastFifoId);
-                ps.setInt(3, lastFifoClaim);
-                ps.setShort(4, fifoTopic);
-                try (ResultSet rs = ps.executeQuery()) {
-                    assertThat(rs.next()).isTrue();
-                }
-            }
+            List<PostgresProtocol.ClaimedRow> next = PROTOCOL.completeAndClaim(
+                conn, nodeId, new long[] { lastFifoId }, new int[] { lastFifoClaim }, fifoTopic, 5, 0);
+            assertThat(next).isNotEmpty();
 
             // Force generic plan check with plan_cache_mode = force_generic_plan
             try (Statement st = conn.createStatement()) {
@@ -137,26 +117,37 @@ class PlanAuditTest {
                 SELECT q.task_id, b.payload
                 FROM varde.run_queue q
                 JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
-                WHERE q.topic_id = ? AND q.state = 0 AND q.cancel_requested_at IS NULL
+                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL AND q.cancel_requested_at IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
                 """, fifoTopic);
             assertThat(fifoPlan).contains("run_queue_fifo_ready_idx");
             assertThat(fifoPlan).doesNotContain("Seq Scan on run_queue");
 
-            // Same shape as varde._singular_candidates
+            // SINGULAR per-shard probe: must seek run_queue_shard_ready_idx, never fifo_ready_idx
+            String shardProbePlan = explain(conn, """
+                SELECT 1
+                FROM varde.run_queue q
+                WHERE q.topic_id = ? AND q.lane_shard = ? AND q.state = 0
+                LIMIT 1
+                """, singularTopic, (short) 3);
+            assertThat(shardProbePlan).contains("run_queue_shard_ready_idx");
+            assertThat(shardProbePlan).doesNotContain("run_queue_fifo_ready_idx");
+            assertThat(shardProbePlan).doesNotContain("Seq Scan on run_queue");
+
+            // Same shape as TaskClaimer.findSingularCandidates
             String singularPlan = explain(conn, """
                 SELECT q.task_id
                 FROM varde.run_queue q
                 WHERE q.topic_id = ? AND q.lane_shard = 3 AND q.state = 0
                   AND NOT EXISTS (
                       SELECT 1 FROM varde.run_queue a
-                      WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1
+                      WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1 AND a.lane_shard IS NOT NULL
                   )
                   AND NOT EXISTS (
                       SELECT 1 FROM varde.run_queue r
                       WHERE r.topic_id = ? AND r.identifier = q.identifier
-                        AND r.state = 2 AND r.claims > 0
+                        AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL
                         AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
                   )
                 ORDER BY q.priority DESC, q.task_id ASC
@@ -198,34 +189,13 @@ class PlanAuditTest {
             for (int i = 0; i < params.length; i++) {
                 ps.setObject(i + 1, params[i]);
             }
-            List<String> lines = new ArrayList<>();
+            StringBuilder sb = new StringBuilder();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    lines.add(rs.getString(1));
+                    sb.append(rs.getString(1)).append('\n');
                 }
             }
-            return String.join("\n", lines);
-        }
-    }
-
-    private static short ensureTopic(Connection conn, String name, int ordering) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._ensure_topic(?, ?::smallint)")) {
-            ps.setString(1, name);
-            ps.setShort(2, (short) ordering);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getShort(1);
-            }
-        }
-    }
-
-    private static long registerNode(Connection conn, String name) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node(?, 60000)")) {
-            ps.setString(1, name);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getLong(1);
-            }
+            return sb.toString();
         }
     }
 }

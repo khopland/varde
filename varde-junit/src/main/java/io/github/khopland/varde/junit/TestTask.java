@@ -47,7 +47,6 @@ public final class TestTask<T> implements Task<T> {
     private final String identifier;
     private final @Nullable T payload;
     private final Map<String, String> headers;
-    private final @Nullable String groupKey;
     private final int failures;
     private final int claimToken;
     private final Instant createdAt;
@@ -67,7 +66,6 @@ public final class TestTask<T> implements Task<T> {
         String identifier,
         @Nullable T payload,
         Map<String, String> headers,
-        @Nullable String groupKey,
         int failures,
         int claimToken,
         Instant createdAt,
@@ -80,7 +78,6 @@ public final class TestTask<T> implements Task<T> {
         this.identifier = identifier;
         this.payload = payload;
         this.headers = Map.copyOf(headers);
-        this.groupKey = groupKey;
         this.failures = failures;
         this.claimToken = claimToken;
         this.createdAt = createdAt;
@@ -94,7 +91,7 @@ public final class TestTask<T> implements Task<T> {
         Instant now = Instant.now();
         return new TestTask<>(
             IDS.incrementAndGet(), "test", Objects.requireNonNull(identifier, "identifier"), payload,
-            Map.of(), null, 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE));
+            Map.of(), 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE));
     }
 
     /** A task on this topic. */
@@ -103,23 +100,18 @@ public final class TestTask<T> implements Task<T> {
     }
 
     public TestTask<T> withId(long id) {
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
             createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withTopic(String topic) {
-        return new TestTask<>(id, Objects.requireNonNull(topic, "topic"), identifier, payload, headers, groupKey,
+        return new TestTask<>(id, Objects.requireNonNull(topic, "topic"), identifier, payload, headers,
             failures, claimToken, createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withHeaders(Map<String, String> headers) {
-        return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"), groupKey,
+        return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"),
             failures, claimToken, createdAt, parentId, rootId, deadline.get());
-    }
-
-    public TestTask<T> withGroupKey(@Nullable String groupKey) {
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get());
     }
 
     /** As if the task had failed this many times before; the claim token follows. */
@@ -127,22 +119,22 @@ public final class TestTask<T> implements Task<T> {
         if (failures < 0) {
             throw new IllegalArgumentException("failures must be >= 0");
         }
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, failures + 1,
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, failures + 1,
             createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withCreatedAt(Instant createdAt) {
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
             Objects.requireNonNull(createdAt, "createdAt"), parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
             createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withDeadline(Instant deadline) {
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
             createdAt, parentId, rootId, Objects.requireNonNull(deadline, "deadline"));
     }
 
@@ -225,11 +217,6 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public int failures() {
         return failures;
-    }
-
-    @Override
-    public @Nullable String groupKey() {
-        return groupKey;
     }
 
     @Override

@@ -109,7 +109,6 @@ public class VardeProperties {
     public static final class TopicOverride {
         private @Nullable Ordering ordering;
         private @Nullable Boolean blockLaneOnDeadLetter;
-        private @Nullable Integer maxActivePerGroup;
         private @Nullable Integer concurrency;
         private @Nullable Integer batchSize;
         private @Nullable Duration pollInterval;
@@ -133,14 +132,6 @@ public class VardeProperties {
 
         public void setBlockLaneOnDeadLetter(@Nullable Boolean blockLaneOnDeadLetter) {
             this.blockLaneOnDeadLetter = blockLaneOnDeadLetter;
-        }
-
-        public @Nullable Integer getMaxActivePerGroup() {
-            return maxActivePerGroup;
-        }
-
-        public void setMaxActivePerGroup(@Nullable Integer maxActivePerGroup) {
-            this.maxActivePerGroup = maxActivePerGroup;
         }
 
         public @Nullable Integer getConcurrency() {
@@ -207,7 +198,6 @@ public class VardeProperties {
             return new TopicOptions(
                 ordering != null ? ordering : base.ordering(),
                 blockLaneOnDeadLetter != null ? blockLaneOnDeadLetter : base.blockLaneOnDeadLetter(),
-                maxActivePerGroup != null ? maxActivePerGroup : base.maxActivePerGroup(),
                 retry.applyTo(base.retryPolicy()),
                 concurrency != null ? concurrency : base.concurrency(),
                 batchSize != null ? batchSize : base.batchSize(),

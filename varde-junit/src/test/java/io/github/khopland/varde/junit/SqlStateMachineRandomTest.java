@@ -5,7 +5,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Types;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -18,23 +20,22 @@ import java.util.TreeMap;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.engine.PostgresProtocol;
+
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
 /**
- * Seeded random-sequence test of the PL/pgSQL state machine against a small in-memory reference model.
+ * Seeded random-sequence test of the Java + plain-SQL state machine against a small in-memory reference model.
  *
  * <p>Each step runs one operation (push in every insertion mode, claim, complete, fail, later, filter,
  * cancel, revive, discard, run-now, replay, housekeeping, node loss, pause/resume, and fenced probes with
  * stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
- * {@code dead_letter}, {@code task_outcome}, and node liveness with the model. Every operation runs in its own
- * transaction with {@code varde.clock_offset} set so that {@code varde.tx_now()} equals the model's virtual
- * clock exactly, which keeps timestamps comparable to the millisecond.
- *
- * <p>CI runs a fixed set of seeds. For a longer run pass {@code -Dvarde.random.seeds=count:200} (fresh random
- * seeds, printed) or a comma-separated list, and {@code -Dvarde.random.steps=2000}. A failure names its seed and
- * the operations leading up to it, so it can be replayed with {@code -Dvarde.random.seeds=<seed>}.
+ * {@code dead_letter}, {@code task_outcome}, and node liveness with the model.
  */
 class SqlStateMachineRandomTest {
 
@@ -45,27 +46,44 @@ class SqlStateMachineRandomTest {
 
     private record TopicConf(
         String name,
-        int ordering,
+        Ordering ordering,
         boolean blockDl,
-        int maxGroup,
         long initialMs,
         double multiplier,
         long maxMs,
         int attempts,
         @Nullable Long budgetMs
-    ) {}
+    ) {
+        TopicOptions toOptions() {
+            RetryPolicy rp = new RetryPolicy(
+                Duration.ofMillis(initialMs),
+                multiplier,
+                Duration.ofMillis(maxMs),
+                0.0,
+                attempts,
+                budgetMs != null ? Duration.ofMillis(budgetMs) : null
+            );
+            return TopicOptions.builder()
+                .ordering(ordering)
+                .blockLaneOnDeadLetter(blockDl)
+                .retryPolicy(rp)
+                .succeededRetentionDays(7)
+                .settingsVersion(0)
+                .build();
+        }
+    }
 
     private static final List<TopicConf> TOPICS = List.of(
-        new TopicConf("rnd-fifo", 0, false, 0, MINUTE, 2.0, 4 * MINUTE, 3, null),
-        new TopicConf("rnd-group", 0, false, 1, MINUTE, 2.0, 4 * MINUTE, 6, 2 * MINUTE),
-        new TopicConf("rnd-sing-block", 1, true, 0, MINUTE, 2.0, 4 * MINUTE, 3, null),
-        new TopicConf("rnd-sing", 1, false, 0, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null)
+        new TopicConf("rnd-fifo", Ordering.FIFO, false, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE),
+        new TopicConf("rnd-budget", Ordering.FIFO, false, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE),
+        new TopicConf("rnd-sing-block", Ordering.SINGULAR, true, MINUTE, 2.0, 4 * MINUTE, 3, null),
+        new TopicConf("rnd-sing", Ordering.SINGULAR, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null)
     );
 
     /** Paths every CI run must reach, so a change to the generator cannot quietly stop testing them. */
     private static final List<String> REQUIRED_COVERAGE = List.of(
         "push.append", "push.coalesce-merge", "push.dedup-hit", "push.delayed",
-        "claim.task", "claim.cancel-on-claim", "claim.paused", "claim.dead-node", "claim.group-cap",
+        "claim.task", "claim.cancel-on-claim", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.singular-dead-letter-blocked",
         "fence.refused", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
         "later", "filter", "cancel.active", "cancel.queued", "cancel.request",
@@ -138,7 +156,6 @@ class SqlStateMachineRandomTest {
         int failures;
         int priority;
         @Nullable Long node;
-        @Nullable String group;
         final boolean coalescable;
         final @Nullable String dedup;
         int leaseRequeues;
@@ -156,7 +173,7 @@ class SqlStateMachineRandomTest {
         }
     }
 
-    private record Dead(long id, int topic, String ident, @Nullable String group, int claims, int failures) {}
+    private record Dead(long id, int topic, String ident, int claims, int failures) {}
 
     private record Outcome(int code, int topic, String ident) {}
 
@@ -192,7 +209,9 @@ class SqlStateMachineRandomTest {
         private final List<Long> workers = new ArrayList<>();
         private final Map<String, Integer> coverage = new TreeMap<>();
         private final Connection conn;
-        private String base = "";
+        private Duration currentOffset = Duration.ZERO;
+        private final PostgresProtocol protocol = PostgresProtocol.create(() -> currentOffset);
+        private Instant baseInstant = Instant.EPOCH;
         private long now;
         private long maxKnownId;
         private int step;
@@ -214,33 +233,17 @@ class SqlStateMachineRandomTest {
 
         private void setUp() throws SQLException {
             conn.setAutoCommit(true);
-            try (PreparedStatement ps = conn.prepareStatement("SELECT date_trunc('second', now())::text");
+            try (PreparedStatement ps = conn.prepareStatement("SELECT date_trunc('second', now())");
                  ResultSet rs = ps.executeQuery()) {
                 rs.next();
-                base = rs.getString(1);
+                baseInstant = rs.getTimestamp(1).toInstant();
             }
             op(c -> {
-                // The clock moves at most 5 minutes per step, so long runs need partitions further ahead
                 int daysAhead = Math.max(14, steps * 5 / (24 * 60) + 2);
-                exec(c, "SELECT varde.ensure_partitions(varde.tx_now(), 1, " + daysAhead + ")");
+                protocol.ensurePartitions(c, baseInstant, 1, daysAhead);
                 for (int i = 0; i < TOPICS.size(); i++) {
                     TopicConf t = TOPICS.get(i);
-                    try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT varde._ensure_topic(?, ?::smallint, ?, ?, ?, ?, ?, 0.0, ?, ?, 7, 0)")) {
-                        ps.setString(1, t.name());
-                        ps.setInt(2, t.ordering());
-                        ps.setBoolean(3, t.blockDl());
-                        ps.setInt(4, t.maxGroup());
-                        ps.setLong(5, t.initialMs());
-                        ps.setDouble(6, t.multiplier());
-                        ps.setLong(7, t.maxMs());
-                        ps.setInt(8, t.attempts());
-                        setNullableLong(ps, 9, t.budgetMs());
-                        try (ResultSet rs = ps.executeQuery()) {
-                            rs.next();
-                            topicIds[i] = rs.getShort(1);
-                        }
-                    }
+                    topicIds[i] = protocol.ensureTopic(c, t.name(), t.toOptions());
                 }
                 for (String ident : IDENTS) {
                     try (PreparedStatement ps = c.prepareStatement("SELECT hashtext(?) & 63")) {
@@ -256,10 +259,6 @@ class SqlStateMachineRandomTest {
             workers.add(registerNode());
             workers.add(registerNode());
         }
-
-        // -------------------------------------------------------------------------------------------
-        // Operation selection
-        // -------------------------------------------------------------------------------------------
 
         private void randomOperation() throws SQLException {
             int roll = rnd.nextInt(100);
@@ -296,10 +295,6 @@ class SqlStateMachineRandomTest {
             }
         }
 
-        // -------------------------------------------------------------------------------------------
-        // Operations: each runs against Postgres and the model, and compares the return values
-        // -------------------------------------------------------------------------------------------
-
         private void push() throws SQLException {
             int t = rnd.nextInt(TOPICS.size());
             String ident = pick(IDENTS);
@@ -317,33 +312,18 @@ class SqlStateMachineRandomTest {
                 case 1 -> 10 * MINUTE;
                 default -> null;
             };
-            String group = t == 1 ? pickGroup() : (rnd.nextInt(5) == 0 ? "g1" : null);
             String mode = coalesce ? "coalesce" : (dedup != null ? "dedup:" + dedup : "append");
-            note("push %s %s %s prio=%d delay=%d ttl=%s group=%s".formatted(
-                TOPICS.get(t).name(), ident, mode, priority, delay, ttl, group));
+            note("push %s %s %s prio=%d delay=%d ttl=%s".formatted(
+                TOPICS.get(t).name(), ident, mode, priority, delay, ttl));
 
-            long id = op(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT varde.push(?, ?, '\\x00'::bytea, 'bin', '{}'::jsonb, ?, ?, ?, ?, "
-                        + "CASE WHEN ?::bigint IS NULL THEN NULL ELSE varde.tx_now() + (?::bigint * interval '1 millisecond') END, "
-                        + "CASE WHEN ?::bigint IS NULL THEN NULL ELSE varde.tx_now() + (?::bigint * interval '1 millisecond') END)")) {
-                    ps.setString(1, TOPICS.get(t).name());
-                    ps.setString(2, ident);
-                    ps.setBoolean(3, coalesce);
-                    ps.setInt(4, priority);
-                    ps.setString(5, group);
-                    ps.setString(6, dedup);
-                    Long runDelay = delay > 0 ? delay : null;
-                    setNullableLong(ps, 7, runDelay);
-                    setNullableLong(ps, 8, runDelay);
-                    setNullableLong(ps, 9, ttl);
-                    setNullableLong(ps, 10, ttl);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        rs.next();
-                        return rs.getLong(1);
-                    }
-                }
-            });
+            Instant virtualNow = baseInstant.plusMillis(now);
+            Instant runAtInstant = delay > 0 ? virtualNow.plusMillis(delay) : null;
+            Instant expiresAtInstant = ttl != null ? virtualNow.plusMillis(ttl) : null;
+
+            long id = op(c -> protocol.pushBatch(c, topicIds[t], List.of(new PostgresProtocol.EncodedPush(
+                ident, "bin", new byte[] { 0 }, "{}", "{}", coalesce, (short) priority,
+                dedup, runAtInstant, expiresAtInstant, null, null
+            ))).getFirst().taskId());
 
             long runAt = now + delay;
             Long expiresAt = ttl != null ? now + ttl : null;
@@ -366,9 +346,6 @@ class SqlStateMachineRandomTest {
                     existing.runAt = Math.min(existing.runAt, runAt);
                     existing.state = existing.runAt <= now ? 0 : 2;
                     existing.expiresAt = expiresAt;
-                    if (group != null) {
-                        existing.group = group;
-                    }
                     hit("push.coalesce-merge");
                     return;
                 }
@@ -376,7 +353,6 @@ class SqlStateMachineRandomTest {
             expectNewId(id);
             Row row = new Row(id, t, ident, coalesce, dedup);
             row.priority = priority;
-            row.group = group;
             row.runAt = runAt;
             row.state = runAt <= now ? 0 : 2;
             row.expiresAt = expiresAt;
@@ -390,16 +366,10 @@ class SqlStateMachineRandomTest {
             int limit = 1 + rnd.nextInt(3);
             int startShard = rnd.nextInt(64);
             note("claim %s node=%d limit=%d shard=%d".formatted(TOPICS.get(t).name(), node, limit, startShard));
-            List<String> got = op(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT task_id, claims FROM varde._claim(?, ?, ?, ?) ORDER BY task_id")) {
-                    ps.setShort(1, topicIds[t]);
-                    ps.setLong(2, node);
-                    ps.setInt(3, limit);
-                    ps.setInt(4, startShard);
-                    return rows(ps, rs -> rs.getLong(1) + ":" + rs.getInt(2));
-                }
-            });
+            List<String> got = op(c -> protocol.claim(c, topicIds[t], node, limit, startShard).stream()
+                .sorted(Comparator.comparingLong(PostgresProtocol.ClaimedRow::taskId))
+                .map(r -> r.taskId() + ":" + r.claimToken())
+                .toList());
             expect("claimed tasks", modelClaim(t, node, limit, startShard), got);
         }
 
@@ -409,8 +379,7 @@ class SqlStateMachineRandomTest {
                 return;
             }
             note("complete " + tok);
-            int got = op(c -> queryInt(c, "SELECT varde._complete_batch(?, ARRAY[?::bigint], ARRAY[?::int])",
-                tok.node(), tok.id(), tok.claims()));
+            int got = op(c -> protocol.completeBatch(c, tok.node(), new long[] { tok.id() }, new int[] { tok.claims() }));
             Row row = matching(tok);
             int expected = 0;
             if (row != null) {
@@ -427,26 +396,20 @@ class SqlStateMachineRandomTest {
                 return;
             }
             int roll = rnd.nextInt(20);
-            int kind = roll < 10 ? 0 : (roll < 15 ? 1 : 2);
+            short kind = (short) (roll < 10 ? 0 : (roll < 15 ? 1 : 2));
             Long retryMs = switch (rnd.nextInt(10)) {
                 case 7 -> 0L;
                 case 8, 9 -> 2 * MINUTE;
                 default -> null;
             };
             note("fail %s kind=%d retryMs=%s".formatted(tok, kind, retryMs));
-            List<String> got = op(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT task_id, dead, (extract(epoch FROM (next_run - ?::timestamptz)) * 1000)::bigint "
-                        + "FROM varde._fail_batch(?, ARRAY[?::bigint], ARRAY[?::int], ARRAY[?::smallint], ARRAY['err'], ARRAY[?::bigint])")) {
-                    ps.setString(1, base);
-                    ps.setLong(2, tok.node());
-                    ps.setLong(3, tok.id());
-                    ps.setInt(4, tok.claims());
-                    ps.setInt(5, kind);
-                    setNullableLong(ps, 6, retryMs);
-                    return rows(ps, rs -> rs.getLong(1) + ":" + rs.getBoolean(2) + ":" + nullableLong(rs, 3));
-                }
-            });
+            List<String> got = op(c -> protocol.failBatchDetailed(
+                c, tok.node(), new long[] { tok.id() }, new int[] { tok.claims() },
+                new short[] { kind }, new String[] { "err" }, new Long[] { retryMs }
+            ).stream()
+                .map(o -> o.taskId() + ":" + o.dead() + ":"
+                    + (o.nextRun() != null ? Duration.between(baseInstant, o.nextRun()).toMillis() : null))
+                .toList());
 
             List<String> expected = new ArrayList<>();
             Row row = matching(tok);
@@ -468,7 +431,7 @@ class SqlStateMachineRandomTest {
                     if (isDead) {
                         hit(kind == 0 && newFailures < conf.attempts() ? "fail.budget" : "fail.dead");
                         queue.remove(row.id);
-                        dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.group, row.claims, newFailures));
+                        dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, newFailures));
                         expected.add(row.id + ":true:null");
                     } else {
                         long delayMs;
@@ -480,7 +443,7 @@ class SqlStateMachineRandomTest {
                                 ? conf.initialMs()
                                 : conf.initialMs() * Math.pow(conf.multiplier(), exp);
                             raw = Math.min(conf.maxMs(), raw);
-                            delayMs = Math.max(0, Math.min(conf.maxMs(), Math.round(raw)));
+                            delayMs = Math.max(0, Math.min(conf.maxMs(), (long) raw));
                         }
                         row.state = delayMs == 0 ? 0 : 2;
                         row.node = null;
@@ -503,10 +466,9 @@ class SqlStateMachineRandomTest {
             }
             long delay = rnd.nextBoolean() ? 0 : 2 * MINUTE;
             note("later %s delay=%d".formatted(tok, delay));
-            int got = op(c -> queryInt(c,
-                "SELECT varde._later_batch(?, ARRAY[?::bigint], ARRAY[?::int], "
-                    + "ARRAY[varde.tx_now() + (?::bigint * interval '1 millisecond')])",
-                tok.node(), tok.id(), tok.claims(), delay));
+            Instant target = baseInstant.plusMillis(now + delay);
+            int got = op(c -> protocol.laterBatch(c, tok.node(), new long[] { tok.id() },
+                new int[] { tok.claims() }, new Instant[] { target }));
             Row row = matching(tok);
             int expected = 0;
             if (row != null) {
@@ -528,10 +490,8 @@ class SqlStateMachineRandomTest {
             boolean filter = rnd.nextBoolean();
             note((filter ? "filter " : "cancelActive ") + tok);
             int got = op(c -> filter
-                ? queryInt(c, "SELECT varde._filter_batch(?, ARRAY[?::bigint], ARRAY[?::int], ARRAY['skip'])",
-                    tok.node(), tok.id(), tok.claims())
-                : queryInt(c, "SELECT varde._cancel_active_batch(?, ARRAY[?::bigint], ARRAY[?::int])",
-                    tok.node(), tok.id(), tok.claims()));
+                ? protocol.filterBatch(c, tok.node(), new long[] { tok.id() }, new int[] { tok.claims() }, new String[] { "skip" })
+                : protocol.cancelActiveBatch(c, tok.node(), new long[] { tok.id() }, new int[] { tok.claims() }));
             Row row = matching(tok);
             int expected = 0;
             if (row != null) {
@@ -548,7 +508,7 @@ class SqlStateMachineRandomTest {
                 ? active.get(rnd.nextInt(active.size())).id
                 : pickTaskId();
             note("adminCancel " + id);
-            int got = op(c -> queryInt(c, "SELECT COALESCE(sum(affected), 0)::int FROM varde._cancel_tasks(ARRAY[?::bigint])", id));
+            int got = op(c -> protocol.cancelTasks(c, new long[] { id }).affected());
             Row row = queue.get(id);
             int expected = 0;
             if (row != null) {
@@ -572,25 +532,19 @@ class SqlStateMachineRandomTest {
                 }
             }
             if (rnd.nextInt(4) == 0) {
-                ids.add(-1L); // never a dead letter
+                ids.add(-1L);
             }
             if (ids.isEmpty()) {
                 return;
             }
             boolean revive = rnd.nextInt(3) != 0;
             note((revive ? "revive " : "discard ") + ids);
-            Long[] arr = ids.toArray(Long[]::new);
-            String fn = revive ? "varde._revive_dead_letters" : "varde._discard_dead_letters";
+            long[] arr = ids.stream().mapToLong(Long::longValue).toArray();
             List<Long> newIds = new ArrayList<>();
             int got = op(c -> {
-                int n;
-                try (PreparedStatement ps = c.prepareStatement("SELECT COALESCE(sum(affected), 0)::int FROM " + fn + "(?)")) {
-                    ps.setArray(1, c.createArrayOf("bigint", arr));
-                    try (ResultSet rs = ps.executeQuery()) {
-                        rs.next();
-                        n = rs.getInt(1);
-                    }
-                }
+                int n = revive
+                    ? protocol.reviveDeadLetters(c, arr).affected()
+                    : protocol.discardDeadLetters(c, arr).affected();
                 try (PreparedStatement ps = c.prepareStatement("SELECT task_id FROM varde.run_queue WHERE task_id > ? ORDER BY task_id")) {
                     ps.setLong(1, maxKnownId);
                     newIds.addAll(rows(ps, rs -> rs.getLong(1)));
@@ -614,7 +568,6 @@ class SqlStateMachineRandomTest {
                     expectNewId(newId);
                     dead.remove(d.id());
                     Row row = new Row(newId, d.topic(), d.ident(), false, null);
-                    row.group = d.group();
                     row.priority = 1;
                     row.runAt = now;
                     queue.put(newId, row);
@@ -633,7 +586,7 @@ class SqlStateMachineRandomTest {
         private void runNow() throws SQLException {
             long id = pickTaskId();
             note("runNow " + id);
-            int got = op(c -> queryInt(c, "SELECT COALESCE(sum(affected), 0)::int FROM varde._run_now(ARRAY[?::bigint])", id));
+            int got = op(c -> protocol.runNow(c, new long[] { id }).affected());
             Row row = queue.get(id);
             int expected = 0;
             if (row != null && row.state == 2) {
@@ -653,13 +606,15 @@ class SqlStateMachineRandomTest {
             long id = ids.get(rnd.nextInt(ids.size()));
             note("replay " + id);
             long got = op(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT task_id FROM varde._replay_outcome(?, (SELECT completed_at FROM varde.task_outcome WHERE task_id = ?))")) {
+                Instant completedAt;
+                try (PreparedStatement ps = c.prepareStatement("SELECT completed_at FROM varde.task_outcome WHERE task_id = ?")) {
                     ps.setLong(1, id);
-                    ps.setLong(2, id);
-                    List<Long> out = rows(ps, rs -> rs.getLong(1));
-                    return out.isEmpty() ? -1L : out.getFirst();
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        completedAt = rs.getTimestamp(1).toInstant();
+                    }
                 }
+                return protocol.replayOutcome(c, id, completedAt).map(PostgresProtocol.NewTask::taskId).orElse(-1L);
             });
             Outcome o = Objects.requireNonNull(outcomes.get(id));
             expectNewId(got);
@@ -678,10 +633,8 @@ class SqlStateMachineRandomTest {
         private void housekeep() throws SQLException {
             note("housekeep");
             String got = op(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT promoted, expired_ttl, requeued FROM varde._promote_and_expire(500)")) {
-                    return rows(ps, rs -> rs.getInt(1) + "/" + rs.getInt(2) + "/" + rs.getInt(3)).getFirst();
-                }
+                var r = protocol.promoteAndExpire(c, 500);
+                return r.promoted() + "/" + r.expiredTtl() + "/" + r.requeued();
             });
 
             int promoted = 0;
@@ -707,7 +660,7 @@ class SqlStateMachineRandomTest {
                 }
                 if (r.leaseRequeues >= Math.max(5, TOPICS.get(r.topic).attempts())) {
                     queue.remove(r.id);
-                    dead.put(r.id, new Dead(r.id, r.topic, r.ident, r.group, r.claims, r.failures));
+                    dead.put(r.id, new Dead(r.id, r.topic, r.ident, r.claims, r.failures));
                     hit("housekeep.crash-loop");
                 } else {
                     r.state = 0;
@@ -729,11 +682,6 @@ class SqlStateMachineRandomTest {
             expect("housekeep promoted/expired/requeued", promoted + "/" + expired + "/" + requeued, got);
         }
 
-        /**
-         * Loses a worker, usually one holding a task so that the loss matters: preferably a task with a pending
-         * cancel request (so the requeued task is later cancelled on claim) or the task requeued most often (so
-         * repeated losses reach the crash-loop guard).
-         */
         private void loseNode() throws SQLException {
             List<Row> held = queue.values().stream()
                 .filter(r -> r.state == 1 && r.node != null && workers.contains(r.node)).toList();
@@ -750,17 +698,19 @@ class SqlStateMachineRandomTest {
             boolean crash = rnd.nextInt(3) != 0;
             note((crash ? "lease lost on node " : "unregister node ") + node);
             if (crash) {
+                Instant expiredAt = baseInstant.plusMillis(now - MINUTE);
                 op(c -> {
                     try (PreparedStatement ps = c.prepareStatement(
-                        "UPDATE varde.node SET expires_at = varde.tx_now() - interval '1 minute' WHERE id = ?")) {
-                        ps.setLong(1, node);
+                        "UPDATE varde.node SET expires_at = ? WHERE id = ?")) {
+                        ps.setTimestamp(1, Timestamp.from(expiredAt));
+                        ps.setLong(2, node);
                         ps.executeUpdate();
                     }
                     return null;
                 });
                 Objects.requireNonNull(nodes.get(node)).expiresAt = now - MINUTE;
             } else {
-                int got = op(c -> queryInt(c, "SELECT varde._unregister_node(?)", node));
+                int got = op(c -> protocol.unregisterNode(c, node));
                 NodeState n = Objects.requireNonNull(nodes.get(node));
                 n.stopped = true;
                 n.expiresAt = Math.min(n.expiresAt, now);
@@ -782,16 +732,7 @@ class SqlStateMachineRandomTest {
             int t = rnd.nextInt(TOPICS.size());
             boolean pause = paused[t] ? rnd.nextInt(5) == 0 : rnd.nextBoolean();
             note((pause ? "pause " : "resume ") + TOPICS.get(t).name());
-            boolean got = op(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                    pause ? "SELECT varde._pause_topic(?)" : "SELECT varde._resume_topic(?)")) {
-                    ps.setShort(1, topicIds[t]);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        rs.next();
-                        return rs.getBoolean(1);
-                    }
-                }
-            });
+            boolean got = op(c -> pause ? protocol.pauseTopic(c, topicIds[t]) : protocol.resumeTopic(c, topicIds[t]));
             boolean changed = paused[t] != pause;
             paused[t] = pause;
             expect("pause/resume changed state", changed, got);
@@ -810,19 +751,12 @@ class SqlStateMachineRandomTest {
             note("completeAndClaim %s then claim %s limit=%d shard=%d".formatted(tok, TOPICS.get(t).name(), limit, startShard));
             @Nullable List<String> got;
             try {
-                got = op(c -> {
-                    try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT task_id, claims FROM varde._complete_and_claim(?, ARRAY[?::bigint], ARRAY[?::int], ?, ?, ?) "
-                            + "ORDER BY task_id")) {
-                        ps.setLong(1, tok.node());
-                        ps.setLong(2, tok.id());
-                        ps.setInt(3, tok.claims());
-                        ps.setShort(4, topicIds[t]);
-                        ps.setInt(5, limit);
-                        ps.setInt(6, startShard);
-                        return rows(ps, rs -> rs.getLong(1) + ":" + rs.getInt(2));
-                    }
-                });
+                got = op(c -> protocol.completeAndClaim(
+                    c, tok.node(), new long[] { tok.id() }, new int[] { tok.claims() }, topicIds[t], limit, startShard
+                ).stream()
+                    .sorted(Comparator.comparingLong(PostgresProtocol.ClaimedRow::taskId))
+                    .map(r -> r.taskId() + ":" + r.claimToken())
+                    .toList());
             } catch (SQLException e) {
                 if (!"P0409".equals(e.getSQLState())) {
                     throw e;
@@ -841,7 +775,7 @@ class SqlStateMachineRandomTest {
         }
 
         // -------------------------------------------------------------------------------------------
-        // Model claim (mirrors varde._claim and varde._singular_candidates)
+        // Model claim (mirrors TaskClaimer)
         // -------------------------------------------------------------------------------------------
 
         private List<String> modelClaim(int t, long nodeId, int limit, int startShard) {
@@ -857,36 +791,12 @@ class SqlStateMachineRandomTest {
             if (limit <= 0 || !isAlive(nodeId) || paused[t]) {
                 return List.of();
             }
-            if (conf.ordering() == 0 && conf.maxGroup() == 0) {
+            if (conf.ordering() == Ordering.FIFO) {
                 for (Row r : ready(t).filter(r -> r.cancelRequested).sorted(CLAIM_ORDER).limit(limit).toList()) {
                     finish(r, 2);
                 }
                 for (Row r : ready(t).filter(r -> !r.cancelRequested).sorted(CLAIM_ORDER).limit(limit).toList()) {
                     activate(r, nodeId, picked);
-                }
-            } else if (conf.ordering() == 0) {
-                Map<String, Long> activeAtStart = activeByGroup(t);
-                List<Row> candidates = ready(t)
-                    .filter(r -> r.group == null || conf.maxGroup() == 0
-                        || activeAtStart.getOrDefault(r.group, 0L) < conf.maxGroup())
-                    .sorted(CLAIM_ORDER).limit(limit * 4L).toList();
-                for (Row r : candidates) {
-                    if (picked.size() >= limit) {
-                        break;
-                    }
-                    if (r.cancelRequested) {
-                        finish(r, 2);
-                        continue;
-                    }
-                    if (r.group != null && conf.maxGroup() > 0
-                        && activeByGroup(t).getOrDefault(r.group, 0L) >= conf.maxGroup()) {
-                        hit("claim.group-cap");
-                        continue;
-                    }
-                    activate(r, nodeId, picked);
-                }
-                if (ready(t).anyMatch(r -> r.group != null && activeAtStart.getOrDefault(r.group, 0L) >= conf.maxGroup())) {
-                    hit("claim.group-cap");
                 }
             } else {
                 if (ready(t).findAny().isEmpty()) {
@@ -913,10 +823,6 @@ class SqlStateMachineRandomTest {
                         if (r.cancelRequested) {
                             finish(r, 2);
                             seen.remove(r.ident);
-                            continue;
-                        }
-                        if (r.group != null && conf.maxGroup() > 0
-                            && activeByGroup(t).getOrDefault(r.group, 0L) >= conf.maxGroup()) {
                             continue;
                         }
                         activate(r, nodeId, picked);
@@ -950,16 +856,6 @@ class SqlStateMachineRandomTest {
             return queue.values().stream().filter(r -> r.topic == t && r.state == 0);
         }
 
-        private Map<String, Long> activeByGroup(int t) {
-            Map<String, Long> out = new HashMap<>();
-            for (Row r : queue.values()) {
-                if (r.topic == t && r.state == 1 && r.group != null) {
-                    out.merge(r.group, 1L, Long::sum);
-                }
-            }
-            return out;
-        }
-
         private void activate(Row r, long nodeId, List<Row> picked) {
             hit("claim.task");
             r.state = 1;
@@ -988,37 +884,38 @@ class SqlStateMachineRandomTest {
         private void verify() throws SQLException {
             List<String> dbQueue;
             try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT task_id, topic_id, identifier, state, claims, failures, priority, node_id, group_key, coalescable, "
+                "SELECT task_id, topic_id, identifier, state, claims, failures, priority, node_id, coalescable, "
                     + "dedup_key, lease_requeues, cancel_requested_at IS NOT NULL, "
-                    + "(extract(epoch FROM (run_at - ?::timestamptz)) * 1000)::bigint, "
-                    + "(extract(epoch FROM (expires_at - ?::timestamptz)) * 1000)::bigint, "
-                    + "(extract(epoch FROM (first_failed_at - ?::timestamptz)) * 1000)::bigint "
+                    + "(extract(epoch FROM (run_at - ?)) * 1000)::bigint, "
+                    + "(extract(epoch FROM (expires_at - ?)) * 1000)::bigint, "
+                    + "(extract(epoch FROM (first_failed_at - ?)) * 1000)::bigint "
                     + "FROM varde.run_queue ORDER BY task_id")) {
-                ps.setString(1, base);
-                ps.setString(2, base);
-                ps.setString(3, base);
+                Timestamp baseTs = Timestamp.from(baseInstant);
+                ps.setTimestamp(1, baseTs);
+                ps.setTimestamp(2, baseTs);
+                ps.setTimestamp(3, baseTs);
                 dbQueue = rows(ps, rs -> String.join(" ",
                     "#" + rs.getLong(1), "t" + rs.getShort(2), rs.getString(3), "s" + rs.getInt(4),
                     "c" + rs.getInt(5), "f" + rs.getInt(6), "p" + rs.getInt(7), "n" + nullableLong(rs, 8),
-                    "g" + rs.getString(9), rs.getBoolean(10) ? "coalescable" : "-", "d" + rs.getString(11),
-                    "lr" + rs.getInt(12), rs.getBoolean(13) ? "cancel" : "-", "run" + rs.getLong(14),
-                    "exp" + nullableLong(rs, 15), "ff" + nullableLong(rs, 16)));
+                    rs.getBoolean(9) ? "coalescable" : "-", "d" + rs.getString(10),
+                    "lr" + rs.getInt(11), rs.getBoolean(12) ? "cancel" : "-", "run" + rs.getLong(13),
+                    "exp" + nullableLong(rs, 14), "ff" + nullableLong(rs, 15)));
             }
             List<String> modelQueue = queue.values().stream().map(r -> String.join(" ",
                 "#" + r.id, "t" + topicIds[r.topic], r.ident, "s" + r.state, "c" + r.claims, "f" + r.failures,
-                "p" + r.priority, "n" + r.node, "g" + r.group, r.coalescable ? "coalescable" : "-", "d" + r.dedup,
+                "p" + r.priority, "n" + r.node, r.coalescable ? "coalescable" : "-", "d" + r.dedup,
                 "lr" + r.leaseRequeues, r.cancelRequested ? "cancel" : "-", "run" + r.runAt, "exp" + r.expiresAt,
                 "ff" + r.firstFailedAt)).toList();
             expect("run_queue", modelQueue, dbQueue);
 
             List<String> dbDead;
             try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT task_id, topic_id, identifier, group_key, claims, failures FROM varde.dead_letter ORDER BY task_id")) {
+                "SELECT task_id, topic_id, identifier, claims, failures FROM varde.dead_letter ORDER BY task_id")) {
                 dbDead = rows(ps, rs -> String.join(" ", "#" + rs.getLong(1), "t" + rs.getShort(2), rs.getString(3),
-                    "g" + rs.getString(4), "c" + rs.getInt(5), "f" + rs.getInt(6)));
+                    "c" + rs.getInt(4), "f" + rs.getInt(5)));
             }
             List<String> modelDead = dead.values().stream().map(d -> String.join(" ", "#" + d.id(), "t" + topicIds[d.topic()],
-                d.ident(), "g" + d.group(), "c" + d.claims(), "f" + d.failures())).toList();
+                d.ident(), "c" + d.claims(), "f" + d.failures())).toList();
             expect("dead_letter", modelDead, dbDead);
 
             List<String> dbOutcomes;
@@ -1051,7 +948,6 @@ class SqlStateMachineRandomTest {
             }
         }
 
-        /** A real active task's fencing token, or (one time in five) a stale or wrong one. */
         private @Nullable Token activeToken() {
             List<Row> active = queue.values().stream().filter(r -> r.state == 1).toList();
             if (active.isEmpty()) {
@@ -1081,7 +977,7 @@ class SqlStateMachineRandomTest {
 
         private long pickTaskId() {
             if (queue.isEmpty() || rnd.nextInt(8) == 0) {
-                return -1L; // never a task
+                return -1L;
             }
             List<Long> ids = new ArrayList<>(queue.keySet());
             return ids.get(rnd.nextInt(ids.size()));
@@ -1090,21 +986,13 @@ class SqlStateMachineRandomTest {
         private long pickClaimingNode() {
             if (rnd.nextInt(10) == 0) {
                 List<Long> all = new ArrayList<>(nodes.keySet());
-                return all.get(rnd.nextInt(all.size())); // possibly dead or stopped
+                return all.get(rnd.nextInt(all.size()));
             }
             return workers.get(rnd.nextInt(workers.size()));
         }
 
         private long registerNode() throws SQLException {
-            long id = op(c -> {
-                try (PreparedStatement ps = c.prepareStatement("SELECT varde._register_node('rnd-node', ?)")) {
-                    ps.setLong(1, LEASE_MS);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        rs.next();
-                        return rs.getLong(1);
-                    }
-                }
-            });
+            long id = op(c -> protocol.registerNode(c, "rnd-node", Duration.ofMillis(LEASE_MS)));
             nodes.put(id, new NodeState(now + LEASE_MS));
             return id;
         }
@@ -1112,13 +1000,13 @@ class SqlStateMachineRandomTest {
         private <R> R op(SqlWork<R> work) throws SQLException {
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT set_config('varde.clock_offset', "
-                        + "((?::timestamptz + (?::bigint * interval '1 millisecond')) - now())::text, true)")) {
-                    ps.setString(1, base);
-                    ps.setLong(2, now);
-                    ps.execute();
+                Instant dbTxNow;
+                try (PreparedStatement ps = conn.prepareStatement("SELECT now()");
+                     ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    dbTxNow = rs.getTimestamp(1).toInstant();
                 }
+                currentOffset = Duration.between(dbTxNow, baseInstant.plusMillis(now));
                 R result = work.run(conn);
                 conn.commit();
                 return result;
@@ -1162,14 +1050,6 @@ class SqlStateMachineRandomTest {
             return items.get(rnd.nextInt(items.size()));
         }
 
-        private @Nullable String pickGroup() {
-            return switch (rnd.nextInt(3)) {
-                case 0 -> null;
-                case 1 -> "g1";
-                default -> "g2";
-            };
-        }
-
         private int shard(String ident) {
             return Objects.requireNonNull(shardOf.get(ident));
         }
@@ -1188,32 +1068,6 @@ class SqlStateMachineRandomTest {
             }
         }
         return out;
-    }
-
-    private static int queryInt(Connection c, String sql, Object... params) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            for (int i = 0; i < params.length; i++) {
-                ps.setObject(i + 1, params[i]);
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        }
-    }
-
-    private static void exec(Connection c, String sql) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.execute();
-        }
-    }
-
-    private static void setNullableLong(PreparedStatement ps, int index, @Nullable Long value) throws SQLException {
-        if (value == null) {
-            ps.setNull(index, Types.BIGINT);
-        } else {
-            ps.setLong(index, value);
-        }
     }
 
     private static @Nullable Long nullableLong(ResultSet rs, int index) throws SQLException {

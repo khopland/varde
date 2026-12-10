@@ -21,7 +21,6 @@ public final class TaskDraft<T> {
     private final @Nullable T payload;
     private final Insertion insertion;
     private final short priority;
-    private final @Nullable String groupKey;
     private final @Nullable String dedupKey;
     private final @Nullable Duration delay;
     private final @Nullable Instant runAt;
@@ -34,7 +33,6 @@ public final class TaskDraft<T> {
         this.payload = b.payload;
         this.insertion = b.insertion;
         this.priority = b.priority;
-        this.groupKey = b.groupKey;
         this.dedupKey = b.dedupKey;
         this.delay = b.delay;
         this.runAt = b.runAt;
@@ -70,10 +68,6 @@ public final class TaskDraft<T> {
         return priority;
     }
 
-    public @Nullable String groupKey() {
-        return groupKey;
-    }
-
     public @Nullable String dedupKey() {
         return dedupKey;
     }
@@ -100,7 +94,6 @@ public final class TaskDraft<T> {
         private @Nullable T payload;
         private Insertion insertion = Insertion.APPEND;
         private short priority = 0;
-        private @Nullable String groupKey;
         private @Nullable String dedupKey;
         private @Nullable Duration delay;
         private @Nullable Instant runAt;
@@ -135,11 +128,6 @@ public final class TaskDraft<T> {
                 throw new IllegalArgumentException("priority out of smallint range: " + priority);
             }
             this.priority = (short) priority;
-            return this;
-        }
-
-        public Builder<T> groupKey(@Nullable String groupKey) {
-            this.groupKey = groupKey;
             return this;
         }
 

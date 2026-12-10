@@ -62,14 +62,13 @@ class DmlOnlyAndFlywayParityTest {
                 .createSchemas(true)
                 .load()
                 .migrate();
-            assertThat(result.migrationsExecuted).isEqualTo(2); // V001, R__
+            assertThat(result.migrationsExecuted).isEqualTo(1); // V001 only (zero PL/pgSQL functions)
 
             // 2) Grant strictly DML privileges (NO CREATE on schema, NO superuser)
             try (Connection conn = adminDs.getConnection(); Statement st = conn.createStatement()) {
                 st.execute("GRANT USAGE ON SCHEMA varde TO varde_dml_only");
                 st.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA varde TO varde_dml_only");
                 st.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA varde TO varde_dml_only");
-                st.execute("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA varde TO varde_dml_only");
             }
         }
 

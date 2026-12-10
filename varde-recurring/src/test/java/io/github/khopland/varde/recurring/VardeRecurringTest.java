@@ -107,7 +107,7 @@ class VardeRecurringTest {
                         name, topic_name, identifier, cron_expr, zone_id, content_type, paused, next_fire_at, updated_at
                     ) VALUES (
                         'corrupt-sched', 'daily-digest', 'bad-id', '0 * * * *', 'Invalid/Zone', 'text/plain', false,
-                        varde.tx_now() - interval '5 minutes', varde.tx_now()
+                        now() - interval '5 minutes', now()
                     )
                     """);
             }

@@ -165,7 +165,10 @@ public final class VardeEngine implements Varde {
                     protocol.ensurePartitions(conn);
                 }
                 for (TopicRegistration<?> reg : registrations) {
-                    short tid = protocol.ensureTopic(conn, reg.ref().name(), reg.options());
+                    TopicOptions opts = reg.options();
+                    short tid = opts != null
+                        ? protocol.ensureTopic(conn, reg.ref().name(), opts)
+                        : protocol.getOrCreateTopic(conn, reg.ref().name());
                     topicIds.put(reg.ref().name(), tid);
                 }
                 return protocol.registerNode(conn, nodeName, nodeLease);
@@ -209,7 +212,8 @@ public final class VardeEngine implements Varde {
 
     private <T> void startTopicWorker(short topicId, TopicRegistration<T> reg) {
         PayloadCodec<T> codec = resolveCodec(reg.ref().payloadType());
-        TopicWorker<T> worker = new TopicWorker<>(topicId, reg.ref(), reg.options(), reg.singleHandler(), reg.batchHandler(), codec);
+        TopicOptions options = Objects.requireNonNull(reg.options(), "Worker topic requires TopicOptions");
+        TopicWorker<T> worker = new TopicWorker<>(topicId, reg.ref(), options, reg.singleHandler(), reg.batchHandler(), codec);
         workersByTopicId.put(topicId, worker);
         worker.start();
     }

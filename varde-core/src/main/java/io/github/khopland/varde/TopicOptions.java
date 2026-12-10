@@ -15,6 +15,10 @@ import java.util.Objects;
  *   <li>{@code succeededRetentionDays}: how long finished tasks (outcome and payload, for replay) are kept.
  *       Topics share daily partitions, so the longest retention of any topic is dropped by partition and
  *       topics with a shorter one are purged row by row.</li>
+ *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
+ *       Bump this whenever changing persisted settings (ordering, retry policy, group cap, dead-letter
+ *       lane blocking, or retention) so newer nodes upgrade the row while restarting older nodes never
+ *       overwrite it.</li>
  * </ul>
  */
 public record TopicOptions(
@@ -25,7 +29,8 @@ public record TopicOptions(
     int concurrency,
     int batchSize,
     Duration pollInterval,
-    int succeededRetentionDays
+    int succeededRetentionDays,
+    int settingsVersion
 ) {
 
     public TopicOptions {
@@ -47,6 +52,32 @@ public record TopicOptions(
         if (succeededRetentionDays < 1) {
             throw new IllegalArgumentException("succeededRetentionDays must be >= 1");
         }
+        if (settingsVersion < 0) {
+            throw new IllegalArgumentException("settingsVersion must be >= 0");
+        }
+    }
+
+    public TopicOptions(
+        Ordering ordering,
+        boolean blockLaneOnDeadLetter,
+        int maxActivePerGroup,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        int succeededRetentionDays
+    ) {
+        this(
+            ordering,
+            blockLaneOnDeadLetter,
+            maxActivePerGroup,
+            retryPolicy,
+            concurrency,
+            batchSize,
+            pollInterval,
+            succeededRetentionDays,
+            0
+        );
     }
 
     public static TopicOptions defaults() {
@@ -66,6 +97,7 @@ public record TopicOptions(
         private int batchSize = 10;
         private Duration pollInterval = Duration.ofMillis(250);
         private int succeededRetentionDays = 7;
+        private int settingsVersion = 0;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -107,6 +139,11 @@ public record TopicOptions(
             return this;
         }
 
+        public Builder settingsVersion(int settingsVersion) {
+            this.settingsVersion = settingsVersion;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -116,7 +153,8 @@ public record TopicOptions(
                 concurrency,
                 batchSize,
                 pollInterval,
-                succeededRetentionDays
+                succeededRetentionDays,
+                settingsVersion
             );
         }
     }

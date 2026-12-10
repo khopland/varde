@@ -28,6 +28,10 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS varde._ensure_topic(
+    text, smallint, boolean, int, bigint, double precision, bigint, double precision, int, bigint, int
+);
+
 CREATE OR REPLACE FUNCTION varde._ensure_topic(
     p_name                     text,
     p_ordering                 smallint DEFAULT 0,
@@ -39,37 +43,113 @@ CREATE OR REPLACE FUNCTION varde._ensure_topic(
     p_retry_jitter             double precision DEFAULT 0.2,
     p_retry_max_attempts       int      DEFAULT 5,
     p_retry_budget_ms          bigint   DEFAULT NULL,
-    p_succeeded_retention_days int      DEFAULT 7
+    p_succeeded_retention_days int      DEFAULT 7,
+    p_settings_version         int      DEFAULT 0
 ) RETURNS smallint
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
-    v_id smallint;
+    v_id    smallint;
+    v_row   varde.topic%ROWTYPE;
+    v_diffs text[] := '{}';
 BEGIN
-    INSERT INTO varde.topic (
-        name, ordering, block_lane_on_dead_letter, max_active_per_group,
-        retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-        retry_max_attempts, retry_budget_ms, succeeded_retention_days, created_at
-    ) VALUES (
-        p_name, p_ordering, p_block_lane_on_dl, p_max_active_per_group,
-        p_retry_initial_ms, p_retry_multiplier, p_retry_max_ms, p_retry_jitter,
-        p_retry_max_attempts, p_retry_budget_ms, p_succeeded_retention_days, varde.tx_now()
-    )
-    ON CONFLICT (name) DO UPDATE SET
-        ordering                  = EXCLUDED.ordering,
-        block_lane_on_dead_letter = EXCLUDED.block_lane_on_dead_letter,
-        max_active_per_group      = EXCLUDED.max_active_per_group,
-        retry_initial_ms          = EXCLUDED.retry_initial_ms,
-        retry_multiplier          = EXCLUDED.retry_multiplier,
-        retry_max_ms              = EXCLUDED.retry_max_ms,
-        retry_jitter              = EXCLUDED.retry_jitter,
-        retry_max_attempts        = EXCLUDED.retry_max_attempts,
-        retry_budget_ms           = EXCLUDED.retry_budget_ms,
-        succeeded_retention_days  = EXCLUDED.succeeded_retention_days
-    RETURNING id INTO v_id;
+    IF p_settings_version IS NULL OR p_settings_version < 0 THEN
+        RAISE EXCEPTION 'Topic "%" settings_version must be >= 0 (got %)', p_name, p_settings_version
+            USING ERRCODE = '22023';
+    END IF;
 
-    RETURN v_id;
+    LOOP
+        SELECT * INTO v_row
+        FROM varde.topic
+        WHERE name = p_name
+        FOR UPDATE;
+
+        IF FOUND THEN
+            EXIT;
+        END IF;
+
+        INSERT INTO varde.topic (
+            name, ordering, block_lane_on_dead_letter, max_active_per_group,
+            retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
+            retry_max_attempts, retry_budget_ms, succeeded_retention_days,
+            settings_version, created_at
+        ) VALUES (
+            p_name, p_ordering, p_block_lane_on_dl, p_max_active_per_group,
+            p_retry_initial_ms, p_retry_multiplier, p_retry_max_ms, p_retry_jitter,
+            p_retry_max_attempts, p_retry_budget_ms, p_succeeded_retention_days,
+            p_settings_version, varde.tx_now()
+        )
+        ON CONFLICT (name) DO NOTHING
+        RETURNING id INTO v_id;
+
+        IF v_id IS NOT NULL THEN
+            RETURN v_id;
+        END IF;
+    END LOOP;
+
+    -- Adopt initial settings onto a producer-created stub (settings_version IS NULL) or upgrade to a higher version.
+    IF v_row.settings_version IS NULL OR p_settings_version > v_row.settings_version THEN
+        UPDATE varde.topic
+        SET ordering                  = p_ordering,
+            block_lane_on_dead_letter = p_block_lane_on_dl,
+            max_active_per_group      = p_max_active_per_group,
+            retry_initial_ms          = p_retry_initial_ms,
+            retry_multiplier          = p_retry_multiplier,
+            retry_max_ms              = p_retry_max_ms,
+            retry_jitter              = p_retry_jitter,
+            retry_max_attempts        = p_retry_max_attempts,
+            retry_budget_ms           = p_retry_budget_ms,
+            succeeded_retention_days  = p_succeeded_retention_days,
+            settings_version          = p_settings_version
+        WHERE id = v_row.id;
+        RETURN v_row.id;
+    END IF;
+
+    -- Lower version (older node restarting during a rolling deploy): keep DB row intact; health() reports DEGRADED.
+    IF p_settings_version < v_row.settings_version THEN
+        RETURN v_row.id;
+    END IF;
+
+    -- Same version: settings must match exactly, otherwise fail startup fast.
+    IF v_row.ordering IS DISTINCT FROM p_ordering THEN
+        v_diffs := array_append(v_diffs, format('ordering (local=%s, db=%s)', p_ordering, v_row.ordering));
+    END IF;
+    IF v_row.block_lane_on_dead_letter IS DISTINCT FROM p_block_lane_on_dl THEN
+        v_diffs := array_append(v_diffs, format('block_lane_on_dead_letter (local=%s, db=%s)', p_block_lane_on_dl, v_row.block_lane_on_dead_letter));
+    END IF;
+    IF v_row.max_active_per_group IS DISTINCT FROM p_max_active_per_group THEN
+        v_diffs := array_append(v_diffs, format('max_active_per_group (local=%s, db=%s)', p_max_active_per_group, v_row.max_active_per_group));
+    END IF;
+    IF v_row.retry_initial_ms IS DISTINCT FROM p_retry_initial_ms THEN
+        v_diffs := array_append(v_diffs, format('retry_initial_ms (local=%s, db=%s)', p_retry_initial_ms, v_row.retry_initial_ms));
+    END IF;
+    IF v_row.retry_multiplier IS DISTINCT FROM p_retry_multiplier THEN
+        v_diffs := array_append(v_diffs, format('retry_multiplier (local=%s, db=%s)', p_retry_multiplier, v_row.retry_multiplier));
+    END IF;
+    IF v_row.retry_max_ms IS DISTINCT FROM p_retry_max_ms THEN
+        v_diffs := array_append(v_diffs, format('retry_max_ms (local=%s, db=%s)', p_retry_max_ms, v_row.retry_max_ms));
+    END IF;
+    IF v_row.retry_jitter IS DISTINCT FROM p_retry_jitter THEN
+        v_diffs := array_append(v_diffs, format('retry_jitter (local=%s, db=%s)', p_retry_jitter, v_row.retry_jitter));
+    END IF;
+    IF v_row.retry_max_attempts IS DISTINCT FROM p_retry_max_attempts THEN
+        v_diffs := array_append(v_diffs, format('retry_max_attempts (local=%s, db=%s)', p_retry_max_attempts, v_row.retry_max_attempts));
+    END IF;
+    IF v_row.retry_budget_ms IS DISTINCT FROM p_retry_budget_ms THEN
+        v_diffs := array_append(v_diffs, format('retry_budget_ms (local=%s, db=%s)', COALESCE(p_retry_budget_ms::text, 'null'), COALESCE(v_row.retry_budget_ms::text, 'null')));
+    END IF;
+    IF v_row.succeeded_retention_days IS DISTINCT FROM p_succeeded_retention_days THEN
+        v_diffs := array_append(v_diffs, format('succeeded_retention_days (local=%s, db=%s)', p_succeeded_retention_days, v_row.succeeded_retention_days));
+    END IF;
+
+    IF COALESCE(array_length(v_diffs, 1), 0) > 0 THEN
+        RAISE EXCEPTION 'Topic "%" settings conflict at settings_version % (%). Bump settingsVersion to update stored topic settings.',
+            p_name, p_settings_version, array_to_string(v_diffs, '; ')
+            USING ERRCODE = 'P0412';
+    END IF;
+
+    RETURN v_row.id;
 END;
 $$;
 

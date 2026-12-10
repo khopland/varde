@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.TopicRef;
@@ -19,19 +20,39 @@ import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 
 /**
- * JUnit 6 extension providing an isolated embedded Postgres database, movable DB clock
- * ({@code varde.clock_offset}), and managed {@link Varde} lifecycle.
+ * JUnit 6 extension providing an isolated embedded Postgres database (or an externally supplied
+ * {@link DataSource} via {@link #withDataSource}), movable DB clock ({@code varde.clock_offset}),
+ * {@link VardeTester}, and managed {@link Varde} lifecycle.
  */
 public final class VardeExtension implements BeforeEachCallback, AfterEachCallback {
 
     private final List<Consumer<Varde.Builder>> customizers = new ArrayList<>();
     private final AtomicReference<Duration> clockOffset = new AtomicReference<>(Duration.ZERO);
+    private final @Nullable Supplier<DataSource> externalDataSourceSupplier;
 
-    private EmbeddedVardePostgres.@Nullable TestDatabase database;
+    private EmbeddedVardePostgres.@Nullable TestDatabase ownedDatabase;
+    private @Nullable DataSource activeDataSource;
     private @Nullable Varde varde;
+    private @Nullable VardeTester tester;
 
+    private VardeExtension(@Nullable Supplier<DataSource> externalDataSourceSupplier) {
+        this.externalDataSourceSupplier = externalDataSourceSupplier;
+    }
+
+    /** Creates an extension backed by a fresh embedded Postgres 17 database per test method. */
     public static VardeExtension create() {
-        return new VardeExtension();
+        return new VardeExtension(null);
+    }
+
+    /** Creates an extension running against an externally managed {@link DataSource} (e.g. shared with JDBC tests). */
+    public static VardeExtension withDataSource(DataSource dataSource) {
+        Objects.requireNonNull(dataSource, "dataSource");
+        return new VardeExtension(() -> dataSource);
+    }
+
+    /** Creates an extension resolving a caller-managed {@link DataSource} before each test. */
+    public static VardeExtension withDataSource(Supplier<DataSource> dataSourceSupplier) {
+        return new VardeExtension(Objects.requireNonNull(dataSourceSupplier, "dataSourceSupplier"));
     }
 
     public VardeExtension configure(Consumer<Varde.Builder> customizer) {
@@ -42,10 +63,22 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
     @Override
     public void beforeEach(ExtensionContext context) {
         clockOffset.set(Duration.ZERO);
-        EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
-        this.database = db;
-        Varde.Builder builder = Varde.builder(db.dataSource())
-            .migrateSchema(false) // already migrated in template DB!
+        DataSource ds;
+        boolean migrate;
+        if (externalDataSourceSupplier != null) {
+            ds = Objects.requireNonNull(externalDataSourceSupplier.get(), "dataSourceSupplier returned null");
+            this.ownedDatabase = null;
+            migrate = true;
+        } else {
+            EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+            this.ownedDatabase = db;
+            ds = db.dataSource();
+            migrate = false; // already migrated in template DB
+        }
+        this.activeDataSource = ds;
+
+        Varde.Builder builder = Varde.builder(ds)
+            .migrateSchema(migrate)
             .managePartitions(false)
             .clockOffsetSupplier(clockOffset::get)
             .heartbeatInterval(Duration.ofMillis(200))
@@ -54,19 +87,22 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
             c.accept(builder);
         }
         Varde engine = builder.build();
+        this.tester = VardeTester.of(List.of(engine), this::advanceClock);
         engine.start();
         this.varde = engine;
     }
 
     @Override
     public void afterEach(ExtensionContext context) {
+        this.tester = null;
         Varde engine = this.varde;
         this.varde = null;
         if (engine != null) {
             engine.close();
         }
-        EmbeddedVardePostgres.TestDatabase db = this.database;
-        this.database = null;
+        this.activeDataSource = null;
+        EmbeddedVardePostgres.TestDatabase db = this.ownedDatabase;
+        this.ownedDatabase = null;
         if (db != null) {
             db.close();
         }
@@ -76,8 +112,13 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         return Objects.requireNonNull(varde, "VardeExtension has not been initialized");
     }
 
+    /** Returns the {@link VardeTester} attached to this test's engine and movable DB clock. */
+    public VardeTester tester() {
+        return Objects.requireNonNull(tester, "VardeExtension has not been initialized");
+    }
+
     public DataSource dataSource() {
-        return Objects.requireNonNull(database, "VardeExtension has not been initialized").dataSource();
+        return Objects.requireNonNull(activeDataSource, "VardeExtension has not been initialized");
     }
 
     /** Current simulated DB clock offset applied via {@code varde.clock_offset}. */

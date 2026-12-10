@@ -497,6 +497,28 @@ final class PostgresProtocol {
         return new VardeAdmin.TopicStats(ready, active, scheduled, dead);
     }
 
+    /** Returns the earliest scheduled {@code run_at} and current DB {@code tx_now()} for a topic, if any scheduled row exists. */
+    Optional<NextScheduled> nextScheduledRun(Connection conn, short topicId) throws SQLException {
+        applyClockOffset(conn);
+        String sql = """
+            SELECT min(run_at), varde.tx_now()
+            FROM varde.run_queue
+            WHERE topic_id = ? AND state = 2
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    Timestamp next = rs.getTimestamp(1);
+                    if (next != null) {
+                        return Optional.of(new NextScheduled(next.toInstant(), rs.getTimestamp(2).toInstant()));
+                    }
+                }
+                return Optional.empty();
+            }
+        }
+    }
+
     List<VardeAdmin.TopicQueueSnapshot> queueSnapshots(Connection conn) throws SQLException {
         applyClockOffset(conn);
         String sql = """
@@ -1142,4 +1164,6 @@ final class PostgresProtocol {
     record HousekeepResult(int promoted, int expiredTtl, int requeued, @Nullable Instant nextWakeAt) {}
 
     record ExpiredPartition(String parentRel, String partitionRel, boolean detachPending) {}
+
+    record NextScheduled(Instant nextRunAt, Instant dbNow) {}
 }

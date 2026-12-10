@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
@@ -108,6 +110,11 @@ public final class VardeEngine implements Varde {
     private final ReentrantLock housekeepLock = new ReentrantLock();
     private final Condition housekeepWake = housekeepLock.newCondition();
     private final AtomicLong housekeepEpoch = new AtomicLong();
+
+    // Test hooks used by varde-junit's VardeTester (zero cost in production when unset)
+    private final AtomicReference<@Nullable Predicate<String>> testHoldTopic = new AtomicReference<>();
+    private final AtomicReference<@Nullable BiPredicate<String, List<Long>>> testLoseCommit = new AtomicReference<>();
+    private final List<PushCaptureListener> pushCaptureListeners = new CopyOnWriteArrayList<>();
 
     // H4: Dedicated single-thread platform executors — heartbeat is never shared with maintenance or NOTIFY
     private @Nullable ScheduledExecutorService heartbeatScheduler;
@@ -479,6 +486,84 @@ public final class VardeEngine implements Varde {
         return bus != null && bus.usesDirectListenConnection();
     }
 
+    /** Test hook: installs an in-memory claim hold predicate (true = hold topic) and returns the previous one. */
+    public @Nullable Predicate<String> setTopicHold(@Nullable Predicate<String> holdPredicate) {
+        Predicate<String> previous = testHoldTopic.getAndSet(holdPredicate);
+        wakeAllTopics();
+        return previous;
+    }
+
+    /** Test hook: true if the given topic is currently held back from claiming in memory. */
+    public boolean isTopicHeld(String topicName) {
+        Predicate<String> hold = testHoldTopic.get();
+        return hold != null && hold.test(topicName);
+    }
+
+    /** Test hook: installs a predicate that rolls back and requeues a batch's completion to simulate a pre-commit crash. */
+    public void setLoseCommitPredicate(@Nullable BiPredicate<String, List<Long>> predicate) {
+        testLoseCommit.set(predicate);
+    }
+
+    /** Test hook: observes every committed push (both direct pushes and staged handler pushes). */
+    public void addPushCaptureListener(PushCaptureListener listener) {
+        pushCaptureListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    /** Test hook: true while any topic worker on this node is executing or committing a batch. */
+    public boolean hasInFlightWorkers() {
+        for (TopicWorker<?> worker : workersByTopicId.values()) {
+            if (worker.inFlightCount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Test hook: true while any topic worker other than {@code allowedTopic} is executing or committing a batch. */
+    public boolean hasInFlightWorkersOtherThan(String allowedTopic) {
+        for (TopicWorker<?> worker : workersByTopicId.values()) {
+            if (!worker.topicName().equals(allowedTopic) && worker.inFlightCount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Test hook: cumulative number of claimed tasks across all workers on this node. */
+    public long totalClaimsCount() {
+        long sum = 0;
+        for (TopicWorker<?> worker : workersByTopicId.values()) {
+            sum += worker.totalClaimsCount();
+        }
+        return sum;
+    }
+
+    /** Test hook: wakes all topic workers immediately. */
+    public void wakeAllWorkers() {
+        wakeAllTopics();
+    }
+
+    /** Test hook: returns the earliest scheduled run_at and DB clock for a topic, if any scheduled task exists. */
+    public Optional<NextScheduledRun> nextScheduledRun(String topicName) {
+        return inTransaction(dataSource, conn -> {
+            Short tid = protocol.findTopicId(conn, topicName);
+            if (tid == null) {
+                return Optional.empty();
+            }
+            return protocol.nextScheduledRun(conn, tid)
+                .map(n -> new NextScheduledRun(n.nextRunAt(), n.dbNow()));
+        });
+    }
+
+    /** Listener notified after a push transaction commits (used by {@code VardeTester}). */
+    @FunctionalInterface
+    public interface PushCaptureListener {
+        void onCommittedPush(TopicRef<?> topic, List<? extends TaskDraft<?>> drafts, List<PushResult> results);
+    }
+
+    /** Earliest scheduled task timestamp alongside current DB time (used by {@code VardeTester.drain}). */
+    public record NextScheduledRun(Instant nextRunAt, Instant dbNow) {}
+
     @Override
     public void close() {
         if (!draining.compareAndSet(false, true)) {
@@ -613,7 +698,7 @@ public final class VardeEngine implements Varde {
             for (PushResult r : results) {
                 safeObserve(() -> observer.onPush(topic.name(), r.status()));
             }
-            return new PushOutcome(topic.name(), topicId, results, hasReady, hasScheduled);
+            return new PushOutcome(topic, topicId, List.copyOf(drafts), results, hasReady, hasScheduled);
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topic.name(), e);
         }
@@ -624,6 +709,11 @@ public final class VardeEngine implements Varde {
     }
 
     private void notifyAfterPush(PushOutcome outcome) {
+        if (!pushCaptureListeners.isEmpty()) {
+            for (PushCaptureListener listener : pushCaptureListeners) {
+                listener.onCommittedPush(outcome.topicRef(), outcome.drafts(), outcome.results());
+            }
+        }
         if (outcome.hasReady() && wakeUpBus != null) {
             wakeUpBus.announceReady(outcome.topicId());
         } else if (outcome.hasReady()) {
@@ -1039,12 +1129,17 @@ public final class VardeEngine implements Varde {
     }
 
     private record PushOutcome(
-        String topicName,
+        TopicRef<?> topicRef,
         short topicId,
+        List<? extends TaskDraft<?>> drafts,
         List<PushResult> results,
         boolean hasReady,
         boolean hasScheduled
-    ) {}
+    ) {
+        String topicName() {
+            return topicRef.name();
+        }
+    }
 
     // -----------------------------------------------------------------------
     // Virtual-thread topic worker (zero DB connection held during handler!)
@@ -1058,6 +1153,8 @@ public final class VardeEngine implements Varde {
         private final PayloadCodec<T> codec;
         private final java.util.concurrent.ThreadFactory handlerThreads;
         private final AtomicInteger shardCursor = new AtomicInteger();
+        private final AtomicInteger inFlight = new AtomicInteger();
+        private final AtomicLong totalClaims = new AtomicLong();
         private final ReentrantLock wakeLock = new ReentrantLock();
         private final Condition wakeCond = wakeLock.newCondition();
         private final AtomicLong wakeEpoch = new AtomicLong();
@@ -1099,6 +1196,18 @@ public final class VardeEngine implements Varde {
                 var _ = exec.submit(() -> workerLoop(slot, claimLimit));
                 remaining -= claimLimit;
             }
+        }
+
+        String topicName() {
+            return topicRef.name();
+        }
+
+        int inFlightCount() {
+            return inFlight.get();
+        }
+
+        long totalClaimsCount() {
+            return totalClaims.get();
         }
 
         void wake() {
@@ -1155,6 +1264,14 @@ public final class VardeEngine implements Varde {
                         // Read the wake epoch BEFORE claiming: a push that commits while the claim is in
                         // flight (and so is not seen by it) must still cut the following poll wait short.
                         long wakeSeen = wakeEpoch.get();
+                        if (isTopicHeld(topicRef.name())) {
+                            if (!prefetched.isEmpty()) {
+                                releasePrefetchedOnDrain(prefetched);
+                                prefetched = List.of();
+                            }
+                            awaitWake(wakeSeen, options.pollInterval().toMillis());
+                            continue;
+                        }
                         List<PostgresProtocol.ClaimedRow> rows;
                         if (!prefetched.isEmpty()) {
                             rows = prefetched;
@@ -1174,7 +1291,13 @@ public final class VardeEngine implements Varde {
                             continue;
                         }
 
-                        prefetched = executeAndFinish(rows, claimLimit);
+                        totalClaims.addAndGet(rows.size());
+                        inFlight.incrementAndGet();
+                        try {
+                            prefetched = executeAndFinish(rows, claimLimit);
+                        } finally {
+                            inFlight.decrementAndGet();
+                        }
                     } catch (Throwable t) {
                         if (isFatalError(t)) {
                             throw (Error) t;
@@ -1517,6 +1640,8 @@ public final class VardeEngine implements Varde {
                 && succeeded.size() == rows.size()
                 && hooks.isEmpty()
                 && stagedPushes.isEmpty()
+                && testLoseCommit.get() == null
+                && !isTopicHeld(topicRef.name())
                 && rows.size() == claimLimit
                 && !draining.get()
                 && !closed.get()
@@ -1544,84 +1669,102 @@ public final class VardeEngine implements Varde {
 
             // General atomic completion transaction (allowed during graceful drain H3!)
             List<PushOutcome> committedPushes = new ArrayList<>();
-            inTransactionVoidRetrying(dataSource, true, conn -> {
-                committedPushes.clear();
-                if (!succeeded.isEmpty()) {
-                    long[] ids = new long[succeeded.size()];
-                    int[] claims = new int[succeeded.size()];
-                    for (int i = 0; i < succeeded.size(); i++) {
-                        ids[i] = succeeded.get(i).taskId();
-                        claims[i] = succeeded.get(i).claimToken();
+            try {
+                inTransactionVoidRetrying(dataSource, true, conn -> {
+                    committedPushes.clear();
+                    if (!succeeded.isEmpty()) {
+                        long[] ids = new long[succeeded.size()];
+                        int[] claims = new int[succeeded.size()];
+                        for (int i = 0; i < succeeded.size(); i++) {
+                            ids[i] = succeeded.get(i).taskId();
+                            claims[i] = succeeded.get(i).claimToken();
+                        }
+                        int completed = protocol.completeBatch(conn, nodeId.get(), ids, claims);
+                        if (completed < succeeded.size()) {
+                            throw new SQLException("Fenced completion on topic " + topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
+                        }
+                        for (CommitHook hook : hooks) {
+                            hook.onCommit(conn);
+                        }
+                        for (StagedPush<?> staged : stagedPushes) {
+                            committedPushes.add(pushStaged(conn, staged));
+                        }
                     }
-                    int completed = protocol.completeBatch(conn, nodeId.get(), ids, claims);
-                    if (completed < succeeded.size()) {
-                        throw new SQLException("Fenced completion on topic " + topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
-                    }
-                    for (CommitHook hook : hooks) {
-                        hook.onCommit(conn);
-                    }
-                    for (StagedPush<?> staged : stagedPushes) {
-                        committedPushes.add(pushStaged(conn, staged));
-                    }
-                }
 
-                if (!cancelled.isEmpty()) {
-                    long[] ids = new long[cancelled.size()];
-                    int[] claims = new int[cancelled.size()];
-                    for (int i = 0; i < cancelled.size(); i++) {
-                        ids[i] = cancelled.get(i).taskId();
-                        claims[i] = cancelled.get(i).claimToken();
+                    if (!cancelled.isEmpty()) {
+                        long[] ids = new long[cancelled.size()];
+                        int[] claims = new int[cancelled.size()];
+                        for (int i = 0; i < cancelled.size(); i++) {
+                            ids[i] = cancelled.get(i).taskId();
+                            claims[i] = cancelled.get(i).claimToken();
+                        }
+                        protocol.cancelActiveBatch(conn, nodeId.get(), ids, claims);
                     }
-                    protocol.cancelActiveBatch(conn, nodeId.get(), ids, claims);
-                }
 
-                if (!filtered.isEmpty()) {
-                    int n = filtered.size();
-                    long[] ids = new long[n];
-                    int[] claims = new int[n];
-                    String[] reasons = new String[n];
-                    for (int i = 0; i < n; i++) {
-                        FilteredItem f = filtered.get(i);
-                        ids[i] = f.taskId();
-                        claims[i] = f.claimToken();
-                        reasons[i] = f.reason();
+                    if (!filtered.isEmpty()) {
+                        int n = filtered.size();
+                        long[] ids = new long[n];
+                        int[] claims = new int[n];
+                        String[] reasons = new String[n];
+                        for (int i = 0; i < n; i++) {
+                            FilteredItem f = filtered.get(i);
+                            ids[i] = f.taskId();
+                            claims[i] = f.claimToken();
+                            reasons[i] = f.reason();
+                        }
+                        protocol.filterBatch(conn, nodeId.get(), ids, claims, reasons);
                     }
-                    protocol.filterBatch(conn, nodeId.get(), ids, claims, reasons);
-                }
 
-                if (!failed.isEmpty()) {
-                    int n = failed.size();
-                    long[] ids = new long[n];
-                    int[] claims = new int[n];
-                    short[] kinds = new short[n];
-                    String[] errs = new String[n];
-                    @Nullable Long[] retryMs = new @Nullable Long[n];
-                    for (int i = 0; i < n; i++) {
-                        FailedItem f = failed.get(i);
-                        ids[i] = f.taskId();
-                        claims[i] = f.claimToken();
-                        kinds[i] = f.kind();
-                        errs[i] = f.error();
-                        retryMs[i] = f.retryInMs();
+                    if (!failed.isEmpty()) {
+                        int n = failed.size();
+                        long[] ids = new long[n];
+                        int[] claims = new int[n];
+                        short[] kinds = new short[n];
+                        String[] errs = new String[n];
+                        @Nullable Long[] retryMs = new @Nullable Long[n];
+                        for (int i = 0; i < n; i++) {
+                            FailedItem f = failed.get(i);
+                            ids[i] = f.taskId();
+                            claims[i] = f.claimToken();
+                            kinds[i] = f.kind();
+                            errs[i] = f.error();
+                            retryMs[i] = f.retryInMs();
+                        }
+                        protocol.failBatch(conn, nodeId.get(), ids, claims, kinds, errs, retryMs);
                     }
-                    protocol.failBatch(conn, nodeId.get(), ids, claims, kinds, errs, retryMs);
-                }
 
-                if (!later.isEmpty()) {
-                    Instant now = protocol.dbNow(conn);
-                    int n = later.size();
-                    long[] ids = new long[n];
-                    int[] claims = new int[n];
-                    Instant[] runAts = new Instant[n];
-                    for (int i = 0; i < n; i++) {
-                        LaterItem l = later.get(i);
-                        ids[i] = l.taskId();
-                        claims[i] = l.claimToken();
-                        runAts[i] = now.plus(l.delay());
+                    if (!later.isEmpty()) {
+                        Instant now = protocol.dbNow(conn);
+                        int n = later.size();
+                        long[] ids = new long[n];
+                        int[] claims = new int[n];
+                        Instant[] runAts = new Instant[n];
+                        for (int i = 0; i < n; i++) {
+                            LaterItem l = later.get(i);
+                            ids[i] = l.taskId();
+                            claims[i] = l.claimToken();
+                            runAts[i] = now.plus(l.delay());
+                        }
+                        protocol.laterBatch(conn, nodeId.get(), ids, claims, runAts);
                     }
-                    protocol.laterBatch(conn, nodeId.get(), ids, claims, runAts);
-                }
-            });
+
+                    BiPredicate<String, List<Long>> lose = testLoseCommit.get();
+                    if (lose != null) {
+                        List<Long> batchIds = new ArrayList<>(rows.size());
+                        for (PostgresProtocol.ClaimedRow row : rows) {
+                            batchIds.add(row.taskId());
+                        }
+                        if (lose.test(topicRef.name(), batchIds)) {
+                            throw new SimulatedCrashRollback();
+                        }
+                    }
+                });
+            } catch (SimulatedCrashRollback _) {
+                // Completion tx rolled back (losing CommitHooks + staged pushes); hand tasks back uncounted for immediate redelivery
+                requeueUncountedImmediately(rows);
+                wakeTopic(topicId);
+                return List.of();
+            }
 
             for (PushOutcome pushed : committedPushes) {
                 announceCommitted(pushed);
@@ -1631,6 +1774,25 @@ public final class VardeEngine implements Varde {
                 wakeHousekeeper();
             }
             return List.of();
+        }
+
+        private void requeueUncountedImmediately(List<PostgresProtocol.ClaimedRow> rows) {
+            int n = rows.size();
+            long[] ids = new long[n];
+            int[] claims = new int[n];
+            short[] kinds = new short[n];
+            String[] errs = new String[n];
+            @Nullable Long[] retryMs = new @Nullable Long[n];
+            for (int i = 0; i < n; i++) {
+                PostgresProtocol.ClaimedRow r = rows.get(i);
+                ids[i] = r.taskId();
+                claims[i] = r.claimToken();
+                kinds[i] = 1; // uncounted
+                errs[i] = "Simulated pre-commit crash for deliverTwice";
+                retryMs[i] = 0L;
+            }
+            inTransactionVoidRetrying(dataSource, true, conn ->
+                protocol.failBatch(conn, nodeId.get(), ids, claims, kinds, errs, retryMs));
         }
 
         /** Waits up to {@code timeoutMs} unless a wake-up arrived since {@code seen} was read. */
@@ -1697,6 +1859,12 @@ public final class VardeEngine implements Varde {
     private record FilteredItem(long taskId, int claimToken, String reason) {}
 
     private record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}
+
+    private static final class SimulatedCrashRollback extends RuntimeException {
+        SimulatedCrashRollback() {
+            super(null, null, true, false);
+        }
+    }
 
     private static final class DeadlineGuard implements AutoCloseable {
         static final DeadlineGuard NOOP = new DeadlineGuard();

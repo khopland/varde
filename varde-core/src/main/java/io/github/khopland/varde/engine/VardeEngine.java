@@ -72,6 +72,8 @@ public final class VardeEngine implements Varde {
     private final boolean migrateSchema;
     private final boolean managePartitions;
     private final boolean listenNotifications;
+    private final boolean processingEnabled;
+    private final Set<String> enabledWorkerTopics;
     private final Duration heartbeatInterval;
     private final Duration nodeLease;
     private final Duration shutdownDrainTimeout;
@@ -123,6 +125,8 @@ public final class VardeEngine implements Varde {
         boolean migrateSchema,
         boolean managePartitions,
         boolean listenNotifications,
+        boolean processingEnabled,
+        Set<String> enabledWorkerTopics,
         Duration heartbeatInterval,
         Duration nodeLease,
         Duration shutdownDrainTimeout,
@@ -140,6 +144,8 @@ public final class VardeEngine implements Varde {
         this.migrateSchema = migrateSchema;
         this.managePartitions = managePartitions;
         this.listenNotifications = listenNotifications;
+        this.processingEnabled = processingEnabled;
+        this.enabledWorkerTopics = enabledWorkerTopics;
         this.heartbeatInterval = heartbeatInterval;
         this.nodeLease = nodeLease;
         this.shutdownDrainTimeout = shutdownDrainTimeout;
@@ -186,25 +192,30 @@ public final class VardeEngine implements Varde {
                         : protocol.getOrCreateTopic(conn, reg.ref().name());
                     topicIds.put(reg.ref().name(), tid);
                 }
-                return protocol.registerNode(conn, nodeName, nodeLease);
+                return processingEnabled ? protocol.registerNode(conn, nodeName, nodeLease) : 0L;
             });
             nodeId.set(id);
             lastHeartbeatOk.set(true);
             lastHeartbeatAt.set(Instant.now());
-            lastHeartbeatSuccessNanos.set(regStartNanos);
+            lastHeartbeatSuccessNanos.set(processingEnabled ? regStartNanos : 0L);
+
+            this.notifyScheduler = Executors.newSingleThreadScheduledExecutor(r ->
+                Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
+            boolean shouldListen = processingEnabled && listenNotifications && !enabledWorkerTopics.isEmpty();
+            this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, shouldListen, notifyScheduler, this::wakeTopic);
+            this.wakeUpBus.start();
+
+            if (!processingEnabled) {
+                return;
+            }
 
             this.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
             this.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
-            this.notifyScheduler = Executors.newSingleThreadScheduledExecutor(r ->
-                Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
             this.deadlineScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-deadline-" + id).unstarted(r));
             this.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
-
-            this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, notifyScheduler, this::wakeTopic);
-            this.wakeUpBus.start();
 
             long hbMs = heartbeatInterval.toMillis();
             var _ = heartbeatScheduler.scheduleWithFixedDelay(this::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
@@ -215,7 +226,7 @@ public final class VardeEngine implements Varde {
             this.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(this::housekeepLoop);
 
             for (TopicRegistration<?> reg : registrations) {
-                if (reg.hasWorker()) {
+                if (reg.hasWorker() && enabledWorkerTopics.contains(reg.ref().name())) {
                     short tid = Objects.requireNonNull(topicIds.get(reg.ref().name()));
                     startTopicWorker(tid, reg);
                 }
@@ -319,6 +330,21 @@ public final class VardeEngine implements Varde {
             names.add(reg.ref().name());
         }
         return List.copyOf(names);
+    }
+
+    /** Returns the names of topics actively processed by local workers on this node. */
+    public Set<String> processingTopicNames() {
+        return enabledWorkerTopics;
+    }
+
+    /** Returns the effective {@link TopicOptions} for a registered topic, or null if not registered. */
+    public @Nullable TopicOptions registeredTopicOptions(String topicName) {
+        for (TopicRegistration<?> reg : registrations) {
+            if (reg.ref().name().equals(topicName)) {
+                return reg.options();
+            }
+        }
+        return null;
     }
 
     @Override
@@ -511,7 +537,7 @@ public final class VardeEngine implements Varde {
     // Push encoding & post-commit wake-up
     // -----------------------------------------------------------------------
     private <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts, boolean allowCacheTopicId) {
-        return pushOnConnection(conn, drafts, allowCacheTopicId, null, null);
+        return pushOnConnection(conn, drafts, allowCacheTopicId, null, null, null);
     }
 
     private <T> PushOutcome pushOnConnection(
@@ -519,7 +545,8 @@ public final class VardeEngine implements Varde {
         List<TaskDraft<T>> drafts,
         boolean allowCacheTopicId,
         @Nullable Long parentId,
-        @Nullable Long rootId
+        @Nullable Long rootId,
+        @Nullable Map<String, String> preCapturedSystemMeta
     ) {
         TopicRef<T> topic = drafts.getFirst().topic();
         for (int i = 1; i < drafts.size(); i++) {
@@ -562,7 +589,9 @@ public final class VardeEngine implements Varde {
                         "Encoded payload for topic '" + topic.name() + "' is " + bytes.length
                             + " bytes, exceeding maxPayloadBytes=" + maxPayloadBytes);
                 }
-                Map<String, String> capturedMeta = safeCaptureSystemMeta(topic.name());
+                Map<String, String> capturedMeta = preCapturedSystemMeta != null
+                    ? preCapturedSystemMeta
+                    : safeCaptureSystemMeta(topic.name());
                 encoded.add(new PostgresProtocol.EncodedPush(
                     draft.identifier(),
                     codec.contentType(),
@@ -591,7 +620,7 @@ public final class VardeEngine implements Varde {
     }
 
     private <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
-        return pushOnConnection(conn, staged.drafts(), false, staged.parentId(), staged.rootId());
+        return pushOnConnection(conn, staged.drafts(), false, staged.parentId(), staged.rootId(), staged.systemMeta());
     }
 
     private void notifyAfterPush(PushOutcome outcome) {
@@ -1667,7 +1696,7 @@ public final class VardeEngine implements Varde {
 
     private record FilteredItem(long taskId, int claimToken, String reason) {}
 
-    private record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId) {}
+    private record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}
 
     private static final class DeadlineGuard implements AutoCloseable {
         static final DeadlineGuard NOOP = new DeadlineGuard();
@@ -1886,7 +1915,8 @@ public final class VardeEngine implements Varde {
         public <C> void push(TaskDraft<C> draft) {
             Objects.requireNonNull(draft, "draft");
             long root = row.rootId() != null ? row.rootId() : row.taskId();
-            staged.add(new StagedPush<>(List.of(draft), row.taskId(), root));
+            Map<String, String> meta = safeCaptureSystemMeta(draft.topic().name());
+            staged.add(new StagedPush<>(List.of(draft), row.taskId(), root, meta));
         }
 
         @Override
@@ -1903,7 +1933,8 @@ public final class VardeEngine implements Varde {
                 }
             }
             long root = row.rootId() != null ? row.rootId() : row.taskId();
-            staged.add(new StagedPush<>(copy, row.taskId(), root));
+            Map<String, String> meta = safeCaptureSystemMeta(firstTopic);
+            staged.add(new StagedPush<>(copy, row.taskId(), root, meta));
         }
     }
 
@@ -1982,6 +2013,11 @@ public final class VardeEngine implements Varde {
                 }
                 return protocol.recentOutcomes(conn, tid, topic.name(), limit);
             });
+        }
+
+        @Override
+        public List<TopicQueueSnapshot> queueSnapshots() {
+            return inTransaction(dataSource, protocol::queueSnapshots);
         }
     }
 }

@@ -37,6 +37,7 @@ final class WakeUpBus implements AutoCloseable {
     private final DataSource dataSource;
     private final PoolInfo.@Nullable Direct directListen;
     private final long originNodeId;
+    private final boolean notifyEnabled;
     private final boolean listenEnabled;
     private final Consumer<Short> onTopicReady;
     private final Set<Short> pendingTopics = ConcurrentHashMap.newKeySet();
@@ -49,14 +50,16 @@ final class WakeUpBus implements AutoCloseable {
     WakeUpBus(
         DataSource dataSource,
         long originNodeId,
+        boolean notifyEnabled,
         boolean listenEnabled,
         ScheduledExecutorService scheduler,
         Consumer<Short> onTopicReady
     ) {
         this.dataSource = dataSource;
-        this.directListen = PoolInfo.direct(dataSource).orElse(null);
+        this.directListen = listenEnabled ? PoolInfo.direct(dataSource).orElse(null) : null;
         this.listenFromPool = this.directListen == null;
         this.originNodeId = originNodeId;
+        this.notifyEnabled = notifyEnabled;
         this.listenEnabled = listenEnabled;
         this.scheduler = scheduler;
         this.onTopicReady = onTopicReady;
@@ -82,7 +85,7 @@ final class WakeUpBus implements AutoCloseable {
     /** Schedules a post-commit debounced NOTIFY for the given topic (and wakes local workers immediately). */
     void announceReady(short topicId) {
         onTopicReady.accept(topicId);
-        if (closed.get() || !listenEnabled) {
+        if (closed.get() || !notifyEnabled) {
             return;
         }
         pendingTopics.add(topicId);

@@ -497,6 +497,61 @@ final class PostgresProtocol {
         return new VardeAdmin.TopicStats(ready, active, scheduled, dead);
     }
 
+    List<VardeAdmin.TopicQueueSnapshot> queueSnapshots(Connection conn) throws SQLException {
+        applyClockOffset(conn);
+        String sql = """
+            SELECT t.name,
+                   COALESCE(q.ready, 0)                                  AS ready,
+                   COALESCE(q.active, 0)                                 AS active,
+                   COALESCE(q.scheduled, 0)                              AS scheduled,
+                   COALESCE(d.dead_letter, 0)                            AS dead_letter,
+                   COALESCE(q.failing, 0) + COALESCE(d.dead_letter, 0)   AS failing,
+                   q.oldest_ready_at,
+                   LEAST(q.oldest_failing_at, d.oldest_dead_at)          AS oldest_failing_at,
+                   varde.tx_now()                                        AS taken_at
+            FROM varde.topic t
+            LEFT JOIN (
+                SELECT topic_id,
+                       count(*) FILTER (WHERE state = 0)                 AS ready,
+                       count(*) FILTER (WHERE state = 1)                 AS active,
+                       count(*) FILTER (WHERE state = 2)                 AS scheduled,
+                       count(*) FILTER (WHERE failures > 0)              AS failing,
+                       min(created_at) FILTER (WHERE state = 0)          AS oldest_ready_at,
+                       min(first_failed_at) FILTER (WHERE failures > 0)  AS oldest_failing_at
+                FROM varde.run_queue
+                GROUP BY topic_id
+            ) q ON q.topic_id = t.id
+            LEFT JOIN (
+                SELECT topic_id,
+                       count(*)      AS dead_letter,
+                       min(dead_at)  AS oldest_dead_at
+                FROM varde.dead_letter
+                GROUP BY topic_id
+            ) d ON d.topic_id = t.id
+            ORDER BY t.name ASC
+            """;
+        List<VardeAdmin.TopicQueueSnapshot> result = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Timestamp oldestReady = rs.getTimestamp(7);
+                Timestamp oldestFailing = rs.getTimestamp(8);
+                result.add(new VardeAdmin.TopicQueueSnapshot(
+                    rs.getString(1),
+                    rs.getLong(2),
+                    rs.getLong(3),
+                    rs.getLong(4),
+                    rs.getLong(5),
+                    rs.getLong(6),
+                    oldestReady != null ? oldestReady.toInstant() : null,
+                    oldestFailing != null ? oldestFailing.toInstant() : null,
+                    rs.getTimestamp(9).toInstant()
+                ));
+            }
+        }
+        return result;
+    }
+
     List<VardeAdmin.DeadLetterTask> deadLetters(Connection conn, short topicId, String topicName, int limit) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
             "SELECT task_id, identifier, claims, failures, created_at, dead_at, content_type, payload, headers, last_error "

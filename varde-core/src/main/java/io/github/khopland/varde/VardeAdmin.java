@@ -28,7 +28,23 @@ public interface VardeAdmin {
 
     List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit);
 
+    /** Single-query queue depth and oldest-task age snapshot for every topic in the store. */
+    List<TopicQueueSnapshot> queueSnapshots();
+
     record TopicStats(long ready, long active, long scheduled, long deadLetter) {}
+
+    /** Point-in-time queue counts and SLA ages for one topic. */
+    record TopicQueueSnapshot(
+        String topic,
+        long ready,
+        long active,
+        long scheduled,
+        long deadLetter,
+        long failing,
+        @Nullable Instant oldestReadyAt,
+        @Nullable Instant oldestFailingAt,
+        Instant takenAt
+    ) {}
 
     @SuppressWarnings("ArrayRecordComponent")
     record DeadLetterTask(

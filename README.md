@@ -263,6 +263,17 @@ mvn verify -f examples/quickstart
 mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
 ```
 
+`SqlStateMachineRandomTest` (in `varde-junit`) runs seeded random sequences of every SQL state-machine operation
+(push in all insertion modes, claim, complete, fail, later, filter, cancel, revive, discard, run-now, replay,
+housekeeping, node loss, pause, and stale-token probes) against a small in-memory reference model, and compares every
+`run_queue`, `dead_letter`, `task_outcome`, and node row after each step. CI runs 12 fixed seeds; the nightly
+workflow runs 200 fresh seeds of 2,000 steps. To replay or extend a run locally:
+
+```bash
+mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=count:50 -Dvarde.random.steps=2000
+mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=<seed> -Dvarde.random.steps=<step>
+```
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).

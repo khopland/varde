@@ -25,7 +25,7 @@ import java.util.Objects;
  *       Topics share daily partitions, so the longest retention of any topic is dropped by partition and
  *       topics with a shorter one are purged row by row.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
- *       Bump this whenever changing persisted settings (ordering, retry policy, group cap, dead-letter
+ *       Bump this whenever changing persisted settings (ordering, retry policy, dead-letter
  *       lane blocking, or retention) so newer nodes upgrade the row while restarting older nodes never
  *       overwrite it.</li>
  * </ul>
@@ -33,7 +33,6 @@ import java.util.Objects;
 public record TopicOptions(
     Ordering ordering,
     boolean blockLaneOnDeadLetter,
-    int maxActivePerGroup,
     RetryPolicy retryPolicy,
     int concurrency,
     int batchSize,
@@ -53,9 +52,6 @@ public record TopicOptions(
         Objects.requireNonNull(pollInterval, "pollInterval");
         Objects.requireNonNull(batchDeadline, "batchDeadline");
         Objects.requireNonNull(listeningPollInterval, "listeningPollInterval");
-        if (maxActivePerGroup < 0) {
-            throw new IllegalArgumentException("maxActivePerGroup must be >= 0");
-        }
         if (concurrency < 1) {
             throw new IllegalArgumentException("concurrency must be >= 1");
         }
@@ -82,7 +78,6 @@ public record TopicOptions(
     public TopicOptions(
         Ordering ordering,
         boolean blockLaneOnDeadLetter,
-        int maxActivePerGroup,
         RetryPolicy retryPolicy,
         int concurrency,
         int batchSize,
@@ -94,7 +89,6 @@ public record TopicOptions(
         this(
             ordering,
             blockLaneOnDeadLetter,
-            maxActivePerGroup,
             retryPolicy,
             concurrency,
             batchSize,
@@ -114,7 +108,6 @@ public record TopicOptions(
     public TopicOptions(
         Ordering ordering,
         boolean blockLaneOnDeadLetter,
-        int maxActivePerGroup,
         RetryPolicy retryPolicy,
         int concurrency,
         int batchSize,
@@ -124,7 +117,6 @@ public record TopicOptions(
         this(
             ordering,
             blockLaneOnDeadLetter,
-            maxActivePerGroup,
             retryPolicy,
             concurrency,
             batchSize,
@@ -138,7 +130,6 @@ public record TopicOptions(
     public TopicOptions(
         Ordering ordering,
         boolean blockLaneOnDeadLetter,
-        int maxActivePerGroup,
         RetryPolicy retryPolicy,
         int concurrency,
         int batchSize,
@@ -149,7 +140,6 @@ public record TopicOptions(
         this(
             ordering,
             blockLaneOnDeadLetter,
-            maxActivePerGroup,
             retryPolicy,
             concurrency,
             batchSize,
@@ -171,7 +161,6 @@ public record TopicOptions(
     public static final class Builder {
         private Ordering ordering = Ordering.FIFO;
         private boolean blockLaneOnDeadLetter = false;
-        private int maxActivePerGroup = 0;
         private RetryPolicy retryPolicy = RetryPolicy.standard();
         private int concurrency = 4;
         private int batchSize = 10;
@@ -188,11 +177,6 @@ public record TopicOptions(
 
         public Builder blockLaneOnDeadLetter(boolean block) {
             this.blockLaneOnDeadLetter = block;
-            return this;
-        }
-
-        public Builder maxActivePerGroup(int maxActivePerGroup) {
-            this.maxActivePerGroup = maxActivePerGroup;
             return this;
         }
 
@@ -233,7 +217,7 @@ public record TopicOptions(
 
         /**
          * Idle poll interval while {@code LISTEN} is connected (default 2 s; never shorter than
-         * {@link #pollInterval}). Set it to the {@code pollInterval} for topics fed by SQL pushes or CDC triggers.
+         * {@link #pollInterval}).
          */
         public Builder listeningPollInterval(Duration listeningPollInterval) {
             this.listeningPollInterval = Objects.requireNonNull(listeningPollInterval, "listeningPollInterval");
@@ -244,7 +228,6 @@ public record TopicOptions(
             return new TopicOptions(
                 ordering,
                 blockLaneOnDeadLetter,
-                maxActivePerGroup,
                 retryPolicy,
                 concurrency,
                 batchSize,

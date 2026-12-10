@@ -42,7 +42,7 @@ class VardeBenchmarkSmokeTest {
         assertThat(r.singularOverlaps()).isZero();
         assertThat(r.walBytes()).isPositive();
         assertThat(r.transactions()).isPositive();
-        assertThat(r.functions()).extracting(SustainedBenchmark.FunctionStat::function).contains("_claim", "_push_batch");
+        assertThat(r.functions()).isEmpty();
         assertThat(r.indexes()).isNotEmpty();
         assertThat(r.tables()).extracting(SustainedBenchmark.TableStat::table).contains("run_queue", "task_body", "task_outcome");
         assertThat(SustainedBenchmark.toJson(r)).contains("\"functions\"", "\"indexes\"");

@@ -116,7 +116,6 @@ public interface VardeAdmin {
         String state,
         int claims,
         int failures,
-        @Nullable String groupKey,
         @Nullable Long parentId,
         @Nullable Long rootId,
         Instant createdAt,
@@ -131,7 +130,6 @@ public interface VardeAdmin {
         String name,
         Ordering ordering,
         boolean blockLaneOnDeadLetter,
-        int maxActivePerGroup,
         int succeededRetentionDays,
         @Nullable Instant pausedAt,
         boolean processingLocally
@@ -201,7 +199,6 @@ public interface VardeAdmin {
         int priority,
         int claims,
         int failures,
-        @Nullable String groupKey,
         Instant createdAt,
         Instant runAt,
         @Nullable Instant expiresAt,

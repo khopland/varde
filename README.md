@@ -4,7 +4,7 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 
 ## Architecture
 
-- **Single protocol in `VOLATILE` PL/pgSQL (`varde._*`):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live once in Postgres — shared by JVM workers and the thin public [SQL API](#sql-api) (`varde.push`, CDC triggers, and the `register_node` / `heartbeat` / `claim` / `complete` / `fail` / `housekeep` worker protocol).
+- **Java + plain SQL state machine (zero PL/pgSQL functions):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live in small, readable Java classes (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `NodeLeaseStore`, `TopicStore`, `HousekeepingStore`, `PartitionManager`, `AdminStore`) executing plain SQL against Postgres. The schema ([V001__varde_schema.sql](varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql)) is pure DDL—tables, indexes, constraints, a sequence, and `varde.task_view`, with zero stored procedures.
 - **Vertical + horizontal table split:**
   - `varde.run_queue`: narrow hot scheduling rows with minimal partial indexes (zero planner GUC hacks).
   - `varde.task_body`: write-once partitioned `bytea` payload/headers store — never rewritten on claim, retry, or completion, joined via partition-pruned `(created_at, id)`.
@@ -52,8 +52,7 @@ after you call `afterCommit()` on the returned pusher; otherwise they wait for t
 Idle workers elect a single poller per topic (rather than polling from every concurrency slot) and poll every
 `pollInterval` (250 ms) only while the node's `LISTEN` connection is down. While it is up, pushes, completions, admin
 actions, and housekeeping on any node wake workers directly, so an idle topic re-polls only once every
-`listeningPollInterval` (2 s, never shorter than `pollInterval`) as a safety net. Topics fed mainly by SQL pushes or
-CDC triggers, which do not notify, should set `listeningPollInterval` to their `pollInterval`.
+`listeningPollInterval` (2 s, never shorter than `pollInterval`) as a safety net.
 
 A handler can enqueue follow-up work with `task.push(...)` / `task.pushAll(...)` / `task.coalesce(...)`. The drafts
 are staged in memory and inserted inside the task's completion transaction only when it returns
@@ -70,7 +69,7 @@ builder.topic(ORDERS, options, task -> {
 });
 ```
 
-Topic settings persisted in `varde.topic` (ordering, dead-letter lane blocking, group cap, retry policy, and retention)
+Topic settings persisted in `varde.topic` (ordering, dead-letter lane blocking, retry policy, and retention)
 are guarded by `TopicOptions.Builder.settingsVersion(int)` (default `0`). Bump `settingsVersion` when changing stored
 settings: newer nodes upgrade the row, conflicting nodes at the same version fail startup fast, and older nodes
 restarting during a rolling deploy leave the row intact while reporting `DEGRADED` in `health()` with every differing
@@ -212,44 +211,11 @@ The `varde-ui` dashboard exposes the same actions: per-topic queued tasks with r
 with revive and discard, outcome replay, pause/resume, identifier search, and node liveness. Every `POST` needs an
 authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on every request.
 
-## SQL API
+## Inspection View (`varde.task_view`)
 
-Everything in `varde._*` is internal and may change between minor versions. `varde.push`, the CDC triggers, and
-`varde.task_view` are the supported public SQL surface; the non-JVM worker protocol is experimental. Each function is
-a thin wrapper over the same `varde._*` rules the JVM engine uses.
-
-**Producing from SQL** (migrations, ad-hoc fixes, triggers):
-
-```sql
-SELECT varde.push('orders', 'order-42', convert_to('{"orderId":"order-42"}', 'UTF8'));      -- append
-SELECT varde.push('orders', 'order-42', NULL, p_coalesce => true, p_run_at => now() + interval '5 minutes');
-
--- Transactional CDC: enqueue one JSON task per row change, in the writing transaction
-SELECT varde.create_trigger('public.orders', 'orders-paid',
-    p_events => ARRAY['INSERT', 'UPDATE'], p_insertion => 'coalesce', p_condition => 'NEW.status = ''PAID''');
-SELECT varde.drop_trigger('public.orders', 'orders-paid');
-```
-
-SQL pushes never `NOTIFY` (that would take Postgres's global notify lock inside your transaction), so workers pick
-them up on their next idle poll (every `listeningPollInterval`, 2 s by default, while `LISTEN` is connected). `varde.create_trigger` / `drop_trigger` run DDL and are revoked from `PUBLIC`.
-
-**Inspecting:** `varde.task_view` is one row per task across `run_queue`, `dead_letter`, and `task_outcome`
+`varde.task_view` provides one row per task across `run_queue`, `dead_letter`, and `task_outcome`
 (`state` is `ready`, `active`, `scheduled`, `dead_letter`, `succeeded`, `cancelled`, `expired`, `discarded`, or
-`filtered`).
-
-**Non-JVM workers (experimental):** a worker in any language can process a topic with the same guarantees as a JVM
-node. These functions are not covered by 1.0 compatibility and may change in a minor release:
-
-| Step | Function |
-|---|---|
-| Join | `varde.register_node(name, lease_ms)` returns a node id |
-| Stay alive | `varde.heartbeat(node_id, lease_ms)` well within the lease; stop working if `alive` is false, and honour `cancel_requested_ids` |
-| Take work | `varde.claim(topic, node_id, limit)` returns tasks with their `claims` token |
-| Finish | `varde.complete(node_id, task_id, claims)` returns `false` when the claim was fenced; `varde.fail(node_id, task_id, claims, error, dead_letter, retry_in_ms)` returns `(applied, dead, next_run)` where `applied` is `false` when fenced |
-| Housekeep | `varde.housekeep(limit)` promotes due delayed/retrying tasks, expires TTLs, and requeues dead nodes' tasks; sleep until `next_wake_at` (compare with the returned `server_now`) and call it again. Only needed when no JVM node is running, but safe alongside them |
-| Leave | `varde.unregister_node(node_id)` requeues anything still active |
-
-There is no SQL `later`, `filter`, progress, or batch API; those stay on the JVM `Task` / `Decision` API.
+`filtered`) for ad-hoc SQL inspection and `VardeAdmin` lookups.
 
 ## 1.0 Scope
 
@@ -262,8 +228,8 @@ These are deliberate choices, not omissions:
   points to) for every outcome. Dead letters have no expiry: they stay until revived or discarded.
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
-- **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter` and `maxActivePerGroup`) are the
-  only orderings in the SQL state machine; there are no lanes, flows/feeds, or `suspendedUntil`. Topic-level traffic
+- **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the
+  only orderings in the state machine; there are no groups, lanes, flows/feeds, or `suspendedUntil`. Topic-level traffic
   controls (such as rate limiters and circuit breakers) can be built on top via the JVM `TopicExtension` API
   (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming.
 

@@ -20,6 +20,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.PostgresProtocol;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.junit.jupiter.api.Test;
@@ -155,8 +156,13 @@ class ReviewRegressionTest {
     void h1OrphanedActiveTaskOnLiveNodeIsReconciledAndNulInErrorIsStripped() throws Exception {
         long myNodeId = ((VardeEngine) ext.varde()).nodeId();
         // Manually insert an orphaned active task assigned to this live node (not in local activeTasks!)
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            st.execute("SELECT varde.push('rev-orphan', 'o-1', '\\x6f727068616e'::bytea, 'text')");
+            short topicId = protocol.getOrCreateTopic(conn, "rev-orphan");
+            protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                "o-1", "text", "orphan".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, null, null, null, null
+            )));
             st.execute("UPDATE varde.run_queue SET state = 1, node_id = " + myNodeId + ", claims = 1 WHERE identifier = 'o-1'");
         }
 
@@ -230,15 +236,10 @@ class ReviewRegressionTest {
 
     @Test
     void h5H6H8SqlInvariantsExpiredNodeStoppedBackoffNoOverflowAndDeadNodeCannotClaim() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ext.dataSource().getConnection()) {
-            // H5 + H8: Register a node, force expire it, verify _claim returns nothing and _promote_and_expire marks it stopped
-            long deadNode;
-            try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node('crashed', 100)")) {
-                try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    deadNode = rs.getLong(1);
-                }
-            }
+            // H5 + H8: Register a node, force expire it, verify claim returns nothing and promoteAndExpire marks it stopped
+            long deadNode = protocol.registerNode(conn, "crashed", Duration.ofMillis(100));
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.node SET expires_at = now() - interval '1 minute' WHERE id = ?")) {
                 ps.setLong(1, deadNode);
@@ -246,24 +247,17 @@ class ReviewRegressionTest {
             }
 
             // H8: Dead node cannot claim ready work
-            try (Statement st = conn.createStatement()) {
-                st.execute("SELECT varde.push('h8-topic', 'k1', '\\x31'::bytea, 'text')");
-            }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT task_id FROM varde.claim('h8-topic', ?, 5)")) {
-                ps.setLong(1, deadNode);
-                try (ResultSet rs = ps.executeQuery()) {
-                    assertThat(rs.next()).isFalse();
-                }
-            }
+            short h8Topic = protocol.getOrCreateTopic(conn, "h8-topic");
+            protocol.pushBatch(conn, h8Topic, List.of(new PostgresProtocol.EncodedPush(
+                "k1", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, null, null, null, null
+            )));
+            assertThat(protocol.claim(conn, h8Topic, deadNode, 5, 0)).isEmpty();
 
-            // H5: _promote_and_expire marks dead node stopped_at so next_wake_at is NOT in the past
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT next_wake_at FROM varde._promote_and_expire(500)")) {
-                rs.next();
-                var nextWake = rs.getTimestamp(1);
-                if (nextWake != null) {
-                    assertThat(nextWake.toInstant()).isAfter(java.time.Instant.now().minusSeconds(5));
-                }
+            // H5: promoteAndExpire marks dead node stopped_at so next_wake_at is NOT in the past
+            var hk = protocol.promoteAndExpire(conn, 500);
+            if (hk.nextWakeAt() != null) {
+                assertThat(hk.nextWakeAt()).isAfter(java.time.Instant.now().minusSeconds(5));
             }
             try (PreparedStatement ps = conn.prepareStatement("SELECT stopped_at FROM varde.node WHERE id = ?")) {
                 ps.setLong(1, deadNode);
@@ -273,39 +267,26 @@ class ReviewRegressionTest {
                 }
             }
 
-            // H6: High failure count (failures = 60, max_attempts = 100) never overflows bigint
+            // H6: High failure count (failures = 60, max_attempts = 100) never overflows long
             long liveNode = ((VardeEngine) ext.varde()).nodeId();
-            short highRetryTopic;
-            try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT varde._ensure_topic('h6-high-retry', 0::smallint, false, 0, 1000, 2.0, 300000, 0.2, 100, NULL, 7)")) {
-                try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    highRetryTopic = rs.getShort(1);
-                }
-            }
-            long highTaskId;
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT varde.push('h6-high-retry', 'big-retry', '\\x31'::bytea, 'text')")) {
-                rs.next();
-                highTaskId = rs.getLong(1);
-            }
+            short highRetryTopic = protocol.ensureTopic(conn, "h6-high-retry", TopicOptions.builder()
+                .retryPolicy(RetryPolicy.standard().attempts(100))
+                .build());
+            long highTaskId = protocol.pushBatch(conn, highRetryTopic, List.of(new PostgresProtocol.EncodedPush(
+                "big-retry", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, null, null, null, null
+            ))).getFirst().taskId();
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.run_queue SET state = 1, node_id = ?, claims = 61, failures = 60 WHERE task_id = ?")) {
                 ps.setLong(1, liveNode);
                 ps.setLong(2, highTaskId);
                 ps.executeUpdate();
             }
-            try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT dead, next_run FROM varde._fail_batch(?, ARRAY[?]::bigint[], ARRAY[61]::int[], ARRAY[0::smallint], ARRAY['err'], ARRAY[NULL::bigint])")) {
-                ps.setLong(1, liveNode);
-                ps.setLong(2, highTaskId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    assertThat(rs.next()).isTrue();
-                    assertThat(rs.getBoolean(1)).isFalse();
-                    assertThat(rs.getTimestamp(2)).isNotNull();
-                }
-            }
-            // Prevent highRetryTopic from polluting other assertions
+            var failOutcomes = protocol.failBatchDetailed(conn, liveNode, new long[] { highTaskId }, new int[] { 61 },
+                new short[] { 0 }, new String[] { "err" }, new Long[] { null });
+            assertThat(failOutcomes).hasSize(1);
+            assertThat(failOutcomes.getFirst().dead()).isFalse();
+            assertThat(failOutcomes.getFirst().nextRun()).isNotNull();
             assertThat(highRetryTopic).isGreaterThan((short) 0);
         }
     }
@@ -353,25 +334,19 @@ class ReviewRegressionTest {
 
     @Test
     void m12HighClaimsFromNormalRetriesOrLaterDoesNotTriggerFalseCrashLoopDeadLetterOnSingleNodeDeath() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ext.dataSource().getConnection()) {
-            long deadNode;
-            try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node('m12-dead', 100)")) {
-                try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    deadNode = rs.getLong(1);
-                }
-            }
+            long deadNode = protocol.registerNode(conn, "m12-dead", Duration.ofMillis(100));
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.node SET expires_at = now() - interval '1 minute' WHERE id = ?")) {
                 ps.setLong(1, deadNode);
                 ps.executeUpdate();
             }
-            long tid;
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT varde.push('m12-topic', 'poll-1', '\\x31'::bytea, 'text')")) {
-                rs.next();
-                tid = rs.getLong(1);
-            }
+            short topicId = protocol.getOrCreateTopic(conn, "m12-topic");
+            long tid = protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                "poll-1", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, null, null, null, null
+            ))).getFirst().taskId();
             // Simulate a long-lived polling task with 25 normal claims (e.g. Decision.later()) but 0 lease_requeues
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.run_queue SET state = 1, node_id = ?, claims = 25, lease_requeues = 0 WHERE task_id = ?")) {
@@ -379,11 +354,7 @@ class ReviewRegressionTest {
                 ps.setLong(2, tid);
                 ps.executeUpdate();
             }
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT requeued FROM varde._promote_and_expire(500)")) {
-                rs.next();
-                assertThat(rs.getInt(1)).isGreaterThanOrEqualTo(1);
-            }
+            assertThat(protocol.promoteAndExpire(conn, 500).requeued()).isGreaterThanOrEqualTo(1);
             // Task must be requeued to ready (state=0, lease_requeues=1), NOT dead-lettered!
             try (PreparedStatement ps = conn.prepareStatement("SELECT state, lease_requeues FROM varde.run_queue WHERE task_id = ?")) {
                 ps.setLong(1, tid);

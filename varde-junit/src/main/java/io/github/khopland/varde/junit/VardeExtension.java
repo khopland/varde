@@ -21,7 +21,7 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 
 /**
  * JUnit 6 extension providing an isolated embedded Postgres database (or an externally supplied
- * {@link DataSource} via {@link #withDataSource}), movable DB clock ({@code varde.clock_offset}),
+ * {@link DataSource} via {@link #withDataSource}), movable DB clock offset,
  * {@link VardeTester}, and managed {@link Varde} lifecycle.
  */
 public final class VardeExtension implements BeforeEachCallback, AfterEachCallback {
@@ -121,13 +121,13 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         return Objects.requireNonNull(activeDataSource, "VardeExtension has not been initialized");
     }
 
-    /** Current simulated DB clock offset applied via {@code varde.clock_offset}. */
+    /** Current simulated DB clock offset applied by {@code DbClock}. */
     public Duration clockOffset() {
         return clockOffset.get();
     }
 
     /**
-     * Advances Postgres's {@code varde.tx_now()}/{@code clock_now()} clock and triggers housekeeping,
+     * Advances Varde's simulated DB clock offset and triggers housekeeping,
      * keeping this test node's lease alive as simulated time passes.
      */
     public void advanceClock(Duration delta) {

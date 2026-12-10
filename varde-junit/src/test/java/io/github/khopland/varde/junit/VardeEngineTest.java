@@ -131,27 +131,6 @@ class VardeEngineTest {
             blockedLaneProcessed.add(task.payload());
             return Decision.success();
         })
-        .topic(GROUPED, TopicOptions.builder()
-            .ordering(Ordering.FIFO)
-            .maxActivePerGroup(1)
-            .concurrency(4)
-            .batchSize(1)
-            .pollInterval(Duration.ofMillis(20))
-            .build(), task -> {
-            String g = task.groupKey();
-            if (g != null && !activeGroups.add(g)) {
-                groupCapViolations.incrementAndGet();
-            }
-            try {
-                Thread.sleep(10);
-                groupProcessed.incrementAndGet();
-            } finally {
-                if (g != null) {
-                    activeGroups.remove(g);
-                }
-            }
-            return Decision.success();
-        })
         .topic(SINGULAR_ORDERED, TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
             .concurrency(6)
@@ -314,21 +293,6 @@ class VardeEngineTest {
         List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().recentOutcomes(ORDERS, 10);
         assertThat(outcomes).extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactlyInAnyOrder(VardeAdmin.Outcome.SUCCEEDED, VardeAdmin.Outcome.EXPIRED);
-    }
-
-    @Test
-    void fairGroupCapEnforcesMaxActivePerGroup() {
-        for (int i = 0; i < 16; i++) {
-            varde.varde().push(
-                TaskDraft.builder(GROUPED, "g-" + i)
-                    .groupKey("tenant-" + (i % 2))
-                    .payload("p-" + i)
-                    .build()
-            );
-        }
-        varde.awaitIdle(GROUPED, Duration.ofSeconds(5));
-        assertThat(groupProcessed.get()).isEqualTo(16);
-        assertThat(groupCapViolations.get()).isZero();
     }
 
     @Test

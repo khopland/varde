@@ -15,8 +15,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.VardeException;
 
 /**
- * Applies Varde's versioned schema scripts (each at most once, tracked in {@code varde.schema_version})
- * and then the repeatable SQL state machine functions.
+ * Applies Varde's versioned DDL schema scripts (each at most once, tracked in {@code varde.schema_version}).
  *
  * <p>The scripts are the same files Flyway or Liquibase would apply, so both paths produce the same schema.
  */
@@ -28,12 +27,10 @@ public final class SchemaMigrator {
     private static final List<Versioned> VERSIONED = List.of(
         new Versioned(1, "V001__varde_schema.sql")
     );
-    private static final String FUNCTIONS_RESOURCE = "R__varde_functions.sql";
 
     private SchemaMigrator() {}
 
     public static void migrate(DataSource dataSource) {
-        String functionsSql = loadResource(DB_DIR + FUNCTIONS_RESOURCE);
         try (Connection conn = dataSource.getConnection()) {
             boolean previousAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
@@ -47,7 +44,6 @@ public final class SchemaMigrator {
                         stmt.execute(loadResource(DB_DIR + v.resource()));
                     }
                 }
-                stmt.execute(functionsSql);
                 conn.commit();
                 completed = true;
             } catch (Throwable t) {

@@ -248,60 +248,6 @@ class AdminAndSqlCompletenessTest {
         ext.awaitIdle(ACTIVE_INSPECT, Duration.ofSeconds(5));
     }
 
-    @Test
-    void sqlHeartbeatWrapperAndCreateDropTriggerWorkEndToEnd() throws Exception {
-        // 1. Public varde.heartbeat SQL wrapper for non-JVM workers
-        try (Connection conn = ext.dataSource().getConnection()) {
-            long nodeId;
-            try (PreparedStatement ps = conn.prepareStatement("SELECT varde.register_node('py-worker', 30000)");
-                 ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                nodeId = rs.getLong(1);
-            }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT alive, server_now, cancel_requested_ids FROM varde.heartbeat(?, 30000)")) {
-                ps.setLong(1, nodeId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    assertThat(rs.next()).isTrue();
-                    assertThat(rs.getBoolean(1)).isTrue();
-                    assertThat(rs.getTimestamp(2)).isNotNull();
-                }
-            }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT varde.unregister_node(?)")) {
-                ps.setLong(1, nodeId);
-                ps.execute();
-            }
-        }
-
-        // 2. Transactional CDC trigger via varde.create_trigger / drop_trigger
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            st.execute("CREATE TABLE public.app_orders (id bigint PRIMARY KEY, status text NOT NULL)");
-            st.execute("SELECT varde.create_trigger('public.app_orders', 'cdc-orders', "
-                + "p_events => ARRAY['INSERT', 'UPDATE'], "
-                + "p_condition => 'NEW.status = ''PAID''')");
-            st.execute("INSERT INTO public.app_orders (id, status) VALUES (101, 'PENDING')");
-            st.execute("INSERT INTO public.app_orders (id, status) VALUES (102, 'PAID')");
-            st.execute("UPDATE public.app_orders SET status = 'PAID' WHERE id = 101");
-        }
-
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && cdcHandled.size() < 2) {
-            sleep(20);
-        }
-        assertThat(cdcHandled).containsExactlyInAnyOrder(
-            new OrderRow(102, "PAID"),
-            new OrderRow(101, "PAID")
-        );
-        assertThat(cdcHeaders.get()).containsEntry("varde-table", "public.app_orders");
-
-        // Drop trigger -> further writes produce no tasks
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            st.execute("SELECT varde.drop_trigger('public.app_orders', 'cdc-orders')");
-            st.execute("INSERT INTO public.app_orders (id, status) VALUES (103, 'PAID')");
-        }
-        sleep(100);
-        assertThat(cdcHandled).hasSize(2);
-    }
-
     private static void sleep(long ms) {
         try {
             Thread.sleep(ms);

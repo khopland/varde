@@ -6,9 +6,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.ArrayList;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
+import io.github.khopland.varde.engine.PostgresProtocol;
 import io.github.khopland.varde.engine.SchemaMigrator;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -21,16 +23,13 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * SINGULAR lane rules in {@code _claim} and history retention, checked directly against the SQL functions.
- * Each SINGULAR test reproduces a bug found in review: retried tasks overtaken, a locked head skipped, and
- * one claim holding every shard lock.
+ * SINGULAR lane rules in {@link PostgresProtocol#claim} and history retention, checked directly against Postgres.
  */
 class SingularLaneAndRetentionTest {
 
-    private static final int SINGULAR = 1;
-
     private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
+    private static final PostgresProtocol PROTOCOL = PostgresProtocol.create(() -> Duration.ZERO);
 
     @BeforeAll
     static void startPostgres() throws Exception {
@@ -60,10 +59,10 @@ class SingularLaneAndRetentionTest {
     @Test
     void retryingTaskKeepsItsPlaceInLineEvenWithoutBlockLaneOnDeadLetter() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topic = ensureTopic(conn, "lane-retry", SINGULAR, 7);
+            short topic = ensureTopic(conn, "lane-retry", Ordering.SINGULAR, 7);
             long node = registerNode(conn, "lane-retry-node");
-            long x1 = push(conn, "lane-retry", "order-42", false);
-            long x2 = push(conn, "lane-retry", "order-42", false);
+            long x1 = push(conn, topic, "order-42", false);
+            long x2 = push(conn, topic, "order-42", false);
 
             assertThat(claim(conn, topic, node, 1)).containsExactly(x1);
             fail(conn, node, x1, 60_000);
@@ -82,18 +81,14 @@ class SingularLaneAndRetentionTest {
     @Test
     void laterTaskKeepsItsPlaceInLine() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topic = ensureTopic(conn, "lane-later", SINGULAR, 7);
+            short topic = ensureTopic(conn, "lane-later", Ordering.SINGULAR, 7);
             long node = registerNode(conn, "lane-later-node");
-            long y1 = push(conn, "lane-later", "poll-7", false);
-            push(conn, "lane-later", "poll-7", false);
+            long y1 = push(conn, topic, "poll-7", false);
+            push(conn, topic, "poll-7", false);
 
             assertThat(claim(conn, topic, node, 1)).containsExactly(y1);
-            try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT varde._later_batch(?, ARRAY[?]::bigint[], ARRAY[1], ARRAY[now() + interval '1 hour'])")) {
-                ps.setLong(1, node);
-                ps.setLong(2, y1);
-                ps.execute();
-            }
+            PROTOCOL.laterBatch(conn, node, new long[] { y1 }, new int[] { 1 },
+                new Instant[] { PROTOCOL.dbNow(conn).plus(Duration.ofHours(1)) });
             assertThat(claim(conn, topic, node, 10)).isEmpty();
         }
     }
@@ -102,14 +97,14 @@ class SingularLaneAndRetentionTest {
     void lockedHeadBlocksItsKeyInsteadOfBeingSkipped() throws Exception {
         try (Connection conn = ds.getConnection();
              Connection app = ds.getConnection()) {
-            short topic = ensureTopic(conn, "lane-locked-head", SINGULAR, 7);
+            short topic = ensureTopic(conn, "lane-locked-head", Ordering.SINGULAR, 7);
             long node = registerNode(conn, "lane-locked-head-node");
-            long x1 = push(conn, "lane-locked-head", "acct-7", true);   // never-claimed, coalescable head
-            long x2 = push(conn, "lane-locked-head", "acct-7", false);  // plain append behind it
+            long x1 = push(conn, topic, "acct-7", true);   // never-claimed, coalescable head
+            long x2 = push(conn, topic, "acct-7", false);  // plain append behind it
 
             // An application transaction coalesces into x1 and stays open, holding x1's row lock
             app.setAutoCommit(false);
-            assertThat(push(app, "lane-locked-head", "acct-7", true)).isEqualTo(x1);
+            assertThat(push(app, topic, "acct-7", true)).isEqualTo(x1);
 
             assertThat(claim(conn, topic, node, 10)).doesNotContain(x2).isEmpty();
 
@@ -123,11 +118,11 @@ class SingularLaneAndRetentionTest {
     void claimLocksOnlyShardsWithWorkSoOtherClaimersStillGetNewKeys() throws Exception {
         try (Connection a = ds.getConnection();
              Connection b = ds.getConnection()) {
-            short topic = ensureTopic(b, "lane-shards", SINGULAR, 7);
+            short topic = ensureTopic(b, "lane-shards", Ordering.SINGULAR, 7);
             long node = registerNode(b, "lane-shards-node");
             List<String> keys = List.of("k-1", "k-2", "k-3");
             for (String key : keys) {
-                push(b, "lane-shards", key, false);
+                push(b, topic, key, false);
             }
             String lateKey = keyOutsideShardsOf(b, keys);
 
@@ -137,7 +132,7 @@ class SingularLaneAndRetentionTest {
             assertThat(shardLocksHeldBy(b, backendPid(a))).isBetween(1, 3);
 
             // A new key in an untouched shard is still claimable by B while A is open
-            long late = push(b, "lane-shards", lateKey, false);
+            long late = push(b, topic, lateKey, false);
             assertThat(claim(b, topic, node, 50)).containsExactly(late);
             a.commit();
         }
@@ -146,20 +141,15 @@ class SingularLaneAndRetentionTest {
     @Test
     void shortRetentionTopicIsPurgedRowByRowWhileLongerTopicsAreKept() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            exec(conn, "SELECT varde.ensure_partitions(now(), 5, 2)");
-            short shortTopic = ensureTopic(conn, "retain-1d", 0, 1);
-            short longTopic = ensureTopic(conn, "retain-30d", 0, 30);
+            PROTOCOL.ensurePartitions(conn, PROTOCOL.dbNow(conn), 5, 2);
+            short shortTopic = ensureTopic(conn, "retain-1d", Ordering.FIFO, 1);
+            short longTopic = ensureTopic(conn, "retain-30d", Ordering.FIFO, 30);
 
             long shortOld = insertFinished(conn, shortTopic, "3 days", "3 days");
             long shortNew = insertFinished(conn, shortTopic, "1 hour", "1 hour");
             long longOld = insertFinished(conn, longTopic, "3 days", "3 days");
 
-            int purged;
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT varde._purge_short_retention(now(), 1000)")) {
-                rs.next();
-                purged = rs.getInt(1);
-            }
+            int purged = PROTOCOL.purgeShortRetention(conn, 1000);
             assertThat(purged).isGreaterThanOrEqualTo(1);
             assertThat(outcomeAndBodyExist(conn, shortOld)).isFalse();
             assertThat(outcomeAndBodyExist(conn, shortNew)).isTrue();
@@ -170,8 +160,8 @@ class SingularLaneAndRetentionTest {
     @Test
     void bodyPartitionIsKeptWhileARetainedOutcomeStillPointsIntoIt() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            exec(conn, "SELECT varde.ensure_partitions(now(), 60, 2)");
-            short topic = ensureTopic(conn, "retain-replay", 0, 7);
+            PROTOCOL.ensurePartitions(conn, PROTOCOL.dbNow(conn), 60, 2);
+            short topic = ensureTopic(conn, "retain-replay", Ordering.FIFO, 7);
 
             // Created 50 days ago, finished an hour ago: inside the retention window, must stay replayable
             insertFinished(conn, topic, "50 days", "1 hour");
@@ -179,89 +169,46 @@ class SingularLaneAndRetentionTest {
             // A body partition nobody points at anymore
             String unusedBody = bodyPartitionDaysAgo(conn, 51);
 
-            List<String> expired = new ArrayList<>();
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT partition_rel FROM varde.find_expired_partitions(now(), 1)")) {
-                while (rs.next()) {
-                    expired.add(rs.getString(1));
-                }
-            }
+            List<String> expired = PROTOCOL.findExpiredPartitions(conn, 1).stream()
+                .map(PostgresProtocol.ExpiredPartition::partitionRel)
+                .toList();
             assertThat(expired).contains(unusedBody).doesNotContain(neededBody);
         }
     }
 
     // -----------------------------------------------------------------------
 
-    private static short ensureTopic(Connection conn, String name, int ordering, int retentionDays) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT varde._ensure_topic(?, ?::smallint, p_succeeded_retention_days => ?)")) {
-            ps.setString(1, name);
-            ps.setShort(2, (short) ordering);
-            ps.setInt(3, retentionDays);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getShort(1);
-            }
-        }
+    private static short ensureTopic(Connection conn, String name, Ordering ordering, int retentionDays) throws SQLException {
+        return PROTOCOL.ensureTopic(conn, name, TopicOptions.builder()
+            .ordering(ordering)
+            .succeededRetentionDays(retentionDays)
+            .build());
     }
 
     private static long registerNode(Connection conn, String name) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node(?, 600000)")) {
-            ps.setString(1, name);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getLong(1);
-            }
-        }
+        return PROTOCOL.registerNode(conn, name, Duration.ofSeconds(600));
     }
 
-    private static long push(Connection conn, String topic, String ident, boolean coalesce) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.push(?, ?, ?, 'text', '{}'::jsonb, ?)")) {
-            ps.setString(1, topic);
-            ps.setString(2, ident);
-            ps.setBytes(3, ident.getBytes(StandardCharsets.UTF_8));
-            ps.setBoolean(4, coalesce);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getLong(1);
-            }
-        }
+    private static long push(Connection conn, short topicId, String ident, boolean coalesce) throws SQLException {
+        return PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+            ident, "text", ident.getBytes(StandardCharsets.UTF_8), "{}", "{}",
+            coalesce, (short) 0, null, null, null, null, null
+        ))).getFirst().taskId();
     }
 
     private static List<Long> claim(Connection conn, short topic, long node, int limit) throws SQLException {
-        List<Long> ids = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT task_id FROM varde._claim(?, ?, ?, 0)")) {
-            ps.setShort(1, topic);
-            ps.setLong(2, node);
-            ps.setInt(3, limit);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    ids.add(rs.getLong(1));
-                }
-            }
-        }
-        return ids;
+        return PROTOCOL.claim(conn, topic, node, limit, 0).stream()
+            .map(PostgresProtocol.ClaimedRow::taskId)
+            .toList();
     }
 
     private static void fail(Connection conn, long node, long taskId, long retryInMs) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.fail(?, ?, 1, 'boom', false, ?)")) {
-            ps.setLong(1, node);
-            ps.setLong(2, taskId);
-            ps.setLong(3, retryInMs);
-            ps.execute();
-        }
+        PROTOCOL.failBatch(conn, node, new long[] { taskId }, new int[] { 1 }, new short[] { 0 },
+            new String[] { "boom" }, new Long[] { retryInMs });
     }
 
     private static void complete(Connection conn, long node, long taskId, int claims) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.complete(?, ?, ?)")) {
-            ps.setLong(1, node);
-            ps.setLong(2, taskId);
-            ps.setInt(3, claims);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                assertThat(rs.getBoolean(1)).isTrue();
-            }
-        }
+        assertThat(PROTOCOL.completeBatch(conn, node, new long[] { taskId }, new int[] { claims })).isEqualTo(1);
     }
 
     private static void makeDueAndPromote(Connection conn, long taskId) throws SQLException {
@@ -270,7 +217,7 @@ class SingularLaneAndRetentionTest {
             ps.setLong(1, taskId);
             ps.executeUpdate();
         }
-        exec(conn, "SELECT * FROM varde._promote_and_expire(500)");
+        PROTOCOL.promoteAndExpire(conn, 500);
     }
 
     private static String keyOutsideShardsOf(Connection conn, List<String> keys) throws SQLException {
@@ -356,12 +303,6 @@ class SingularLaneAndRetentionTest {
                 rs.next();
                 return rs.getString(1);
             }
-        }
-    }
-
-    private static void exec(Connection conn, String sql) throws SQLException {
-        try (Statement st = conn.createStatement()) {
-            st.execute(sql);
         }
     }
 }

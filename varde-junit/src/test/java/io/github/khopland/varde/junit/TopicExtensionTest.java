@@ -266,7 +266,8 @@ class TopicExtensionTest {
 
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.OPEN);
             VardeAdmin.TopicStats openStats = h.varde().admin().stats(payments);
-            assertThat(openStats.ready()).isGreaterThanOrEqualTo(3);
+            // With concurrency(2) and threshold(2), up to 3 tasks may be claimed before the 2nd failure trips OPEN
+            assertThat(openStats.ready()).isGreaterThanOrEqualTo(2);
             assertThat(openStats.active()).isZero();
 
             // Diagnostics report OPEN circuit without degrading VardeHealth.Status

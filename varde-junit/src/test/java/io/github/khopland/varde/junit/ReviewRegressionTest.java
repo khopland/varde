@@ -41,6 +41,8 @@ class ReviewRegressionTest {
     private static final TopicRef<String> NUL_ERROR = TopicRef.of("rev-nul-error", String.class);
     private static final TopicRef<String> CANCEL_DECISION = TopicRef.of("rev-cancel-decision", String.class);
     private static final TopicRef<String> ORPHAN_TOPIC = TopicRef.of("rev-orphan", String.class);
+    private static final TopicRef<String> SOF_TOPIC = TopicRef.of("rev-sof", String.class);
+    private static final TopicRef<String> FATAL_BATCH = TopicRef.of("rev-fatal-batch", String.class);
 
     private final AtomicBoolean failHookOnce = new AtomicBoolean(true);
     private final AtomicInteger hookAttempts = new AtomicInteger();
@@ -49,6 +51,10 @@ class ReviewRegressionTest {
     private final AtomicBoolean throwErrorOnce = new AtomicBoolean(true);
 
     private final List<String> orphanHandled = new CopyOnWriteArrayList<>();
+    private final List<String> sofHandled = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean throwSofOnce = new AtomicBoolean(true);
+    private final List<String> fatalBatchHandled = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean throwInternalOnce = new AtomicBoolean(true);
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
@@ -89,6 +95,30 @@ class ReviewRegressionTest {
             task -> Decision.cancelled())
         .topic(ORPHAN_TOPIC, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
             orphanHandled.add(task.payload());
+            return Decision.success();
+        })
+        .topic(SOF_TOPIC, TopicOptions.builder()
+            .concurrency(1)
+            .batchSize(1)
+            .retryPolicy(new RetryPolicy(Duration.ofMillis(10), 1.0, Duration.ofMillis(10), 0.0, 3, null))
+            .pollInterval(Duration.ofMillis(20))
+            .build(), task -> {
+            if ("sof-1".equals(task.payload()) && throwSofOnce.compareAndSet(true, false)) {
+                throw new StackOverflowError("simulated stack overflow");
+            }
+            sofHandled.add(task.payload());
+            return Decision.success();
+        })
+        .topic(FATAL_BATCH, TopicOptions.builder()
+            .concurrency(2)
+            .batchSize(3)
+            .retryPolicy(new RetryPolicy(Duration.ofMillis(10), 1.0, Duration.ofMillis(10), 0.0, 3, null))
+            .pollInterval(Duration.ofMillis(20))
+            .build(), task -> {
+            if ("fatal-first".equals(task.payload()) && throwInternalOnce.compareAndSet(true, false)) {
+                throw new InternalError("simulated fatal VM error on task 1 of batch");
+            }
+            fatalBatchHandled.add(task.payload());
             return Decision.success();
         })
     );
@@ -286,5 +316,82 @@ class ReviewRegressionTest {
         var outcomes = ext.varde().admin().recentOutcomes(CANCEL_DECISION, 5);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(VardeAdmin.Outcome.CANCELLED);
+    }
+
+    @Test
+    void haFatalErrorInBatchRetriesUnrunSiblingsInsteadOfCompletingThemAsSucceeded() throws Exception {
+        // Push 3 tasks together so one worker claims them in a single batch (batchSize=3).
+        // Task 1 throws InternalError (fatal) -> sibling tasks 2 & 3 MUST be retried (NOT silently marked SUCCEEDED!),
+        // so the surviving worker slot executes all 3 tasks cleanly!
+        ext.varde().pushAll(List.of(
+            TaskDraft.of(FATAL_BATCH, "fb-1", "fatal-first"),
+            TaskDraft.of(FATAL_BATCH, "fb-2", "sibling-2"),
+            TaskDraft.of(FATAL_BATCH, "fb-3", "sibling-3")
+        ));
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline && fatalBatchHandled.size() < 3) {
+            Thread.sleep(20);
+        }
+        ext.awaitIdle(FATAL_BATCH, Duration.ofSeconds(5));
+        assertThat(fatalBatchHandled).containsExactlyInAnyOrder("fatal-first", "sibling-2", "sibling-3");
+    }
+
+    @Test
+    void m11StackOverflowErrorRetriesTaskWithoutKillingSingleConcurrencyWorkerSlot() throws Exception {
+        ext.varde().push(TaskDraft.of(SOF_TOPIC, "s-1", "sof-1"));
+        ext.varde().push(TaskDraft.of(SOF_TOPIC, "s-2", "after-sof"));
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline && sofHandled.size() < 2) {
+            Thread.sleep(20);
+        }
+        ext.awaitIdle(SOF_TOPIC, Duration.ofSeconds(5));
+        assertThat(sofHandled).containsExactlyInAnyOrder("sof-1", "after-sof");
+    }
+
+    @Test
+    void m12HighClaimsFromNormalRetriesOrLaterDoesNotTriggerFalseCrashLoopDeadLetterOnSingleNodeDeath() throws Exception {
+        try (Connection conn = ext.dataSource().getConnection()) {
+            long deadNode;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node('m12-dead', 100)")) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    deadNode = rs.getLong(1);
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.node SET expires_at = now() - interval '1 minute' WHERE id = ?")) {
+                ps.setLong(1, deadNode);
+                ps.executeUpdate();
+            }
+            long tid;
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT varde.push('m12-topic', 'poll-1', '\\x31'::bytea, 'text')")) {
+                rs.next();
+                tid = rs.getLong(1);
+            }
+            // Simulate a long-lived polling task with 25 normal claims (e.g. Decision.later()) but 0 lease_requeues
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.run_queue SET state = 1, node_id = ?, claims = 25, lease_requeues = 0 WHERE task_id = ?")) {
+                ps.setLong(1, deadNode);
+                ps.setLong(2, tid);
+                ps.executeUpdate();
+            }
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT requeued FROM varde._promote_and_expire(500)")) {
+                rs.next();
+                assertThat(rs.getInt(1)).isGreaterThanOrEqualTo(1);
+            }
+            // Task must be requeued to ready (state=0, lease_requeues=1), NOT dead-lettered!
+            try (PreparedStatement ps = conn.prepareStatement("SELECT state, lease_requeues FROM varde.run_queue WHERE task_id = ?")) {
+                ps.setLong(1, tid);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getShort(1)).isEqualTo((short) 0);
+                    assertThat(rs.getInt(2)).isEqualTo(1);
+                }
+            }
+        }
     }
 }

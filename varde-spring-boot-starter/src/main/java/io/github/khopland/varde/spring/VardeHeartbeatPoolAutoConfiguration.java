@@ -1,11 +1,13 @@
 package io.github.khopland.varde.spring;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Properties;
 import javax.sql.DataSource;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -34,7 +36,8 @@ public class VardeHeartbeatPoolAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public VardeHeartbeatPool vardeHeartbeatPool(DataSource dataSource, VardeProperties properties) {
-        if (!(dataSource instanceof HikariDataSource primary) || primary.getJdbcUrl() == null) {
+        HikariDataSource primary = unwrapHikari(dataSource);
+        if (primary == null || primary.getJdbcUrl() == null) {
             return new VardeHeartbeatPool(null, () -> {});
         }
         try {
@@ -46,6 +49,9 @@ public class VardeHeartbeatPoolAutoConfiguration {
             if (primary.getPassword() != null) {
                 cfg.setPassword(primary.getPassword());
             }
+            if (primary.getCredentialsProvider() != null) {
+                cfg.setCredentialsProvider(primary.getCredentialsProvider());
+            }
             if (primary.getDriverClassName() != null) {
                 cfg.setDriverClassName(primary.getDriverClassName());
             }
@@ -54,6 +60,9 @@ public class VardeHeartbeatPoolAutoConfiguration {
             }
             if (primary.getSchema() != null) {
                 cfg.setSchema(primary.getSchema());
+            }
+            if (primary.getConnectionInitSql() != null) {
+                cfg.setConnectionInitSql(primary.getConnectionInitSql());
             }
             Properties dsProps = primary.getDataSourceProperties();
             if (dsProps != null && !dsProps.isEmpty()) {
@@ -72,5 +81,19 @@ public class VardeHeartbeatPoolAutoConfiguration {
             log.warn("Could not create dedicated heartbeat Hikari pool; falling back to primary DataSource: {}", e.getMessage());
             return new VardeHeartbeatPool(null, () -> {});
         }
+    }
+
+    private static @Nullable HikariDataSource unwrapHikari(DataSource ds) {
+        if (ds instanceof HikariDataSource h) {
+            return h;
+        }
+        try {
+            if (ds.isWrapperFor(HikariDataSource.class)) {
+                return ds.unwrap(HikariDataSource.class);
+            }
+        } catch (SQLException e) {
+            log.debug("Failed to unwrap DataSource to HikariDataSource: {}", e.getMessage());
+        }
+        return null;
     }
 }

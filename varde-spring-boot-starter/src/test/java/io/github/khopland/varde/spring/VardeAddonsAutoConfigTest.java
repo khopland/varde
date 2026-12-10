@@ -68,11 +68,19 @@ class VardeAddonsAutoConfigTest {
         }
         assertThat(HANDLED).contains("tick");
 
-        // 3) UI server auto-started on ephemeral port with bearer-token auth
+        // 3) UI server auto-started on ephemeral port with bearer-token auth on reads & writes + CSRF header
         String base = "http://127.0.0.1:" + uiServer.port();
         HttpClient client = HttpClient.newHttpClient();
-        HttpResponse<String> health = client.send(
+        HttpResponse<String> unauthHealth = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/health")).GET().build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertThat(unauthHealth.statusCode()).isEqualTo(403);
+
+        HttpResponse<String> health = client.send(
+            HttpRequest.newBuilder(URI.create(base + "/api/health"))
+                .header("Authorization", "Bearer top-secret")
+                .GET().build(),
             HttpResponse.BodyHandlers.ofString()
         );
         assertThat(health.statusCode()).isEqualTo(200);
@@ -80,6 +88,7 @@ class VardeAddonsAutoConfigTest {
 
         HttpResponse<String> denied = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/999/revive"))
+                .header("X-Varde-Csrf", "1")
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build(),
             HttpResponse.BodyHandlers.ofString()
@@ -89,6 +98,7 @@ class VardeAddonsAutoConfigTest {
         HttpResponse<String> allowed = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/999/revive"))
                 .header("Authorization", "Bearer top-secret")
+                .header("X-Varde-Csrf", "1")
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build(),
             HttpResponse.BodyHandlers.ofString()

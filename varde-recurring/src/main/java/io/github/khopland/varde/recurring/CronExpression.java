@@ -1,16 +1,29 @@
 package io.github.khopland.varde.recurring;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
+import java.time.zone.ZoneOffsetTransition;
+import java.time.zone.ZoneRules;
 import java.util.BitSet;
+import java.util.List;
 import java.util.Objects;
 
 /**
- * Lightweight 5-field Unix cron expression parser ({@code minute hour dayOfMonth month dayOfWeek})
+ * 5-field Vixie-compatible Unix cron expression parser ({@code minute hour dayOfMonth month dayOfWeek})
  * supporting wildcards, steps, ranges ({@code a-b}), and comma-separated lists.
- * Day of week accepts {@code 0} or {@code 7} for Sunday through {@code 6} for Saturday.
+ *
+ * <p>Semantics:
+ * <ul>
+ *   <li>Day of week accepts {@code 0} or {@code 7} for Sunday through {@code 6} for Saturday.</li>
+ *   <li>When both {@code dayOfMonth} and {@code dayOfWeek} are restricted (neither is {@code *}),
+ *       standard Vixie OR semantics apply (matches if either field matches).</li>
+ *   <li>DST fall-back overlaps fire once at the earlier offset (never twice).</li>
+ *   <li>DST spring-forward gaps fire once at the post-transition instant (Vixie behavior).</li>
+ * </ul>
  */
 public final class CronExpression {
 
@@ -20,6 +33,8 @@ public final class CronExpression {
     private final BitSet daysOfMonth;
     private final BitSet months;
     private final BitSet daysOfWeek;
+    private final boolean domWildcard;
+    private final boolean dowWildcard;
 
     private CronExpression(
         String expression,
@@ -27,7 +42,9 @@ public final class CronExpression {
         BitSet hours,
         BitSet daysOfMonth,
         BitSet months,
-        BitSet daysOfWeek
+        BitSet daysOfWeek,
+        boolean domWildcard,
+        boolean dowWildcard
     ) {
         this.expression = expression;
         this.minutes = minutes;
@@ -35,11 +52,14 @@ public final class CronExpression {
         this.daysOfMonth = daysOfMonth;
         this.months = months;
         this.daysOfWeek = daysOfWeek;
+        this.domWildcard = domWildcard;
+        this.dowWildcard = dowWildcard;
     }
 
     public static CronExpression parse(String expression) {
         Objects.requireNonNull(expression, "expression");
-        String[] parts = expression.trim().split("\\s+", -1);
+        String trimmed = expression.trim();
+        String[] parts = trimmed.split("\\s+", -1);
         if (parts.length != 5) {
             throw new IllegalArgumentException("Expected 5-field cron expression (min hour dom month dow): " + expression);
         }
@@ -48,7 +68,7 @@ public final class CronExpression {
         BitSet doms = parseField(parts[2], 1, 31, false);
         BitSet mons = parseField(parts[3], 1, 12, false);
         BitSet dows = parseField(parts[4], 0, 7, true);
-        return new CronExpression(expression.trim(), mins, hrs, doms, mons, dows);
+        return new CronExpression(trimmed, mins, hrs, doms, mons, dows, "*".equals(parts[2]), "*".equals(parts[4]));
     }
 
     public String expression() {
@@ -59,16 +79,18 @@ public final class CronExpression {
     public Instant nextAfter(Instant after, ZoneId zone) {
         Objects.requireNonNull(after, "after");
         Objects.requireNonNull(zone, "zone");
-        ZonedDateTime cursor = after.atZone(zone).truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
-        ZonedDateTime limit = cursor.plusYears(4);
+        ZoneRules rules = zone.getRules();
+        ZonedDateTime afterZdt = after.atZone(zone);
+        // Start from the wall-clock minute following `after` (or `after`'s minute if sub-minute truncated)
+        LocalDateTime cursor = afterZdt.toLocalDateTime().truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
+        LocalDateTime limit = cursor.plusYears(8);
 
         while (cursor.isBefore(limit)) {
             if (!months.get(cursor.getMonthValue())) {
                 cursor = cursor.plusMonths(1).withDayOfMonth(1).withHour(0).withMinute(0);
                 continue;
             }
-            int dow = cursor.getDayOfWeek().getValue() % 7; // Sunday=0 .. Saturday=6
-            if (!daysOfMonth.get(cursor.getDayOfMonth()) || !daysOfWeek.get(dow)) {
+            if (!matchesDay(cursor)) {
                 cursor = cursor.plusDays(1).withHour(0).withMinute(0);
                 continue;
             }
@@ -80,9 +102,53 @@ public final class CronExpression {
                 cursor = cursor.plusMinutes(1);
                 continue;
             }
-            return cursor.toInstant();
+
+            Instant resolved = resolveWallClock(cursor, rules);
+            if (resolved.isAfter(after)) {
+                return resolved;
+            }
+            // During DST fall-back overlap, the canonical (earlier-offset) firing already passed -> advance
+            cursor = cursor.plusMinutes(1);
         }
-        throw new IllegalStateException("No matching execution time within 4 years for cron: " + expression);
+        throw new IllegalStateException("No matching execution time within 8 years for cron: " + expression);
+    }
+
+    private boolean matchesDay(LocalDateTime dt) {
+        int dom = dt.getDayOfMonth();
+        int dow = dt.getDayOfWeek().getValue() % 7; // Sunday=0 .. Saturday=6
+        if (domWildcard && dowWildcard) {
+            return true;
+        }
+        if (domWildcard) {
+            return daysOfWeek.get(dow);
+        }
+        if (dowWildcard) {
+            return daysOfMonth.get(dom);
+        }
+        // Standard Vixie cron OR when both DOM and DOW are restricted
+        return daysOfMonth.get(dom) || daysOfWeek.get(dow);
+    }
+
+    /**
+     * Resolves a local wall-clock time to its single canonical firing {@link Instant}:
+     * <ul>
+     *   <li>Normal time: exact offset.</li>
+     *   <li>DST fall-back overlap: earlier offset (fires once, never twice).</li>
+     *   <li>DST spring-forward gap: post-transition instant (Vixie behavior).</li>
+     * </ul>
+     */
+    private static Instant resolveWallClock(LocalDateTime local, ZoneRules rules) {
+        List<ZoneOffset> offsets = rules.getValidOffsets(local);
+        if (!offsets.isEmpty()) {
+            // Single offset (normal) or earlier offset (index 0 on fall-back overlap)
+            return local.toInstant(offsets.getFirst());
+        }
+        // Spring-forward gap: fire at the transition instant
+        ZoneOffsetTransition trans = rules.getTransition(local);
+        if (trans != null) {
+            return trans.getInstant();
+        }
+        return local.atZone(ZoneId.ofOffset("UTC", rules.getOffset(local))).toInstant();
     }
 
     private static BitSet parseField(String field, int min, int max, boolean normalizeSunday) {
@@ -96,9 +162,9 @@ public final class CronExpression {
             int slash = token.indexOf('/');
             if (slash >= 0) {
                 rangePart = token.substring(0, slash);
-                step = Integer.parseInt(token.substring(slash + 1));
-                if (step <= 0) {
-                    throw new IllegalArgumentException("Cron step must be > 0 in: " + token);
+                step = parseInt(token.substring(slash + 1), token);
+                if (step <= 0 || step > max) {
+                    throw new IllegalArgumentException("Cron step must be in [1," + max + "] in: " + token);
                 }
             }
 
@@ -110,10 +176,10 @@ public final class CronExpression {
             } else {
                 int dash = rangePart.indexOf('-');
                 if (dash >= 0) {
-                    start = Integer.parseInt(rangePart.substring(0, dash));
-                    end = Integer.parseInt(rangePart.substring(dash + 1));
+                    start = parseInt(rangePart.substring(0, dash), token);
+                    end = parseInt(rangePart.substring(dash + 1), token);
                 } else {
-                    start = Integer.parseInt(rangePart);
+                    start = parseInt(rangePart, token);
                     end = slash >= 0 ? (normalizeSunday ? 6 : max) : start;
                 }
             }
@@ -121,13 +187,22 @@ public final class CronExpression {
             if (start < min || end > max || start > end) {
                 throw new IllegalArgumentException("Cron value out of range [" + min + "," + max + "]: " + token);
             }
-            for (int v = start; v <= end; v += step) {
-                set.set(normalizeSunday && v == 7 ? 0 : v);
+            for (long v = start; v <= end; v += step) {
+                int iv = (int) v;
+                set.set(normalizeSunday && iv == 7 ? 0 : iv);
             }
         }
         if (set.isEmpty()) {
             throw new IllegalArgumentException("Cron field matched no values: " + field);
         }
         return set;
+    }
+
+    private static int parseInt(String raw, String token) {
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid numeric value in cron token: " + token, e);
+        }
     }
 }

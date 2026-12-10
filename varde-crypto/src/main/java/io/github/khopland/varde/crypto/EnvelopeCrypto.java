@@ -18,22 +18,26 @@ import io.github.khopland.varde.VardeException;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Low-level binary AES-256-GCM envelope encoder/decoder and deterministic HMAC-SHA256
+ * Low-level binary AES-256-GCM envelope encoder/decoder and per-subject HMAC-SHA256
  * identifier tokenizer.
+ *
+ * <p>Envelope v2 format (zero plaintext PII in header):
+ * {@code version (1B=2) || keyVersion (4B) || subjectHashLen (4B) || subjectHash || iv (12B) || ciphertext+tag}.
+ * GCM AAD binds the entire unencrypted header plus length-prefixed {@code topic} and {@code tokenizedIdentifier}.
  */
 final class EnvelopeCrypto {
 
-    private static final byte VERSION_1 = 1;
+    private static final byte VERSION_2 = 2;
     private static final int IV_LENGTH = 12;
     private static final int GCM_TAG_BITS = 128;
     private static final SecureRandom RNG = new SecureRandom();
 
     private EnvelopeCrypto() {}
 
-    static String tokenizeIdentifier(byte[] hmacKey, String rawIdentifier) {
+    static String tokenizeIdentifier(byte[] tokenKey, String rawIdentifier) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
+            mac.init(new SecretKeySpec(tokenKey, "HmacSHA256"));
             byte[] digest = mac.doFinal(rawIdentifier.getBytes(StandardCharsets.UTF_8));
             return "tok:" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
         } catch (GeneralSecurityException e) {
@@ -42,7 +46,7 @@ final class EnvelopeCrypto {
     }
 
     static byte[] seal(
-        byte[] aesKey,
+        KeyProvider.SubjectKey subjectKey,
         String subjectId,
         String topic,
         String tokenizedIdentifier,
@@ -50,26 +54,25 @@ final class EnvelopeCrypto {
         Map<String, String> sensitiveHeaders,
         byte @Nullable [] payloadBytes
     ) {
-        byte[] subjectBytes = subjectId.getBytes(StandardCharsets.UTF_8);
-        byte[] plaintext = encodeInner(rawIdentifier, sensitiveHeaders, payloadBytes);
+        byte[] subjectHashBytes = subjectKey.subjectHash().getBytes(StandardCharsets.UTF_8);
+        byte[] header = buildHeader(subjectKey.keyVersion(), subjectHashBytes);
+        byte[] plaintext = encodeInner(subjectId, rawIdentifier, sensitiveHeaders, payloadBytes);
         byte[] iv = new byte[IV_LENGTH];
         RNG.nextBytes(iv);
-        byte[] aad = (topic + ":" + tokenizedIdentifier).getBytes(StandardCharsets.UTF_8);
+        byte[] aad = buildAad(header, topic, tokenizedIdentifier);
 
         byte[] ciphertext;
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(subjectKey.aesKey(), "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
             cipher.updateAAD(aad);
             ciphertext = cipher.doFinal(plaintext);
         } catch (GeneralSecurityException e) {
             throw new VardeException("Failed to encrypt Varde envelope", e);
         }
 
-        ByteBuffer out = ByteBuffer.allocate(1 + 4 + subjectBytes.length + IV_LENGTH + ciphertext.length);
-        out.put(VERSION_1);
-        out.putInt(subjectBytes.length);
-        out.put(subjectBytes);
+        ByteBuffer out = ByteBuffer.allocate(header.length + IV_LENGTH + ciphertext.length);
+        out.put(header);
         out.put(iv);
         out.put(ciphertext);
         return out.array();
@@ -82,28 +85,36 @@ final class EnvelopeCrypto {
         byte[] envelope
     ) {
         ByteBuffer in = ByteBuffer.wrap(envelope);
-        if (in.remaining() < 1 + 4 + IV_LENGTH) {
+        if (in.remaining() < 1 + 4 + 4 + IV_LENGTH) {
             throw new VardeException("Truncated encrypted envelope");
         }
         byte version = in.get();
-        if (version != VERSION_1) {
+        if (version != VERSION_2) {
             throw new VardeException("Unsupported envelope version: " + version);
         }
-        int subjectLen = in.getInt();
-        if (subjectLen < 0 || subjectLen > in.remaining() - IV_LENGTH) {
-            throw new VardeException("Corrupt subject length in envelope");
+        int keyVersion = in.getInt();
+        if (keyVersion < 1) {
+            throw new VardeException("Invalid key version in envelope");
         }
-        byte[] subjectBytes = new byte[subjectLen];
-        in.get(subjectBytes);
-        String subjectId = new String(subjectBytes, StandardCharsets.UTF_8);
+        int hashLen = in.getInt();
+        if (hashLen <= 0 || hashLen > in.remaining() - IV_LENGTH) {
+            throw new VardeException("Corrupt subject hash length in envelope");
+        }
+        byte[] hashBytes = new byte[hashLen];
+        in.get(hashBytes);
+        String subjectHash = new String(hashBytes, StandardCharsets.UTF_8);
+
+        int headerLen = 1 + 4 + 4 + hashLen;
+        byte[] header = new byte[headerLen];
+        System.arraycopy(envelope, 0, header, 0, headerLen);
 
         byte[] iv = new byte[IV_LENGTH];
         in.get(iv);
         byte[] ciphertext = new byte[in.remaining()];
         in.get(ciphertext);
 
-        byte[] aesKey = keyProvider.existingKeyFor(subjectId);
-        byte[] aad = (topic + ":" + tokenizedIdentifier).getBytes(StandardCharsets.UTF_8);
+        byte[] aesKey = keyProvider.keyForHash(subjectHash, keyVersion);
+        byte[] aad = buildAad(header, topic, tokenizedIdentifier);
         byte[] plaintext;
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -114,19 +125,44 @@ final class EnvelopeCrypto {
             throw new VardeException("Failed to decrypt or authenticate Varde envelope", e);
         }
 
-        return decodeInner(subjectId, plaintext);
+        return decodeInner(plaintext);
     }
 
-    private static byte[] encodeInner(String rawIdentifier, Map<String, String> headers, byte @Nullable [] payload) {
+    private static byte[] buildHeader(int keyVersion, byte[] subjectHashBytes) {
+        ByteBuffer hdr = ByteBuffer.allocate(1 + 4 + 4 + subjectHashBytes.length);
+        hdr.put(VERSION_2);
+        hdr.putInt(keyVersion);
+        hdr.putInt(subjectHashBytes.length);
+        hdr.put(subjectHashBytes);
+        return hdr.array();
+    }
+
+    private static byte[] buildAad(byte[] header, String topic, String tokenizedIdentifier) {
+        byte[] topicBytes = topic.getBytes(StandardCharsets.UTF_8);
+        byte[] tokBytes = tokenizedIdentifier.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer aad = ByteBuffer.allocate(header.length + 4 + topicBytes.length + 4 + tokBytes.length);
+        aad.put(header);
+        aad.putInt(topicBytes.length).put(topicBytes);
+        aad.putInt(tokBytes.length).put(tokBytes);
+        return aad.array();
+    }
+
+    private static byte[] encodeInner(
+        String subjectId,
+        String rawIdentifier,
+        Map<String, String> headers,
+        byte @Nullable [] payload
+    ) {
+        byte[] subjBytes = subjectId.getBytes(StandardCharsets.UTF_8);
         byte[] rawIdBytes = rawIdentifier.getBytes(StandardCharsets.UTF_8);
-        int size = 4 + rawIdBytes.length + 4 + 4 + (payload != null ? payload.length : 0);
+        int size = 4 + subjBytes.length + 4 + rawIdBytes.length + 4 + 4 + (payload != null ? payload.length : 0);
         for (Map.Entry<String, String> e : headers.entrySet()) {
             size += 4 + e.getKey().getBytes(StandardCharsets.UTF_8).length;
             size += 4 + e.getValue().getBytes(StandardCharsets.UTF_8).length;
         }
         ByteBuffer buf = ByteBuffer.allocate(size);
-        buf.putInt(rawIdBytes.length);
-        buf.put(rawIdBytes);
+        buf.putInt(subjBytes.length).put(subjBytes);
+        buf.putInt(rawIdBytes.length).put(rawIdBytes);
         buf.putInt(headers.size());
         for (Map.Entry<String, String> e : headers.entrySet()) {
             byte[] kb = e.getKey().getBytes(StandardCharsets.UTF_8);
@@ -142,32 +178,42 @@ final class EnvelopeCrypto {
         return buf.array();
     }
 
-    private static DecryptedInner decodeInner(String subjectId, byte[] plaintext) {
+    private static DecryptedInner decodeInner(byte[] plaintext) {
         ByteBuffer buf = ByteBuffer.wrap(plaintext);
-        int rawIdLen = buf.getInt();
-        byte[] rawIdBytes = new byte[rawIdLen];
-        buf.get(rawIdBytes);
-        String rawId = new String(rawIdBytes, StandardCharsets.UTF_8);
+        String subjectId = readString(buf);
+        String rawId = readString(buf);
 
         int hdrCount = buf.getInt();
+        if (hdrCount < 0) {
+            throw new VardeException("Corrupt header count in decrypted envelope");
+        }
         Map<String, String> headers = hdrCount == 0 ? Map.of() : new LinkedHashMap<>(hdrCount);
         for (int i = 0; i < hdrCount; i++) {
-            int kLen = buf.getInt();
-            byte[] kb = new byte[kLen];
-            buf.get(kb);
-            int vLen = buf.getInt();
-            byte[] vb = new byte[vLen];
-            buf.get(vb);
-            headers.put(new String(kb, StandardCharsets.UTF_8), new String(vb, StandardCharsets.UTF_8));
+            String k = readString(buf);
+            String v = readString(buf);
+            headers.put(k, v);
         }
 
         int payloadLen = buf.getInt();
         byte[] payload = null;
         if (payloadLen >= 0) {
+            if (payloadLen > buf.remaining()) {
+                throw new VardeException("Corrupt payload length in decrypted envelope");
+            }
             payload = new byte[payloadLen];
             buf.get(payload);
         }
         return new DecryptedInner(subjectId, rawId, Collections.unmodifiableMap(headers), payload);
+    }
+
+    private static String readString(ByteBuffer buf) {
+        int len = buf.getInt();
+        if (len < 0 || len > buf.remaining()) {
+            throw new VardeException("Corrupt string length in decrypted envelope");
+        }
+        byte[] bytes = new byte[len];
+        buf.get(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     @SuppressWarnings("ArrayRecordComponent")

@@ -23,10 +23,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeUiTest {
 
-    private static final TopicRef<String> UI_TOPIC = TopicRef.of("ui-orders", String.class);
+    private static final TopicRef<String> UI_TOPIC = TopicRef.of("ui+orders", String.class);
 
     private final AtomicBoolean failOnce = new AtomicBoolean(true);
     private final List<String> handled = new CopyOnWriteArrayList<>();
@@ -48,7 +49,17 @@ class VardeUiTest {
     );
 
     @Test
-    void servesDashboardHealthTopicsReviveReplayAndEnforcesAuthorizer() throws Exception {
+    void servesDashboardWithStrictCspEnforcesAuthOnReadsAndWritesCsrfOriginAndPathParsing() throws Exception {
+        // H-D: Refuses to start on non-loopback interface without an authorizer
+        try (VardeUiServer unsafe = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .host("0.0.0.0")
+            .port(0)
+            .build()) {
+            assertThatThrownBy(unsafe::start)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("non-loopback");
+        }
+
         try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
             .port(0)
             .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
@@ -57,22 +68,61 @@ class VardeUiTest {
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
 
-            // 1) Dashboard HTML + Health + Topics
+            // 1) Dashboard HTML + external /app.js with strict CSP and zero inline onclick handlers (H-C)
             HttpResponse<String> html = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/")).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
             assertThat(html.statusCode()).isEqualTo(200);
-            assertThat(html.body()).contains("Varde Admin");
+            assertThat(html.body()).contains("Varde Admin").doesNotContain("onclick=");
+            assertThat(html.headers().firstValue("Content-Security-Policy")).isPresent()
+                .get().asString().contains("script-src 'self'");
+            assertThat(html.headers().firstValue("X-Frame-Options")).contains("DENY");
+            assertThat(html.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
 
-            HttpResponse<String> health = client.send(
+            HttpResponse<String> js = client.send(
+                HttpRequest.newBuilder(URI.create(base + "/app.js")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(js.statusCode()).isEqualTo(200);
+            assertThat(js.body()).contains("X-Varde-Csrf").doesNotContain("innerHTML");
+
+            // 2) H-D: Unauthenticated GET /api/health and cross-origin requests are rejected (403)
+            HttpResponse<String> unauthRead = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/health")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(unauthRead.statusCode()).isEqualTo(403);
+
+            HttpResponse<String> badOrigin = client.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/health"))
+                    .header("Authorization", "Bearer secret")
+                    .header("Origin", "https://evil.example")
+                    .GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(badOrigin.statusCode()).isEqualTo(403);
+
+            // 3) Authorized GET /api/health
+            HttpResponse<String> health = client.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/health"))
+                    .header("Authorization", "Bearer secret")
+                    .GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
             assertThat(health.statusCode()).isEqualTo(200);
             assertThat(health.body()).contains("\"status\":\"UP\"");
 
-            // 2) Push failing task -> appears in dead letters
+            // Malformed topic path returns 404 (not 500 StringIndexOutOfBounds)
+            HttpResponse<String> badPath = client.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/topics/dead-letters"))
+                    .header("Authorization", "Bearer secret")
+                    .GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(badPath.statusCode()).isEqualTo(404);
+
+            // 4) Push failing task on topic with literal '+' -> appears in single-query /api/topics & dead-letters
             PushResult pushed = ext.varde().push(TaskDraft.of(UI_TOPIC, "ord-1", "payload-1"));
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
             while (System.nanoTime() < deadline && ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty()) {
@@ -80,30 +130,38 @@ class VardeUiTest {
             }
 
             HttpResponse<String> topics = client.send(
-                HttpRequest.newBuilder(URI.create(base + "/api/topics")).GET().build(),
+                HttpRequest.newBuilder(URI.create(base + "/api/topics"))
+                    .header("Authorization", "Bearer secret")
+                    .GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
-            assertThat(topics.body()).contains("\"name\":\"ui-orders\"").contains("\"deadLetter\":1");
+            assertThat(topics.body()).contains("\"name\":\"ui+orders\"").contains("\"deadLetter\":1");
 
+            // Literal '+' in topic path segment must NOT turn into space
             HttpResponse<String> dls = client.send(
-                HttpRequest.newBuilder(URI.create(base + "/api/topics/ui-orders/dead-letters")).GET().build(),
+                HttpRequest.newBuilder(URI.create(base + "/api/topics/ui+orders/dead-letters"))
+                    .header("Authorization", "Bearer secret")
+                    .GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
+            assertThat(dls.statusCode()).isEqualTo(200);
             assertThat(dls.body()).contains("ui-boom");
 
-            // 3) Unauthorized POST revive -> 403 Forbidden
-            HttpResponse<String> denied = client.send(
+            // 5) POST without CSRF header -> 403 even with valid Authorization
+            HttpResponse<String> noCsrf = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/" + pushed.taskId() + "/revive"))
+                    .header("Authorization", "Bearer secret")
                     .POST(HttpRequest.BodyPublishers.noBody())
                     .build(),
                 HttpResponse.BodyHandlers.ofString()
             );
-            assertThat(denied.statusCode()).isEqualTo(403);
+            assertThat(noCsrf.statusCode()).isEqualTo(403);
 
-            // 4) Authorized POST revive -> task revives and succeeds
+            // 6) Authorized POST revive with CSRF header -> task revives and succeeds
             HttpResponse<String> revived = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/" + pushed.taskId() + "/revive"))
                     .header("Authorization", "Bearer secret")
+                    .header("X-Varde-Csrf", "1")
                     .POST(HttpRequest.BodyPublishers.noBody())
                     .build(),
                 HttpResponse.BodyHandlers.ofString()
@@ -114,13 +172,14 @@ class VardeUiTest {
             ext.awaitIdle(UI_TOPIC, Duration.ofSeconds(5));
             assertThat(handled).containsExactly("payload-1");
 
-            // 5) Replay succeeded outcome via HTTP API
+            // 7) Replay succeeded outcome via HTTP API
             var outcomes = ext.varde().admin().recentOutcomes(UI_TOPIC, 5);
             assertThat(outcomes).hasSize(1);
             String completedAt = URLEncoder.encode(outcomes.getFirst().completedAt().toString(), StandardCharsets.UTF_8);
             HttpResponse<String> replayed = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/outcomes/" + outcomes.getFirst().taskId() + "/replay?completedAt=" + completedAt))
                     .header("Authorization", "Bearer secret")
+                    .header("X-Varde-Csrf", "1")
                     .POST(HttpRequest.BodyPublishers.noBody())
                     .build(),
                 HttpResponse.BodyHandlers.ofString()

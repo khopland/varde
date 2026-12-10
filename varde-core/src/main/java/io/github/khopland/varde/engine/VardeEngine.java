@@ -81,6 +81,8 @@ public final class VardeEngine implements Varde {
     private final Map<String, Short> topicIds = new ConcurrentHashMap<>();
     private final Map<Short, TopicWorker<?>> workersByTopicId = new ConcurrentHashMap<>();
     private final Map<Long, ActiveTaskHandle<?>> activeTasks = new ConcurrentHashMap<>();
+    /** M-10: Tracks every task claimed by this node from claim/prefetch return until AFTER DB commit returns. */
+    private final Set<Long> claimedInFlight = ConcurrentHashMap.newKeySet();
     private final Map<Long, PostgresProtocol.ProgressUpdate> pendingProgress = new ConcurrentHashMap<>();
     private final Map<Long, Integer> orphanCandidates = new ConcurrentHashMap<>();
 
@@ -155,6 +157,8 @@ public final class VardeEngine implements Varde {
                 SchemaMigrator.migrate(dataSource);
             }
 
+            // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
+            long regStartNanos = System.nanoTime();
             long id = inTransaction(dataSource, conn -> {
                 if (managePartitions) {
                     protocol.ensurePartitions(conn);
@@ -168,7 +172,7 @@ public final class VardeEngine implements Varde {
             nodeId.set(id);
             lastHeartbeatOk.set(true);
             lastHeartbeatAt.set(Instant.now());
-            lastHeartbeatSuccessNanos.set(System.nanoTime());
+            lastHeartbeatSuccessNanos.set(regStartNanos);
 
             this.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
@@ -571,7 +575,8 @@ public final class VardeEngine implements Varde {
             }
             lastHeartbeatOk.set(true);
             lastHeartbeatAt.set(Instant.now());
-            lastHeartbeatSuccessNanos.set(System.nanoTime());
+            // M-9: Anchor watchdog to tick start (before DB tx_now()) so slow ticks cannot over-estimate lease
+            lastHeartbeatSuccessNanos.set(startNanos);
 
             for (Long cancelledId : tick.cancelRequestedIds()) {
                 ActiveTaskHandle<?> handle = activeTasks.get(cancelledId);
@@ -605,7 +610,7 @@ public final class VardeEngine implements Varde {
             long taskId = dbActiveIds[i];
             int claims = dbActiveClaims[i];
             seenDb.add(taskId);
-            if (activeTasks.containsKey(taskId)) {
+            if (activeTasks.containsKey(taskId) || claimedInFlight.contains(taskId)) {
                 orphanCandidates.remove(taskId);
                 continue;
             }
@@ -866,18 +871,29 @@ public final class VardeEngine implements Varde {
     private void safeObserve(Runnable action) {
         try {
             action.run();
-        } catch (RuntimeException e) {
-            log.debug("Observer callback failed: {}", e.getMessage());
+        } catch (Throwable t) {
+            if (isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.debug("Observer callback failed: {}", t.getMessage());
         }
     }
 
     private VardeObserver.Scope safeOpenScope(ActiveTaskHandle<?> handle) {
         try {
             return observer.openExecutionScope(handle, handle.systemMeta());
-        } catch (RuntimeException e) {
-            log.debug("Observer openExecutionScope failed: {}", e.getMessage());
+        } catch (Throwable t) {
+            if (isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.debug("Observer openExecutionScope failed: {}", t.getMessage());
             return VardeObserver.Scope.NOOP;
         }
+    }
+
+    /** M-11: StackOverflowError is recoverable per-task; OOM/InternalError remain fatal. */
+    private static boolean isFatalError(Throwable t) {
+        return t instanceof VirtualMachineError && !(t instanceof StackOverflowError);
     }
 
     @FunctionalInterface
@@ -947,144 +963,202 @@ public final class VardeEngine implements Varde {
             }
         }
 
+        private void trackClaimed(List<PostgresProtocol.ClaimedRow> rows) {
+            for (PostgresProtocol.ClaimedRow row : rows) {
+                claimedInFlight.add(row.taskId());
+                orphanCandidates.remove(row.taskId());
+            }
+        }
+
+        private void untrackClaimed(List<PostgresProtocol.ClaimedRow> rows) {
+            for (PostgresProtocol.ClaimedRow row : rows) {
+                claimedInFlight.remove(row.taskId());
+            }
+        }
+
+        private void releasePrefetchedOnDrain(List<PostgresProtocol.ClaimedRow> prefetched) {
+            if (prefetched.isEmpty()) {
+                return;
+            }
+            try {
+                if (!isFenced() && !closed.get()) {
+                    Map<Long, Decision> decisions = new LinkedHashMap<>(prefetched.size());
+                    Decision retry = Decision.retryUncounted(Duration.ZERO, new VardeException("Worker draining before execution"));
+                    for (PostgresProtocol.ClaimedRow row : prefetched) {
+                        decisions.put(row.taskId(), retry);
+                    }
+                    commitDecisionsWithFallback(prefetched, List.of(), decisions);
+                }
+            } catch (RuntimeException e) {
+                log.debug("Failed to release {} prefetched row(s) on drain for topic {}: {}",
+                    prefetched.size(), topicRef.name(), e.getMessage());
+            } finally {
+                untrackClaimed(prefetched);
+            }
+        }
+
         private void workerLoop(int slot) {
             Thread.currentThread().setName("varde-" + topicRef.name() + "-" + slot);
             List<PostgresProtocol.ClaimedRow> prefetched = List.of();
-            while (!draining.get() && !closed.get() && !isFenced()) {
-                try {
-                    List<PostgresProtocol.ClaimedRow> rows;
-                    if (!prefetched.isEmpty()) {
-                        rows = prefetched;
-                        prefetched = List.of();
-                    } else {
-                        int shard = shardCursor.getAndIncrement() & 63;
-                        rows = inTransactionRetrying(
-                            dataSource,
-                            false,
-                            conn -> protocol.claim(conn, topicId, nodeId.get(), options.batchSize(), shard)
-                        );
-                    }
+            try {
+                while (!draining.get() && !closed.get() && !isFenced()) {
+                    try {
+                        List<PostgresProtocol.ClaimedRow> rows;
+                        if (!prefetched.isEmpty()) {
+                            rows = prefetched;
+                            prefetched = List.of();
+                        } else {
+                            int shard = shardCursor.getAndIncrement() & 63;
+                            rows = inTransactionRetrying(
+                                dataSource,
+                                false,
+                                conn -> protocol.claim(conn, topicId, nodeId.get(), options.batchSize(), shard)
+                            );
+                            trackClaimed(rows);
+                        }
 
-                    if (rows.isEmpty()) {
-                        awaitWake(options.pollInterval().toMillis());
-                        continue;
-                    }
+                        if (rows.isEmpty()) {
+                            awaitWake(options.pollInterval().toMillis());
+                            continue;
+                        }
 
-                    prefetched = executeAndFinish(rows);
-                } catch (Throwable t) {
-                    if (t instanceof VirtualMachineError vme) {
-                        throw vme;
+                        prefetched = executeAndFinish(rows);
+                    } catch (Throwable t) {
+                        if (isFatalError(t)) {
+                            throw (Error) t;
+                        }
+                        if (draining.get() || closed.get() || isFenced()) {
+                            return;
+                        }
+                        log.warn("Worker loop error on topic {}: {}", topicRef.name(), t.getMessage());
+                        sleepQuietly(Math.min(options.pollInterval().toMillis(), 500L));
                     }
-                    if (draining.get() || closed.get() || isFenced()) {
-                        return;
-                    }
-                    log.warn("Worker loop error on topic {}: {}", topicRef.name(), t.getMessage());
-                    sleepQuietly(Math.min(options.pollInterval().toMillis(), 500L));
+                }
+            } finally {
+                if (!prefetched.isEmpty()) {
+                    releasePrefetchedOnDrain(prefetched);
                 }
             }
         }
 
         private List<PostgresProtocol.ClaimedRow> executeAndFinish(List<PostgresProtocol.ClaimedRow> rows) {
-            safeObserve(() -> observer.onClaim(topicRef.name(), rows.size()));
-            List<ActiveTaskHandle<T>> handles = new ArrayList<>(rows.size());
-            List<Task<T>> publicTasks = new ArrayList<>(rows.size());
-            Map<Long, Decision> decodeFailures = new LinkedHashMap<>();
+            try {
+                safeObserve(() -> observer.onClaim(topicRef.name(), rows.size()));
+                List<ActiveTaskHandle<T>> handles = new ArrayList<>(rows.size());
+                List<Task<T>> publicTasks = new ArrayList<>(rows.size());
+                Map<Long, Decision> decodeFailures = new LinkedHashMap<>();
 
-            for (PostgresProtocol.ClaimedRow row : rows) {
-                try {
-                    T payload = row.payload() != null ? codec.decode(row.payload()) : null;
-                    ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(row, topicRef.name(), payload);
-                    handles.add(handle);
-                    publicTasks.add(handle);
-                    activeTasks.put(row.taskId(), handle);
-                } catch (Throwable t) {
-                    if (t instanceof VirtualMachineError vme) {
-                        throw vme;
+                for (PostgresProtocol.ClaimedRow row : rows) {
+                    try {
+                        T payload = row.payload() != null ? codec.decode(row.payload()) : null;
+                        ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(row, topicRef.name(), payload);
+                        handles.add(handle);
+                        publicTasks.add(handle);
+                        activeTasks.put(row.taskId(), handle);
+                    } catch (Throwable t) {
+                        if (isFatalError(t)) {
+                            throw (Error) t;
+                        }
+                        decodeFailures.put(row.taskId(), Decision.deadLetter(t));
                     }
-                    decodeFailures.put(row.taskId(), Decision.deadLetter(t));
                 }
-            }
 
-            Map<Long, Decision> decisions = new LinkedHashMap<>(decodeFailures);
-            Map<Long, Duration> durations = new LinkedHashMap<>(rows.size());
-            VirtualMachineError fatal = null;
+                Map<Long, Decision> decisions = new LinkedHashMap<>(decodeFailures);
+                Map<Long, Duration> durations = new LinkedHashMap<>(rows.size());
+                Error fatal = null;
 
-            if (!publicTasks.isEmpty()) {
-                try {
-                    if (singleHandler != null) {
-                        for (ActiveTaskHandle<T> handle : handles) {
+                if (!publicTasks.isEmpty()) {
+                    try {
+                        if (singleHandler != null) {
+                            for (ActiveTaskHandle<T> handle : handles) {
+                                long t0 = System.nanoTime();
+                                try (VardeObserver.Scope _ = safeOpenScope(handle)) {
+                                    Decision d = Objects.requireNonNull(singleHandler.handle(handle), "handler returned null Decision");
+                                    decisions.put(handle.id(), d);
+                                } catch (Throwable t) {
+                                    // H2 & M-11: Catch Throwable (AssertionError, StackOverflowError, etc.) so worker slot survives
+                                    decisions.put(handle.id(), Decision.retry(t));
+                                    if (isFatalError(t)) {
+                                        fatal = (Error) t;
+                                        break;
+                                    }
+                                } finally {
+                                    durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
+                                }
+                            }
+                        } else if (batchHandler != null) {
                             long t0 = System.nanoTime();
-                            try (VardeObserver.Scope _ = safeOpenScope(handle)) {
-                                Decision d = Objects.requireNonNull(singleHandler.handle(handle), "handler returned null Decision");
-                                decisions.put(handle.id(), d);
+                            VardeObserver.Scope scope = handles.size() == 1
+                                ? safeOpenScope(handles.getFirst())
+                                : VardeObserver.Scope.NOOP;
+                            try (scope) {
+                                Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
+                                for (ActiveTaskHandle<T> h : handles) {
+                                    Decision d = returned.get(h.id());
+                                    decisions.put(h.id(), d != null ? d : Decision.success());
+                                }
                             } catch (Throwable t) {
-                                // H2: Catch Throwable (AssertionError, StackOverflowError, etc.) so worker slot survives
-                                decisions.put(handle.id(), Decision.retry(t));
-                                if (t instanceof VirtualMachineError vme) {
-                                    fatal = vme;
-                                    break;
+                                for (ActiveTaskHandle<T> h : handles) {
+                                    decisions.putIfAbsent(h.id(), Decision.retry(t));
+                                }
+                                if (isFatalError(t)) {
+                                    fatal = (Error) t;
                                 }
                             } finally {
-                                durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
+                                Duration batchDur = Duration.ofNanos(System.nanoTime() - t0);
+                                for (ActiveTaskHandle<T> h : handles) {
+                                    durations.put(h.id(), batchDur);
+                                }
                             }
                         }
-                    } else if (batchHandler != null) {
-                        long t0 = System.nanoTime();
-                        VardeObserver.Scope scope = handles.size() == 1
-                            ? safeOpenScope(handles.getFirst())
-                            : VardeObserver.Scope.NOOP;
-                        try (scope) {
-                            Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
-                            for (ActiveTaskHandle<T> h : handles) {
-                                Decision d = returned.get(h.id());
-                                decisions.put(h.id(), d != null ? d : Decision.success());
-                            }
-                        } catch (Throwable t) {
-                            for (ActiveTaskHandle<T> h : handles) {
-                                decisions.putIfAbsent(h.id(), Decision.retry(t));
-                            }
-                            if (t instanceof VirtualMachineError vme) {
-                                fatal = vme;
-                            }
-                        } finally {
-                            Duration batchDur = Duration.ofNanos(System.nanoTime() - t0);
-                            for (ActiveTaskHandle<T> h : handles) {
-                                durations.put(h.id(), batchDur);
-                            }
+                    } finally {
+                        for (ActiveTaskHandle<T> h : handles) {
+                            activeTasks.remove(h.id());
                         }
-                    }
-                } finally {
-                    for (ActiveTaskHandle<T> h : handles) {
-                        activeTasks.remove(h.id());
                     }
                 }
-            }
 
-            // If fenced while executing, drop immediately — do NOT hammer an unreachable DB
-            if (isFenced() || closed.get()) {
+                // H-A: Any task without an explicit decision (e.g., skipped after a fatal sibling error) MUST retry, never succeed!
                 if (fatal != null) {
+                    Decision abortRetry = Decision.retryUncounted(Duration.ZERO, new VardeException("Aborted due to fatal error on sibling task"));
+                    for (PostgresProtocol.ClaimedRow row : rows) {
+                        decisions.putIfAbsent(row.taskId(), abortRetry);
+                    }
+                }
+
+                // If fenced while executing, drop immediately — do NOT hammer an unreachable DB
+                if (isFenced() || closed.get()) {
+                    if (fatal != null) {
+                        throw fatal;
+                    }
+                    return List.of();
+                }
+
+                Decision missingFallback = Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));
+                for (PostgresProtocol.ClaimedRow row : rows) {
+                    Decision d = decisions.getOrDefault(row.taskId(), missingFallback);
+                    Duration dur = durations.getOrDefault(row.taskId(), Duration.ZERO);
+                    switch (d) {
+                        case Decision.Success _ -> safeObserve(() -> observer.onComplete(topicRef.name(), dur));
+                        case Decision.Retry _ -> safeObserve(() -> observer.onRetry(topicRef.name(), dur));
+                        case Decision.DeadLetter _ -> safeObserve(() -> observer.onDeadLetter(topicRef.name(), dur));
+                        case Decision.Later _ -> safeObserve(() -> observer.onLater(topicRef.name(), dur));
+                        case Decision.Cancelled _ -> safeObserve(() -> observer.onComplete(topicRef.name(), dur));
+                    }
+                }
+
+                List<PostgresProtocol.ClaimedRow> next = commitDecisionsWithFallback(rows, handles, decisions);
+                if (fatal != null) {
+                    if (!next.isEmpty()) {
+                        releasePrefetchedOnDrain(next);
+                    }
                     throw fatal;
                 }
-                return List.of();
+                return next;
+            } finally {
+                // M-10: Keep claimed rows tracked until AFTER DB commit returns so orphan reconciliation never races slow commits
+                untrackClaimed(rows);
             }
-
-            for (PostgresProtocol.ClaimedRow row : rows) {
-                Decision d = decisions.getOrDefault(row.taskId(), Decision.success());
-                Duration dur = durations.getOrDefault(row.taskId(), Duration.ZERO);
-                switch (d) {
-                    case Decision.Success _ -> safeObserve(() -> observer.onComplete(topicRef.name(), dur));
-                    case Decision.Retry _ -> safeObserve(() -> observer.onRetry(topicRef.name(), dur));
-                    case Decision.DeadLetter _ -> safeObserve(() -> observer.onDeadLetter(topicRef.name(), dur));
-                    case Decision.Later _ -> safeObserve(() -> observer.onLater(topicRef.name(), dur));
-                    case Decision.Cancelled _ -> safeObserve(() -> observer.onComplete(topicRef.name(), dur));
-                }
-            }
-
-            List<PostgresProtocol.ClaimedRow> next = commitDecisionsWithFallback(rows, handles, decisions);
-            if (fatal != null) {
-                throw fatal;
-            }
-            return next;
         }
 
         private List<PostgresProtocol.ClaimedRow> commitDecisionsWithFallback(
@@ -1139,8 +1213,9 @@ public final class VardeEngine implements Varde {
                 handleById.put(h.id(), h);
             }
 
+            Decision missingFallback = Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));
             for (PostgresProtocol.ClaimedRow row : rows) {
-                Decision d = decisions.getOrDefault(row.taskId(), Decision.success());
+                Decision d = decisions.getOrDefault(row.taskId(), missingFallback);
                 switch (d) {
                     case Decision.Success _ -> {
                         succeeded.add(row);
@@ -1184,8 +1259,10 @@ public final class VardeEngine implements Varde {
                 }
                 int nextShard = shardCursor.getAndIncrement() & 63;
                 try {
-                    return inTransactionRetrying(dataSource, false, conn ->
+                    List<PostgresProtocol.ClaimedRow> prefetchedRows = inTransactionRetrying(dataSource, false, conn ->
                         protocol.completeAndClaim(conn, nodeId.get(), ids, claims, topicId, options.batchSize(), nextShard));
+                    trackClaimed(prefetchedRows);
+                    return prefetchedRows;
                 } catch (VardeException e) {
                     if (isFencedSqlError(e)) {
                         log.warn("Completion fenced on topic {} — rolled back complete_and_claim", topicRef.name());

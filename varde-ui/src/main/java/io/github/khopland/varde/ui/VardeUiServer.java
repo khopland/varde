@@ -1,11 +1,15 @@
 package io.github.khopland.varde.ui;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLDecoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -14,10 +18,13 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
@@ -27,34 +34,58 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeHealth;
 
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Lightweight, zero-dependency JDK 25 virtual-thread HTTP server hosting Varde's admin API and UI.
+ *
+ * <p>Security defaults (H-C, H-D, M-8):
+ * <ul>
+ *   <li>Refuses to start on non-loopback interfaces without an explicit {@code authorizer}.</li>
+ *   <li>When an {@code authorizer} is configured, enforces it on ALL {@code /api/*} read and write routes.</li>
+ *   <li>When bound to loopback without an authorizer, permits read-only {@code GET /api/*} (with Host/Origin checks)
+ *       and rejects all {@code POST} mutations with HTTP 403.</li>
+ *   <li>Validates {@code Host} and {@code Origin} headers (blocking DNS rebinding and cross-site requests)
+ *       and requires a non-blank {@code X-Varde-Csrf} header on every {@code POST}.</li>
+ *   <li>Serves strict CSP ({@code script-src 'self'}) with external {@code /app.js} and zero inline JS.</li>
+ *   <li>Bounds concurrent API requests with a semaphore and aggregates topic stats in a single SQL query.</li>
+ * </ul>
  */
 public final class VardeUiServer implements AutoCloseable {
 
+    private static final Logger log = LoggerFactory.getLogger(VardeUiServer.class);
     private static final String HTML_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.html";
+    private static final String JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
+    private static final String CSP_HEADER = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
+    private static final String CSRF_HEADER = "X-Varde-Csrf";
 
     private final Varde varde;
     private final DataSource dataSource;
     private final String host;
     private final int configuredPort;
-    private final Predicate<HttpExchange> mutationAuthorizer;
+    private final @Nullable Predicate<HttpExchange> authorizer;
+    private final Semaphore inFlightRequests;
     private final byte[] indexHtml;
+    private final byte[] appJs;
 
     private @Nullable HttpServer server;
     private @Nullable ExecutorService executor;
+    private volatile int boundPort;
 
     private VardeUiServer(Builder b) {
         this.varde = b.varde;
         this.dataSource = b.dataSource;
         this.host = b.host;
         this.configuredPort = b.port;
-        this.mutationAuthorizer = b.mutationAuthorizer;
-        this.indexHtml = loadHtml();
+        this.authorizer = b.authorizer;
+        this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
+        this.indexHtml = loadResource(HTML_RESOURCE);
+        this.appJs = loadResource(JS_RESOURCE);
     }
 
     public static Builder builder(Varde varde, DataSource dataSource) {
@@ -65,11 +96,16 @@ public final class VardeUiServer implements AutoCloseable {
         if (server != null) {
             return;
         }
+        if (authorizer == null && !isLoopbackHost(host)) {
+            throw new IllegalStateException(
+                "Refusing to start VardeUiServer on non-loopback host '" + host + "' without an explicit authorizer");
+        }
         try {
             HttpServer http = HttpServer.create(new InetSocketAddress(host, configuredPort), 0);
             ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
             http.setExecutor(exec);
             http.createContext("/", this::handleRequest);
+            this.boundPort = http.getAddress().getPort();
             http.start();
             this.server = http;
             this.executor = exec;
@@ -83,7 +119,7 @@ public final class VardeUiServer implements AutoCloseable {
         if (s == null) {
             throw new IllegalStateException("VardeUiServer has not been started");
         }
-        return s.getAddress().getPort();
+        return boundPort;
     }
 
     @Override
@@ -96,19 +132,74 @@ public final class VardeUiServer implements AutoCloseable {
         ExecutorService exec = this.executor;
         this.executor = null;
         if (exec != null) {
-            exec.shutdownNow();
+            exec.shutdown();
+            try {
+                if (!exec.awaitTermination(2, TimeUnit.SECONDS)) {
+                    exec.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                exec.shutdownNow();
+            }
         }
     }
 
     private void handleRequest(HttpExchange ex) throws IOException {
+        boolean acquired = false;
         try (ex) {
+            // H-D: Validate Host & Origin headers on every request to block DNS rebinding & cross-site requests
+            if (!isAllowedHost(ex.getRequestHeaders().getFirst("Host"))
+                || !isAllowedOrigin(ex.getRequestHeaders().getFirst("Origin"))) {
+                sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
+                return;
+            }
+
             String method = ex.getRequestMethod();
             String path = ex.getRequestURI().getRawPath();
 
             if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
-                sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml);
+                sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml, false);
                 return;
             }
+            if ("GET".equals(method) && "/app.js".equals(path)) {
+                sendBytes(ex, 200, "application/javascript; charset=utf-8", appJs, false);
+                return;
+            }
+
+            if (!path.startsWith("/api/")) {
+                sendJson(ex, 404, "{\"error\":\"not_found\"}");
+                return;
+            }
+
+            // H-D: Enforce authorizer on ALL /api/* reads and writes; require explicit authorizer + CSRF header for POST
+            if ("POST".equals(method)) {
+                String csrf = ex.getRequestHeaders().getFirst(CSRF_HEADER);
+                if (csrf == null || csrf.isBlank()) {
+                    sendJson(ex, 403, "{\"error\":\"missing_csrf_header\"}");
+                    return;
+                }
+                if (authorizer == null || !authorizer.test(ex)) {
+                    sendJson(ex, 403, "{\"error\":\"forbidden\"}");
+                    return;
+                }
+            } else if (authorizer != null && !authorizer.test(ex)) {
+                sendJson(ex, 403, "{\"error\":\"forbidden\"}");
+                return;
+            }
+
+            // M-8: Bound concurrent API requests so dashboard refreshes can never starve the DB pool
+            try {
+                acquired = inFlightRequests.tryAcquire(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                sendJson(ex, 503, "{\"error\":\"service_unavailable\"}");
+                return;
+            }
+            if (!acquired) {
+                sendJson(ex, 503, "{\"error\":\"too_many_requests\"}");
+                return;
+            }
+
             if ("GET".equals(method) && "/api/health".equals(path)) {
                 sendJson(ex, 200, encodeHealth(varde.health()));
                 return;
@@ -117,33 +208,32 @@ public final class VardeUiServer implements AutoCloseable {
                 sendJson(ex, 200, encodeTopics(listTopicSummaries()));
                 return;
             }
-            if ("GET".equals(method) && path.startsWith("/api/topics/") && path.endsWith("/dead-letters")) {
-                String topic = decodeSegment(path.substring("/api/topics/".length(), path.length() - "/dead-letters".length()));
+            String deadLetterTopic = extractMiddle(path, "/api/topics/", "/dead-letters");
+            if ("GET".equals(method) && deadLetterTopic != null) {
+                String topic = decodePathSegment(deadLetterTopic);
                 int limit = parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
                 sendJson(ex, 200, encodeDeadLetters(varde.admin().deadLetters(topic, limit)));
                 return;
             }
-            if ("GET".equals(method) && path.startsWith("/api/topics/") && path.endsWith("/outcomes")) {
-                String topic = decodeSegment(path.substring("/api/topics/".length(), path.length() - "/outcomes".length()));
+            String outcomeTopic = extractMiddle(path, "/api/topics/", "/outcomes");
+            if ("GET".equals(method) && outcomeTopic != null) {
+                String topic = decodePathSegment(outcomeTopic);
                 int limit = parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
                 sendJson(ex, 200, encodeOutcomes(varde.admin().recentOutcomes(TopicRef.of(topic, byte[].class), limit)));
                 return;
             }
 
-            // Mutating endpoints check authorizer
             if ("POST".equals(method)) {
-                if (!mutationAuthorizer.test(ex)) {
-                    sendJson(ex, 403, "{\"error\":\"forbidden\"}");
-                    return;
-                }
-                if (path.startsWith("/api/dead-letters/") && path.endsWith("/revive")) {
-                    long id = Long.parseLong(path.substring("/api/dead-letters/".length(), path.length() - "/revive".length()));
+                String reviveIdStr = extractMiddle(path, "/api/dead-letters/", "/revive");
+                if (reviveIdStr != null) {
+                    long id = Long.parseLong(reviveIdStr);
                     int revived = varde.admin().reviveDeadLetters(id);
                     sendJson(ex, 200, "{\"revived\":" + revived + "}");
                     return;
                 }
-                if (path.startsWith("/api/outcomes/") && path.endsWith("/replay")) {
-                    long id = Long.parseLong(path.substring("/api/outcomes/".length(), path.length() - "/replay".length()));
+                String replayIdStr = extractMiddle(path, "/api/outcomes/", "/replay");
+                if (replayIdStr != null) {
+                    long id = Long.parseLong(replayIdStr);
                     String completedAtStr = parseQueryParam(ex.getRequestURI().getRawQuery(), "completedAt");
                     if (completedAtStr == null) {
                         sendJson(ex, 400, "{\"error\":\"missing completedAt\"}");
@@ -154,8 +244,9 @@ public final class VardeUiServer implements AutoCloseable {
                         newId.map(v -> "{\"replayedTaskId\":" + v + "}").orElse("{\"error\":\"not_found\"}"));
                     return;
                 }
-                if (path.startsWith("/api/tasks/") && path.endsWith("/cancel")) {
-                    long id = Long.parseLong(path.substring("/api/tasks/".length(), path.length() - "/cancel".length()));
+                String cancelIdStr = extractMiddle(path, "/api/tasks/", "/cancel");
+                if (cancelIdStr != null) {
+                    long id = Long.parseLong(cancelIdStr);
                     int cancelled = varde.admin().cancel(id);
                     sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
                     return;
@@ -164,27 +255,166 @@ public final class VardeUiServer implements AutoCloseable {
 
             sendJson(ex, 404, "{\"error\":\"not_found\"}");
         } catch (IllegalArgumentException e) {
-            sendJson(ex, 400, "{\"error\":" + q(e.getMessage() != null ? e.getMessage() : "bad_request") + "}");
+            sendJson(ex, 400, "{\"error\":\"bad_request\"}");
         } catch (RuntimeException e) {
-            sendJson(ex, 500, "{\"error\":" + q(e.getMessage() != null ? e.getMessage() : "internal_error") + "}");
+            // Never echo raw SQL or internal error details to HTTP callers
+            log.warn("Varde UI request failed: {}", e.getMessage());
+            sendJson(ex, 500, "{\"error\":\"internal_error\"}");
+        } finally {
+            if (acquired) {
+                inFlightRequests.release();
+            }
         }
     }
 
+    /** M-8: Single aggregate SQL query on one connection — zero N+1 or nested pool checkouts. */
     private List<TopicRow> listTopicSummaries() {
         List<TopicRow> rows = new ArrayList<>();
+        String sql = """
+            SELECT t.name,
+                   t.ordering,
+                   COALESCE(rq.ready, 0) AS ready,
+                   COALESCE(rq.active, 0) AS active,
+                   COALESCE(rq.scheduled, 0) AS scheduled,
+                   COALESCE(dl.dead_letter, 0) AS dead_letter
+            FROM varde.topic t
+            LEFT JOIN (
+                SELECT topic_id,
+                       count(*) FILTER (WHERE state = 0) AS ready,
+                       count(*) FILTER (WHERE state = 1) AS active,
+                       count(*) FILTER (WHERE state = 2) AS scheduled
+                FROM varde.run_queue
+                GROUP BY topic_id
+            ) rq ON rq.topic_id = t.id
+            LEFT JOIN (
+                SELECT topic_id, count(*) AS dead_letter
+                FROM varde.dead_letter
+                GROUP BY topic_id
+            ) dl ON dl.topic_id = t.id
+            ORDER BY t.name ASC
+            """;
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT name, ordering FROM varde.topic ORDER BY name ASC");
+             PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 String name = rs.getString(1);
                 String ordering = rs.getShort(2) == 1 ? "SINGULAR" : "FIFO";
-                VardeAdmin.TopicStats stats = varde.admin().stats(name);
-                rows.add(new TopicRow(name, ordering, stats.ready(), stats.active(), stats.scheduled(), stats.deadLetter()));
+                rows.add(new TopicRow(
+                    name,
+                    ordering,
+                    rs.getLong(3),
+                    rs.getLong(4),
+                    rs.getLong(5),
+                    rs.getLong(6)
+                ));
             }
             return rows;
         } catch (SQLException e) {
             throw new VardeException("Failed to list topics", e);
         }
+    }
+
+    private boolean isAllowedHost(@Nullable String hostHeader) {
+        if (hostHeader == null || hostHeader.isBlank()) {
+            return false;
+        }
+        String normalized = hostHeader.trim().toLowerCase(Locale.ROOT);
+        int port = this.boundPort;
+        String cfg = host.toLowerCase(Locale.ROOT);
+        if (matchesHostPort(normalized, cfg, port)) {
+            return true;
+        }
+        if (isLoopbackHost(host)) {
+            return matchesHostPort(normalized, "127.0.0.1", port)
+                || matchesHostPort(normalized, "localhost", port)
+                || matchesHostPort(normalized, "[::1]", port);
+        }
+        return false;
+    }
+
+    private boolean isAllowedOrigin(@Nullable String originHeader) {
+        if (originHeader == null || originHeader.isBlank()) {
+            return true;
+        }
+        try {
+            URI uri = URI.create(originHeader.trim());
+            String scheme = uri.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            String originHost = uri.getHost();
+            if (originHost == null) {
+                return false;
+            }
+            int originPort = uri.getPort();
+            String authority = originPort > 0 ? originHost + ":" + originPort : originHost;
+            return isAllowedHost(authority);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static boolean matchesHostPort(String headerValue, String expectedHost, int expectedPort) {
+        if (headerValue.equals(expectedHost + ":" + expectedPort)) {
+            return true;
+        }
+        return (expectedPort == 80 || expectedPort == 443) && headerValue.equals(expectedHost);
+    }
+
+    private static boolean isLoopbackHost(String h) {
+        if ("localhost".equalsIgnoreCase(h) || "127.0.0.1".equals(h) || "::1".equals(h) || "[::1]".equals(h)) {
+            return true;
+        }
+        try {
+            return InetAddress.getByName(h).isLoopbackAddress();
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    private static @Nullable String extractMiddle(String path, String prefix, String suffix) {
+        if (path.startsWith(prefix) && path.endsWith(suffix) && path.length() > prefix.length() + suffix.length()) {
+            String mid = path.substring(prefix.length(), path.length() - suffix.length());
+            return mid.indexOf('/') >= 0 ? null : mid;
+        }
+        return null;
+    }
+
+    /** RFC 3986 path-segment percent-decoding (preserves literal '+' instead of turning it into space). */
+    private static String decodePathSegment(String raw) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= raw.length()) {
+                    throw new IllegalArgumentException("Incomplete percent escape in path");
+                }
+                int hi = hexDigit(raw.charAt(i + 1));
+                int lo = hexDigit(raw.charAt(i + 2));
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException("Invalid percent escape in path");
+                }
+                out.write((hi << 4) | lo);
+                i += 2;
+            } else {
+                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                out.write(utf8, 0, utf8.length);
+            }
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return 10 + (c - 'a');
+        }
+        if (c >= 'A' && c <= 'F') {
+            return 10 + (c - 'A');
+        }
+        return -1;
     }
 
     private static String encodeHealth(VardeHealth h) {
@@ -284,19 +514,23 @@ public final class VardeUiServer implements AutoCloseable {
     }
 
     private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
-        sendBytes(ex, status, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+        sendBytes(ex, status, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8), true);
     }
 
-    private static void sendBytes(HttpExchange ex, int status, String contentType, byte[] body) throws IOException {
-        ex.getResponseHeaders().set("Content-Type", contentType);
+    private static void sendBytes(HttpExchange ex, int status, String contentType, byte[] body, boolean noStore) throws IOException {
+        Headers h = ex.getResponseHeaders();
+        h.set("Content-Type", contentType);
+        h.set("X-Content-Type-Options", "nosniff");
+        h.set("X-Frame-Options", "DENY");
+        h.set("Referrer-Policy", "no-referrer");
+        h.set("Content-Security-Policy", CSP_HEADER);
+        if (noStore) {
+            h.set("Cache-Control", "no-store");
+        }
         ex.sendResponseHeaders(status, body.length);
         try (OutputStream out = ex.getResponseBody()) {
             out.write(body);
         }
-    }
-
-    private static String decodeSegment(String raw) {
-        return URLDecoder.decode(raw, StandardCharsets.UTF_8);
     }
 
     private static @Nullable String parseQueryParam(@Nullable String query, String key) {
@@ -317,14 +551,14 @@ public final class VardeUiServer implements AutoCloseable {
         return v != null ? Math.clamp(Integer.parseInt(v), 1, 500) : defaultValue;
     }
 
-    private static byte[] loadHtml() {
-        try (InputStream in = VardeUiServer.class.getResourceAsStream(HTML_RESOURCE)) {
+    private static byte[] loadResource(String path) {
+        try (InputStream in = VardeUiServer.class.getResourceAsStream(path)) {
             if (in == null) {
-                throw new VardeException("Missing UI resource: " + HTML_RESOURCE);
+                throw new VardeException("Missing UI resource: " + path);
             }
             return in.readAllBytes();
         } catch (IOException e) {
-            throw new UncheckedIOException("Failed to load UI HTML", e);
+            throw new UncheckedIOException("Failed to load UI resource: " + path, e);
         }
     }
 
@@ -335,7 +569,8 @@ public final class VardeUiServer implements AutoCloseable {
         private final DataSource dataSource;
         private String host = "127.0.0.1";
         private int port = 8085;
-        private Predicate<HttpExchange> mutationAuthorizer = _ -> true;
+        private @Nullable Predicate<HttpExchange> authorizer;
+        private int maxConcurrentRequests = 8;
 
         private Builder(Varde varde, DataSource dataSource) {
             this.varde = Objects.requireNonNull(varde, "varde");
@@ -348,12 +583,23 @@ public final class VardeUiServer implements AutoCloseable {
         }
 
         public Builder port(int port) {
+            if (port < 0 || port > 65535) {
+                throw new IllegalArgumentException("port must be in [0, 65535]");
+            }
             this.port = port;
             return this;
         }
 
-        public Builder authorizer(Predicate<HttpExchange> mutationAuthorizer) {
-            this.mutationAuthorizer = Objects.requireNonNull(mutationAuthorizer, "mutationAuthorizer");
+        public Builder maxConcurrentRequests(int maxConcurrentRequests) {
+            if (maxConcurrentRequests < 1) {
+                throw new IllegalArgumentException("maxConcurrentRequests must be >= 1");
+            }
+            this.maxConcurrentRequests = maxConcurrentRequests;
+            return this;
+        }
+
+        public Builder authorizer(Predicate<HttpExchange> authorizer) {
+            this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
             return this;
         }
 

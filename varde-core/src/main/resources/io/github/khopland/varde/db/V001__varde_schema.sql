@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     node_id              bigint,
     claims               int NOT NULL DEFAULT 0,
     failures             int NOT NULL DEFAULT 0,
+    lease_requeues       int NOT NULL DEFAULT 0,
     first_failed_at      timestamptz,
     run_at               timestamptz NOT NULL,
     expires_at           timestamptz,
@@ -240,6 +241,7 @@ CREATE OR REPLACE FUNCTION varde.ensure_partitions(
 ) RETURNS int
 LANGUAGE plpgsql
 VOLATILE
+SET lock_timeout = '2s'
 AS $$
 DECLARE
     v_day      date;
@@ -251,7 +253,6 @@ DECLARE
     v_out_rel  text;
 BEGIN
     PERFORM pg_advisory_xact_lock(1003, 1);
-    SET LOCAL lock_timeout = '2s';
 
     FOR v_day IN
         SELECT generate_series(

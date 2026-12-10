@@ -1,6 +1,7 @@
 package io.github.khopland.varde.crypto;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -21,10 +22,11 @@ import org.jspecify.annotations.Nullable;
 /**
  * Envelope-level encryption facade for Varde:
  * <ul>
- *   <li>Encrypts payload, raw identifier, and sensitive headers inside AES-256-GCM bound to topic+token AAD.</li>
- *   <li>Replaces plaintext PII {@code identifier} with a deterministic HMAC-SHA256 token so {@code SINGULAR}
- *       ordering and {@code COALESCE} continue to work without exposing PII in Postgres.</li>
- *   <li>Scrubs handler exception messages so PII never leaks into {@code dead_letter.last_error}.</li>
+ *   <li>Encrypts subjectId, payload, raw identifier, and sensitive headers inside AES-256-GCM bound
+ *       to full envelope header + topic + token AAD.</li>
+ *   <li>Replaces plaintext PII {@code identifier} with a per-subject deterministic HMAC-SHA256 token
+ *       whose subkey is destroyed on {@link KeyProvider#shred(String)}.</li>
+ *   <li>Scrubs decode and handler throwables so PII never leaks into {@code dead_letter.last_error}.</li>
  *   <li>Handles GDPR crypto-shredded subjects cleanly via {@link OnShredded}.</li>
  * </ul>
  */
@@ -53,7 +55,10 @@ public final class VardeCrypto {
         Function<Throwable, Throwable> errorScrubber
     ) {
         this.keyProvider = Objects.requireNonNull(keyProvider, "keyProvider");
-        this.innerCodecs = Objects.requireNonNull(innerCodecs, "innerCodecs");
+        this.innerCodecs = PayloadCodecs.chain(List.of(
+            Objects.requireNonNull(innerCodecs, "innerCodecs"),
+            PayloadCodecs.builtIn()
+        ));
         this.onShredded = Objects.requireNonNull(onShredded, "onShredded");
         this.errorScrubber = Objects.requireNonNull(errorScrubber, "errorScrubber");
     }
@@ -63,9 +68,13 @@ public final class VardeCrypto {
         return TopicRef.of(logicalTopic.name(), byte[].class);
     }
 
-    /** Computes the deterministic HMAC-SHA256 identifier token stored in {@code run_queue.identifier}. */
-    public String tokenizeIdentifier(String rawIdentifier) {
-        return EnvelopeCrypto.tokenizeIdentifier(keyProvider.hmacKey(), rawIdentifier);
+    /**
+     * Computes the per-subject deterministic HMAC-SHA256 identifier token stored in {@code run_queue.identifier}.
+     * Destroying the subject via {@link KeyProvider#shred(String)} also destroys the tokenization subkey.
+     */
+    public String tokenizeIdentifier(String subjectId, String rawIdentifier) {
+        byte[] tokKey = keyProvider.tokenizationKeyFor(subjectId);
+        return EnvelopeCrypto.tokenizeIdentifier(tokKey, rawIdentifier);
     }
 
     /** Creates an encrypted {@link TaskDraft} containing zero plaintext PII in identifier, headers, or payload. */
@@ -90,9 +99,17 @@ public final class VardeCrypto {
     ) {
         PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
         byte[] plainPayload = payload != null ? codec.encode(payload) : null;
-        String token = tokenizeIdentifier(rawIdentifier);
-        byte[] aesKey = keyProvider.keyFor(subjectId);
-        byte[] sealed = EnvelopeCrypto.seal(aesKey, subjectId, logicalTopic.name(), token, rawIdentifier, sensitiveHeaders, plainPayload);
+        KeyProvider.SubjectKey subjectKey = keyProvider.activeKeyFor(subjectId);
+        String token = tokenizeIdentifier(subjectId, rawIdentifier);
+        byte[] sealed = EnvelopeCrypto.seal(
+            subjectKey,
+            subjectId,
+            logicalTopic.name(),
+            token,
+            rawIdentifier,
+            sensitiveHeaders,
+            plainPayload
+        );
 
         TaskDraft.Builder<byte[]> b = TaskDraft.builder(wireTopic(logicalTopic), token)
             .payload(sealed)
@@ -103,7 +120,7 @@ public final class VardeCrypto {
         return b.build();
     }
 
-    /** Wraps a logical handler with transparent envelope decryption, shredded-key handling, and error scrubbing. */
+    /** Wraps a logical handler with transparent envelope decryption, shredded-key handling, and full error scrubbing. */
     public <T> TaskHandler<byte[]> decryptingHandler(TopicRef<T> logicalTopic, DecryptedHandler<T> handler) {
         PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
         return wireTask -> {
@@ -119,8 +136,24 @@ public final class VardeCrypto {
                     case CANCEL -> Decision.cancelled();
                     case DEAD_LETTER -> Decision.deadLetter(new RedactedException("Subject key shredded"));
                 };
+            } catch (Throwable t) {
+                if (isFatalError(t)) {
+                    throw (Error) t;
+                }
+                return Decision.deadLetter(errorScrubber.apply(t));
             }
-            T decoded = inner.payload() != null ? codec.decode(inner.payload()) : null;
+
+            // M-1: Scrub decode failures too (e.g., Jackson errors echoing offending PII values)
+            T decoded;
+            try {
+                decoded = inner.payload() != null ? codec.decode(inner.payload()) : null;
+            } catch (Throwable t) {
+                if (isFatalError(t)) {
+                    throw (Error) t;
+                }
+                return Decision.deadLetter(errorScrubber.apply(t));
+            }
+
             DecryptedTask<T> decrypted = new DecryptedTask<>(
                 wireTask,
                 inner.subjectId(),
@@ -131,8 +164,14 @@ public final class VardeCrypto {
             try {
                 Decision decision = handler.handle(decrypted);
                 return scrubDecision(decision);
-            } catch (Exception e) {
-                return Decision.retry(errorScrubber.apply(e));
+            } catch (Throwable t) {
+                if (isFatalError(t)) {
+                    throw (Error) t;
+                }
+                if (t instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                return Decision.retry(errorScrubber.apply(t));
             }
         };
     }
@@ -143,6 +182,10 @@ public final class VardeCrypto {
             case Decision.DeadLetter dl -> Decision.deadLetter(errorScrubber.apply(dl.cause()));
             default -> decision;
         };
+    }
+
+    private static boolean isFatalError(Throwable t) {
+        return t instanceof VirtualMachineError && !(t instanceof StackOverflowError);
     }
 
     private static Throwable defaultScrub(Throwable t) {
@@ -163,7 +206,7 @@ public final class VardeCrypto {
         Decision handle(DecryptedTask<T> task) throws Exception;
     }
 
-    /** Decrypted view of a task including raw identifier, payload, and decrypted sensitive headers. */
+    /** Decrypted view of a task including raw subjectId, raw identifier, payload, and decrypted sensitive headers. */
     public record DecryptedTask<T>(
         Task<byte[]> wireTask,
         String subjectId,

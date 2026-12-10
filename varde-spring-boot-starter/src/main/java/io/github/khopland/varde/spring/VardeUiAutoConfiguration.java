@@ -12,6 +12,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 
@@ -23,6 +24,7 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnClass(VardeUiServer.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @ConditionalOnProperty(prefix = "varde.ui", name = "enabled", havingValue = "true")
+@EnableConfigurationProperties(VardeProperties.class)
 public class VardeUiAutoConfiguration {
 
     @Bean
@@ -45,9 +47,14 @@ public class VardeUiAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(name = "vardeUiLifecycle")
-    public SmartLifecycle vardeUiLifecycle(VardeUiServer server) {
+    public SmartLifecycle vardeUiLifecycle(VardeUiServer server, VardeProperties properties) {
         return new SmartLifecycle() {
             private volatile boolean running = false;
+
+            @Override
+            public boolean isAutoStartup() {
+                return properties.isAutoStart();
+            }
 
             @Override
             public void start() {

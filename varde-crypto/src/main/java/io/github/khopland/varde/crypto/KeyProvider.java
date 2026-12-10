@@ -1,27 +1,60 @@
 package io.github.khopland.varde.crypto;
 
+import java.util.Objects;
+
 /**
- * Supplies per-subject 256-bit AES keys and the HMAC key used for deterministic identifier tokenization.
+ * Supplies KEK-wrapped per-subject 256-bit AES keys, key rotation, shreddable per-subject
+ * tokenization subkeys, and GDPR crypto-shredding.
  */
 public interface KeyProvider {
 
     /**
-     * Returns the 32-byte AES-256 key for {@code subjectId}, creating one if absent.
+     * Returns the active AES-256 key and metadata for {@code subjectId}, creating version 1 if absent.
      *
-     * @throws SubjectShreddedException if the subject's key was shredded
+     * @throws SubjectShreddedException if the subject has been shredded
      */
-    byte[] keyFor(String subjectId);
+    SubjectKey activeKeyFor(String subjectId);
 
     /**
-     * Returns the 32-byte AES-256 key for {@code subjectId} during decryption.
+     * Returns the 32-byte AES-256 key for {@code (subjectHash, keyVersion)} during decryption.
      *
-     * @throws SubjectShreddedException if the subject's key was shredded or does not exist
+     * @throws SubjectShreddedException if the subject has been shredded or does not exist
      */
-    byte[] existingKeyFor(String subjectId);
+    byte[] keyForHash(String subjectHash, int keyVersion);
 
-    /** Secret key (at least 32 bytes) used for HMAC-SHA256 tokenization of PII identifiers. */
-    byte[] hmacKey();
+    /**
+     * Returns the 32-byte per-subject tokenization key derived from version 1 of the subject's DEK,
+     * creating version 1 if absent. Destroying the subject via {@link #shred(String)} irreversibly
+     * destroys this tokenization key as well.
+     *
+     * @throws SubjectShreddedException if the subject has been shredded
+     */
+    byte[] tokenizationKeyFor(String subjectId);
 
-    /** Irreversibly destroys the subject's key material (GDPR crypto-shredding). */
+    /** Rotates a subject's active encryption key to a new version (existing versions stay readable until shredded). */
+    SubjectKey rotate(String subjectId);
+
+    /** Irreversibly destroys all key versions for {@code subjectId} (GDPR crypto-shredding). */
     void shred(String subjectId);
+
+    /** Active or rotated subject encryption key identified by pseudonymous {@code subjectHash} + {@code keyVersion}. */
+    @SuppressWarnings("ArrayRecordComponent")
+    record SubjectKey(String subjectHash, int keyVersion, byte[] aesKey) {
+        public SubjectKey {
+            Objects.requireNonNull(subjectHash, "subjectHash");
+            Objects.requireNonNull(aesKey, "aesKey");
+            if (keyVersion < 1) {
+                throw new IllegalArgumentException("keyVersion must be >= 1");
+            }
+            if (aesKey.length != 32) {
+                throw new IllegalArgumentException("aesKey must be 32 bytes");
+            }
+            aesKey = aesKey.clone();
+        }
+
+        @Override
+        public byte[] aesKey() {
+            return aesKey.clone();
+        }
+    }
 }

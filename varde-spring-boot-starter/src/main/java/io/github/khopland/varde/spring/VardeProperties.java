@@ -68,6 +68,9 @@ public class VardeProperties {
         }
 
         public void setPort(int port) {
+            if (port < 0 || port > 65535) {
+                throw new IllegalArgumentException("varde.ui.port must be in [0, 65535]");
+            }
             this.port = port;
         }
 
@@ -82,7 +85,8 @@ public class VardeProperties {
 
     public static final class Recurring {
         private boolean enabled = true;
-        private boolean migrateSchema = true;
+        private @Nullable Boolean migrateSchema;
+        private boolean pruneUnregistered = false;
 
         public boolean isEnabled() {
             return enabled;
@@ -92,12 +96,24 @@ public class VardeProperties {
             this.enabled = enabled;
         }
 
-        public boolean isMigrateSchema() {
+        public @Nullable Boolean getMigrateSchema() {
             return migrateSchema;
         }
 
-        public void setMigrateSchema(boolean migrateSchema) {
+        public void setMigrateSchema(@Nullable Boolean migrateSchema) {
             this.migrateSchema = migrateSchema;
+        }
+
+        public boolean resolveMigrateSchema(boolean globalDefault) {
+            return migrateSchema != null ? migrateSchema : globalDefault;
+        }
+
+        public boolean isPruneUnregistered() {
+            return pruneUnregistered;
+        }
+
+        public void setPruneUnregistered(boolean pruneUnregistered) {
+            this.pruneUnregistered = pruneUnregistered;
         }
     }
 
@@ -178,6 +194,9 @@ public class VardeProperties {
     }
 
     public void setMaxDbInFlight(int maxDbInFlight) {
+        if (maxDbInFlight < 1) {
+            throw new IllegalArgumentException("varde.max-db-in-flight must be >= 1");
+        }
         this.maxDbInFlight = maxDbInFlight;
     }
 }

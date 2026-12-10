@@ -202,6 +202,7 @@ BEGIN
     UPDATE varde.run_queue q
     SET state            = 0,
         node_id          = NULL,
+        lease_requeues   = q.lease_requeues + 1,
         progress         = NULL,
         progress_message = NULL,
         progress_at      = NULL
@@ -601,7 +602,7 @@ BEGIN
                               WHERE r.topic_id = p_topic_id
                                 AND r.identifier = q.identifier
                                 AND r.state = 2
-                                AND r.failures > 0
+                                AND (r.failures > 0 OR r.claims > 0)
                                 AND r.task_id < q.task_id
                           )
                       )
@@ -877,9 +878,15 @@ BEGIN
                 -- Clamp to 10 years max so interval arithmetic never overflows (L4)
                 v_delay_ms := LEAST(315360000000::bigint, GREATEST(0::bigint, v_item.retry_ms));
             ELSE
-                -- H6 & L4: compute in double with clamped exponent, apply jitter, then cap at retry_max_ms
+                -- H6 & L4: compute in log-safe double with clamped exponent, apply jitter, then cap at retry_max_ms
                 v_exp := LEAST(60, GREATEST(0, v_new_failures - 1));
-                v_raw_delay := v_t.retry_initial_ms::double precision * power(v_t.retry_multiplier, v_exp);
+                IF v_t.retry_multiplier <= 1.0 THEN
+                    v_raw_delay := v_t.retry_initial_ms::double precision;
+                ELSIF v_exp > 0 AND (v_exp::double precision * ln(v_t.retry_multiplier)) > 40.0 THEN
+                    v_raw_delay := v_t.retry_max_ms::double precision;
+                ELSE
+                    v_raw_delay := v_t.retry_initial_ms::double precision * power(v_t.retry_multiplier, v_exp);
+                END IF;
                 v_raw_delay := LEAST(v_t.retry_max_ms::double precision, v_raw_delay);
                 IF v_t.retry_jitter > 0 THEN
                     v_jitter_mult := 1.0 + ((random() * 2.0 - 1.0) * v_t.retry_jitter);
@@ -1021,7 +1028,7 @@ BEGIN
         SELECT
             q.task_id,
             q.claims,
-            (q.claims >= GREATEST(10, t.retry_max_attempts * 3)) AS crash_loop
+            (q.lease_requeues >= GREATEST(5, t.retry_max_attempts)) AS crash_loop
         FROM varde.run_queue q
         JOIN varde.topic t ON t.id = q.topic_id
         LEFT JOIN varde.node n ON n.id = q.node_id
@@ -1034,6 +1041,7 @@ BEGIN
         UPDATE varde.run_queue q
         SET state            = 0,
             node_id          = NULL,
+            lease_requeues   = q.lease_requeues + 1,
             progress         = NULL,
             progress_message = NULL,
             progress_at      = NULL

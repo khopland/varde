@@ -7,6 +7,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -38,7 +39,7 @@ public class VardeAutoConfiguration {
     public Varde varde(
         DataSource dataSource,
         VardeProperties properties,
-        ObjectProvider<VardeHeartbeatPool> heartbeatPoolProvider,
+        @Nullable VardeHeartbeatPool heartbeatPool,
         ObjectProvider<PayloadCodecs> codecProviders,
         ObjectProvider<VardeObserver> observerProviders,
         ObjectProvider<VardeConfigurer> configurers
@@ -53,9 +54,8 @@ public class VardeAutoConfiguration {
             .maxDbInFlight(properties.getMaxDbInFlight())
             .transactionBinding(new SpringTransactionBinding(dataSource));
 
-        VardeHeartbeatPool hbPool = heartbeatPoolProvider.getIfAvailable();
-        if (hbPool != null && hbPool.dataSource() != null) {
-            builder.heartbeatDataSource(hbPool.dataSource());
+        if (heartbeatPool != null && heartbeatPool.dataSource() != null) {
+            builder.heartbeatDataSource(heartbeatPool.dataSource());
         }
 
         if (properties.getNodeName() != null && !properties.getNodeName().isBlank()) {

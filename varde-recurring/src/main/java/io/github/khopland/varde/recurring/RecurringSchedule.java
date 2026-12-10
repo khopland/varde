@@ -38,10 +38,14 @@ public record RecurringSchedule<T>(
         if ((cron == null) == (interval == null)) {
             throw new IllegalArgumentException("Exactly one of cron or interval must be set");
         }
-        if (interval != null && (interval.isZero() || interval.isNegative())) {
-            throw new IllegalArgumentException("interval must be > 0");
+        if (interval != null && interval.toMillis() <= 0) {
+            throw new IllegalArgumentException("interval must be >= 1 millisecond");
         }
         headers = Map.copyOf(headers);
+    }
+
+    public RecurringSchedule<T> withHeaders(Map<String, String> headers) {
+        return new RecurringSchedule<>(name, topic, identifier, payload, headers, cron, interval, zone);
     }
 
     public static <T> RecurringSchedule<T> fixedRate(

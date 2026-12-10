@@ -181,9 +181,23 @@ final class HeadersJson {
                             if (pos + 4 > s.length()) {
                                 throw new IllegalArgumentException("Truncated \\u escape in JSON headers at " + pos);
                             }
-                            String hex = s.substring(pos, pos + 4);
+                            int codePoint = 0;
+                            for (int k = 0; k < 4; k++) {
+                                char hc = s.charAt(pos + k);
+                                int d;
+                                if (hc >= '0' && hc <= '9') {
+                                    d = hc - '0';
+                                } else if (hc >= 'a' && hc <= 'f') {
+                                    d = 10 + (hc - 'a');
+                                } else if (hc >= 'A' && hc <= 'F') {
+                                    d = 10 + (hc - 'A');
+                                } else {
+                                    throw new IllegalArgumentException("Invalid hex digit in \\u escape at " + (pos + k));
+                                }
+                                codePoint = (codePoint << 4) | d;
+                            }
                             pos += 4;
-                            sb.append((char) Integer.parseInt(hex, 16));
+                            sb.append((char) codePoint);
                         }
                         default -> throw new IllegalArgumentException("Invalid escape \\" + esc);
                     }

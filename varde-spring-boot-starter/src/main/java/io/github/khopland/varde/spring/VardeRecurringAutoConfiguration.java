@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 
@@ -15,6 +16,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 
@@ -26,6 +28,7 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnClass(VardeScheduler.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @ConditionalOnProperty(prefix = "varde.recurring", name = "enabled", havingValue = "true", matchIfMissing = true)
+@EnableConfigurationProperties(VardeProperties.class)
 public class VardeRecurringAutoConfiguration {
 
     @Bean
@@ -42,7 +45,7 @@ public class VardeRecurringAutoConfiguration {
             varde,
             PayloadCodecs.chain(all),
             () -> Duration.ZERO,
-            properties.getRecurring().isMigrateSchema()
+            properties.getRecurring().resolveMigrateSchema(properties.isMigrateSchema())
         );
     }
 
@@ -64,7 +67,14 @@ public class VardeRecurringAutoConfiguration {
             @Override
             public void start() {
                 scheduler.start();
-                schedules.orderedStream().forEach(scheduler::register);
+                List<String> registered = new ArrayList<>();
+                schedules.orderedStream().forEach(s -> {
+                    scheduler.register(s);
+                    registered.add(s.name());
+                });
+                if (properties.getRecurring().isPruneUnregistered()) {
+                    scheduler.pruneExcept(registered);
+                }
                 running = true;
             }
 

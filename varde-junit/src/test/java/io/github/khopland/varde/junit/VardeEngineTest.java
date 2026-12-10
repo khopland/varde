@@ -266,7 +266,7 @@ class VardeEngineTest {
     }
 
     @Test
-    void movableClockPromotesDelayedTasksAndExpiresTtl() {
+    void movableClockPromotesDelayedTasksAndExpiresTtl() throws InterruptedException {
         varde.varde().push(
             TaskDraft.builder(ORDERS, "delayed-1")
                 .payload(List.of(new OrderItem("FUTURE", 1)))
@@ -286,7 +286,13 @@ class VardeEngineTest {
 
         // Advance Postgres clock by 11 minutes -> delayed-1 promotes and runs, expiring-1 expires via TTL!
         varde.advanceClock(Duration.ofMinutes(11));
-        varde.awaitIdle(ORDERS, Duration.ofSeconds(5));
+        // Not awaitIdle: the background housekeeper can hold delayed-1's row lock while advanceClock's own
+        // pass skips it (SKIP LOCKED), so the topic briefly shows nothing ready or active before the
+        // promotion commits. Wait for both terminal outcomes instead.
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline && varde.varde().admin().recentOutcomes(ORDERS, 10).size() < 2) {
+            Thread.sleep(15);
+        }
 
         assertThat(receivedOrders).hasSize(1);
         assertThat(receivedOrders.getFirst().getFirst().sku()).isEqualTo("FUTURE");

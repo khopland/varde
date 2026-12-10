@@ -1,11 +1,18 @@
 package io.github.khopland.varde.crypto;
 
+import java.security.GeneralSecurityException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
+import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
@@ -26,7 +33,13 @@ import org.jspecify.annotations.Nullable;
  *       to full envelope header + topic + token AAD.</li>
  *   <li>Replaces plaintext PII {@code identifier} with a per-subject deterministic HMAC-SHA256 token
  *       whose subkey is destroyed on {@link KeyProvider#shred(String)}.</li>
- *   <li>Scrubs decode and handler throwables so PII never leaks into {@code dead_letter.last_error}.</li>
+ *   <li>Scrubs decode and handler throwables so PII never leaks into {@code dead_letter.last_error},
+ *       redacts {@link Decision#filtered(String) filtered} reasons before they reach
+ *       {@code task_outcome.last_error}, and drops free-form progress messages in batch handlers.</li>
+ *   <li>Dead-letters tasks whose envelope is missing, malformed or fails authentication, but retries
+ *       (with a scrubbed error) when the {@link KeyProvider} itself fails, e.g. a database or KMS outage.</li>
+ *   <li>Wraps single-task handlers ({@link #decryptingHandler}) and batch handlers such as a
+ *       {@link io.github.khopland.varde.steps.Pipeline} ({@link #decryptingBatchHandler}).</li>
  *   <li>Handles GDPR crypto-shredded subjects cleanly via {@link OnShredded}.</li>
  * </ul>
  */
@@ -39,6 +52,8 @@ public final class VardeCrypto {
         DEAD_LETTER
     }
 
+    private static final String REDACTED_REASON = "Redacted";
+
     private final KeyProvider keyProvider;
     private final PayloadCodecs innerCodecs;
     private final OnShredded onShredded;
@@ -48,6 +63,10 @@ public final class VardeCrypto {
         this(keyProvider, innerCodecs, OnShredded.CANCEL, VardeCrypto::defaultScrub);
     }
 
+    public VardeCrypto(KeyProvider keyProvider, PayloadCodecs innerCodecs, OnShredded onShredded) {
+        this(keyProvider, innerCodecs, onShredded, VardeCrypto::defaultScrub);
+    }
+
     public VardeCrypto(
         KeyProvider keyProvider,
         PayloadCodecs innerCodecs,
@@ -55,6 +74,7 @@ public final class VardeCrypto {
         Function<Throwable, Throwable> errorScrubber
     ) {
         this.keyProvider = Objects.requireNonNull(keyProvider, "keyProvider");
+        // Built-ins last so String, byte[] and Void work even when innerCodecs (e.g. Jackson) defers them
         this.innerCodecs = PayloadCodecs.chain(List.of(
             Objects.requireNonNull(innerCodecs, "innerCodecs"),
             PayloadCodecs.builtIn()
@@ -123,64 +143,184 @@ public final class VardeCrypto {
     /** Wraps a logical handler with transparent envelope decryption, shredded-key handling, and full error scrubbing. */
     public <T> TaskHandler<byte[]> decryptingHandler(TopicRef<T> logicalTopic, DecryptedHandler<T> handler) {
         PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
-        return wireTask -> {
-            byte[] envelope = wireTask.payload();
-            if (envelope == null) {
-                return Decision.deadLetter(new RedactedException("Missing encrypted envelope"));
-            }
-            EnvelopeCrypto.DecryptedInner inner;
-            try {
-                inner = EnvelopeCrypto.open(keyProvider, logicalTopic.name(), wireTask.identifier(), envelope);
-            } catch (SubjectShreddedException e) {
-                return switch (onShredded) {
-                    case CANCEL -> Decision.cancelled();
-                    case DEAD_LETTER -> Decision.deadLetter(new RedactedException("Subject key shredded"));
-                };
-            } catch (Throwable t) {
-                if (isFatalError(t)) {
-                    throw (Error) t;
-                }
-                return Decision.deadLetter(errorScrubber.apply(t));
-            }
-
-            // M-1: Scrub decode failures too (e.g., Jackson errors echoing offending PII values)
-            T decoded;
-            try {
-                decoded = inner.payload() != null ? codec.decode(inner.payload()) : null;
-            } catch (Throwable t) {
-                if (isFatalError(t)) {
-                    throw (Error) t;
-                }
-                return Decision.deadLetter(errorScrubber.apply(t));
-            }
-
-            DecryptedTask<T> decrypted = new DecryptedTask<>(
-                wireTask,
-                inner.subjectId(),
-                inner.rawIdentifier(),
-                decoded,
-                inner.sensitiveHeaders()
-            );
-            try {
-                Decision decision = handler.handle(decrypted);
-                return scrubDecision(decision);
-            } catch (Throwable t) {
-                if (isFatalError(t)) {
-                    throw (Error) t;
-                }
-                if (t instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-                return Decision.retry(errorScrubber.apply(t));
-            }
+        return wireTask -> switch (open(logicalTopic, codec, wireTask)) {
+            case Opening.Rejected<T>(Decision rejection) -> rejection;
+            case Opening.Opened<T>(DecryptedTask<T> decrypted) -> handleOne(handler, decrypted);
         };
+    }
+
+    private <T> Decision handleOne(DecryptedHandler<T> handler, DecryptedTask<T> task) {
+        try {
+            return scrubDecision(handler.handle(task));
+        } catch (Throwable t) {
+            return handlerFailure(t);
+        }
+    }
+
+    /**
+     * Wraps a batch handler, such as a {@link io.github.khopland.varde.steps.Pipeline}, with the same
+     * decryption, shredded-key handling and error scrubbing as {@link #decryptingHandler}.
+     *
+     * <p>The handler sees each task with its decrypted, decoded payload, so a pipeline written for a
+     * plaintext topic runs unchanged on the encrypted one. A step that needs the subject, the raw
+     * identifier or the sensitive headers gets them from {@link #decrypted(Task)}; the task's own
+     * {@link Task#identifier()} stays the token stored in Postgres.
+     *
+     * <p>Tasks that cannot be opened (missing or tampered envelope, shredded subject, undecodable
+     * payload) are decided here, exactly as {@link #decryptingHandler} decides them, and never reach
+     * the handler. Every decision the handler returns has its error scrubbed and any filtered reason
+     * redacted; {@link Task#reportProgress} keeps the percentage but drops the message. If the handler
+     * throws or returns {@code null}, every task it was given retries with a scrubbed error.
+     */
+    public <T> BatchHandler<byte[]> decryptingBatchHandler(TopicRef<T> logicalTopic, BatchHandler<T> handler) {
+        PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
+        return batch -> {
+            Map<Long, Decision> decisions = new LinkedHashMap<>(batch.size());
+            List<Task<T>> opened = new ArrayList<>(batch.size());
+            for (Task<byte[]> wireTask : batch) {
+                switch (open(logicalTopic, codec, wireTask)) {
+                    case Opening.Opened<T>(DecryptedTask<T> task) -> opened.add(new DecryptedView<>(task));
+                    case Opening.Rejected<T>(Decision rejection) -> decisions.put(wireTask.id(), rejection);
+                }
+            }
+            if (opened.isEmpty()) {
+                return decisions;
+            }
+            Map<Long, Decision> handled;
+            try {
+                handled = Objects.requireNonNull(
+                    handler.handle(Collections.unmodifiableList(opened)),
+                    "BatchHandler returned null");
+            } catch (Throwable t) {
+                Decision failure = handlerFailure(t);
+                for (Task<T> task : opened) {
+                    decisions.put(task.id(), failure);
+                }
+                return decisions;
+            }
+            // Only tasks the handler was given; one it leaves out falls back to the engine's retry.
+            for (Task<T> task : opened) {
+                Decision decision = handled.get(task.id());
+                if (decision != null) {
+                    decisions.put(task.id(), scrubDecision(decision));
+                }
+            }
+            return decisions;
+        };
+    }
+
+    /**
+     * The decrypted envelope behind a task that {@link #decryptingBatchHandler} handed to its handler:
+     * the subject, the raw identifier, the decoded payload and the sensitive headers.
+     *
+     * @throws IllegalArgumentException if the task did not come from {@link #decryptingBatchHandler}
+     */
+    public static <T> DecryptedTask<T> decrypted(Task<T> task) {
+        if (task instanceof DecryptedView<T> view) {
+            return view.decrypted;
+        }
+        throw new IllegalArgumentException(
+            "Task " + task.id() + " was not delivered by VardeCrypto.decryptingBatchHandler");
+    }
+
+    /** Decrypts and decodes one wire task, or decides it when that is impossible. */
+    private <T> Opening<T> open(TopicRef<T> logicalTopic, PayloadCodec<T> codec, Task<byte[]> wireTask) {
+        byte[] envelope = wireTask.payload();
+        if (envelope == null) {
+            return new Opening.Rejected<>(Decision.deadLetter(new RedactedException("Missing encrypted envelope")));
+        }
+        EnvelopeCrypto.DecryptedInner inner;
+        try {
+            inner = EnvelopeCrypto.open(keyProvider, logicalTopic.name(), wireTask.identifier(), envelope);
+        } catch (SubjectShreddedException e) {
+            return new Opening.Rejected<>(switch (onShredded) {
+                case CANCEL -> Decision.cancelled();
+                case DEAD_LETTER -> Decision.deadLetter(new RedactedException("Subject key shredded"));
+            });
+        } catch (Throwable t) {
+            rethrowIfFatal(t);
+            if (isPermanentCryptoError(t)) {
+                return new Opening.Rejected<>(Decision.deadLetter(scrub(t)));
+            }
+            // KeyProvider / DB / KMS failure: retry with a scrubbed error instead of dead-lettering
+            return new Opening.Rejected<>(Decision.retry(scrub(t)));
+        }
+
+        // M-1: Scrub decode failures too (e.g., Jackson errors echoing offending PII values)
+        T decoded;
+        try {
+            decoded = inner.payload() != null ? codec.decode(inner.payload()) : null;
+        } catch (Throwable t) {
+            rethrowIfFatal(t);
+            return new Opening.Rejected<>(Decision.deadLetter(scrub(t)));
+        }
+        return new Opening.Opened<>(new DecryptedTask<>(
+            wireTask,
+            inner.subjectId(),
+            inner.rawIdentifier(),
+            decoded,
+            inner.sensitiveHeaders()
+        ));
+    }
+
+    private Decision handlerFailure(Throwable t) {
+        rethrowIfFatal(t);
+        if (t instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+        }
+        return Decision.retry(scrub(t));
+    }
+
+    /** Applies the configured scrubber, falling back to the default if it fails or returns {@code null}. */
+    private Throwable scrub(Throwable t) {
+        try {
+            Throwable scrubbed = errorScrubber.apply(t);
+            if (scrubbed != null) {
+                return scrubbed;
+            }
+        } catch (RuntimeException ignored) {
+            // A failing custom scrubber must not leak the original error or lose the decision
+        }
+        return defaultScrub(t);
+    }
+
+    private static void rethrowIfFatal(Throwable t) {
+        if (isFatalError(t)) {
+            throw (Error) t;
+        }
+    }
+
+    private sealed interface Opening<T> {
+        record Opened<T>(DecryptedTask<T> task) implements Opening<T> {}
+
+        record Rejected<T>(Decision decision) implements Opening<T> {}
+    }
+
+    /**
+     * An envelope that is malformed or fails authentication, or key material that cannot be decrypted,
+     * will never open on a retry. Anything else from the {@link KeyProvider} (SQL, KMS, network, or a
+     * misconfigured provider) may succeed once the cause is fixed, so it retries.
+     */
+    private static boolean isPermanentCryptoError(Throwable t) {
+        if (t instanceof EnvelopeCrypto.EnvelopeFormatException) {
+            return true;
+        }
+        Throwable cur = t;
+        for (int depth = 0; cur != null && depth < 16; depth++, cur = cur.getCause()) {
+            if (cur instanceof GeneralSecurityException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Decision scrubDecision(Decision decision) {
         return switch (decision) {
-            case Decision.Retry r -> new Decision.Retry(errorScrubber.apply(r.cause()), r.retryAfter(), r.counted());
-            case Decision.DeadLetter dl -> Decision.deadLetter(errorScrubber.apply(dl.cause()));
-            default -> decision;
+            case Decision.Retry r -> new Decision.Retry(scrub(r.cause()), r.retryAfter(), r.counted());
+            case Decision.DeadLetter dl -> Decision.deadLetter(scrub(dl.cause()));
+            // Filtered reasons land in task_outcome.last_error and are often written with the payload at hand
+            case Decision.Filtered _ -> Decision.filtered(REDACTED_REASON);
+            case Decision.Success _, Decision.Cancelled _, Decision.Later _ -> decision;
         };
     }
 
@@ -214,6 +354,122 @@ public final class VardeCrypto {
         @Nullable T payload,
         Map<String, String> sensitiveHeaders
     ) {}
+
+    /**
+     * The task a batch handler sees: the wire task with its decrypted, decoded payload. Everything
+     * else, including completion hooks and child pushes, goes to the wire task.
+     */
+    private static final class DecryptedView<T> implements Task<T> {
+        private final DecryptedTask<T> decrypted;
+        private final Task<byte[]> wire;
+
+        DecryptedView(DecryptedTask<T> decrypted) {
+            this.decrypted = decrypted;
+            this.wire = decrypted.wireTask();
+        }
+
+        @Override
+        public long id() {
+            return wire.id();
+        }
+
+        @Override
+        public String topic() {
+            return wire.topic();
+        }
+
+        @Override
+        public String identifier() {
+            return wire.identifier();
+        }
+
+        @Override
+        public String idempotencyKey() {
+            return wire.idempotencyKey();
+        }
+
+        @Override
+        public @Nullable Long parentId() {
+            return wire.parentId();
+        }
+
+        @Override
+        public @Nullable Long rootId() {
+            return wire.rootId();
+        }
+
+        @Override
+        public int claimToken() {
+            return wire.claimToken();
+        }
+
+        @Override
+        public int failures() {
+            return wire.failures();
+        }
+
+        @Override
+        public @Nullable String groupKey() {
+            return wire.groupKey();
+        }
+
+        @Override
+        public @Nullable T payload() {
+            return decrypted.payload();
+        }
+
+        @Override
+        public Map<String, String> headers() {
+            return wire.headers();
+        }
+
+        @Override
+        public Instant createdAt() {
+            return wire.createdAt();
+        }
+
+        @Override
+        public boolean isCancelRequested() {
+            return wire.isCancelRequested();
+        }
+
+        /** Reports percentage only; free-form messages are omitted so PII cannot reach {@code run_queue.progress_message}. */
+        @Override
+        public void reportProgress(int percent, @Nullable String message) {
+            wire.reportProgress(percent, null);
+        }
+
+        @Override
+        public Instant deadline() {
+            return wire.deadline();
+        }
+
+        @Override
+        public Instant extendDeadline(Duration atLeast) {
+            return wire.extendDeadline(atLeast);
+        }
+
+        @Override
+        public void onCommit(CommitHook hook) {
+            wire.onCommit(hook);
+        }
+
+        @Override
+        public <C> void push(TaskDraft<C> draft) {
+            wire.push(draft);
+        }
+
+        @Override
+        public <C> void pushAll(List<TaskDraft<C>> drafts) {
+            wire.pushAll(drafts);
+        }
+
+        /** Names the task only; the decrypted subject, identifier and payload stay out of logs. */
+        @Override
+        public String toString() {
+            return "DecryptedTask[id=" + id() + ", topic=" + topic() + "]";
+        }
+    }
 
     /** Marker exception carrying only scrubbed non-PII diagnostic text. */
     public static final class RedactedException extends RuntimeException {

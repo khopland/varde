@@ -3,6 +3,7 @@ package io.github.khopland.varde.junit;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -10,52 +11,77 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.steps.BatchKey;
 import io.github.khopland.varde.steps.BatchStep;
+import io.github.khopland.varde.steps.BatchSupplement;
 import io.github.khopland.varde.steps.EachStep;
 import io.github.khopland.varde.steps.Mode;
 import io.github.khopland.varde.steps.Pipeline;
-import io.github.khopland.varde.steps.Supplement;
+import io.github.khopland.varde.steps.PipelineValidationException;
+import io.github.khopland.varde.steps.Steps;
+import io.github.khopland.varde.steps.SupplementException;
+import io.github.khopland.varde.steps.TaskKey;
+import io.github.khopland.varde.steps.TaskSupplement;
 
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** {@link Pipeline} and {@link Supplement} on {@link TestTask}s: no database. */
+/** {@link Pipeline}, {@link Steps}, typed keys, and DAG validation on {@link TestTask}s: no database. */
 class PipelineTest {
 
     record Order(String customerId) {}
 
     record Customer(String id, boolean active) {}
 
-    /** One fetch for the whole batch; each task's customer goes in the supplement. */
+    record Score(int points) {}
+
+    record Risk(String level) {}
+
+    record ExchangeRates(double nokPerEur) {}
+
+    private static final TaskKey<Customer> CUSTOMER = TaskKey.of("customer");
+    private static final TaskKey<Score> SCORE = TaskKey.of("score");
+    private static final TaskKey<Risk> RISK = TaskKey.of("risk");
+    private static final BatchKey<ExchangeRates> RATES = BatchKey.of("exchange-rates");
+
     private static BatchStep<Order> fetchCustomers(Map<String, Customer> directory, AtomicInteger fetches) {
-        return (tasks, s) -> {
-            fetches.incrementAndGet();
-            for (Task<Order> task : tasks) {
-                Customer customer = directory.get(task.payload().customerId());
-                if (customer != null) {
-                    s.register(Customer.class, task, customer);
+        return Steps.provideBatchBy(
+            CUSTOMER,
+            t -> t.payload().customerId(),
+            ids -> {
+                fetches.incrementAndGet();
+                var found = new java.util.LinkedHashMap<String, Customer>();
+                for (String id : ids) {
+                    Customer customer = directory.get(id);
+                    if (customer != null) {
+                        found.put(id, customer);
+                    }
                 }
-            }
-            return Map.of();
-        };
+                return found;
+            },
+            Decision.filtered("no customer"));
     }
 
-    private static final EachStep<Order> REQUIRE_ACTIVE = (task, s) -> s.probe(Customer.class, task)
-        .map(c -> c.active() ? Decision.success() : Decision.filtered("customer inactive"))
-        .orElseGet(() -> Decision.filtered("no customer"));
+    private static final EachStep<Order> REQUIRE_ACTIVE = Steps.requireEach(
+        CUSTOMER,
+        (task, customer) -> customer.active() ? Decision.success() : Decision.filtered("customer inactive"));
 
     @Test
-    void batchStepFetchesOnceAndEachStepReadsWhatItFetched() throws Exception {
+    void totalBatchProviderAndTypedConsumersWorkEndToEnd() throws Exception {
         AtomicInteger fetches = new AtomicInteger();
         List<String> shipped = new CopyOnWriteArrayList<>();
+
         Pipeline<Order> pipeline = Pipeline.<Order>builder()
             .withBatch(fetchCustomers(Map.of("c1", new Customer("c1", true), "c2", new Customer("c2", false)), fetches))
+            .provideBatch(RATES, _ -> new ExchangeRates(11.5))
             .withEach(REQUIRE_ACTIVE)
-            .withEach((task, s) -> {
-                shipped.add(s.require(Customer.class, task).id());
+            .parallel(p -> p
+                .provideEach(SCORE, CUSTOMER, (task, c) -> new Score(c.id().length() * 10))
+                .provideEach(RISK, CUSTOMER, (task, c) -> new Risk("low")))
+            .requireEach(CUSTOMER, SCORE, RISK, RATES, (task, customer, score, risk, rates) -> {
+                shipped.add(customer.id() + ":" + score.points() + ":" + risk.level() + ":" + rates.nokPerEur());
                 return Decision.success();
             })
             .build();
@@ -69,17 +95,267 @@ class PipelineTest {
         assertThat(result.decision(active)).isEqualTo(Decision.success());
         assertThat(result.decision(inactive)).isEqualTo(Decision.filtered("customer inactive"));
         assertThat(result.decision(unknown)).isEqualTo(Decision.filtered("no customer"));
-        assertThat(shipped).containsExactly("c1");
+        assertThat(shipped).containsExactly("c1:20:low:11.5");
         assertThat(result.decisions().keySet()).containsExactly(active.id(), inactive.id(), unknown.id());
+        assertThat(result.supplement().get(CUSTOMER, active)).isEqualTo(new Customer("c1", true));
+        assertThat(result.supplement().get(RATES)).isEqualTo(new ExchangeRates(11.5));
+        assertThat(result.supplement().find(CUSTOMER, unknown)).isEmpty();
     }
 
     @Test
-    void aStepIsTestedOnItsOwnWithASeededSupplement() throws Exception {
+    void aStepIsTestedOnItsOwnWithDirectArgumentsOrSeededTaskSupplement() throws Exception {
         var task = TestTask.of("o1", new Order("c1"));
-        Supplement s = new Supplement();
-        s.register(Customer.class, task, new Customer("c1", false));
+        var inactive = new Customer("c1", false);
+        var rates = new ExchangeRates(11.2);
 
-        assertThat(REQUIRE_ACTIVE.apply(task, s)).isEqualTo(Decision.filtered("customer inactive"));
+        // Contract step tested directly with TaskSupplement.of(...)
+        assertThat(REQUIRE_ACTIVE.apply(task, TaskSupplement.of(CUSTOMER, inactive)))
+            .isEqualTo(Decision.filtered("customer inactive"));
+
+        // Multi-key step tested with TaskSupplement.of(...) mixing TaskKey & BatchKey
+        EachStep<Order> multi = Steps.requireEach(CUSTOMER, RATES,
+            (t, c, r) -> c.active() && r.nokPerEur() > 10 ? Decision.success() : Decision.filtered("skip"));
+        assertThat(multi.apply(task, TaskSupplement.of(CUSTOMER, new Customer("c1", true), RATES, rates)))
+            .isEqualTo(Decision.success());
+    }
+
+    @Test
+    void buildValidatesMissingMisorderedDuplicateAndParallelConflicts() {
+        // 1. Missing provider
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .requireEach(CUSTOMER, (t, c) -> Decision.success())
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("TaskKey[customer]")
+            .hasMessageContaining("no earlier step provides it");
+
+        // 2. Misordered steps (required before provided later)
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .requireEach(CUSTOMER, (t, c) -> Decision.success())
+                .provideBatch(CUSTOMER, tasks -> Map.of(), Decision.filtered("missing"))
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("provided later");
+
+        // 3. Duplicate provider
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .provideEach(SCORE, t -> new Score(1))
+                .provideEach(SCORE, t -> new Score(2))
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("already provided");
+
+        // 4. Parallel write-write conflict
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .parallel(p -> p
+                    .provideEach(SCORE, t -> new Score(1))
+                    .provideEach(SCORE, t -> new Score(2)))
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("write-write conflict");
+
+        // 5. Parallel read-write race
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .parallel(p -> p
+                    .provideEach(SCORE, t -> new Score(1))
+                    .requireEach(SCORE, (t, score) -> Decision.success()))
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("sibling branch reads it");
+
+        // 6. Parallel provide-vs-cache conflict
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .parallel(p -> p
+                    .provideEach(SCORE, t -> new Score(1))
+                    .withEach(Steps.<Order>each((t, s) -> {
+                        s.computeIfAbsent(SCORE, () -> new Score(2));
+                        return Decision.success();
+                    }).caches(SCORE)))
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("one branch provides it while another caches it");
+
+        // 7. Contradictory step contract
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .withEach(Steps.<Order>each((t, s) -> Decision.success()).requires(SCORE).provides(SCORE))
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("both required and provided");
+    }
+
+    @Test
+    void restrictedViewsRejectUndeclaredAccessAndHandleDeadLettersInsteadOfRetrying() throws Exception {
+        TaskKey<String> secret = TaskKey.of("secret");
+
+        Pipeline<Order> undeclaredRead = Pipeline.<Order>builder()
+            .provideEach(secret, t -> "val")
+            // Plain lambda declares no required keys, yet tries to read `secret`
+            .withEach((task, s) -> {
+                s.get(secret);
+                return Decision.success();
+            })
+            .build();
+
+        var task = TestTask.of("o1", new Order("c1"));
+
+        // Pipeline.run(...) fails fast for tests
+        assertThatThrownBy(() -> undeclaredRead.run(List.of(task)))
+            .isInstanceOf(SupplementException.class)
+            .hasMessageContaining("undeclared key TaskKey[secret]");
+
+        // Pipeline.handle(...) dead-letters immediately instead of retrying a wiring defect
+        Map<Long, Decision> handled = undeclaredRead.handle(List.of(task));
+        assertThat(handled.get(task.id())).isInstanceOfSatisfying(Decision.DeadLetter.class,
+            dl -> assertThat(dl.cause()).isInstanceOf(SupplementException.class));
+
+        // Undeclared write is also rejected
+        Pipeline<Order> undeclaredWrite = Pipeline.<Order>builder()
+            .withBatch((tasks, s) -> {
+                s.put(secret, tasks.getFirst(), "sneaky");
+                return Map.of();
+            })
+            .build();
+        assertThatThrownBy(() -> undeclaredWrite.run(List.of(task)))
+            .isInstanceOf(SupplementException.class)
+            .hasMessageContaining("undeclared key TaskKey[secret]");
+    }
+
+    @Test
+    void reusableFragmentCarriesOpenRequirementsAndValidatesWhenEmbedded() throws Exception {
+        Pipeline.Fragment<Order> scoreAndCheck = Pipeline.<Order>fragment()
+            .requireEach(CUSTOMER, (t, c) -> c.active() ? Decision.success() : Decision.filtered("inactive"))
+            .provideEach(SCORE, CUSTOMER, (t, c) -> new Score(42))
+            .build();
+
+        assertThat(scoreAndCheck.requiredKeys()).containsExactly(CUSTOMER);
+        assertThat(scoreAndCheck.providedKeys()).containsExactly(SCORE);
+
+        // Fragment can be tested directly with a seeded BatchSupplement (and seed is reusable)
+        var t1 = TestTask.of("o1", new Order("c1"));
+        var t2 = TestTask.of("o2", new Order("c2"));
+        BatchSupplement seed = BatchSupplement.builder()
+            .put(CUSTOMER, t1, new Customer("c1", true))
+            .put(CUSTOMER, t2, new Customer("c2", false))
+            .build();
+        Pipeline.Result fragRun1 = scoreAndCheck.run(List.of(t1, t2), seed);
+        Pipeline.Result fragRun2 = scoreAndCheck.run(List.of(t1, t2), seed);
+        assertThat(fragRun1.decision(t1)).isEqualTo(Decision.success());
+        assertThat(fragRun1.decision(t2)).isEqualTo(Decision.filtered("inactive"));
+        assertThat(fragRun1.supplement().get(SCORE, t1)).isEqualTo(new Score(42));
+        assertThat(fragRun2.supplement().get(SCORE, t1)).isEqualTo(new Score(42));
+
+        // Embedding fragment without providing CUSTOMER fails at build()
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+                .withFragment(scoreAndCheck)
+                .build())
+            .isInstanceOf(PipelineValidationException.class)
+            .hasMessageContaining("TaskKey[customer]");
+
+        // Embedding fragment after providing CUSTOMER succeeds and exposes SCORE downstream
+        Pipeline<Order> full = Pipeline.<Order>builder()
+            .provideBatchBy(CUSTOMER, t -> t.payload().customerId(),
+                _ -> Map.of("c1", new Customer("c1", true)), Decision.filtered("no customer"))
+            .withFragment(scoreAndCheck)
+            .requireEach(SCORE, (t, s) -> s.points() == 42 ? Decision.success() : Decision.filtered("bad score"))
+            .build();
+
+        assertThat(full.run(List.of(t1, t2)).decisions())
+            .containsEntry(t1.id(), Decision.success())
+            .containsEntry(t2.id(), Decision.filtered("no customer"));
+    }
+
+    @Test
+    void parallelSharedCacheUsesSingleFlightAndAllowsNestedComputation() throws Exception {
+        BatchKey<String> outerKey = BatchKey.of("outer");
+        BatchKey<String> innerKey = BatchKey.of("inner");
+        AtomicInteger outerCalls = new AtomicInteger();
+        AtomicInteger innerCalls = new AtomicInteger();
+        CountDownLatch bothBranchesEntered = new CountDownLatch(2);
+
+        EachStep<Order> branch = Steps.<Order>each((task, s) -> {
+            bothBranchesEntered.countDown();
+            assertThat(bothBranchesEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            String val = s.computeIfAbsent(outerKey, () -> {
+                outerCalls.incrementAndGet();
+                // Nested computeIfAbsent on another key must not throw Recursive update
+                String inner = s.computeIfAbsent(innerKey, () -> {
+                    innerCalls.incrementAndGet();
+                    return "inner-val";
+                });
+                return "outer+" + inner;
+            });
+            return "outer+inner-val".equals(val) ? Decision.success() : Decision.filtered("wrong");
+        }).caches(outerKey, innerKey);
+
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .parallel(p -> p.withEach(branch).withEach(branch))
+            .requireEach(outerKey, (t, v) -> "outer+inner-val".equals(v) ? Decision.success() : Decision.filtered("miss"))
+            .build();
+
+        var t1 = TestTask.of("o1", new Order("c1"));
+        Pipeline.Result result = pipeline.run(List.of(t1));
+
+        assertThat(result.decision(t1)).isEqualTo(Decision.success());
+        assertThat(outerCalls).hasValue(1);
+        assertThat(innerCalls).hasValue(1);
+
+        // Self-recursive computeIfAbsent on the same key fails cleanly instead of deadlocking
+        BatchKey<String> loopKey = BatchKey.of("loop");
+        TaskSupplement standalone = TaskSupplement.empty();
+        assertThatThrownBy(() -> standalone.computeIfAbsent(loopKey, () -> standalone.computeIfAbsent(loopKey, () -> "x")))
+            .isInstanceOf(SupplementException.class)
+            .hasMessageContaining("Recursive computeIfAbsent");
+    }
+
+    @Test
+    void optionalValuesDistinguishKnownAbsentFromMissingProvider() throws Exception {
+        TaskKey<Optional<String>> discount = TaskKey.of("discount");
+        List<String> applied = new CopyOnWriteArrayList<>();
+
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .provideBatch(discount, tasks -> {
+                var map = new java.util.LinkedHashMap<Long, Optional<String>>();
+                for (Task<Order> t : tasks) {
+                    map.put(t.id(), "c1".equals(t.payload().customerId()) ? Optional.of("VIP10") : Optional.empty());
+                }
+                return map;
+            }, Decision.filtered("unreachable"))
+            .requireEach(discount, (task, maybeDiscount) -> {
+                applied.add(task.identifier() + "=" + maybeDiscount.orElse("NONE"));
+                return Decision.success();
+            })
+            .build();
+
+        var t1 = TestTask.of("o1", new Order("c1"));
+        var t2 = TestTask.of("o2", new Order("c2"));
+        Pipeline.Result result = pipeline.run(List.of(t1, t2));
+
+        assertThat(result.decision(t1)).isEqualTo(Decision.success());
+        assertThat(result.decision(t2)).isEqualTo(Decision.success());
+        assertThat(applied).containsExactlyInAnyOrder("o1=VIP10", "o2=NONE");
+    }
+
+    @Test
+    void identityKeyedHandlesNeverCollideAndRequireNoTypeRef() {
+        TaskKey<String> billing = TaskKey.of("address");
+        TaskKey<String> shipping = TaskKey.of("address");
+        TaskKey<List<Customer>> genericList = TaskKey.of("customers");
+
+        var t1 = TestTask.of("t1", new Order("c1"));
+        BatchSupplement s = BatchSupplement.builder()
+            .put(billing, t1, "Oslo")
+            .put(shipping, t1, "Bergen")
+            .put(genericList, t1, List.of(new Customer("c1", true)))
+            .build();
+
+        assertThat(s.get(billing, t1)).isEqualTo("Oslo");
+        assertThat(s.get(shipping, t1)).isEqualTo("Bergen");
+        assertThat(s.get(genericList, t1)).hasSize(1);
+        assertThat(s.forTask(t1).get(billing)).isEqualTo("Oslo");
+
+        assertThatThrownBy(() -> s.put(billing, t1, "again"))
+            .isInstanceOf(SupplementException.class)
+            .hasMessageContaining("already has TaskKey[address]");
     }
 
     @Test
@@ -115,7 +391,6 @@ class PipelineTest {
         Pipeline.Result result = pipeline.run(List.of(a, b, c));
 
         assertThat(result.decision(a)).isEqualTo(Decision.success());
-        // filtered in one branch, retry in the other: retry is more severe
         assertThat(result.decision(b)).isInstanceOf(Decision.Retry.class);
         assertThat(result.decision(c)).isInstanceOf(Decision.Retry.class);
         assertThat(afterFork).containsExactly("a");
@@ -194,15 +469,20 @@ class PipelineTest {
     }
 
     @Test
-    void aPipelineIsSharedAsAStepOfAnother() throws Exception {
+    void closedPipelineIsSharedAsAStepOfAnotherAndBatchConsumerReadsAll() throws Exception {
         AtomicInteger fetches = new AtomicInteger();
+        List<String> bulkWritten = new CopyOnWriteArrayList<>();
+
         Pipeline<Order> customerChecks = Pipeline.<Order>builder()
             .withBatch(fetchCustomers(Map.of("c1", new Customer("c1", true)), fetches))
             .withEach(REQUIRE_ACTIVE)
             .build();
         Pipeline<Order> ship = Pipeline.<Order>builder()
             .withPipeline(customerChecks)
-            .withEach((task, s) -> Decision.success())
+            .requireBatch(CUSTOMER, (tasks, customersByTask) -> {
+                customersByTask.forEach((t, c) -> bulkWritten.add(t.identifier() + "=" + c.id()));
+                return Map.of();
+            })
             .build();
         Pipeline<Order> invoice = Pipeline.<Order>builder()
             .withPipeline(customerChecks)
@@ -214,22 +494,13 @@ class PipelineTest {
         assertThat(ship.run(List.of(known, unknown)).decisions())
             .containsEntry(known.id(), Decision.success())
             .containsEntry(unknown.id(), Decision.filtered("no customer"));
+        assertThat(bulkWritten).containsExactly("o1=c1");
         assertThat(invoice.run(List.of(known)).decision(known)).isEqualTo(Decision.later(Duration.ofHours(1)));
         assertThat(fetches).hasValue(2);
     }
 
     @Test
-    void handleIsWhatTheEngineCalls() throws Exception {
-        var task = TestTask.of("o1", new Order("c1"));
-        Pipeline<Order> pipeline = Pipeline.<Order>builder()
-            .withEach((t, s) -> Decision.filtered("duplicate"))
-            .build();
-
-        assertThat(pipeline.handle(List.of(task))).containsExactly(Map.entry(task.id(), Decision.filtered("duplicate")));
-    }
-
-    @Test
-    void commitHooksAreRecordedOnTestTasks() throws Exception {
+    void commitHooksAreRecordedOnTestTasksAndErrorsPropagate() throws Exception {
         var task = TestTask.of("o1", new Order("c1"));
         Pipeline.<Order>builder()
             .withEach((t, s) -> {
@@ -243,24 +514,21 @@ class PipelineTest {
         assertThat(task.commitHooks()).hasSize(1);
         assertThat(task.progress()).isEqualTo(50);
         assertThat(task.progressMessage()).isEqualTo("halfway");
-    }
 
-    @Test
-    void errorsAreNotTurnedIntoDecisions() {
-        var a = TestTask.of("a", new Order("c1"));
-        var b = TestTask.of("b", new Order("c1"));
-        Pipeline<Order> pipeline = Pipeline.<Order>builder()
-            .withEach((task, s) -> {
+        Pipeline<Order> failing = Pipeline.<Order>builder()
+            .withEach((t, s) -> {
                 throw new AssertionError("broken invariant");
             })
             .build();
-
-        assertThatThrownBy(() -> pipeline.run(List.of(a, b))).isInstanceOf(AssertionError.class).hasMessage("broken invariant");
+        assertThatThrownBy(() -> failing.run(List.of(task)))
+            .isInstanceOf(AssertionError.class)
+            .hasMessage("broken invariant");
     }
 
     @Test
-    void builderRejectsEmptyPipelinesAndBranchesAndDuplicateTasks() {
+    void builderRejectsEmptyPipelinesFragmentsBranchesAndDuplicateTasks() {
         assertThatThrownBy(() -> Pipeline.<Order>builder().build()).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> Pipeline.<Order>fragment().build()).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> Pipeline.<Order>builder().parallel(p -> {})).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> Pipeline.<Order>builder().parallel(p -> p.branch(b -> {})))
             .isInstanceOf(IllegalStateException.class);
@@ -270,40 +538,6 @@ class PipelineTest {
         assertThatThrownBy(() -> pipeline.run(List.of(task, task.withTopic("other"))))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("twice");
-    }
-
-    @Test
-    void supplementKeysByTypeTaskAndQualifier() {
-        var t1 = TestTask.of("t1", new Order("c1"));
-        var t2 = TestTask.of("t2", new Order("c2"));
-        Supplement s = new Supplement();
-
-        s.register(String.class, "global");
-        s.register(String.class, t1, "for t1");
-        s.register(String.class, "label", "qualified");
-        s.register(String.class, t2, "label", "t2 qualified");
-        s.register(new TypeRef<List<Customer>>() {}, List.of(new Customer("c1", true)));
-
-        assertThat(s.require(String.class)).isEqualTo("global");
-        assertThat(s.require(String.class, t1)).isEqualTo("for t1");
-        assertThat(s.probe(String.class, t2)).isEmpty();
-        assertThat(s.require(String.class, "label")).isEqualTo("qualified");
-        assertThat(s.require(String.class, t2, "label")).isEqualTo("t2 qualified");
-        assertThat(s.require(new TypeRef<List<Customer>>() {})).hasSize(1);
-        // TypeRef.of(X.class) and X.class are the same key
-        assertThat(s.require(TypeRef.of(String.class))).isEqualTo("global");
-
-        assertThatThrownBy(() -> s.register(String.class, "again"))
-            .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("already has java.lang.String");
-        assertThatThrownBy(() -> s.require(Customer.class, t1))
-            .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("for task " + t1.id());
-
-        AtomicInteger made = new AtomicInteger();
-        assertThat(s.suggest(Integer.class, t1, made::incrementAndGet)).isEqualTo(1);
-        assertThat(s.suggest(Integer.class, t1, made::incrementAndGet)).isEqualTo(1);
-        assertThat(made).hasValue(1);
     }
 
     @Test

@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -17,6 +18,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.steps.Pipeline;
+import io.github.khopland.varde.steps.TaskKey;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -27,32 +29,43 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PipelineEngineTest {
 
     private static final TopicRef<String> ORDERS = TopicRef.of("pipeline-orders", String.class);
+    private static final TopicRef<String> BROKEN = TopicRef.of("pipeline-broken", String.class);
+    private static final TaskKey<String> CUSTOMER = TaskKey.of("customer");
 
     private final List<Integer> batchSizes = new CopyOnWriteArrayList<>();
 
     private final Pipeline<String> pipeline = Pipeline.<String>builder()
-        .withBatch((tasks, s) -> {
+        .provideBatch(CUSTOMER, tasks -> {
             batchSizes.add(tasks.size());
-            // one lookup for the batch: which orders are known
+            Map<Long, String> found = new LinkedHashMap<>();
             for (Task<String> task : tasks) {
                 if (!"unknown".equals(task.payload())) {
-                    s.register(String.class, task, "customer-of-" + task.identifier());
+                    found.put(task.id(), "customer-of-" + task.identifier());
                 }
             }
-            return Map.of();
-        })
-        .withEach((task, s) -> {
+            return found;
+        }, Decision.filtered("no customer"))
+        .requireEach(CUSTOMER, (task, customer) -> {
             // registered first, so the hook of a task a later step stops must not run
             task.onCommit(conn -> {
                 try (PreparedStatement ps = conn.prepareStatement("INSERT INTO shipped (identifier, customer) VALUES (?, ?)")) {
                     ps.setString(1, task.identifier());
-                    ps.setString(2, s.require(String.class, task));
+                    ps.setString(2, customer);
                     ps.executeUpdate();
                 }
             });
-            return s.probe(String.class, task).isPresent() ? Decision.success() : Decision.filtered("no customer");
+            return Decision.success();
         })
         .withEach((task, s) -> "late".equals(task.payload()) ? Decision.filtered("order withdrawn") : Decision.success())
+        .build();
+
+    private final Pipeline<String> brokenPipeline = Pipeline.<String>builder()
+        .provideEach(CUSTOMER, t -> "c-" + t.identifier())
+        // Step tries to read CUSTOMER without declaring it -> SupplementException -> dead-lettered immediately
+        .withEach((task, s) -> {
+            s.get(CUSTOMER);
+            return Decision.success();
+        })
         .build();
 
     @RegisterExtension
@@ -60,7 +73,11 @@ class PipelineEngineTest {
         .topicBatch(ORDERS, TopicOptions.builder()
             .batchSize(10)
             .pollInterval(Duration.ofMillis(30))
-            .build(), pipeline));
+            .build(), pipeline)
+        .topicBatch(BROKEN, TopicOptions.builder()
+            .batchSize(10)
+            .pollInterval(Duration.ofMillis(30))
+            .build(), brokenPipeline));
 
     @Test
     void filteredTasksAreRecordedWithTheirReasonAndSkipTheirCommitHooks() throws Exception {
@@ -95,5 +112,17 @@ class PipelineEngineTest {
             }
         }
         assertThat(shipped).containsExactly("o1=customer-of-o1", "o4=customer-of-o4");
+    }
+
+    @Test
+    void supplementContractViolationDeadLettersImmediatelyWithoutRetrying() throws Exception {
+        varde.varde().push(TaskDraft.of(BROKEN, "b1", "payload"));
+        varde.awaitIdle(BROKEN, Duration.ofSeconds(10));
+
+        List<VardeAdmin.DeadLetterTask> deadLetters = varde.varde().admin().deadLetters(BROKEN, 10);
+        assertThat(deadLetters).hasSize(1);
+        assertThat(deadLetters.getFirst().identifier()).isEqualTo("b1");
+        assertThat(deadLetters.getFirst().failures()).isEqualTo(1);
+        assertThat(deadLetters.getFirst().lastError()).contains("undeclared key TaskKey[customer]");
     }
 }

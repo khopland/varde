@@ -179,6 +179,10 @@ public final class PostgresProtocol {
         return housekeepingStore.purgeShortRetention(conn, limit);
     }
 
+    public int pruneStoppedNodes(Connection conn, Duration retention, int limit) throws SQLException {
+        return nodeLeaseStore.pruneStoppedNodes(conn, retention, limit);
+    }
+
     public List<ExpiredPartition> findExpiredPartitions(Connection conn, int minRetentionDays) throws SQLException {
         return partitionManager.findExpiredPartitions(conn, minRetentionDays);
     }

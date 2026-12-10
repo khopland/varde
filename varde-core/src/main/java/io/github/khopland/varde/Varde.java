@@ -91,6 +91,7 @@ public interface Varde extends AutoCloseable {
         private final Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides = new LinkedHashMap<>();
         private Duration heartbeatInterval = Duration.ofSeconds(5);
         private Duration nodeLease = Duration.ofSeconds(30);
+        private Duration nodeRetention = Duration.ofDays(7);
         private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
         private int maxDbInFlight = 16;
         private int maxPayloadBytes = 0;
@@ -202,6 +203,19 @@ public interface Varde extends AutoCloseable {
                 throw new IllegalArgumentException("nodeLease must be > 0");
             }
             this.nodeLease = nodeLease;
+            return this;
+        }
+
+        /**
+         * How long a stopped (or lease-expired) node row is kept in {@code varde.node} before housekeeping
+         * deletes it. Rows still referenced by a claimed task are never deleted. Default 7 days.
+         */
+        public Builder nodeRetention(Duration nodeRetention) {
+            Objects.requireNonNull(nodeRetention, "nodeRetention");
+            if (nodeRetention.isNegative()) {
+                throw new IllegalArgumentException("nodeRetention must be >= 0");
+            }
+            this.nodeRetention = nodeRetention;
             return this;
         }
 
@@ -374,6 +388,7 @@ public interface Varde extends AutoCloseable {
                 Set.copyOf(enabledWorkers),
                 heartbeatInterval,
                 nodeLease,
+                nodeRetention,
                 shutdownDrainTimeout,
                 maxDbInFlight,
                 maxPayloadBytes,

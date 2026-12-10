@@ -55,6 +55,7 @@ public class VardeAutoConfiguration {
             .processingEnabled(properties.getProcessing().isEnabled())
             .heartbeatInterval(properties.getHeartbeatInterval())
             .nodeLease(properties.getNodeLease())
+            .nodeRetention(properties.getNodeRetention())
             .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
             .maxDbInFlight(properties.getMaxDbInFlight())
             .maxPayloadBytes(properties.getMaxPayloadBytes())

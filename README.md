@@ -49,6 +49,70 @@ takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
+## Batch Steps
+
+A `Pipeline` splits a batch handler into typed sub-steps that share state for one batch through
+identity-keyed handles (`TaskKey<V>` / `BatchKey<V>`), restricted scoped views (`TaskSupplement` /
+`BatchSupplement`), and build-time dependency graph validation. It compiles into a plain
+`BatchHandler`:
+
+```java
+static final TaskKey<Customer>      CUSTOMER = TaskKey.of("customer");
+static final TaskKey<Score>         SCORE    = TaskKey.of("score");
+static final BatchKey<ExchangeRates> RATES   = BatchKey.of("exchange-rates");
+
+static final EachStep<OrderPlaced> VALIDATE = Steps.requireEach(CUSTOMER, (task, customer) ->
+    customer.active() ? Decision.success() : Decision.filtered("customer inactive"));
+
+builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
+    .provideBatchBy(CUSTOMER, t -> t.payload().customerId(), customers::fetchAll,
+        Decision.filtered("no customer"))              // one fetch per batch; missing tasks filtered
+    .provideBatch(RATES, _ -> ratesClient.today())
+    .withEach(VALIDATE)                                // a task stopped here skips what follows
+    .parallel(p -> p
+        .provideEach(SCORE, CUSTOMER, (t, c) -> scorer.score(t.payload(), c))
+        .withEach(AUDIT))
+    .requireEach(CUSTOMER, SCORE, RATES, (task, customer, score, rates) -> {
+        task.onCommit(conn -> save(conn, customer, score, rates));
+        return Decision.success();
+    })
+    .build());                                         // validates key order, duplicates & parallel races
+```
+
+- **Typed, identity-keyed handles (`TaskKey<V>`, `BatchKey<V>`):** Scope is encoded in the key type
+  and equality is object identity (`==`), so generic types like `TaskKey<List<Line>>` need no
+  `TypeRef` and unrelated steps can never collide.
+- **Total providers (`onMissing`):** `provideBatch` / `provideBatchBy` require an explicit decision
+  for missing entries, so every active task downstream has a guaranteed non-null value. Use
+  `TaskKey<Optional<V>>` only when absence is a valid downstream state.
+- **Build-time DAG validation + restricted runtime views:** `Pipeline.Builder.build()` rejects
+  missing providers, misordered steps, duplicate providers, and parallel read-write / write-write
+  races with `PipelineValidationException`. Imperative steps using `TaskSupplement` or
+  `BatchSupplement` declare `.requires(...)` / `.provides(...)` / `.caches(...)` and receive a view
+  restricted strictly to those keys. Runtime contract violations (`SupplementException`) propagate
+  in `Pipeline.run(...)` tests and dead-letter immediately in `Pipeline.handle(...)` (never retried).
+- **Parallelism & single-flight caching:** `withEach` runs once per task on a virtual thread each
+  (`Mode.SEQUENTIAL` for batch order). `parallel(...)` branches merge decisions with
+  `Decision.merge` (most severe wins). Shared lazy caches declared with `.caches(KEY)` use
+  single-flight `computeIfAbsent` outside map locks.
+- **Reusable sub-pipelines:** Use `Pipeline.fragment()` + `withFragment(...)` for reusable segments
+  with open requirements (validated when embedded into a top-level `Pipeline.builder().build()`), or
+  `withPipeline(...)` for self-contained pipelines.
+- **No checkpointing:** Everything in the supplement lives in memory for one batch, so a retried
+  task runs every step again. `Decision.filtered(reason)` finishes a task as outcome `FILTERED` with
+  no retry and without running its `onCommit` hooks.
+
+Test a pipeline, a fragment, or a single step without a database using `TestTask` from `varde-junit`:
+
+```java
+var tasks = List.of(TestTask.of("o1", order1), TestTask.of("o2", order2));
+var result = pipeline.run(tasks);
+assertThat(result.decision(tasks.get(1))).isEqualTo(Decision.filtered("customer inactive"));
+
+assertThat(VALIDATE.apply(tasks.get(0), TaskSupplement.of(CUSTOMER, inactiveCustomer)))
+    .isEqualTo(Decision.filtered("customer inactive"));
+```
+
 ## Spring Boot Configuration (`varde.*`)
 
 | Property | Default | Description |
@@ -74,9 +138,9 @@ after you call `afterCommit()` on the returned pusher; otherwise they wait for t
 ## Modules
 
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
-- `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
+- `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, batch-step `Pipeline`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui` auto-wiring, and `SmartLifecycle`.
-- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`).
+- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`), plus `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, and GDPR crypto-shredding.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks, dead-letter revive, outcome replay).

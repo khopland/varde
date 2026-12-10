@@ -814,6 +814,49 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
+-- Finish active tasks without doing their work (Decision.filtered(reason)): outcome 5,
+-- reason kept in last_error. Like cancel, a fenced row is skipped rather than raised, since
+-- no commit hooks ride on a filtered task.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION varde._filter_batch(
+    p_node_id  bigint,
+    p_task_ids bigint[],
+    p_claims   int[],
+    p_reasons  text[]
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_now timestamptz := varde.tx_now();
+    v_cnt int;
+BEGIN
+    WITH uniq AS (
+        SELECT DISTINCT ON (u.id) u.id, u.claims, u.reason
+        FROM unnest(p_task_ids, p_claims, p_reasons) AS u(id, claims, reason)
+        ORDER BY u.id
+    ),
+    del AS (
+        DELETE FROM varde.run_queue q
+        USING uniq u
+        WHERE q.task_id = u.id
+          AND q.claims  = u.claims
+          AND q.node_id = p_node_id
+          AND q.state   = 1
+        RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, u.reason
+    )
+    INSERT INTO varde.task_outcome (
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
+    )
+    SELECT d.task_id, d.created_at, v_now, d.topic_id, d.identifier, 5, d.claims, d.failures, d.reason
+    FROM del d;
+
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    RETURN v_cnt;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Complete and claim next batch in one transaction (E1)
 -- Rolls back everything with SQLSTATE 'P0409' if any completion was fenced/stale.
 -- ---------------------------------------------------------------------------

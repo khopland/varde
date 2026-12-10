@@ -37,7 +37,13 @@ public interface Varde extends AutoCloseable {
     /** Enqueues a batch of tasks on the same topic in a single round trip. */
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
-    /** Returns a pusher bound explicitly to the given JDBC connection (caller commits). */
+    /**
+     * Returns a pusher bound explicitly to the given JDBC connection (caller commits).
+     *
+     * <p>If the connection is in auto-commit mode, workers are woken right after each push. Otherwise
+     * call {@link Pusher#afterCommit()} once you have committed; until then the tasks are only picked
+     * up on the workers' next poll.
+     */
     Pusher on(Connection connection);
 
     /** Administrative and inspection operations. */
@@ -52,6 +58,14 @@ public interface Varde extends AutoCloseable {
         <T> PushResult push(TaskDraft<T> draft);
 
         <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
+
+        /**
+         * Wakes workers (on this node and, via {@code NOTIFY}, on other nodes) for everything pushed
+         * through this pusher since the last call. Call it after committing the connection; calling it
+         * before commit or after a rollback only causes a harmless empty poll. Not needed in
+         * auto-commit mode.
+         */
+        void afterCommit();
     }
 
     static Builder builder(DataSource dataSource) {

@@ -110,7 +110,8 @@ class ReviewRegressionTest {
             return Decision.success();
         })
         .topic(FATAL_BATCH, TopicOptions.builder()
-            .concurrency(2)
+            // Two claim loops of 3 (concurrency counts running handlers), so one survives the fatal error
+            .concurrency(6)
             .batchSize(3)
             .retryPolicy(new RetryPolicy(Duration.ofMillis(10), 1.0, Duration.ofMillis(10), 0.0, 3, null))
             .pollInterval(Duration.ofMillis(20))
@@ -320,9 +321,9 @@ class ReviewRegressionTest {
 
     @Test
     void haFatalErrorInBatchRetriesUnrunSiblingsInsteadOfCompletingThemAsSucceeded() throws Exception {
-        // Push 3 tasks together so one worker claims them in a single batch (batchSize=3).
-        // Task 1 throws InternalError (fatal) -> sibling tasks 2 & 3 MUST be retried (NOT silently marked SUCCEEDED!),
-        // so the surviving worker slot executes all 3 tasks cleanly!
+        // Push 3 tasks together so one claim loop takes them in a single batch (batchSize=3) and runs them in parallel.
+        // Task 1 throws InternalError (fatal) and kills that loop. Siblings keep their own decisions; any sibling
+        // without one is retried (never silently SUCCEEDED). The surviving loop then runs task 1 again.
         ext.varde().pushAll(List.of(
             TaskDraft.of(FATAL_BATCH, "fb-1", "fatal-first"),
             TaskDraft.of(FATAL_BATCH, "fb-2", "sibling-2"),

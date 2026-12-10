@@ -5,6 +5,17 @@ import java.util.Objects;
 
 /**
  * Per-topic scheduling, concurrency, retry, and retention configuration.
+ *
+ * <ul>
+ *   <li>{@code concurrency}: for a {@link TaskHandler}, the most tasks this node runs at once for the
+ *       topic; for a {@link BatchHandler}, the most batches.</li>
+ *   <li>{@code batchSize}: the most tasks one claim fetches. A {@link TaskHandler} topic runs each claimed
+ *       batch in parallel (one virtual thread per task) and commits it in one transaction, so a claim never
+ *       fetches more than {@code concurrency} tasks.</li>
+ *   <li>{@code succeededRetentionDays}: how long finished tasks (outcome and payload, for replay) are kept.
+ *       Topics share daily partitions, so the longest retention of any topic is dropped by partition and
+ *       topics with a shorter one are purged row by row.</li>
+ * </ul>
  */
 public record TopicOptions(
     Ordering ordering,

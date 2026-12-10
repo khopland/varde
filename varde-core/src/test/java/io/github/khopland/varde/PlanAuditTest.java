@@ -144,6 +144,7 @@ class PlanAuditTest {
             assertThat(fifoPlan).contains("run_queue_fifo_ready_idx");
             assertThat(fifoPlan).doesNotContain("Seq Scan on run_queue");
 
+            // Same shape as varde._singular_candidates
             String singularPlan = explain(conn, """
                 SELECT q.task_id
                 FROM varde.run_queue q
@@ -152,9 +153,14 @@ class PlanAuditTest {
                       SELECT 1 FROM varde.run_queue a
                       WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1
                   )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM varde.run_queue r
+                      WHERE r.topic_id = ? AND r.identifier = q.identifier
+                        AND r.state = 2 AND r.claims > 0 AND r.task_id < q.task_id
+                  )
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
-                """, singularTopic, singularTopic);
+                """, singularTopic, singularTopic, singularTopic);
             assertThat(singularPlan).contains("run_queue_shard_ready_idx");
             assertThat(singularPlan).doesNotContain("Seq Scan on run_queue");
         }

@@ -406,6 +406,63 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
+-- SINGULAR candidates for one shard, in claim order (priority DESC, task_id ASC).
+-- A row qualifies only if its key has:
+--   * no active task;
+--   * no earlier task that was claimed and is waiting to run again (retry backoff,
+--     uncounted retry or Decision.later) -- it keeps its place in line regardless of
+--     block_lane_on_dead_letter;
+--   * no dead letter, when block_lane_on_dead_letter is set.
+-- Read-only: _claim calls it after taking the shard lock and locks the rows it takes.
+-- PlanAuditTest mirrors this query; keep the two in step.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION varde._singular_candidates(
+    p_topic_id smallint,
+    p_shard    smallint,
+    p_block_dl boolean,
+    p_limit    int
+) RETURNS TABLE(
+    task_id    bigint,
+    created_at timestamptz,
+    identifier text,
+    group_key  text
+)
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+#variable_conflict use_column
+BEGIN
+    RETURN QUERY
+    SELECT q.task_id, q.created_at, q.identifier, q.group_key
+    FROM varde.run_queue q
+    WHERE q.topic_id = p_topic_id
+      AND q.lane_shard = p_shard
+      AND q.state = 0
+      AND NOT EXISTS (
+          SELECT 1 FROM varde.run_queue a
+          WHERE a.topic_id = p_topic_id AND a.identifier = q.identifier AND a.state = 1
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM varde.run_queue r
+          WHERE r.topic_id = p_topic_id
+            AND r.identifier = q.identifier
+            AND r.state = 2
+            AND r.claims > 0
+            AND r.task_id < q.task_id
+      )
+      AND (
+          NOT p_block_dl
+          OR NOT EXISTS (
+              SELECT 1 FROM varde.dead_letter d
+              WHERE d.topic_id = p_topic_id AND d.identifier = q.identifier
+          )
+      )
+    ORDER BY q.priority DESC, q.task_id ASC
+    LIMIT p_limit;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Claim batch: 1 RT, node liveness gate (H8), FIFO or 64-way sharded SINGULAR,
 -- fair group caps, O(1) cancel-on-claim index (H9), partition-pruned task_body join.
 -- ---------------------------------------------------------------------------
@@ -438,6 +495,7 @@ DECLARE
     v_max_group     int;
     v_picked_ids    bigint[] := '{}';
     v_cand          record;
+    v_locked        record;
     v_shard_offset  int;
     v_shard         smallint;
     v_group_active  int;
@@ -571,59 +629,73 @@ BEGIN
             v_picked_ids := array_append(v_picked_ids, v_cand.task_id);
         END LOOP;
     ELSE
-        -- SINGULAR: 64-way sharded claim try-locks (lock-free push, M9 bitwise shard mask)
+        -- SINGULAR: 64-way sharded claim try-locks (lock-free push, M9 bitwise shard mask).
+        -- Idle topic: nothing ready anywhere, so skip the 64-shard walk entirely.
+        IF NOT EXISTS (
+            SELECT 1 FROM varde.run_queue q WHERE q.topic_id = p_topic_id AND q.state = 0
+        ) THEN
+            RETURN;
+        END IF;
+
         FOR v_shard_offset IN 0..63 LOOP
             EXIT WHEN COALESCE(array_length(v_picked_ids, 1), 0) >= p_limit;
             v_shard := (((p_start_shard & 63) + v_shard_offset) & 63)::smallint;
+
+            -- Shard locks are transaction-level and cannot be released early, so skip a shard with
+            -- nothing ready (one index probe) instead of locking it. A shard whose ready rows are all
+            -- blocked is still locked until this claim commits; running the full eligibility check
+            -- before the lock as well rescans the shard and cut SINGULAR drain by ~2.5x in varde-bench.
+            PERFORM 1 FROM varde.run_queue q
+            WHERE q.topic_id = p_topic_id AND q.lane_shard = v_shard AND q.state = 0
+            LIMIT 1;
+            IF NOT FOUND THEN
+                CONTINUE;
+            END IF;
 
             IF NOT pg_try_advisory_xact_lock(1001, (p_topic_id::int << 8) | v_shard::int) THEN
                 CONTINUE;
             END IF;
 
+            -- Separate statement after the lock: a fresh READ COMMITTED snapshot that sees every
+            -- claim committed by the previous holder of this shard lock.
             FOR v_cand IN
-                SELECT q.task_id, q.created_at, q.identifier, q.group_key, q.claims, q.failures, q.cancel_requested_at
-                FROM varde.run_queue q
-                WHERE q.topic_id = p_topic_id
-                  AND q.lane_shard = v_shard
-                  AND q.state = 0
-                  AND NOT EXISTS (
-                      SELECT 1 FROM varde.run_queue a
-                      WHERE a.topic_id = p_topic_id AND a.identifier = q.identifier AND a.state = 1
-                  )
-                  AND (
-                      NOT v_block_dl
-                      OR (
-                          NOT EXISTS (
-                              SELECT 1 FROM varde.dead_letter d
-                              WHERE d.topic_id = p_topic_id AND d.identifier = q.identifier
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1 FROM varde.run_queue r
-                              WHERE r.topic_id = p_topic_id
-                                AND r.identifier = q.identifier
-                                AND r.state = 2
-                                AND (r.failures > 0 OR r.claims > 0)
-                                AND r.task_id < q.task_id
-                          )
-                      )
-                  )
-                ORDER BY q.priority DESC, q.task_id ASC
-                LIMIT (p_limit - COALESCE(array_length(v_picked_ids, 1), 0)) * 4
-                FOR UPDATE SKIP LOCKED
+                SELECT c.task_id, c.created_at, c.identifier, c.group_key
+                FROM varde._singular_candidates(
+                    p_topic_id, v_shard, v_block_dl,
+                    (p_limit - COALESCE(array_length(v_picked_ids, 1), 0)) * 4
+                ) c
             LOOP
                 EXIT WHEN COALESCE(array_length(v_picked_ids, 1), 0) >= p_limit;
 
+                -- The first candidate seen for a key is its head. Whatever happens to the head
+                -- below, no later task for that key may be claimed in this call.
                 IF v_cand.identifier = ANY(v_seen_idents) THEN
                     CONTINUE;
                 END IF;
+                v_seen_idents := array_append(v_seen_idents, v_cand.identifier);
 
-                IF v_cand.cancel_requested_at IS NOT NULL THEN
+                -- Lock the head itself. If another transaction holds it (an open COALESCE push,
+                -- an admin cancel), skip the whole key rather than letting a later task run first.
+                SELECT q.created_at, q.claims, q.failures, q.cancel_requested_at
+                INTO v_locked
+                FROM varde.run_queue q
+                WHERE q.task_id = v_cand.task_id AND q.state = 0
+                FOR UPDATE SKIP LOCKED;
+
+                IF NOT FOUND THEN
+                    CONTINUE;
+                END IF;
+
+                IF v_locked.cancel_requested_at IS NOT NULL THEN
                     DELETE FROM varde.run_queue WHERE varde.run_queue.task_id = v_cand.task_id;
                     INSERT INTO varde.task_outcome (
                         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
                     ) VALUES (
-                        v_cand.task_id, v_cand.created_at, v_now, p_topic_id, v_cand.identifier, 2, v_cand.claims, v_cand.failures
+                        v_cand.task_id, v_locked.created_at, v_now, p_topic_id, v_cand.identifier, 2,
+                        v_locked.claims, v_locked.failures
                     );
+                    -- The head is gone, so the key's next task may run in this same claim.
+                    v_seen_idents := array_remove(v_seen_idents, v_cand.identifier);
                     CONTINUE;
                 END IF;
 
@@ -644,8 +716,7 @@ BEGIN
                     progress = NULL, progress_message = NULL, progress_at = NULL
                 WHERE varde.run_queue.task_id = v_cand.task_id;
 
-                v_seen_idents := array_append(v_seen_idents, v_cand.identifier);
-                v_picked_ids  := array_append(v_picked_ids, v_cand.task_id);
+                v_picked_ids := array_append(v_picked_ids, v_cand.task_id);
             END LOOP;
         END LOOP;
     END IF;
@@ -1206,6 +1277,168 @@ BEGIN
     );
 
     RETURN v_new_id;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Retention.
+--
+-- task_body and task_outcome are split into daily partitions shared by every topic, so whole
+-- partitions can only be dropped once the longest-retained topic is done with them (the
+-- "horizon" = max(succeeded_retention_days)). Topics configured for less than the horizon are
+-- purged row by row by _purge_short_retention; everything else ages out by partition drop.
+-- ---------------------------------------------------------------------------
+
+-- Replaces V001's version (same signature). Adds the replay guard: a task_body partition stays
+-- while any retained outcome still points into it, i.e. a task created long before it finished.
+CREATE OR REPLACE FUNCTION varde.find_expired_partitions(
+    p_now             timestamptz DEFAULT varde.tx_now(),
+    p_min_retention   int DEFAULT 7
+) RETURNS TABLE(
+    parent_rel     text,
+    partition_rel  text,
+    detach_pending boolean
+)
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+#variable_conflict use_column
+DECLARE
+    v_retention  int;
+    v_cutoff     date;
+    v_cutoff_ts  timestamptz;
+    v_rec        record;
+    v_part_day   date;
+    v_day_start  timestamptz;
+    v_day_end    timestamptz;
+    v_in_use     boolean;
+BEGIN
+    SELECT GREATEST(p_min_retention, COALESCE(max(succeeded_retention_days), p_min_retention))
+    INTO v_retention
+    FROM varde.topic;
+
+    v_cutoff    := ((p_now AT TIME ZONE 'UTC')::date - (v_retention + 1));
+    v_cutoff_ts := (v_cutoff::timestamp AT TIME ZONE 'UTC');
+
+    FOR v_rec IN
+        SELECT c.relname, i.inhdetachpending
+        FROM pg_inherits i
+        JOIN pg_class c ON c.oid = i.inhrelid
+        JOIN pg_class p ON p.oid = i.inhparent
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'varde'
+          AND p.relname = 'task_outcome'
+          AND c.relname ~ '^task_outcome_[0-9]{8}$'
+        ORDER BY c.relname
+    LOOP
+        v_part_day := to_date(substring(v_rec.relname FROM 14 FOR 8), 'YYYYMMDD');
+        IF v_rec.inhdetachpending OR v_part_day < v_cutoff THEN
+            RETURN QUERY SELECT 'task_outcome'::text, v_rec.relname::text, v_rec.inhdetachpending;
+        END IF;
+    END LOOP;
+
+    FOR v_rec IN
+        SELECT c.relname, i.inhdetachpending
+        FROM pg_inherits i
+        JOIN pg_class c ON c.oid = i.inhrelid
+        JOIN pg_class p ON p.oid = i.inhparent
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'varde'
+          AND p.relname = 'task_body'
+          AND c.relname ~ '^task_body_[0-9]{8}$'
+        ORDER BY c.relname
+    LOOP
+        v_part_day := to_date(substring(v_rec.relname FROM 11 FOR 8), 'YYYYMMDD');
+        IF v_rec.inhdetachpending THEN
+            RETURN QUERY SELECT 'task_body'::text, v_rec.relname::text, true;
+        ELSIF v_part_day < v_cutoff THEN
+            v_day_start := (v_part_day::timestamp AT TIME ZONE 'UTC');
+            v_day_end   := ((v_part_day + 1)::timestamp AT TIME ZONE 'UTC');
+            -- Still queued (e.g. a far-future scheduled task)?
+            SELECT EXISTS(
+                SELECT 1 FROM varde.run_queue
+                WHERE created_at >= v_day_start AND created_at < v_day_end
+            ) INTO v_in_use;
+            -- Still needed for replay by an outcome inside the retention window?
+            -- (partition pruning on completed_at + task_outcome_created_brin)
+            IF NOT v_in_use THEN
+                SELECT EXISTS(
+                    SELECT 1 FROM varde.task_outcome o
+                    WHERE o.completed_at >= v_cutoff_ts
+                      AND o.created_at >= v_day_start
+                      AND o.created_at < v_day_end
+                ) INTO v_in_use;
+            END IF;
+            IF NOT v_in_use THEN
+                RETURN QUERY SELECT 'task_body'::text, v_rec.relname::text, false;
+            END IF;
+        END IF;
+    END LOOP;
+END;
+$$;
+
+-- Deletes outcomes (and their bodies) for topics whose retention is shorter than the partition
+-- horizon. Pure DML, so it also runs on DML-only deployments. Bounded by p_limit per topic per
+-- call; returns the number of outcomes deleted (call again while it returns a full batch).
+CREATE OR REPLACE FUNCTION varde._purge_short_retention(
+    p_now   timestamptz DEFAULT varde.tx_now(),
+    p_limit int DEFAULT 5000
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_horizon int;
+    v_topic   record;
+    v_ids     bigint[];
+    v_created timestamptz[];
+    v_total   int := 0;
+BEGIN
+    -- One purger at a time across the cluster; others simply skip this round.
+    IF NOT pg_try_advisory_xact_lock(1003, 3) THEN
+        RETURN 0;
+    END IF;
+
+    SELECT max(succeeded_retention_days) INTO v_horizon FROM varde.topic;
+    IF v_horizon IS NULL THEN
+        RETURN 0;
+    END IF;
+
+    FOR v_topic IN
+        SELECT t.id, t.succeeded_retention_days AS days
+        FROM varde.topic t
+        WHERE t.succeeded_retention_days < v_horizon
+        ORDER BY t.id
+    LOOP
+        WITH doomed AS (
+            SELECT o.completed_at, o.task_id
+            FROM varde.task_outcome o
+            WHERE o.topic_id = v_topic.id
+              AND o.completed_at < p_now - make_interval(days => v_topic.days)
+            ORDER BY o.completed_at
+            LIMIT p_limit
+        ),
+        del AS (
+            DELETE FROM varde.task_outcome o
+            USING doomed d
+            WHERE o.completed_at = d.completed_at AND o.task_id = d.task_id
+            RETURNING o.task_id, o.created_at
+        )
+        SELECT array_agg(del.task_id), array_agg(del.created_at)
+        INTO v_ids, v_created
+        FROM del;
+
+        IF v_ids IS NOT NULL THEN
+            -- An outcome row means the task left run_queue, and replay pushes a new body,
+            -- so nothing else references these bodies.
+            DELETE FROM varde.task_body b
+            USING unnest(v_ids, v_created) AS u(id, created_at)
+            WHERE b.created_at = u.created_at AND b.id = u.id;
+            v_total := v_total + array_length(v_ids, 1);
+        END IF;
+    END LOOP;
+
+    RETURN v_total;
 END;
 $$;
 

@@ -44,6 +44,11 @@ VardeConfigurer vardeTopics() {
 }
 ```
 
+`concurrency` caps how many handlers of a topic run at once on a node. `batchSize` caps how many tasks one claim
+takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `BatchHandler`, `concurrency` is the
+number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
+after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
+
 ## Spring Boot Configuration (`varde.*`)
 
 | Property | Default | Description |

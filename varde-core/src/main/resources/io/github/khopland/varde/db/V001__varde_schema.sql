@@ -56,10 +56,12 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     retry_max_attempts        int NOT NULL DEFAULT 5,
     retry_budget_ms           bigint,
     succeeded_retention_days  int NOT NULL DEFAULT 7,
+    settings_version          int,
     created_at                timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT topic_ordering_chk CHECK (ordering IN (0, 1)),
     CONSTRAINT topic_max_group_chk CHECK (max_active_per_group >= 0),
-    CONSTRAINT topic_retry_attempts_chk CHECK (retry_max_attempts >= 1)
+    CONSTRAINT topic_retry_attempts_chk CHECK (retry_max_attempts >= 1),
+    CONSTRAINT topic_settings_version_chk CHECK (settings_version IS NULL OR settings_version >= 0)
 );
 
 -- ---------------------------------------------------------------------------

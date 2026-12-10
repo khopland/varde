@@ -199,7 +199,23 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Registers a producer-only topic (no local worker threads). */
+        /**
+         * Registers a non-owning producer-only topic (no local worker threads). Creates a topic stub if
+         * missing without overwriting settings configured by consumer nodes, and skips config drift checks.
+         */
+        public <T> Builder producerTopic(TopicRef<T> ref) {
+            Objects.requireNonNull(ref, "ref");
+            if (topics.containsKey(ref.name())) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
+            }
+            topics.put(ref.name(), new TopicRegistration<>(ref, null, null, null));
+            return this;
+        }
+
+        /**
+         * Registers an owning producer-only topic (no local worker threads) that declares and enforces
+         * the topic's persisted {@link TopicOptions} on startup and in health drift checks.
+         */
         public <T> Builder producerTopic(TopicRef<T> ref, TopicOptions options) {
             Objects.requireNonNull(ref, "ref");
             Objects.requireNonNull(options, "options");
@@ -243,12 +259,17 @@ public interface Varde extends AutoCloseable {
     /** Internal registration descriptor passed to {@link VardeEngine}. */
     record TopicRegistration<T>(
         TopicRef<T> ref,
-        TopicOptions options,
+        @Nullable TopicOptions options,
         @Nullable TaskHandler<T> singleHandler,
         @Nullable BatchHandler<T> batchHandler
     ) {
         public boolean hasWorker() {
             return singleHandler != null || batchHandler != null;
+        }
+
+        /** True when this registration declares and owns the topic's persisted settings. */
+        public boolean ownsSettings() {
+            return options != null;
         }
     }
 }

@@ -12,10 +12,12 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
@@ -30,6 +32,7 @@ import org.jspecify.annotations.Nullable;
 final class PostgresProtocol {
 
     static final String SQLSTATE_FENCED = "P0409";
+    static final String SQLSTATE_SETTINGS_CONFLICT = "P0412";
 
     private final Supplier<Duration> clockOffsetSupplier;
 
@@ -53,7 +56,7 @@ final class PostgresProtocol {
         applyClockOffset(conn);
         RetryPolicy rp = options.retryPolicy();
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT varde._ensure_topic(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            "SELECT varde._ensure_topic(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
             ps.setString(1, name);
             ps.setShort(2, options.ordering().code());
             ps.setBoolean(3, options.blockLaneOnDeadLetter());
@@ -69,6 +72,7 @@ final class PostgresProtocol {
                 ps.setNull(10, java.sql.Types.BIGINT);
             }
             ps.setInt(11, options.succeededRetentionDays());
+            ps.setInt(12, options.settingsVersion());
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getShort(1);
@@ -603,32 +607,96 @@ final class PostgresProtocol {
     List<String> findTopicConfigDrifts(Connection conn, List<io.github.khopland.varde.Varde.TopicRegistration<?>> regs) throws SQLException {
         List<String> drifts = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT ordering, block_lane_on_dead_letter, max_active_per_group, retry_max_attempts "
+            "SELECT ordering, block_lane_on_dead_letter, max_active_per_group, "
+                + "retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter, "
+                + "retry_max_attempts, retry_budget_ms, succeeded_retention_days, settings_version "
                 + "FROM varde.topic WHERE name = ?")) {
             for (var reg : regs) {
-                ps.setString(1, reg.ref().name());
+                TopicOptions opts = reg.options();
+                if (opts == null) {
+                    continue;
+                }
+                String topic = reg.ref().name();
+                ps.setString(1, topic);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
-                        drifts.add(reg.ref().name() + ": missing from varde.topic");
+                        drifts.add(topic + ": missing from varde.topic");
                         continue;
                     }
-                    TopicOptions opts = reg.options();
-                    if (rs.getShort(1) != opts.ordering().code()) {
-                        drifts.add(reg.ref().name() + ": ordering differs in DB");
+                    RetryPolicy rp = opts.retryPolicy();
+                    short dbOrdering = rs.getShort(1);
+                    if (dbOrdering != opts.ordering().code()) {
+                        drifts.add(topic + ": ordering differs (local=" + opts.ordering()
+                            + ", db=" + formatOrdering(dbOrdering) + ")");
                     }
-                    if (rs.getBoolean(2) != opts.blockLaneOnDeadLetter()) {
-                        drifts.add(reg.ref().name() + ": block_lane_on_dead_letter differs in DB");
+                    boolean dbBlockDl = rs.getBoolean(2);
+                    if (dbBlockDl != opts.blockLaneOnDeadLetter()) {
+                        drifts.add(topic + ": block_lane_on_dead_letter differs (local=" + opts.blockLaneOnDeadLetter()
+                            + ", db=" + dbBlockDl + ")");
                     }
-                    if (rs.getInt(3) != opts.maxActivePerGroup()) {
-                        drifts.add(reg.ref().name() + ": max_active_per_group differs in DB");
+                    int dbMaxGroup = rs.getInt(3);
+                    if (dbMaxGroup != opts.maxActivePerGroup()) {
+                        drifts.add(topic + ": max_active_per_group differs (local=" + opts.maxActivePerGroup()
+                            + ", db=" + dbMaxGroup + ")");
                     }
-                    if (rs.getInt(4) != opts.retryPolicy().maxAttempts()) {
-                        drifts.add(reg.ref().name() + ": retry_max_attempts differs in DB");
+                    long dbRetryInitial = rs.getLong(4);
+                    long localRetryInitial = rp.initialDelay().toMillis();
+                    if (dbRetryInitial != localRetryInitial) {
+                        drifts.add(topic + ": retry_initial_ms differs (local=" + localRetryInitial
+                            + ", db=" + dbRetryInitial + ")");
+                    }
+                    double dbRetryMult = rs.getDouble(5);
+                    if (Double.compare(dbRetryMult, rp.multiplier()) != 0) {
+                        drifts.add(topic + ": retry_multiplier differs (local=" + rp.multiplier()
+                            + ", db=" + dbRetryMult + ")");
+                    }
+                    long dbRetryMax = rs.getLong(6);
+                    long localRetryMax = rp.maxDelay().toMillis();
+                    if (dbRetryMax != localRetryMax) {
+                        drifts.add(topic + ": retry_max_ms differs (local=" + localRetryMax
+                            + ", db=" + dbRetryMax + ")");
+                    }
+                    double dbRetryJitter = rs.getDouble(7);
+                    if (Double.compare(dbRetryJitter, rp.jitter()) != 0) {
+                        drifts.add(topic + ": retry_jitter differs (local=" + rp.jitter()
+                            + ", db=" + dbRetryJitter + ")");
+                    }
+                    int dbMaxAttempts = rs.getInt(8);
+                    if (dbMaxAttempts != rp.maxAttempts()) {
+                        drifts.add(topic + ": retry_max_attempts differs (local=" + rp.maxAttempts()
+                            + ", db=" + dbMaxAttempts + ")");
+                    }
+                    long rawBudget = rs.getLong(9);
+                    Long dbBudget = rs.wasNull() ? null : rawBudget;
+                    Long localBudget = rp.budget() != null ? rp.budget().toMillis() : null;
+                    if (!Objects.equals(dbBudget, localBudget)) {
+                        drifts.add(topic + ": retry_budget_ms differs (local=" + localBudget
+                            + ", db=" + dbBudget + ")");
+                    }
+                    int dbRetention = rs.getInt(10);
+                    if (dbRetention != opts.succeededRetentionDays()) {
+                        drifts.add(topic + ": succeeded_retention_days differs (local=" + opts.succeededRetentionDays()
+                            + ", db=" + dbRetention + ")");
+                    }
+                    int rawVersion = rs.getInt(11);
+                    Integer dbVersion = rs.wasNull() ? null : rawVersion;
+                    if (!Objects.equals(dbVersion, opts.settingsVersion())) {
+                        drifts.add(topic + ": settings_version differs (local=" + opts.settingsVersion()
+                            + ", db=" + dbVersion + ")");
                     }
                 }
             }
         }
         return drifts;
+    }
+
+    private static String formatOrdering(short code) {
+        for (Ordering o : Ordering.values()) {
+            if (o.code() == code) {
+                return o.name();
+            }
+        }
+        return String.valueOf(code);
     }
 
     private static List<ClaimedRow> readClaimedRows(PreparedStatement ps) throws SQLException {

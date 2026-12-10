@@ -49,6 +49,13 @@ takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
+Topic settings persisted in `varde.topic` (ordering, dead-letter lane blocking, group cap, retry policy, and retention)
+are guarded by `TopicOptions.Builder.settingsVersion(int)` (default `0`). Bump `settingsVersion` when changing stored
+settings: newer nodes upgrade the row, conflicting nodes at the same version fail startup fast, and older nodes
+restarting during a rolling deploy leave the row intact while reporting `DEGRADED` in `health()` with every differing
+field. Producer-only services can register `builder.producerTopic(ORDERS)` (without `TopicOptions`) to stay non-owning
+and never overwrite consumer settings or report config drift.
+
 ## Batch Steps
 
 A `Pipeline` splits a batch handler into typed sub-steps that share state for one batch through

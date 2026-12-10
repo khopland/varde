@@ -1934,6 +1934,27 @@ BEGIN
 END;
 $$;
 
+-- One housekeeping pass for SQL-only workers: promote due scheduled tasks, expire TTLs, and
+-- requeue active tasks of dead nodes. Safe to run alongside JVM nodes (every step uses SKIP LOCKED).
+-- Call again at next_wake_at, or right away when a count reached p_limit.
+CREATE OR REPLACE FUNCTION varde.housekeep(
+    p_limit int DEFAULT 500
+) RETURNS TABLE(
+    promoted     int,
+    expired_ttl  int,
+    requeued     int,
+    next_wake_at timestamptz
+)
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+BEGIN
+    RETURN QUERY
+    SELECT h.promoted, h.expired_ttl, h.requeued, h.next_wake_at
+    FROM varde._promote_and_expire(p_limit) h;
+END;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- Human-friendly unified inspection view across run_queue, dead_letter, and task_outcome
 -- ---------------------------------------------------------------------------

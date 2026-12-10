@@ -13,6 +13,10 @@
   <artifactId>varde-bench</artifactId>
   <name>Varde Benchmark Harness</name>
 
+  <properties>
+    <maven.deploy.skip>true</maven.deploy.skip>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

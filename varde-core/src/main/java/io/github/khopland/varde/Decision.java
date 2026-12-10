@@ -43,6 +43,11 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
         return new Retry(Objects.requireNonNull(cause, "cause"), delay, true);
     }
 
+    /** Retries without consuming a counted attempt, using the topic's configured backoff policy. */
+    static Decision retryUncounted(Throwable cause) {
+        return new Retry(Objects.requireNonNull(cause, "cause"), null, false);
+    }
+
     static Decision retryUncounted(Duration delay, Throwable cause) {
         Objects.requireNonNull(delay, "delay");
         if (delay.isNegative()) {

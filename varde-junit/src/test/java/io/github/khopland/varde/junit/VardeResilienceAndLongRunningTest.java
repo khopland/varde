@@ -55,7 +55,12 @@ class VardeResilienceAndLongRunningTest {
             jobStarted.countDown();
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
             while (System.nanoTime() < deadline && !task.isCancelRequested()) {
-                Thread.sleep(15);
+                try {
+                    Thread.sleep(15);
+                } catch (InterruptedException ignored) {
+                    // Cancel request also interrupts the handler's virtual thread
+                    break;
+                }
             }
             handlerSawCancel.set(task.isCancelRequested());
             cancelObserved.countDown();

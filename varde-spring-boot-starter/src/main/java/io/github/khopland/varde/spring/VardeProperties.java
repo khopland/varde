@@ -21,6 +21,7 @@ public class VardeProperties {
     private Duration nodeLease = Duration.ofSeconds(30);
     private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
     private int maxDbInFlight = 16;
+    private int maxPayloadBytes = 0;
     private boolean dedicatedHeartbeatPool = true;
     private final Ui ui = new Ui();
     private final Recurring recurring = new Recurring();
@@ -198,5 +199,16 @@ public class VardeProperties {
             throw new IllegalArgumentException("varde.max-db-in-flight must be >= 1");
         }
         this.maxDbInFlight = maxDbInFlight;
+    }
+
+    public int getMaxPayloadBytes() {
+        return maxPayloadBytes;
+    }
+
+    public void setMaxPayloadBytes(int maxPayloadBytes) {
+        if (maxPayloadBytes < 0) {
+            throw new IllegalArgumentException("varde.max-payload-bytes must be >= 0");
+        }
+        this.maxPayloadBytes = maxPayloadBytes;
     }
 }

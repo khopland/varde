@@ -4,7 +4,7 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * Per-topic scheduling, concurrency, retry, and retention configuration.
+ * Per-topic scheduling, concurrency, retry, deadline, and retention configuration.
  *
  * <ul>
  *   <li>{@code concurrency}: for a {@link TaskHandler}, the most tasks this node runs at once for the
@@ -12,6 +12,8 @@ import java.util.Objects;
  *   <li>{@code batchSize}: the most tasks one claim fetches. A {@link TaskHandler} topic runs each claimed
  *       batch in parallel (one virtual thread per task) and commits it in one transaction, so a claim never
  *       fetches more than {@code concurrency} tasks.</li>
+ *   <li>{@code batchDeadline}: how long a handler execution may run before its virtual thread is interrupted
+ *       and failed, unless extended with {@link Task#extendDeadline(Duration)}.</li>
  *   <li>{@code succeededRetentionDays}: how long finished tasks (outcome and payload, for replay) are kept.
  *       Topics share daily partitions, so the longest retention of any topic is dropped by partition and
  *       topics with a shorter one are purged row by row.</li>
@@ -30,13 +32,17 @@ public record TopicOptions(
     int batchSize,
     Duration pollInterval,
     int succeededRetentionDays,
-    int settingsVersion
+    int settingsVersion,
+    Duration batchDeadline
 ) {
+
+    public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
 
     public TopicOptions {
         Objects.requireNonNull(ordering, "ordering");
         Objects.requireNonNull(retryPolicy, "retryPolicy");
         Objects.requireNonNull(pollInterval, "pollInterval");
+        Objects.requireNonNull(batchDeadline, "batchDeadline");
         if (maxActivePerGroup < 0) {
             throw new IllegalArgumentException("maxActivePerGroup must be >= 0");
         }
@@ -54,6 +60,9 @@ public record TopicOptions(
         }
         if (settingsVersion < 0) {
             throw new IllegalArgumentException("settingsVersion must be >= 0");
+        }
+        if (batchDeadline.isZero() || batchDeadline.isNegative()) {
+            throw new IllegalArgumentException("batchDeadline must be > 0");
         }
     }
 
@@ -76,7 +85,33 @@ public record TopicOptions(
             batchSize,
             pollInterval,
             succeededRetentionDays,
-            0
+            0,
+            DEFAULT_BATCH_DEADLINE
+        );
+    }
+
+    public TopicOptions(
+        Ordering ordering,
+        boolean blockLaneOnDeadLetter,
+        int maxActivePerGroup,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        int succeededRetentionDays,
+        int settingsVersion
+    ) {
+        this(
+            ordering,
+            blockLaneOnDeadLetter,
+            maxActivePerGroup,
+            retryPolicy,
+            concurrency,
+            batchSize,
+            pollInterval,
+            succeededRetentionDays,
+            settingsVersion,
+            DEFAULT_BATCH_DEADLINE
         );
     }
 
@@ -98,6 +133,7 @@ public record TopicOptions(
         private Duration pollInterval = Duration.ofMillis(250);
         private int succeededRetentionDays = 7;
         private int settingsVersion = 0;
+        private Duration batchDeadline = DEFAULT_BATCH_DEADLINE;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -144,6 +180,11 @@ public record TopicOptions(
             return this;
         }
 
+        public Builder batchDeadline(Duration batchDeadline) {
+            this.batchDeadline = Objects.requireNonNull(batchDeadline, "batchDeadline");
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -154,7 +195,8 @@ public record TopicOptions(
                 batchSize,
                 pollInterval,
                 succeededRetentionDays,
-                settingsVersion
+                settingsVersion,
+                batchDeadline
             );
         }
     }

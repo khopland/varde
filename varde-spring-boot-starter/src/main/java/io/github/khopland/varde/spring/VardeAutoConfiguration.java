@@ -52,6 +52,7 @@ public class VardeAutoConfiguration {
             .nodeLease(properties.getNodeLease())
             .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
             .maxDbInFlight(properties.getMaxDbInFlight())
+            .maxPayloadBytes(properties.getMaxPayloadBytes())
             .transactionBinding(new SpringTransactionBinding(dataSource));
 
         if (heartbeatPool != null && heartbeatPool.dataSource() != null) {

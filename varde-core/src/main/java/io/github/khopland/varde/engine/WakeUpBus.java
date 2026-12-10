@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -23,8 +24,10 @@ import org.slf4j.LoggerFactory;
  * Post-commit debounced {@code NOTIFY} publisher and {@code LISTEN} receiver.
  *
  * <p>Never invokes {@code pg_notify} inside a user or completion transaction (avoiding Postgres's
- * global {@code PreCommit_Notify} lock), and tags every payload with {@code originNodeId} so nodes
- * ignore their own echoes.
+ * global {@code PreCommit_Notify} lock), tags every payload with {@code originNodeId} so nodes
+ * ignore their own echoes, and opens its long-lived {@code LISTEN} connection directly outside
+ * HikariCP whenever pool coordinates are available so it neither consumes a pool slot nor triggers
+ * pool leak detection.
  */
 final class WakeUpBus implements AutoCloseable {
 
@@ -32,6 +35,7 @@ final class WakeUpBus implements AutoCloseable {
     private static final String CHANNEL = "varde_ready";
 
     private final DataSource dataSource;
+    private final PoolInfo.@Nullable Direct directListen;
     private final long originNodeId;
     private final boolean listenEnabled;
     private final Consumer<Short> onTopicReady;
@@ -39,6 +43,7 @@ final class WakeUpBus implements AutoCloseable {
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final ScheduledExecutorService scheduler;
+    private volatile boolean listenFromPool;
     private volatile @Nullable Thread listenerThread;
 
     WakeUpBus(
@@ -49,10 +54,16 @@ final class WakeUpBus implements AutoCloseable {
         Consumer<Short> onTopicReady
     ) {
         this.dataSource = dataSource;
+        this.directListen = PoolInfo.direct(dataSource).orElse(null);
+        this.listenFromPool = this.directListen == null;
         this.originNodeId = originNodeId;
         this.listenEnabled = listenEnabled;
         this.scheduler = scheduler;
         this.onTopicReady = onTopicReady;
+        if (listenEnabled && this.directListen == null && !PoolInfo.unpooled(dataSource)) {
+            log.info("LISTEN wake-up loop holds a connection from {}; size the pool accordingly",
+                dataSource.getClass().getSimpleName());
+        }
     }
 
     void start() {
@@ -61,6 +72,11 @@ final class WakeUpBus implements AutoCloseable {
         }
         Thread t = Thread.ofVirtual().name("varde-listen-" + originNodeId).start(this::listenLoop);
         this.listenerThread = t;
+    }
+
+    /** True when the LISTEN loop is configured to bypass the connection pool. */
+    boolean usesDirectListenConnection() {
+        return listenEnabled && directListen != null && !listenFromPool;
     }
 
     /** Schedules a post-commit debounced NOTIFY for the given topic (and wakes local workers immediately). */
@@ -112,9 +128,26 @@ final class WakeUpBus implements AutoCloseable {
         }
     }
 
+    private Connection openListenConnection() throws SQLException {
+        PoolInfo.Direct target = directListen;
+        if (!listenFromPool && target != null) {
+            try {
+                return DriverManager.getConnection(target.url(), target.properties());
+            } catch (SQLException e) {
+                if (e.getSQLState() != null && e.getSQLState().startsWith("08")) {
+                    throw e; // transient connectivity error: keep trying direct on reconnect
+                }
+                listenFromPool = true;
+                log.info("Could not open direct LISTEN connection outside the pool ({}); falling back to DataSource",
+                    e.getMessage());
+            }
+        }
+        return dataSource.getConnection();
+    }
+
     private void listenLoop() {
         while (!closed.get()) {
-            try (Connection conn = dataSource.getConnection()) {
+            try (Connection conn = openListenConnection()) {
                 if (!conn.getAutoCommit()) {
                     conn.setAutoCommit(true);
                 }

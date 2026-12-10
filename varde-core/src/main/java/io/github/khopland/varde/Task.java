@@ -1,6 +1,8 @@
 package io.github.khopland.varde;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import org.jspecify.annotations.Nullable;
@@ -17,6 +19,17 @@ public interface Task<T> {
     String topic();
 
     String identifier();
+
+    /** Stable key across retries of this task, suitable for external idempotency headers. */
+    default String idempotencyKey() {
+        return topic() + ":" + id();
+    }
+
+    /** Parent task id when this task was pushed from another task's handler or replayed, or null. */
+    @Nullable Long parentId();
+
+    /** Root task id of the lineage chain this task belongs to, or null for a root task. */
+    @Nullable Long rootId();
 
     /** Monotonic claim fencing token; pass to downstream stores or idempotent APIs. */
     int claimToken();
@@ -38,6 +51,40 @@ public interface Task<T> {
     /** Buffers a progress update (0..100) flushed on the next heartbeat tick. */
     void reportProgress(int percent, @Nullable String message);
 
-    /** Registers a JDBC callback executed inside the task's completion transaction. */
+    /**
+     * When the current handler execution will be interrupted unless it finishes first
+     * (initially claim start + {@link TopicOptions#batchDeadline()}, moved later by {@link #extendDeadline}).
+     */
+    Instant deadline();
+
+    /**
+     * Extends this task's (or batch's) handler deadline to at least {@code atLeast} from now.
+     * The deadline only ever moves later; once it has passed, extending has no effect.
+     *
+     * @return the updated deadline
+     */
+    Instant extendDeadline(Duration atLeast);
+
+    /** Registers a JDBC callback executed inside the task's completion transaction (only on {@link Decision#success()}). */
     void onCommit(CommitHook hook);
+
+    /**
+     * Stages a downstream task to be enqueued atomically inside this task's completion transaction
+     * (only when this task finishes with {@link Decision#success()}), automatically threading
+     * {@code parentId}/{@code rootId} lineage and waking downstream workers post-commit.
+     */
+    <C> void push(TaskDraft<C> draft);
+
+    /** Stages a batch of downstream tasks targeting the same topic; see {@link #push(TaskDraft)}. */
+    <C> void pushAll(List<TaskDraft<C>> drafts);
+
+    /** Convenience overload for {@link #push(TaskDraft)} with {@link Insertion#APPEND}. */
+    default <C> void push(TopicRef<C> topic, String identifier, @Nullable C payload) {
+        push(TaskDraft.of(topic, identifier, payload));
+    }
+
+    /** Convenience overload for {@link #push(TaskDraft)} with {@link Insertion#COALESCE}. */
+    default <C> void coalesce(TopicRef<C> topic, String identifier, @Nullable C payload) {
+        push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
+    }
 }

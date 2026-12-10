@@ -2,15 +2,20 @@ package io.github.khopland.varde.junit;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 
 import org.jspecify.annotations.Nullable;
@@ -28,7 +33,8 @@ import org.jspecify.annotations.Nullable;
  * <p>Each task gets an id of its own unless {@link #withId} sets one. The {@code with...}
  * methods return a copy. The task records what a handler does to it: the hooks it registered with
  * {@link #onCommit}, which {@link #runCommitHooks} runs on a connection of the test's choosing,
- * and the last progress it reported.
+ * the downstream tasks staged with {@link #push}, deadline extensions, and the last progress it
+ * reported.
  *
  * @param <T> payload type
  */
@@ -45,8 +51,12 @@ public final class TestTask<T> implements Task<T> {
     private final int failures;
     private final int claimToken;
     private final Instant createdAt;
+    private final @Nullable Long parentId;
+    private final @Nullable Long rootId;
 
     private final List<CommitHook> commitHooks = new CopyOnWriteArrayList<>();
+    private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Instant> deadline;
     private volatile boolean cancelRequested;
     private volatile @Nullable Integer progress;
     private volatile @Nullable String progressMessage;
@@ -60,7 +70,10 @@ public final class TestTask<T> implements Task<T> {
         @Nullable String groupKey,
         int failures,
         int claimToken,
-        Instant createdAt
+        Instant createdAt,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        Instant deadline
     ) {
         this.id = id;
         this.topic = topic;
@@ -71,13 +84,17 @@ public final class TestTask<T> implements Task<T> {
         this.failures = failures;
         this.claimToken = claimToken;
         this.createdAt = createdAt;
+        this.parentId = parentId;
+        this.rootId = rootId;
+        this.deadline = new AtomicReference<>(deadline);
     }
 
     /** A task on topic {@code "test"}. */
     public static <T> TestTask<T> of(String identifier, @Nullable T payload) {
+        Instant now = Instant.now();
         return new TestTask<>(
             IDS.incrementAndGet(), "test", Objects.requireNonNull(identifier, "identifier"), payload,
-            Map.of(), null, 0, 1, Instant.now());
+            Map.of(), null, 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE));
     }
 
     /** A task on this topic. */
@@ -86,21 +103,23 @@ public final class TestTask<T> implements Task<T> {
     }
 
     public TestTask<T> withId(long id) {
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken, createdAt);
+        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+            createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withTopic(String topic) {
         return new TestTask<>(id, Objects.requireNonNull(topic, "topic"), identifier, payload, headers, groupKey,
-            failures, claimToken, createdAt);
+            failures, claimToken, createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withHeaders(Map<String, String> headers) {
         return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"), groupKey,
-            failures, claimToken, createdAt);
+            failures, claimToken, createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withGroupKey(@Nullable String groupKey) {
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken, createdAt);
+        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+            createdAt, parentId, rootId, deadline.get());
     }
 
     /** As if the task had failed this many times before; the claim token follows. */
@@ -108,12 +127,23 @@ public final class TestTask<T> implements Task<T> {
         if (failures < 0) {
             throw new IllegalArgumentException("failures must be >= 0");
         }
-        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, failures + 1, createdAt);
+        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, failures + 1,
+            createdAt, parentId, rootId, deadline.get());
     }
 
     public TestTask<T> withCreatedAt(Instant createdAt) {
         return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
-            Objects.requireNonNull(createdAt, "createdAt"));
+            Objects.requireNonNull(createdAt, "createdAt"), parentId, rootId, deadline.get());
+    }
+
+    public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
+        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+            createdAt, parentId, rootId, deadline.get());
+    }
+
+    public TestTask<T> withDeadline(Instant deadline) {
+        return new TestTask<>(id, topic, identifier, payload, headers, groupKey, failures, claimToken,
+            createdAt, parentId, rootId, Objects.requireNonNull(deadline, "deadline"));
     }
 
     /** Makes {@link #isCancelRequested()} true, as an operator's cancel would. */
@@ -132,6 +162,24 @@ public final class TestTask<T> implements Task<T> {
         for (CommitHook hook : commitHooks) {
             hook.onCommit(connection);
         }
+    }
+
+    /** All downstream task drafts staged via {@link #push} / {@link #pushAll}, in order. */
+    public List<TaskDraft<?>> stagedPushes() {
+        return List.copyOf(stagedPushes);
+    }
+
+    /** Downstream task drafts staged for the given topic, in order. */
+    @SuppressWarnings("unchecked")
+    public <C> List<TaskDraft<C>> stagedPushes(TopicRef<C> targetTopic) {
+        Objects.requireNonNull(targetTopic, "targetTopic");
+        List<TaskDraft<C>> matching = new ArrayList<>();
+        for (TaskDraft<?> draft : stagedPushes) {
+            if (draft.topic().name().equals(targetTopic.name())) {
+                matching.add((TaskDraft<C>) draft);
+            }
+        }
+        return List.copyOf(matching);
     }
 
     /** The last progress reported, or null if none was. */
@@ -157,6 +205,16 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public String identifier() {
         return identifier;
+    }
+
+    @Override
+    public @Nullable Long parentId() {
+        return parentId;
+    }
+
+    @Override
+    public @Nullable Long rootId() {
+        return rootId;
     }
 
     @Override
@@ -204,8 +262,44 @@ public final class TestTask<T> implements Task<T> {
     }
 
     @Override
+    public Instant deadline() {
+        return deadline.get();
+    }
+
+    @Override
+    public Instant extendDeadline(Duration atLeast) {
+        Objects.requireNonNull(atLeast, "atLeast");
+        if (atLeast.isNegative()) {
+            throw new IllegalArgumentException("atLeast must be >= 0");
+        }
+        Instant wanted = Instant.now().plus(atLeast);
+        return deadline.updateAndGet(cur -> wanted.isAfter(cur) ? wanted : cur);
+    }
+
+    @Override
     public void onCommit(CommitHook hook) {
         commitHooks.add(Objects.requireNonNull(hook, "hook"));
+    }
+
+    @Override
+    public <C> void push(TaskDraft<C> draft) {
+        stagedPushes.add(Objects.requireNonNull(draft, "draft"));
+    }
+
+    @Override
+    public <C> void pushAll(List<TaskDraft<C>> drafts) {
+        Objects.requireNonNull(drafts, "drafts");
+        if (drafts.isEmpty()) {
+            return;
+        }
+        List<TaskDraft<C>> copy = List.copyOf(drafts);
+        String firstTopic = copy.getFirst().topic().name();
+        for (int i = 1; i < copy.size(); i++) {
+            if (!copy.get(i).topic().name().equals(firstTopic)) {
+                throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
+            }
+        }
+        stagedPushes.addAll(copy);
     }
 
     @Override

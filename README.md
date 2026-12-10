@@ -4,7 +4,7 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 
 ## Architecture
 
-- **Single protocol in `VOLATILE` PL/pgSQL (`varde._*`):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live once in Postgres — shared by JVM workers and thin SQL worker wrappers (`varde.push`, `varde.claim`, `varde.complete`, `varde.fail`).
+- **Single protocol in `VOLATILE` PL/pgSQL (`varde._*`):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live once in Postgres — shared by JVM workers and the thin public [SQL API](#sql-api) (`varde.push`, CDC triggers, and the `register_node` / `heartbeat` / `claim` / `complete` / `fail` / `housekeep` worker protocol).
 - **Vertical + horizontal table split:**
   - `varde.run_queue`: narrow hot scheduling rows with minimal partial indexes (zero planner GUC hacks).
   - `varde.task_body`: write-once partitioned `bytea` payload/headers store — never rewritten on claim, retry, or completion, joined via partition-pruned `(created_at, id)`.
@@ -48,6 +48,21 @@ VardeConfigurer vardeTopics() {
 takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `BatchHandler`, `concurrency` is the
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
+
+A handler can enqueue follow-up work with `task.push(...)` / `task.pushAll(...)` / `task.coalesce(...)`. The drafts
+are staged in memory and inserted inside the task's completion transaction only when it returns
+`Decision.success()`, so a retry, dead letter, or lost claim never leaves orphaned children. Each child records
+`parentId` and `rootId` lineage (also available as `task.parentId()` / `task.rootId()`). Ready children wake workers
+on every node as soon as the completion commits, and delayed children wake the housekeeper.
+
+```java
+builder.topic(ORDERS, options, task -> {
+    task.onCommit(conn -> markOrderPaid(conn, task.payload().orderId()));
+    task.push(TaskDraft.of(SHIPMENTS, task.identifier(), new Ship(task.payload().orderId())));
+    task.coalesce(CUSTOMER_STATS, task.payload().customerId(), null);
+    return Decision.success();
+});
+```
 
 Topic settings persisted in `varde.topic` (ordering, dead-letter lane blocking, group cap, retry policy, and retention)
 are guarded by `TopicOptions.Builder.settingsVersion(int)` (default `0`). Bump `settingsVersion` when changing stored
@@ -143,6 +158,57 @@ The `varde-ui` dashboard exposes the same actions: per-topic queued tasks with r
 with revive and discard, outcome replay, pause/resume, identifier search, and node liveness. Every `POST` needs an
 authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on every request.
 
+## SQL API
+
+Everything in `varde._*` is internal and may change between minor versions. The functions below are the supported
+public SQL surface; each is a thin wrapper over the same `varde._*` rules the JVM engine uses.
+
+**Producing from SQL** (migrations, ad-hoc fixes, triggers):
+
+```sql
+SELECT varde.push('orders', 'order-42', convert_to('{"orderId":"order-42"}', 'UTF8'));      -- append
+SELECT varde.push('orders', 'order-42', NULL, p_coalesce => true, p_run_at => now() + interval '5 minutes');
+
+-- Transactional CDC: enqueue one JSON task per row change, in the writing transaction
+SELECT varde.create_trigger('public.orders', 'orders-paid',
+    p_events => ARRAY['INSERT', 'UPDATE'], p_insertion => 'coalesce', p_condition => 'NEW.status = ''PAID''');
+SELECT varde.drop_trigger('public.orders', 'orders-paid');
+```
+
+SQL pushes never `NOTIFY` (that would take Postgres's global notify lock inside your transaction), so workers pick
+them up on their next poll. `varde.create_trigger` / `drop_trigger` run DDL and are revoked from `PUBLIC`.
+
+**Inspecting:** `varde.task_view` is one row per task across `run_queue`, `dead_letter`, and `task_outcome`
+(`state` is `ready`, `active`, `scheduled`, `dead_letter`, `succeeded`, `cancelled`, `expired`, `discarded`, or
+`filtered`).
+
+**Non-JVM workers:** a worker in any language can process a topic with the same guarantees as a JVM node:
+
+| Step | Function |
+|---|---|
+| Join | `varde.register_node(name, lease_ms)` returns a node id |
+| Stay alive | `varde.heartbeat(node_id, lease_ms)` well within the lease; stop working if `alive` is false, and honour `cancel_requested_ids` |
+| Take work | `varde.claim(topic, node_id, limit)` returns tasks with their `claims` token |
+| Finish | `varde.complete(node_id, task_id, claims)` or `varde.fail(node_id, task_id, claims, error, dead_letter, retry_in_ms)`; both return false when the claim was fenced (the task was requeued to someone else) |
+| Housekeep | `varde.housekeep(limit)` promotes due delayed/retrying tasks, expires TTLs, and requeues dead nodes' tasks; call it again at `next_wake_at`. Only needed when no JVM node is running, but safe alongside them |
+| Leave | `varde.unregister_node(node_id)` requeues anything still active |
+
+There is no SQL `later`, `filter`, progress, or batch API; those stay on the JVM `Task` / `Decision` API.
+
+## 1.0 Scope
+
+These are deliberate choices, not omissions:
+
+- **No stored task outputs.** `task.onCommit(conn -> ...)` writes results, cursors, and domain state atomically with
+  completion, and `task.push(...)` hands data to the next step. Stored outputs will be revisited only for a concrete
+  consumer that needs them.
+- **One retention setting.** `TopicOptions.succeededRetentionDays` governs `task_outcome` (and the `task_body` it
+  points to) for every outcome. Dead letters have no expiry: they stay until revived or discarded.
+- **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
+  15/16 are not tested.
+- **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter` and `maxActivePerGroup`) are the
+  only orderings; there are no lanes, rate limits, circuit breakers, flows/feeds, or `suspendedUntil`.
+
 ## Spring Boot Configuration (`varde.*`)
 
 | Property | Default | Description |
@@ -177,7 +243,7 @@ authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on eve
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
 - `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, batch-step `Pipeline`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui` auto-wiring, and `SmartLifecycle`.
-- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`), plus `TestTask` for testing handlers and pipeline steps without a database.
+- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`); `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks; and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, and GDPR crypto-shredding.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).

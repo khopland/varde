@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -175,7 +176,8 @@ class AdminBulkSelectorTest {
         admin().pause(Q);
         ext.varde().push(TaskDraft.of(Q, "r", "one"));
         PushResult two = ext.varde().push(TaskDraft.of(Q, "r", "two"));
-        Instant runAt = Instant.now().plus(ext.clockOffset()).plus(Duration.ofMinutes(30));
+        // Postgres keeps microseconds (rounding the rest), so compare at the precision it stores
+        Instant runAt = Instant.now().plus(ext.clockOffset()).plus(Duration.ofMinutes(30)).truncatedTo(ChronoUnit.MICROS);
 
         Selector sel = Selector.builder(Q).identifier("r").limit(10).build();
         assertThat(admin().reschedule(sel, runAt)).isEqualTo(2);

@@ -16,6 +16,7 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 
 ## Modules
 
+- `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
 - `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui` auto-wiring, and `SmartLifecycle`.
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`).
@@ -23,10 +24,12 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 - `varde-recurring` — SQL-native cron & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` (zero thundering herd, zero flat KV).
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (health, topic stats, dead-letter revive, outcome replay, authorizer hook).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency).
+- `examples/quickstart` — Standalone Spring Boot 4 quickstart app importing `varde-bom` (`@Transactional` push, `task.onCommit(...)`, recurring schedule, and UI).
 
 ## Build, Test & Benchmark
 
 ```bash
-mvn test
+mvn install
+mvn verify -f examples/quickstart
 mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
 ```

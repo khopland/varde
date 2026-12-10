@@ -35,6 +35,7 @@
   </scm>
 
   <modules>
+    <module>varde-bom</module>
     <module>varde-core</module>
     <module>varde-junit</module>
     <module>varde-spring-boot-starter</module>

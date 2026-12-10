@@ -1,0 +1,81 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_benchmark:
+        description: 'Run Postgres 17 benchmark suite and attach summary'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MAVEN_OPTS: >-
+    -Daether.transport.http.retryHandler.count=6
+    -Daether.transport.http.retryHandler.interval=2000
+    -Daether.transport.http.retryHandler.intervalMax=30000
+    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
+    -Dmaven.artifact.threads=3
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build, test, and install all modules
+        run: mvn -B -ntp install
+      - name: Test standalone examples against installed snapshot
+        run: |
+          version=$(mvn -B -ntp help:evaluate -Dexpression=project.version -q -DforceStdout)
+          for example in examples/*/; do
+            [ -f "$example/pom.xml" ] || continue
+            echo "::group::$example"
+            mvn -B -ntp verify -f "$example" -Dvarde.version="$version"
+            echo "::endgroup::"
+          done
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: '**/target/surefire-reports/'
+          retention-days: 7
+
+  benchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_benchmark
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Run Postgres 17 benchmark harness
+        run: |
+          mvn -B -ntp -pl varde-bench -am test-compile exec:java \
+            -Dexec.args="--tasks=5000 --latency-samples=40 --json-out=varde-bench/target/bench-results.json" \
+            | tee bench.out
+          {
+            echo '## Varde Postgres 17 Benchmark'
+            echo '```'
+            grep -A 10 '^Scenario ' bench.out || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

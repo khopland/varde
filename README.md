@@ -177,6 +177,17 @@ varde.push(crypto.encryptDraft(RETURNS, subjectId, rawIdentifier, taxReturn, Map
 
 Inside a batch handler, `VardeCrypto.decrypted(task)` gives a step the subject, raw identifier, and sensitive headers.
 
+The wrappers decide tasks so that nothing written back to Postgres can carry personal data:
+
+- Retry and dead-letter errors are replaced by a scrubbed `RedactedException`, and `Decision.filtered(reason)` is
+  recorded with the reason `Redacted`, because filter reasons land in `task_outcome.last_error` too.
+- In a batch handler, `task.reportProgress(percent, message)` stores the percentage and drops the message. A
+  single-task handler that calls `task.wireTask().reportProgress(...)` writes its message as given.
+- A missing, malformed, or tampered envelope dead-letters. A `KeyProvider` failure (a database or KMS outage, or a
+  misconfigured provider) retries with a scrubbed error, so tasks resume once the keys are reachable again.
+- `PayloadCodecs.builtIn()` is always appended after the codecs you pass, so `String`, `byte[]`, and `Void` topics
+  work alongside Jackson.
+
 ## Operations (`VardeAdmin` and `varde-ui`)
 
 `varde.admin()` covers day-one operator work. Every action that makes work runnable announces the affected

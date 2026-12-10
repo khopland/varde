@@ -1,9 +1,7 @@
 package io.github.khopland.varde.spring;
 
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
 
@@ -40,7 +38,8 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
  *   <li>{@link PostgresKeyStore} (the {@link KeyProvider}): built from the {@link KeyWrapper},
  *       the {@link DataSource} and {@code varde.crypto.subject-hash-key}, creating
  *       {@code varde.crypto_key} unless migration is off.</li>
- *   <li>{@link VardeCrypto}: built from the {@link KeyProvider} and every {@link PayloadCodecs} bean.</li>
+ *   <li>{@link VardeCrypto}: built from the {@link KeyProvider} and every {@link PayloadCodecs} bean,
+ *       followed by the built-in {@code String}/{@code byte[]}/{@code Void} codecs.</li>
  * </ul>
  * With no KEKs, no {@link KeyWrapper} and no {@link KeyProvider}, nothing is created.
  */
@@ -116,9 +115,8 @@ public class VardeCryptoAutoConfiguration {
         ObjectProvider<PayloadCodecs> codecProviders,
         VardeCryptoProperties crypto
     ) {
-        List<PayloadCodecs> resolvers = new ArrayList<>(codecProviders.orderedStream().toList());
-        resolvers.add(PayloadCodecs.builtIn());
-        PayloadCodecs codecs = PayloadCodecs.chain(resolvers);
+        // VardeCrypto appends PayloadCodecs.builtIn() itself, so String, byte[] and Void always resolve
+        PayloadCodecs codecs = PayloadCodecs.chain(codecProviders.orderedStream().toList());
         return new VardeCrypto(keyProvider, codecs, crypto.getOnShredded());
     }
 

@@ -354,6 +354,7 @@ class VardeCryptoTest {
                 assertThat(r.cause()).isInstanceOf(VardeCrypto.RedactedException.class));
 
             // 3) Transient KeyProvider outage retries with a scrubbed error instead of permanently dead-lettering
+            AtomicInteger outage = new AtomicInteger();
             KeyProvider flakyKeys = new KeyProvider() {
                 @Override
                 public SubjectKey activeKeyFor(String subjectId) {
@@ -362,6 +363,10 @@ class VardeCryptoTest {
 
                 @Override
                 public byte[] keyForHash(String subjectHash, int keyVersion) {
+                    if (keyVersion == 1 && outage.getAndIncrement() % 2 == 1) {
+                        // A misconfigured provider is fixed by a deploy, not by dead-lettering every task
+                        throw new IllegalArgumentException("No key for " + subjectHash);
+                    }
                     throw new IllegalStateException("KMS 503 timeout for " + subjectHash);
                 }
 
@@ -381,9 +386,25 @@ class VardeCryptoTest {
                 }
             };
             VardeCrypto flakyCrypto = new VardeCrypto(flakyKeys, PayloadCodecs.builtIn());
-            Decision outageDecision = flakyCrypto.decryptingHandler(filteredTopic, t -> Decision.success()).handle(wire);
-            assertThat(outageDecision).isInstanceOfSatisfying(Decision.Retry.class, r ->
-                assertThat(r.cause()).isInstanceOf(VardeCrypto.RedactedException.class));
+            var flakyHandler = flakyCrypto.decryptingHandler(filteredTopic, t -> Decision.success());
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThat(flakyHandler.handle(wire)).isInstanceOfSatisfying(Decision.Retry.class, r -> {
+                    assertThat(r.cause()).isInstanceOf(VardeCrypto.RedactedException.class);
+                    assertThat(r.cause().getMessage()).doesNotContain("subj-1", "11223344556");
+                });
+            }
+            assertThat(outage).hasValue(2);
+
+            // 4) A custom scrubber that fails or returns null falls back to the default scrub
+            VardeCrypto nullScrubber = new VardeCrypto(keyStore, PayloadCodecs.builtIn(), VardeCrypto.OnShredded.CANCEL,
+                t -> null);
+            Decision scrubbedByDefault = nullScrubber.decryptingHandler(filteredTopic, t -> {
+                throw new IllegalStateException("Ola Nordmann 11223344556");
+            }).handle(wire);
+            assertThat(scrubbedByDefault).isInstanceOfSatisfying(Decision.Retry.class, r -> {
+                assertThat(r.cause()).isInstanceOf(VardeCrypto.RedactedException.class);
+                assertThat(r.cause().getMessage()).doesNotContain("11223344556");
+            });
         }
     }
 }

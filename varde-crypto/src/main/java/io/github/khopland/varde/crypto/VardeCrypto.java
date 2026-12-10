@@ -33,7 +33,11 @@ import org.jspecify.annotations.Nullable;
  *       to full envelope header + topic + token AAD.</li>
  *   <li>Replaces plaintext PII {@code identifier} with a per-subject deterministic HMAC-SHA256 token
  *       whose subkey is destroyed on {@link KeyProvider#shred(String)}.</li>
- *   <li>Scrubs decode and handler throwables so PII never leaks into {@code dead_letter.last_error}.</li>
+ *   <li>Scrubs decode and handler throwables so PII never leaks into {@code dead_letter.last_error},
+ *       redacts {@link Decision#filtered(String) filtered} reasons before they reach
+ *       {@code task_outcome.last_error}, and drops free-form progress messages in batch handlers.</li>
+ *   <li>Dead-letters tasks whose envelope is missing, malformed or fails authentication, but retries
+ *       (with a scrubbed error) when the {@link KeyProvider} itself fails, e.g. a database or KMS outage.</li>
  *   <li>Wraps single-task handlers ({@link #decryptingHandler}) and batch handlers such as a
  *       {@link io.github.khopland.varde.steps.Pipeline} ({@link #decryptingBatchHandler}).</li>
  *   <li>Handles GDPR crypto-shredded subjects cleanly via {@link OnShredded}.</li>
@@ -47,6 +51,8 @@ public final class VardeCrypto {
         /** Move to dead_letter with a scrubbed message when a subject's key has been shredded. */
         DEAD_LETTER
     }
+
+    private static final String REDACTED_REASON = "Redacted";
 
     private final KeyProvider keyProvider;
     private final PayloadCodecs innerCodecs;
@@ -68,6 +74,7 @@ public final class VardeCrypto {
         Function<Throwable, Throwable> errorScrubber
     ) {
         this.keyProvider = Objects.requireNonNull(keyProvider, "keyProvider");
+        // Built-ins last so String, byte[] and Void work even when innerCodecs (e.g. Jackson) defers them
         this.innerCodecs = PayloadCodecs.chain(List.of(
             Objects.requireNonNull(innerCodecs, "innerCodecs"),
             PayloadCodecs.builtIn()
@@ -161,8 +168,9 @@ public final class VardeCrypto {
      *
      * <p>Tasks that cannot be opened (missing or tampered envelope, shredded subject, undecodable
      * payload) are decided here, exactly as {@link #decryptingHandler} decides them, and never reach
-     * the handler. Every decision the handler returns has its error scrubbed. If the handler throws,
-     * every task it was given retries with a scrubbed error.
+     * the handler. Every decision the handler returns has its error scrubbed and any filtered reason
+     * redacted; {@link Task#reportProgress} keeps the percentage but drops the message. If the handler
+     * throws or returns {@code null}, every task it was given retries with a scrubbed error.
      */
     public <T> BatchHandler<byte[]> decryptingBatchHandler(TopicRef<T> logicalTopic, BatchHandler<T> handler) {
         PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
@@ -232,10 +240,10 @@ public final class VardeCrypto {
         } catch (Throwable t) {
             rethrowIfFatal(t);
             if (isPermanentCryptoError(t)) {
-                return new Opening.Rejected<>(Decision.deadLetter(errorScrubber.apply(t)));
+                return new Opening.Rejected<>(Decision.deadLetter(scrub(t)));
             }
-            // Transient KeyProvider / DB / KMS outage: retry with scrubbed error instead of dead-lettering
-            return new Opening.Rejected<>(Decision.retry(errorScrubber.apply(t)));
+            // KeyProvider / DB / KMS failure: retry with a scrubbed error instead of dead-lettering
+            return new Opening.Rejected<>(Decision.retry(scrub(t)));
         }
 
         // M-1: Scrub decode failures too (e.g., Jackson errors echoing offending PII values)
@@ -244,7 +252,7 @@ public final class VardeCrypto {
             decoded = inner.payload() != null ? codec.decode(inner.payload()) : null;
         } catch (Throwable t) {
             rethrowIfFatal(t);
-            return new Opening.Rejected<>(Decision.deadLetter(errorScrubber.apply(t)));
+            return new Opening.Rejected<>(Decision.deadLetter(scrub(t)));
         }
         return new Opening.Opened<>(new DecryptedTask<>(
             wireTask,
@@ -260,7 +268,20 @@ public final class VardeCrypto {
         if (t instanceof InterruptedException) {
             Thread.currentThread().interrupt();
         }
-        return Decision.retry(errorScrubber.apply(t));
+        return Decision.retry(scrub(t));
+    }
+
+    /** Applies the configured scrubber, falling back to the default if it fails or returns {@code null}. */
+    private Throwable scrub(Throwable t) {
+        try {
+            Throwable scrubbed = errorScrubber.apply(t);
+            if (scrubbed != null) {
+                return scrubbed;
+            }
+        } catch (RuntimeException ignored) {
+            // A failing custom scrubber must not leak the original error or lose the decision
+        }
+        return defaultScrub(t);
     }
 
     private static void rethrowIfFatal(Throwable t) {
@@ -275,8 +296,13 @@ public final class VardeCrypto {
         record Rejected<T>(Decision decision) implements Opening<T> {}
     }
 
+    /**
+     * An envelope that is malformed or fails authentication, or key material that cannot be decrypted,
+     * will never open on a retry. Anything else from the {@link KeyProvider} (SQL, KMS, network, or a
+     * misconfigured provider) may succeed once the cause is fixed, so it retries.
+     */
     private static boolean isPermanentCryptoError(Throwable t) {
-        if (t instanceof EnvelopeCrypto.EnvelopeFormatException || t instanceof IllegalArgumentException) {
+        if (t instanceof EnvelopeCrypto.EnvelopeFormatException) {
             return true;
         }
         Throwable cur = t;
@@ -290,10 +316,11 @@ public final class VardeCrypto {
 
     private Decision scrubDecision(Decision decision) {
         return switch (decision) {
-            case Decision.Retry r -> new Decision.Retry(errorScrubber.apply(r.cause()), r.retryAfter(), r.counted());
-            case Decision.DeadLetter dl -> Decision.deadLetter(errorScrubber.apply(dl.cause()));
-            case Decision.Filtered f -> f.reason() != null ? Decision.filtered("Redacted") : f;
-            default -> decision;
+            case Decision.Retry r -> new Decision.Retry(scrub(r.cause()), r.retryAfter(), r.counted());
+            case Decision.DeadLetter dl -> Decision.deadLetter(scrub(dl.cause()));
+            // Filtered reasons land in task_outcome.last_error and are often written with the payload at hand
+            case Decision.Filtered _ -> Decision.filtered(REDACTED_REASON);
+            case Decision.Success _, Decision.Cancelled _, Decision.Later _ -> decision;
         };
     }
 

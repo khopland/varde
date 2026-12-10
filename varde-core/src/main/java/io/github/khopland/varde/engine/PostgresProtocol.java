@@ -858,26 +858,51 @@ final class PostgresProtocol {
         long afterTaskId,
         int limit
     ) throws SQLException {
-        // Keyset paging on the run_queue primary key keeps every page O(limit), however deep the backlog
-        String sql = """
-            SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures, q.group_key,
-                   q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
-            FROM varde.run_queue q
-            LEFT JOIN varde.node n ON n.id = q.node_id
-            WHERE q.topic_id = ? AND q.task_id > ?
-            """ + (state != null ? "  AND q.state = ?\n" : "") + """
-            ORDER BY q.task_id ASC
-            LIMIT ?
-            """;
+        // Keyset paging backed by run_queue_topic_state_id_idx (topic_id, state, task_id ASC).
+        // Unfiltered merges top-LIMIT per state so every page stays O(limit) regardless of other topics' backlogs.
+        String sql = state != null
+            ? """
+              SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures, q.group_key,
+                     q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
+              FROM varde.run_queue q
+              LEFT JOIN varde.node n ON n.id = q.node_id
+              WHERE q.topic_id = ? AND q.state = ? AND q.task_id > ?
+              ORDER BY q.task_id ASC
+              LIMIT ?
+              """
+            : """
+              SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures, q.group_key,
+                     q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
+              FROM (
+                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 0 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  UNION ALL
+                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 1 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  UNION ALL
+                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 2 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+              ) q
+              LEFT JOIN varde.node n ON n.id = q.node_id
+              ORDER BY q.task_id ASC
+              LIMIT ?
+              """;
         List<VardeAdmin.QueuedTask> out = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            int i = 1;
-            ps.setShort(i++, topicId);
-            ps.setLong(i++, afterTaskId);
             if (state != null) {
-                ps.setShort(i++, state.code());
+                ps.setShort(1, topicId);
+                ps.setShort(2, state.code());
+                ps.setLong(3, afterTaskId);
+                ps.setInt(4, limit);
+            } else {
+                ps.setShort(1, topicId);
+                ps.setLong(2, afterTaskId);
+                ps.setInt(3, limit);
+                ps.setShort(4, topicId);
+                ps.setLong(5, afterTaskId);
+                ps.setInt(6, limit);
+                ps.setShort(7, topicId);
+                ps.setLong(8, afterTaskId);
+                ps.setInt(9, limit);
+                ps.setInt(10, limit);
             }
-            ps.setInt(i, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Timestamp expiresTs = rs.getTimestamp(10);

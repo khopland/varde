@@ -166,14 +166,14 @@ final class WakeUpBus implements AutoCloseable {
                 if (!conn.getAutoCommit()) {
                     conn.setAutoCommit(true);
                 }
+                PGConnection pg = conn.unwrap(PGConnection.class);
                 try (Statement stmt = conn.createStatement()) {
                     stmt.execute("LISTEN " + CHANNEL);
                 }
-                listening = true;
-                // Anything announced while LISTEN was down was missed: let every local worker poll once
-                onListenEstablished.run();
-                PGConnection pg = conn.unwrap(PGConnection.class);
                 try {
+                    listening = true;
+                    // Anything announced while LISTEN was down was missed: let every local worker poll once
+                    onListenEstablished.run();
                     while (!closed.get()) {
                         PGNotification[] notes = pg.getNotifications(100);
                         if (notes != null) {

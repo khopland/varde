@@ -7,6 +7,9 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -50,6 +53,75 @@ class IdlePollingTest {
 
         assertThat(polling).as("polling baseline").isGreaterThan(100);
         assertThat(listening * 5).as("listening (%d) vs polling (%d)", listening, polling).isLessThan(polling);
+    }
+
+    @Test
+    void singleIdlePollerDoesNotScaleWithConcurrencyYetCascadesToFullConcurrencyOnBurst() throws Exception {
+        int highConcurrency = 8;
+        CountDownLatch allActive = new CountDownLatch(highConcurrency);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger maxConcurrent = new AtomicInteger();
+        AtomicInteger current = new AtomicInteger();
+
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+             HikariDataSource heartbeatPool = db.newPool(2)) {
+            CountingDataSource counting = new CountingDataSource(db.dataSource());
+            TopicRef<String> burstTopic = TopicRef.of("burst-topic", String.class);
+            Varde worker = Varde.builder(counting)
+                .heartbeatDataSource(heartbeatPool)
+                .migrateSchema(false)
+                .managePartitions(false)
+                .listenNotifications(true)
+                .topic(burstTopic,
+                    TopicOptions.builder()
+                        .concurrency(highConcurrency)
+                        .batchSize(1)
+                        .pollInterval(Duration.ofMillis(50))
+                        .listeningPollInterval(Duration.ofMillis(500))
+                        .build(),
+                    task -> {
+                        int active = current.incrementAndGet();
+                        maxConcurrent.accumulateAndGet(active, Math::max);
+                        allActive.countDown();
+                        try {
+                            release.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        } finally {
+                            current.decrementAndGet();
+                        }
+                        return Decision.success();
+                    })
+                .build();
+            worker.start();
+            try {
+                VardeEngine engine = (VardeEngine) worker;
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (!engine.isListening() && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertThat(engine.isListening()).isTrue();
+                Thread.sleep(400); // let startup settle
+
+                // Over 1.5 s with 500 ms listeningPollInterval and 8 slots, a single idle poller does ~3 polls (not ~24)
+                long before = counting.checkouts.get();
+                Thread.sleep(1500);
+                long idleCheckouts = counting.checkouts.get() - before;
+                assertThat(idleCheckouts).as("single idle poller checkouts over 1.5s for 8 slots").isLessThanOrEqualTo(8);
+
+                // Pushing a burst of 8 tasks cascades across all 8 concurrent slots in parallel
+                for (int i = 0; i < highConcurrency; i++) {
+                    worker.push(TaskDraft.of(burstTopic, "k-" + i, "v-" + i));
+                }
+                assertThat(allActive.await(5, TimeUnit.SECONDS))
+                    .as("all %d concurrent slots should activate via cascade wake", highConcurrency)
+                    .isTrue();
+                assertThat(maxConcurrent.get()).isEqualTo(highConcurrency);
+            } finally {
+                release.countDown();
+                worker.close();
+            }
+        }
     }
 
     private long measureIdleCheckouts(boolean listen) throws Exception {

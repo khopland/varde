@@ -224,7 +224,7 @@ public final class VardeEngine implements Varde {
                 Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
             boolean shouldListen = processingEnabled && listenNotifications && !enabledWorkerTopics.isEmpty();
             this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, shouldListen, notifyScheduler,
-                this::wakeTopic, this::wakeAllTopics);
+                this::wakeTopic, this::wakeOnePerTopic);
             this.wakeUpBus.start();
 
             if (!processingEnabled) {
@@ -1149,6 +1149,8 @@ public final class VardeEngine implements Varde {
     // -----------------------------------------------------------------------
     private void housekeepLoop() {
         while (!draining.get() && !closed.get() && !isFenced()) {
+            // Read the wake epoch BEFORE housekeeping so a delayed push or retry racing with this pass is not missed.
+            long seen = housekeepEpoch.get();
             long sleepMs = 30_000L;
             try {
                 PostgresProtocol.HousekeepResult res = inTransaction(
@@ -1174,7 +1176,6 @@ public final class VardeEngine implements Varde {
                 }
             }
 
-            long seen = housekeepEpoch.get();
             long remainingNanos = TimeUnit.MILLISECONDS.toNanos(sleepMs);
             housekeepLock.lock();
             try {
@@ -1272,9 +1273,17 @@ public final class VardeEngine implements Varde {
         }
     }
 
-    private void wakeAllTopics() {
+    /** Wakes one idle slot per topic (used on LISTEN reconnect to avoid a full-concurrency stampede). */
+    private void wakeOnePerTopic() {
         for (TopicWorker<?> worker : workersByTopicId.values()) {
             worker.wake();
+        }
+    }
+
+    /** Wakes every slot on every topic (shutdown/drain, fencing, hold toggles, and explicit test hooks). */
+    private void wakeAllTopics() {
+        for (TopicWorker<?> worker : workersByTopicId.values()) {
+            worker.wakeAll();
         }
     }
 
@@ -1456,6 +1465,10 @@ public final class VardeEngine implements Varde {
         private final Condition gateWakeCond = wakeLock.newCondition();
         private final AtomicLong wakeEpoch = new AtomicLong();
         private final AtomicLong gateWakeEpoch = new AtomicLong();
+        // Guarded by wakeLock for mutations; AtomicInteger lets the busy hot path check for zero idle slots lock-free.
+        private final AtomicInteger idleWaiters = new AtomicInteger();
+        private boolean idlePollerAssigned;
+        private int wakePermits;
 
         TopicWorker(
             short topicId,
@@ -1514,11 +1527,29 @@ public final class VardeEngine implements Varde {
             return totalClaims.get();
         }
 
+        /** Wakes a single idle slot when new work may be available (cascades if a full batch is claimed). */
         void wake() {
             wakeEpoch.incrementAndGet();
             wakeLock.lock();
             try {
+                int waiters = idleWaiters.get();
+                if (waiters > 0 && wakePermits < waiters) {
+                    wakePermits++;
+                    wakeCond.signal();
+                }
+            } finally {
+                wakeLock.unlock();
+            }
+        }
+
+        /** Wakes every parked slot (used for shutdown/drain, fencing, hold toggles, and explicit test hooks). */
+        void wakeAll() {
+            wakeEpoch.incrementAndGet();
+            wakeLock.lock();
+            try {
+                wakePermits = idleWaiters.get();
                 wakeCond.signalAll();
+                gateWakeCond.signalAll();
             } finally {
                 wakeLock.unlock();
             }
@@ -1529,8 +1560,25 @@ public final class VardeEngine implements Varde {
             gateWakeEpoch.incrementAndGet();
             wakeLock.lock();
             try {
+                wakePermits = idleWaiters.get();
                 wakeCond.signalAll();
                 gateWakeCond.signalAll();
+            } finally {
+                wakeLock.unlock();
+            }
+        }
+
+        private void wakeOneIdleIfAvailable() {
+            if (idleWaiters.get() == 0) {
+                return;
+            }
+            wakeLock.lock();
+            try {
+                int waiters = idleWaiters.get();
+                if (waiters > 0 && wakePermits < waiters) {
+                    wakePermits++;
+                    wakeCond.signal();
+                }
             } finally {
                 wakeLock.unlock();
             }
@@ -1553,7 +1601,6 @@ public final class VardeEngine implements Varde {
             }
             return Optional.ofNullable(earliest);
         }
-
         private void trackClaimed(List<PostgresProtocol.ClaimedRow> rows) {
             for (PostgresProtocol.ClaimedRow row : rows) {
                 claimedInFlight.add(row.taskId());
@@ -1683,8 +1730,13 @@ public final class VardeEngine implements Varde {
                         }
 
                         if (rows.isEmpty()) {
-                            awaitWake(wakeSeen, idlePollMillis());
+                            awaitIdle(wakeSeen, idlePollMillis());
                             continue;
+                        }
+
+                        // A full batch hints that more work may be waiting; wake one idle sibling to cascade.
+                        if (rows.size() >= claimLimit) {
+                            wakeOneIdleIfAvailable();
                         }
 
                         totalClaims.addAndGet(rows.size());
@@ -2241,6 +2293,62 @@ public final class VardeEngine implements Varde {
                 return options.effectiveListeningPollInterval().toMillis();
             }
             return options.pollInterval().toMillis();
+        }
+
+        /**
+         * Parks an idle slot until a wake-up arrives or (for the single elected idle poller per topic)
+         * {@code timeoutMs} elapses. Keeping one idle poller per topic avoids scaling idle DB load with
+         * {@code concurrency} while handing off the poller role whenever the leader wakes or becomes busy.
+         */
+        private void awaitIdle(long seen, long timeoutMs) {
+            long remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+            boolean isPoller = false;
+            wakeLock.lock();
+            try {
+                if (wakeEpoch.get() != seen) {
+                    return;
+                }
+                idleWaiters.incrementAndGet();
+                try {
+                    if (!idlePollerAssigned) {
+                        idlePollerAssigned = true;
+                        isPoller = true;
+                    }
+                    while (!draining.get() && !closed.get() && !isFenced()) {
+                        if (wakePermits > 0) {
+                            wakePermits--;
+                            return;
+                        }
+                        if (isPoller) {
+                            if (remainingNanos <= 0) {
+                                return;
+                            }
+                            remainingNanos = wakeCond.awaitNanos(remainingNanos);
+                        } else {
+                            wakeCond.await();
+                            if (!idlePollerAssigned && wakePermits == 0 && !draining.get() && !closed.get() && !isFenced()) {
+                                idlePollerAssigned = true;
+                                isPoller = true;
+                            }
+                        }
+                    }
+                } finally {
+                    int remainingWaiters = idleWaiters.decrementAndGet();
+                    if (wakePermits > remainingWaiters) {
+                        wakePermits = remainingWaiters;
+                    }
+                    if (isPoller) {
+                        idlePollerAssigned = false;
+                        if (remainingWaiters > 0) {
+                            wakeCond.signal();
+                        }
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                wakeLock.unlock();
+            }
         }
 
         /** Waits up to {@code timeoutMs} unless a wake-up arrived since {@code seen} was read. */

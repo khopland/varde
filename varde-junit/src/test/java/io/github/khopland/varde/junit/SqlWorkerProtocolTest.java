@@ -37,8 +37,19 @@ class SqlWorkerProtocolTest {
             // Only the ready task is claimable; the delayed one waits for housekeeping
             assertThat(claim(conn, nodeA, 10)).containsExactly(Map.entry(t1, 1));
 
-            // Retryable failure: not dead-lettered, and a completion with the old claim is now fenced
-            assertThat(queryBool(conn, "SELECT varde.fail(" + nodeA + ", " + t1 + ", 1, 'boom', false, 200)")).isFalse();
+            // Retryable failure: applied=true, dead=false, next_run set; stale complete and fail are fenced
+            try (ResultSet rs = query(conn, "SELECT applied, dead, next_run FROM varde.fail(" + nodeA + ", " + t1 + ", 1, 'boom', false, 200)")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getBoolean(1)).isTrue();
+                assertThat(rs.getBoolean(2)).isFalse();
+                assertThat(rs.getTimestamp(3)).isNotNull();
+            }
+            try (ResultSet rs = query(conn, "SELECT applied, dead, next_run FROM varde.fail(" + nodeA + ", " + t1 + ", 1, 'stale', false, 200)")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getBoolean(1)).isFalse();
+                assertThat(rs.getBoolean(2)).isFalse();
+                assertThat(rs.getTimestamp(3)).isNull();
+            }
             assertThat(queryBool(conn, "SELECT varde.complete(" + nodeA + ", " + t1 + ", 1)")).isFalse();
             assertThat(state(conn, t1)).isEqualTo("scheduled");
 
@@ -67,10 +78,15 @@ class SqlWorkerProtocolTest {
             assertThat(queryBool(conn, "SELECT varde.complete(" + nodeA + ", " + t2 + ", 1)")).isFalse();
             assertThat(queryBool(conn, "SELECT varde.complete(" + nodeB + ", " + t2 + ", 2)")).isTrue();
 
-            // A permanent failure dead-letters immediately
+            // A permanent failure dead-letters immediately (applied=true, dead=true, next_run=null)
             long t3 = queryLong(conn, "SELECT varde.push('" + TOPIC + "', 'k3', '\\x33'::bytea, 'text')");
             assertThat(claim(conn, nodeB, 10)).containsExactly(Map.entry(t3, 1));
-            assertThat(queryBool(conn, "SELECT varde.fail(" + nodeB + ", " + t3 + ", 1, 'fatal', true)")).isTrue();
+            try (ResultSet rs = query(conn, "SELECT applied, dead, next_run FROM varde.fail(" + nodeB + ", " + t3 + ", 1, 'fatal', true)")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getBoolean(1)).isTrue();
+                assertThat(rs.getBoolean(2)).isTrue();
+                assertThat(rs.getTimestamp(3)).isNull();
+            }
 
             assertThat(state(conn, t1)).isEqualTo("succeeded");
             assertThat(state(conn, t2)).isEqualTo("succeeded");

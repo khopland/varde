@@ -1220,7 +1220,9 @@ DECLARE
     v_next_ttl    timestamptz;
     v_next_node   timestamptz;
     v_promoted_topics smallint[] := '{}';
+    v_expired_topics  smallint[] := '{}';
     v_requeued_topics smallint[] := '{}';
+    v_crash_topics    smallint[] := '{}';
 BEGIN
     -- 1) Promote due scheduled tasks
     WITH due AS (
@@ -1242,7 +1244,7 @@ BEGIN
     INTO v_promoted, v_promoted_topics
     FROM upd;
 
-    -- 2) Expire TTL-exceeded waiting tasks
+    -- 2) Expire TTL-exceeded waiting tasks (expiring a waiting retry can unblock a SINGULAR key)
     WITH exp AS (
         DELETE FROM varde.run_queue q
         WHERE q.task_id IN (
@@ -1256,13 +1258,18 @@ BEGIN
             FOR UPDATE SKIP LOCKED
         )
         RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+    ),
+    ins AS (
+        INSERT INTO varde.task_outcome (
+            task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+        )
+        SELECT e.task_id, e.created_at, v_now, e.topic_id, e.identifier, 3, e.claims, e.failures
+        FROM exp e
+        RETURNING task_outcome.topic_id AS tid
     )
-    INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
-    )
-    SELECT e.task_id, e.created_at, v_now, e.topic_id, e.identifier, 3, e.claims, e.failures
-    FROM exp e;
-    GET DIAGNOSTICS v_expired_ttl = ROW_COUNT;
+    SELECT count(*)::int, COALESCE(array_agg(DISTINCT ins.tid), '{}')
+    INTO v_expired_ttl, v_expired_topics
+    FROM ins;
 
     -- 3) Two-phase fenced requeue of dead/missing nodes' active tasks (ClaimRequeueUnfenced + M5 LEFT JOIN + crash-loop cap)
     SELECT
@@ -1304,24 +1311,30 @@ BEGIN
         FROM upd;
     END IF;
 
-    -- Dead-letter tasks stuck in repeated JVM crash loops (M5)
+    -- Dead-letter tasks stuck in repeated JVM crash loops (M5; can unblock a SINGULAR key or group slot)
     IF v_crash_ids IS NOT NULL AND array_length(v_crash_ids, 1) > 0 THEN
         WITH dead AS (
             DELETE FROM varde.run_queue q
             USING unnest(v_crash_ids, v_crash_claims) AS u(id, claims)
             WHERE q.task_id = u.id AND q.claims = u.claims AND q.state = 1
             RETURNING q.*
+        ),
+        ins AS (
+            INSERT INTO varde.dead_letter (
+                task_id, topic_id, identifier, group_key, claims, failures,
+                created_at, dead_at, content_type, payload, headers, system_meta, last_error
+            )
+            SELECT
+                d.task_id, d.topic_id, d.identifier, d.group_key, d.claims, d.failures,
+                d.created_at, v_now, b.content_type, b.payload, b.headers, b.system_meta,
+                'Exceeded maximum claim limit (suspected crash loop)'
+            FROM dead d
+            JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
+            RETURNING dead_letter.topic_id AS tid
         )
-        INSERT INTO varde.dead_letter (
-            task_id, topic_id, identifier, group_key, claims, failures,
-            created_at, dead_at, content_type, payload, headers, system_meta, last_error
-        )
-        SELECT
-            d.task_id, d.topic_id, d.identifier, d.group_key, d.claims, d.failures,
-            d.created_at, v_now, b.content_type, b.payload, b.headers, b.system_meta,
-            'Exceeded maximum claim limit (suspected crash loop)'
-        FROM dead d
-        JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id;
+        SELECT COALESCE(array_agg(DISTINCT ins.tid), '{}')
+        INTO v_crash_topics
+        FROM ins;
     END IF;
 
     -- H5: Mark expired nodes with zero remaining active tasks as stopped so next_wake_at never spins at 40 Hz
@@ -1340,7 +1353,11 @@ BEGIN
 
     RETURN QUERY SELECT v_promoted, v_expired_ttl, v_requeued, LEAST(v_next_sched, v_next_ttl, v_next_node),
         varde.clock_now(),
-        ARRAY(SELECT DISTINCT t FROM unnest(v_promoted_topics || v_requeued_topics) AS t ORDER BY t);
+        ARRAY(
+            SELECT DISTINCT t
+            FROM unnest(v_promoted_topics || v_expired_topics || v_requeued_topics || v_crash_topics) AS t
+            ORDER BY t
+        );
 END;
 $$;
 
@@ -1886,6 +1903,8 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS varde.fail(bigint, bigint, int, text, boolean, bigint);
+
 CREATE OR REPLACE FUNCTION varde.fail(
     p_node_id     bigint,
     p_task_id     bigint,
@@ -1893,14 +1912,20 @@ CREATE OR REPLACE FUNCTION varde.fail(
     p_error       text,
     p_dead_letter boolean DEFAULT false,
     p_retry_in_ms bigint  DEFAULT NULL
-) RETURNS boolean
+) RETURNS TABLE(
+    applied  boolean,
+    dead     boolean,
+    next_run timestamptz
+)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
-    v_dead boolean;
+    v_dead     boolean;
+    v_next_run timestamptz;
 BEGIN
-    SELECT r.dead INTO v_dead
+    SELECT r.dead, r.next_run
+    INTO v_dead, v_next_run
     FROM varde._fail_batch(
         p_node_id,
         ARRAY[p_task_id],
@@ -1909,7 +1934,12 @@ BEGIN
         ARRAY[p_error],
         ARRAY[p_retry_in_ms]
     ) r;
-    RETURN COALESCE(v_dead, false);
+
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT false, false, NULL::timestamptz;
+    ELSE
+        RETURN QUERY SELECT true, v_dead, v_next_run;
+    END IF;
 END;
 $$;
 

@@ -373,6 +373,8 @@ public final class VardeScheduler implements AutoCloseable {
 
     private void runLoop() {
         while (!closed.get()) {
+            // Read the wake epoch BEFORE querying so a register()/resume() racing with this pass cannot be missed.
+            long seen = wakeEpoch.get();
             long sleepMs = 30_000L;
             try {
                 int fired = fireDueOnce();
@@ -392,7 +394,6 @@ public final class VardeScheduler implements AutoCloseable {
                 }
             }
 
-            long seen = wakeEpoch.get();
             long remaining = TimeUnit.MILLISECONDS.toNanos(sleepMs);
             wakeLock.lock();
             try {

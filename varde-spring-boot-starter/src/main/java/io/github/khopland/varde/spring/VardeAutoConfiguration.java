@@ -17,6 +17,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import tools.jackson.databind.json.JsonMapper;
@@ -32,6 +33,7 @@ import tools.jackson.databind.json.JsonMapper;
 @ConditionalOnBean(DataSource.class)
 @ConditionalOnProperty(prefix = "varde", name = "enabled", havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(VardeProperties.class)
+@ImportRuntimeHints(VardeRuntimeHints.class)
 public class VardeAutoConfiguration {
 
     @Bean
@@ -48,12 +50,23 @@ public class VardeAutoConfiguration {
             .migrateSchema(properties.isMigrateSchema())
             .managePartitions(properties.isManagePartitions())
             .listenNotifications(properties.isListenNotifications())
+            .processingEnabled(properties.getProcessing().isEnabled())
             .heartbeatInterval(properties.getHeartbeatInterval())
             .nodeLease(properties.getNodeLease())
             .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
             .maxDbInFlight(properties.getMaxDbInFlight())
             .maxPayloadBytes(properties.getMaxPayloadBytes())
             .transactionBinding(new SpringTransactionBinding(dataSource));
+
+        if (!properties.getProcessing().getInclude().isEmpty()) {
+            builder.includeTopics(properties.getProcessing().getInclude());
+        }
+        if (!properties.getProcessing().getExclude().isEmpty()) {
+            builder.excludeTopics(properties.getProcessing().getExclude());
+        }
+        if (!properties.getMdcHeaders().isEmpty()) {
+            builder.observer(VardeObserver.mdc(properties.getMdcHeaders()));
+        }
 
         if (heartbeatPool != null && heartbeatPool.dataSource() != null) {
             builder.heartbeatDataSource(heartbeatPool.dataSource());
@@ -67,6 +80,10 @@ public class VardeAutoConfiguration {
         codecProviders.orderedStream().forEach(builder::codecs);
         observerProviders.orderedStream().forEach(builder::observer);
         configurers.orderedStream().forEach(c -> c.configure(builder));
+
+        // Apply per-topic YAML overrides after all configurers have registered their topics
+        properties.getTopics().forEach((topicName, override) ->
+            builder.overrideTopicOptions(topicName, override::applyTo));
 
         return builder.build();
     }

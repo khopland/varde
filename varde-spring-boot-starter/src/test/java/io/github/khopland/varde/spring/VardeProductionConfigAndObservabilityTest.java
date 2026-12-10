@@ -1,0 +1,336 @@
+package io.github.khopland.varde.spring;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.engine.VardeEngine;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
+import io.micrometer.observation.ObservationRegistry;
+import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
+import org.springframework.aot.hint.RuntimeHints;
+import org.springframework.aot.hint.TypeReference;
+import org.springframework.aot.hint.predicate.RuntimeHintsPredicates;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Tests PR 2 production Spring Boot features:
+ * - topic processing routing (include/exclude globs, fail-fast on unmatched, push-only mode)
+ * - per-topic YAML overrides (preserving Java RetryPolicy exception classifiers, fail-fast on unknown topic)
+ * - varde.mdc-headers propagation through system_meta across hops without polluting user headers
+ * - ObservationVardeObserver W3C trace propagation through system_meta
+ * - Micrometer queue-wait timer & cached VardeQueueMetrics gauges
+ * - GraalVM AOT VardeRuntimeHints
+ */
+class VardeProductionConfigAndObservabilityTest {
+
+    private static final TopicRef<String> REPORTS_FAST = TopicRef.of("reports.fast", String.class);
+    private static final TopicRef<String> REPORTS_HEAVY = TopicRef.of("reports.heavy", String.class);
+    private static final TopicRef<String> ORDERS_SYNC = TopicRef.of("orders.sync", String.class);
+
+    private ApplicationContextRunner baseRunner(EmbeddedVardePostgres.TestDatabase db) {
+        return new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(
+                VardeMicrometerAutoConfiguration.class,
+                VardeObservationAutoConfiguration.class,
+                VardeAutoConfiguration.class,
+                VardeQueueMetricsAutoConfiguration.class
+            ))
+            .withBean(DataSource.class, db::dataSource)
+            .withPropertyValues(
+                "varde.migrate-schema=false",
+                "varde.manage-partitions=false",
+                "varde.heartbeat-interval=100ms",
+                "varde.node-lease=1s"
+            );
+    }
+
+    @Test
+    void processingIncludeExcludeGlobsRouteWorkersAndFailFastOnUnmatchedPattern() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            List<String> processed = new CopyOnWriteArrayList<>();
+            CountDownLatch fastDone = new CountDownLatch(1);
+
+            VardeConfigurer configurer = b -> b
+                .topic(REPORTS_FAST, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                    processed.add("fast:" + task.payload());
+                    fastDone.countDown();
+                    return Decision.success();
+                })
+                .topic(REPORTS_HEAVY, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                    processed.add("heavy:" + task.payload());
+                    return Decision.success();
+                })
+                .topic(ORDERS_SYNC, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                    processed.add("orders:" + task.payload());
+                    return Decision.success();
+                });
+
+            baseRunner(db)
+                .withBean(VardeConfigurer.class, () -> configurer)
+                .withPropertyValues(
+                    "varde.processing.include[0]=reports.*",
+                    "varde.processing.exclude[0]=reports.heavy"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
+                    assertThat(engine.processingTopicNames()).containsExactly("reports.fast");
+
+                    engine.push(TaskDraft.of(REPORTS_FAST, "f1", "ok"));
+                    engine.push(TaskDraft.of(REPORTS_HEAVY, "h1", "wait"));
+                    engine.push(TaskDraft.of(ORDERS_SYNC, "o1", "wait"));
+
+                    assertThat(fastDone.await(5, TimeUnit.SECONDS)).isTrue();
+                    Thread.sleep(100);
+
+                    assertThat(processed).containsExactly("fast:ok");
+                    assertThat(engine.admin().stats(REPORTS_HEAVY).ready()).isEqualTo(1);
+                    assertThat(engine.admin().stats(ORDERS_SYNC).ready()).isEqualTo(1);
+                });
+
+            // Unmatched pattern fails startup fast
+            baseRunner(db)
+                .withBean(VardeConfigurer.class, () -> configurer)
+                .withPropertyValues("varde.processing.include[0]=nonexistent.*")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+                });
+        }
+    }
+
+    @Test
+    void pushOnlyModeRegistersTopicsAndAllowsPushingWithoutClaiming() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            List<String> processed = new CopyOnWriteArrayList<>();
+            VardeConfigurer configurer = b -> b.topic(
+                REPORTS_FAST,
+                TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
+                task -> {
+                    processed.add(task.identifier());
+                    return Decision.success();
+                }
+            );
+
+            baseRunner(db)
+                .withBean(VardeConfigurer.class, () -> configurer)
+                .withPropertyValues("varde.processing.enabled=false")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
+                    assertThat(engine.isRunning()).isTrue();
+                    assertThat(engine.isHealthy()).isTrue();
+                    assertThat(engine.processingTopicNames()).isEmpty();
+                    assertThat(engine.usesDirectListenConnection()).isFalse();
+
+                    engine.push(TaskDraft.of(REPORTS_FAST, "p1", "payload"));
+                    Thread.sleep(100);
+                    assertThat(processed).isEmpty();
+                    assertThat(engine.admin().stats(REPORTS_FAST).ready()).isEqualTo(1);
+                });
+        }
+    }
+
+    @Test
+    void perTopicYamlOverridesUpdateOptionsPreserveExceptionClassifiersAndFailFastOnUnknownTopic() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            VardeConfigurer configurer = b -> b.topic(
+                REPORTS_FAST,
+                TopicOptions.builder()
+                    .concurrency(2)
+                    .batchSize(5)
+                    .retryPolicy(RetryPolicy.standard().attempts(3).deadLetterAt(IllegalArgumentException.class))
+                    .build(),
+                _ -> Decision.success()
+            );
+
+            baseRunner(db)
+                .withBean(VardeConfigurer.class, () -> configurer)
+                .withPropertyValues(
+                    "varde.auto-start=false",
+                    "varde.topics.[reports.fast].concurrency=12",
+                    "varde.topics.[reports.fast].batch-size=25",
+                    "varde.topics.[reports.fast].ordering=SINGULAR",
+                    "varde.topics.[reports.fast].batch-deadline=5m",
+                    "varde.topics.[reports.fast].succeeded-retention-days=14",
+                    "varde.topics.[reports.fast].retry.max-attempts=8",
+                    "varde.topics.[reports.fast].retry.initial-delay=2s",
+                    "varde.topics.[reports.fast].retry.max-delay=2m"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
+                    TopicOptions opts = engine.registeredTopicOptions("reports.fast");
+                    assertThat(opts).isNotNull();
+                    assertThat(opts.concurrency()).isEqualTo(12);
+                    assertThat(opts.batchSize()).isEqualTo(25);
+                    assertThat(opts.ordering()).isEqualTo(Ordering.SINGULAR);
+                    assertThat(opts.batchDeadline()).isEqualTo(Duration.ofMinutes(5));
+                    assertThat(opts.succeededRetentionDays()).isEqualTo(14);
+                    assertThat(opts.retryPolicy().maxAttempts()).isEqualTo(8);
+                    assertThat(opts.retryPolicy().initialDelay()).isEqualTo(Duration.ofSeconds(2));
+                    assertThat(opts.retryPolicy().maxDelay()).isEqualTo(Duration.ofMinutes(2));
+                    // Java-configured exception classification rule MUST be preserved across YAML overrides!
+                    assertThat(opts.retryPolicy().classify(new IllegalArgumentException("bad")))
+                        .isEqualTo(RetryPolicy.FailureKind.DEAD_LETTER);
+                });
+
+            // Typo / unknown topic fails startup fast
+            baseRunner(db)
+                .withBean(VardeConfigurer.class, () -> configurer)
+                .withPropertyValues(
+                    "varde.auto-start=false",
+                    "varde.topics.typo-topic.concurrency=8"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+                });
+        }
+    }
+
+    @Test
+    void mdcHeadersObservationTracingWaitTimerAndQueueGaugesWorkEndToEnd() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            ObservationRegistry obsRegistry = ObservationRegistry.create();
+            List<String> receivedTraceparents = new CopyOnWriteArrayList<>();
+            obsRegistry.observationConfig().observationHandler(new ObservationHandler<>() {
+                @Override
+                public boolean supportsContext(Observation.Context context) {
+                    return context instanceof ObservationVardeObserver.PushContext
+                        || context instanceof ObservationVardeObserver.ReceiveContext;
+                }
+
+                @Override
+                public void onStart(Observation.Context context) {
+                    if (context instanceof ObservationVardeObserver.PushContext push) {
+                        var carrier = push.getCarrier();
+                        if (carrier != null) {
+                            carrier.put("traceparent", "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01");
+                        }
+                    } else if (context instanceof ObservationVardeObserver.ReceiveContext recv) {
+                        String tp = recv.getGetter().get(recv.getCarrier(), "traceparent");
+                        if (tp != null) {
+                            receivedTraceparents.add(tp);
+                        }
+                    }
+                }
+            });
+
+            AtomicReference<String> hop1Correlation = new AtomicReference<>();
+            AtomicReference<String> hop1MdcTopic = new AtomicReference<>();
+            AtomicReference<Map<String, String>> hop1Headers = new AtomicReference<>();
+            AtomicReference<String> hop2Correlation = new AtomicReference<>();
+            CountDownLatch hop2Done = new CountDownLatch(1);
+
+            VardeConfigurer configurer = b -> b
+                .topic(REPORTS_FAST, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                    hop1Correlation.set(MDC.get("correlationId"));
+                    hop1MdcTopic.set(MDC.get(MicrometerVardeObserver.MDC_TOPIC));
+                    hop1Headers.set(task.headers());
+                    // Downstream staged push should automatically carry MDC + trace context
+                    task.push(REPORTS_HEAVY, task.identifier(), "hop2");
+                    return Decision.success();
+                })
+                .topic(REPORTS_HEAVY, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                    hop2Correlation.set(MDC.get("correlationId"));
+                    hop2Done.countDown();
+                    return Decision.success();
+                })
+                .producerTopic(ORDERS_SYNC, TopicOptions.defaults());
+
+            baseRunner(db)
+                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+                .withBean(ObservationRegistry.class, () -> obsRegistry)
+                .withBean(VardeConfigurer.class, () -> configurer)
+                .withPropertyValues(
+                    "varde.mdc-headers[0]=correlationId",
+                    "varde.metrics.queue-refresh-interval=50ms"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    MeterRegistry meters = ctx.getBean(MeterRegistry.class);
+                    VardeQueueMetrics queueMetrics = ctx.getBean(VardeQueueMetrics.class);
+
+                    // Push one ready task to producer-only topic so queue gauges see a live ready backlog
+                    varde.push(TaskDraft.of(ORDERS_SYNC, "backlog-1", "waiting"));
+
+                    MDC.put("correlationId", "corr-xyz-99");
+                    try {
+                        varde.push(TaskDraft.builder(REPORTS_FAST, "req-1")
+                            .payload("hop1")
+                            .header("user-key", "user-val")
+                            .build());
+                    } finally {
+                        MDC.remove("correlationId");
+                    }
+
+                    assertThat(hop2Done.await(5, TimeUnit.SECONDS)).isTrue();
+
+                    // MDC propagated across both hops while user headers stayed untouched
+                    assertThat(hop1Correlation.get()).isEqualTo("corr-xyz-99");
+                    assertThat(hop1MdcTopic.get()).isEqualTo("reports.fast");
+                    assertThat(hop1Headers.get()).containsExactlyEntriesOf(Map.of("user-key", "user-val"));
+                    assertThat(hop2Correlation.get()).isEqualTo("corr-xyz-99");
+
+                    // W3C traceparent propagated through system_meta via ObservationVardeObserver
+                    assertThat(receivedTraceparents)
+                        .hasSizeGreaterThanOrEqualTo(2)
+                        .allMatch("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"::equals);
+
+                    // Queue wait timer recorded
+                    assertThat(meters.get("varde.queue.wait")
+                        .tag("topic", "reports.fast")
+                        .tag("attempt", "first")
+                        .timer().count()).isEqualTo(1L);
+
+                    // Cached queue gauges reflect backlog on orders.sync
+                    queueMetrics.refreshNow();
+                    assertThat(meters.get(VardeQueueMetrics.TOPICS).gauge().value()).isGreaterThanOrEqualTo(3.0);
+                    assertThat(meters.get(VardeQueueMetrics.TASKS)
+                        .tag("topic", "orders.sync")
+                        .tag("state", "ready")
+                        .gauge().value()).isEqualTo(1.0);
+                    assertThat(meters.get(VardeQueueMetrics.OLDEST_READY_SECONDS)
+                        .tag("topic", "orders.sync")
+                        .gauge().value()).isGreaterThanOrEqualTo(0.0);
+                });
+        }
+    }
+
+    @Test
+    void runtimeHintsRegisterSqlUiAndHikariReflection() {
+        RuntimeHints hints = new RuntimeHints();
+        new VardeRuntimeHints().registerHints(hints, getClass().getClassLoader());
+
+        assertThat(RuntimeHintsPredicates.resource()
+            .forResource("io/github/khopland/varde/db/V001__varde_schema.sql")).accepts(hints);
+        assertThat(RuntimeHintsPredicates.resource()
+            .forResource("io/github/khopland/varde/ui/varde-ui.html")).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection()
+            .onType(TypeReference.of("com.zaxxer.hikari.HikariDataSource"))).accepts(hints);
+    }
+}

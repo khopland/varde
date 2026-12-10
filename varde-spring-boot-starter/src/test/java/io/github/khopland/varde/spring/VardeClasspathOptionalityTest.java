@@ -8,6 +8,8 @@ import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUiServer;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
@@ -18,14 +20,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Verifies all optional Spring Boot 4 auto-configurations load cleanly with zero NoClassDefFoundError
- * when HikariCP, varde-recurring, varde-ui, or Jackson 3 are absent from the classpath.
+ * when HikariCP, Micrometer, varde-recurring, varde-ui, or Jackson 3 are absent from the classpath.
  */
 class VardeClasspathOptionalityTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(
             VardeHeartbeatPoolAutoConfiguration.class,
+            VardeMicrometerAutoConfiguration.class,
+            VardeObservationAutoConfiguration.class,
             VardeAutoConfiguration.class,
+            VardeQueueMetricsAutoConfiguration.class,
             VardeRecurringAutoConfiguration.class,
             VardeUiAutoConfiguration.class
         ))
@@ -33,10 +38,12 @@ class VardeClasspathOptionalityTest {
         .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"));
 
     @Test
-    void loadsCleanlyWhenHikariRecurringUiAndJacksonAreAbsent() {
+    void loadsCleanlyWhenOptionalDependenciesAreAbsent() {
         runner
             .withClassLoader(new FilteredClassLoader(
                 HikariDataSource.class,
+                MeterRegistry.class,
+                ObservationRegistry.class,
                 VardeScheduler.class,
                 VardeUiServer.class,
                 tools.jackson.databind.json.JsonMapper.class
@@ -45,6 +52,9 @@ class VardeClasspathOptionalityTest {
                 assertThat(ctx).hasNotFailed();
                 assertThat(ctx).hasSingleBean(Varde.class);
                 assertThat(ctx).doesNotHaveBean(VardeHeartbeatPool.class);
+                assertThat(ctx).doesNotHaveBean(MicrometerVardeObserver.class);
+                assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
+                assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
                 assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(JacksonPayloadCodecs.class);

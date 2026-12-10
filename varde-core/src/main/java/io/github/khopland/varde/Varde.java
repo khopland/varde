@@ -3,11 +3,16 @@ package io.github.khopland.varde;
 import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.engine.VardeEngine;
@@ -79,6 +84,10 @@ public interface Varde extends AutoCloseable {
         private boolean migrateSchema = true;
         private boolean managePartitions = true;
         private boolean listenNotifications = true;
+        private boolean processingEnabled = true;
+        private final List<String> includeTopics = new ArrayList<>();
+        private final List<String> excludeTopics = new ArrayList<>();
+        private final Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides = new LinkedHashMap<>();
         private Duration heartbeatInterval = Duration.ofSeconds(5);
         private Duration nodeLease = Duration.ofSeconds(30);
         private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
@@ -119,6 +128,60 @@ public interface Varde extends AutoCloseable {
 
         public Builder listenNotifications(boolean listenNotifications) {
             this.listenNotifications = listenNotifications;
+            return this;
+        }
+
+        /**
+         * Enables or disables local task processing on this node. When {@code false}, this node
+         * runs in push-only mode: schema migration, topic registration, {@link #push}, and
+         * {@link #admin()} still work, while no topic workers, housekeeper, or {@code LISTEN}
+         * loop start.
+         */
+        public Builder processingEnabled(boolean processingEnabled) {
+            this.processingEnabled = processingEnabled;
+            return this;
+        }
+
+        /**
+         * Restricts local workers on this node to topics matching at least one pattern ({@code *}
+         * matches any characters). Every pattern must match at least one registered topic or
+         * {@link #build()} fails fast. Excluded topics stay registered for pushes.
+         */
+        public Builder includeTopics(Collection<String> patterns) {
+            Objects.requireNonNull(patterns, "patterns");
+            for (String p : patterns) {
+                if (Objects.requireNonNull(p, "pattern").isBlank()) {
+                    throw new IllegalArgumentException("includeTopics pattern must not be blank");
+                }
+                this.includeTopics.add(p);
+            }
+            return this;
+        }
+
+        /**
+         * Prevents local workers on this node from claiming topics matching any pattern ({@code *}
+         * matches any characters); wins over {@link #includeTopics}. Every pattern must match at
+         * least one registered topic or {@link #build()} fails fast.
+         */
+        public Builder excludeTopics(Collection<String> patterns) {
+            Objects.requireNonNull(patterns, "patterns");
+            for (String p : patterns) {
+                if (Objects.requireNonNull(p, "pattern").isBlank()) {
+                    throw new IllegalArgumentException("excludeTopics pattern must not be blank");
+                }
+                this.excludeTopics.add(p);
+            }
+            return this;
+        }
+
+        /**
+         * Applies a post-registration override to a topic's {@link TopicOptions} (e.g. from
+         * environment YAML). Fails fast in {@link #build()} if {@code topicName} was not registered.
+         */
+        public Builder overrideTopicOptions(String topicName, UnaryOperator<TopicOptions> override) {
+            Objects.requireNonNull(topicName, "topicName");
+            Objects.requireNonNull(override, "override");
+            this.topicOverrides.computeIfAbsent(topicName, _ -> new ArrayList<>()).add(override);
             return this;
         }
 
@@ -240,6 +303,47 @@ public interface Varde extends AutoCloseable {
             if (nodeLease.compareTo(heartbeatInterval.multipliedBy(2)) < 0) {
                 throw new IllegalArgumentException("nodeLease must be at least 2x heartbeatInterval");
             }
+
+            // Apply and validate topic overrides (fail fast on typos / unknown topics)
+            Map<String, TopicRegistration<?>> resolved = new LinkedHashMap<>(topics);
+            for (Map.Entry<String, List<UnaryOperator<TopicOptions>>> entry : topicOverrides.entrySet()) {
+                String name = entry.getKey();
+                TopicRegistration<?> existing = resolved.get(name);
+                if (existing == null) {
+                    throw new IllegalArgumentException(
+                        "Cannot override options for unregistered topic '" + name + "' (registered: " + resolved.keySet() + ")");
+                }
+                TopicOptions updated = existing.options();
+                if (updated == null) {
+                    throw new IllegalArgumentException(
+                        "Cannot override options for non-owning producer topic '" + name + "'");
+                }
+                for (UnaryOperator<TopicOptions> fn : entry.getValue()) {
+                    updated = Objects.requireNonNull(fn.apply(updated), "TopicOptions override returned null for " + name);
+                }
+                resolved.put(name, existing.withOptions(updated));
+            }
+
+            // Resolve and validate include/exclude topic routing patterns (fail fast on unmatched patterns)
+            Set<String> allNames = resolved.keySet();
+            List<Pattern> includeRegexes = compileAndValidatePatterns("include", includeTopics, allNames);
+            List<Pattern> excludeRegexes = compileAndValidatePatterns("exclude", excludeTopics, allNames);
+
+            Set<String> enabledWorkers = new LinkedHashSet<>();
+            if (processingEnabled) {
+                for (TopicRegistration<?> reg : resolved.values()) {
+                    if (!reg.hasWorker()) {
+                        continue;
+                    }
+                    String name = reg.ref().name();
+                    boolean included = includeRegexes.isEmpty() || matchesAny(name, includeRegexes);
+                    boolean excluded = matchesAny(name, excludeRegexes);
+                    if (included && !excluded) {
+                        enabledWorkers.add(name);
+                    }
+                }
+            }
+
             List<PayloadCodecs> allCodecs = new ArrayList<>(codecResolvers);
             allCodecs.add(PayloadCodecs.builtIn());
             return new VardeEngine(
@@ -249,6 +353,8 @@ public interface Varde extends AutoCloseable {
                 migrateSchema,
                 managePartitions,
                 listenNotifications,
+                processingEnabled,
+                Set.copyOf(enabledWorkers),
                 heartbeatInterval,
                 nodeLease,
                 shutdownDrainTimeout,
@@ -258,8 +364,59 @@ public interface Varde extends AutoCloseable {
                 clockOffsetSupplier,
                 VardeObserver.composite(observers),
                 PayloadCodecs.chain(allCodecs),
-                List.copyOf(topics.values())
+                List.copyOf(resolved.values())
             );
+        }
+
+        private static List<Pattern> compileAndValidatePatterns(String kind, List<String> globs, Set<String> registered) {
+            if (globs.isEmpty()) {
+                return List.of();
+            }
+            List<Pattern> compiled = new ArrayList<>(globs.size());
+            for (String glob : globs) {
+                Pattern pattern = compileGlob(glob);
+                boolean matched = false;
+                for (String topic : registered) {
+                    if (pattern.matcher(topic).matches()) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    throw new IllegalArgumentException(
+                        "Topic processing " + kind + " pattern '" + glob + "' matched no registered topic (registered: " + registered + ")");
+                }
+                compiled.add(pattern);
+            }
+            return compiled;
+        }
+
+        private static Pattern compileGlob(String glob) {
+            StringBuilder regex = new StringBuilder("^");
+            int start = 0;
+            for (int i = 0; i < glob.length(); i++) {
+                if (glob.charAt(i) == '*') {
+                    if (i > start) {
+                        regex.append(Pattern.quote(glob.substring(start, i)));
+                    }
+                    regex.append(".*");
+                    start = i + 1;
+                }
+            }
+            if (start < glob.length()) {
+                regex.append(Pattern.quote(glob.substring(start)));
+            }
+            regex.append("$");
+            return Pattern.compile(regex.toString());
+        }
+
+        private static boolean matchesAny(String name, List<Pattern> patterns) {
+            for (Pattern p : patterns) {
+                if (p.matcher(name).matches()) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static String defaultNodeName() {
@@ -281,6 +438,10 @@ public interface Varde extends AutoCloseable {
         /** True when this registration declares and owns the topic's persisted settings. */
         public boolean ownsSettings() {
             return options != null;
+        }
+
+        TopicRegistration<T> withOptions(TopicOptions updated) {
+            return new TopicRegistration<>(ref, updated, singleHandler, batchHandler);
         }
     }
 }

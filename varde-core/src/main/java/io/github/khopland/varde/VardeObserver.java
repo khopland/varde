@@ -1,6 +1,7 @@
 package io.github.khopland.varde;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +59,15 @@ public interface VardeObserver {
 
         @Override
         void close();
+    }
+
+    /**
+     * Returns an observer that captures the given SLF4J MDC keys at push time into
+     * {@code system_meta} (never mutating user {@link Task#headers()}) and restores them on the
+     * virtual thread running each task.
+     */
+    static VardeObserver mdc(Collection<String> keys) {
+        return new MdcVardeObserver(keys);
     }
 
     static VardeObserver composite(List<VardeObserver> observers) {

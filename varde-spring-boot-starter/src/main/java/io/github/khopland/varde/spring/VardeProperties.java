@@ -1,6 +1,14 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TopicOptions;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -23,6 +31,10 @@ public class VardeProperties {
     private int maxDbInFlight = 16;
     private int maxPayloadBytes = 0;
     private boolean dedicatedHeartbeatPool = true;
+    private List<String> mdcHeaders = new ArrayList<>();
+    private final Processing processing = new Processing();
+    private final Map<String, TopicOverride> topics = new LinkedHashMap<>();
+    private final Metrics metrics = new Metrics();
     private final Ui ui = new Ui();
     private final Recurring recurring = new Recurring();
 
@@ -34,12 +46,284 @@ public class VardeProperties {
         this.dedicatedHeartbeatPool = dedicatedHeartbeatPool;
     }
 
+    public List<String> getMdcHeaders() {
+        return mdcHeaders;
+    }
+
+    public void setMdcHeaders(List<String> mdcHeaders) {
+        this.mdcHeaders = mdcHeaders != null ? new ArrayList<>(mdcHeaders) : new ArrayList<>();
+    }
+
+    public Processing getProcessing() {
+        return processing;
+    }
+
+    public Map<String, TopicOverride> getTopics() {
+        return topics;
+    }
+
+    public Metrics getMetrics() {
+        return metrics;
+    }
+
     public Ui getUi() {
         return ui;
     }
 
     public Recurring getRecurring() {
         return recurring;
+    }
+
+    /** Controls which registered topics this node actively processes (push-only and include/exclude routing). */
+    public static final class Processing {
+        private boolean enabled = true;
+        private List<String> include = new ArrayList<>();
+        private List<String> exclude = new ArrayList<>();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public List<String> getInclude() {
+            return include;
+        }
+
+        public void setInclude(List<String> include) {
+            this.include = include != null ? new ArrayList<>(include) : new ArrayList<>();
+        }
+
+        public List<String> getExclude() {
+            return exclude;
+        }
+
+        public void setExclude(List<String> exclude) {
+            this.exclude = exclude != null ? new ArrayList<>(exclude) : new ArrayList<>();
+        }
+    }
+
+    /** Environment-specific per-topic option overrides under {@code varde.topics.<name>.*}. */
+    public static final class TopicOverride {
+        private @Nullable Ordering ordering;
+        private @Nullable Boolean blockLaneOnDeadLetter;
+        private @Nullable Integer maxActivePerGroup;
+        private @Nullable Integer concurrency;
+        private @Nullable Integer batchSize;
+        private @Nullable Duration pollInterval;
+        private @Nullable Duration batchDeadline;
+        private @Nullable Integer succeededRetentionDays;
+        private @Nullable Integer settingsVersion;
+        private final RetryOverride retry = new RetryOverride();
+
+        public @Nullable Ordering getOrdering() {
+            return ordering;
+        }
+
+        public void setOrdering(@Nullable Ordering ordering) {
+            this.ordering = ordering;
+        }
+
+        public @Nullable Boolean getBlockLaneOnDeadLetter() {
+            return blockLaneOnDeadLetter;
+        }
+
+        public void setBlockLaneOnDeadLetter(@Nullable Boolean blockLaneOnDeadLetter) {
+            this.blockLaneOnDeadLetter = blockLaneOnDeadLetter;
+        }
+
+        public @Nullable Integer getMaxActivePerGroup() {
+            return maxActivePerGroup;
+        }
+
+        public void setMaxActivePerGroup(@Nullable Integer maxActivePerGroup) {
+            this.maxActivePerGroup = maxActivePerGroup;
+        }
+
+        public @Nullable Integer getConcurrency() {
+            return concurrency;
+        }
+
+        public void setConcurrency(@Nullable Integer concurrency) {
+            this.concurrency = concurrency;
+        }
+
+        public @Nullable Integer getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(@Nullable Integer batchSize) {
+            this.batchSize = batchSize;
+        }
+
+        public @Nullable Duration getPollInterval() {
+            return pollInterval;
+        }
+
+        public void setPollInterval(@Nullable Duration pollInterval) {
+            this.pollInterval = pollInterval;
+        }
+
+        public @Nullable Duration getBatchDeadline() {
+            return batchDeadline;
+        }
+
+        public void setBatchDeadline(@Nullable Duration batchDeadline) {
+            this.batchDeadline = batchDeadline;
+        }
+
+        public @Nullable Integer getSucceededRetentionDays() {
+            return succeededRetentionDays;
+        }
+
+        public void setSucceededRetentionDays(@Nullable Integer succeededRetentionDays) {
+            this.succeededRetentionDays = succeededRetentionDays;
+        }
+
+        public @Nullable Integer getSettingsVersion() {
+            return settingsVersion;
+        }
+
+        public void setSettingsVersion(@Nullable Integer settingsVersion) {
+            this.settingsVersion = settingsVersion;
+        }
+
+        public RetryOverride getRetry() {
+            return retry;
+        }
+
+        TopicOptions applyTo(TopicOptions base) {
+            return new TopicOptions(
+                ordering != null ? ordering : base.ordering(),
+                blockLaneOnDeadLetter != null ? blockLaneOnDeadLetter : base.blockLaneOnDeadLetter(),
+                maxActivePerGroup != null ? maxActivePerGroup : base.maxActivePerGroup(),
+                retry.applyTo(base.retryPolicy()),
+                concurrency != null ? concurrency : base.concurrency(),
+                batchSize != null ? batchSize : base.batchSize(),
+                pollInterval != null ? pollInterval : base.pollInterval(),
+                succeededRetentionDays != null ? succeededRetentionDays : base.succeededRetentionDays(),
+                settingsVersion != null ? settingsVersion : base.settingsVersion(),
+                batchDeadline != null ? batchDeadline : base.batchDeadline()
+            );
+        }
+    }
+
+    /** Per-topic retry overrides under {@code varde.topics.<name>.retry.*}; preserves Java exception classifiers. */
+    public static final class RetryOverride {
+        private @Nullable Duration initialDelay;
+        private @Nullable Duration maxDelay;
+        private @Nullable Double multiplier;
+        private @Nullable Double jitter;
+        private @Nullable Integer maxAttempts;
+        private @Nullable Duration budget;
+        private @Nullable Boolean forever;
+
+        public @Nullable Duration getInitialDelay() {
+            return initialDelay;
+        }
+
+        public void setInitialDelay(@Nullable Duration initialDelay) {
+            this.initialDelay = initialDelay;
+        }
+
+        public @Nullable Duration getMaxDelay() {
+            return maxDelay;
+        }
+
+        public void setMaxDelay(@Nullable Duration maxDelay) {
+            this.maxDelay = maxDelay;
+        }
+
+        public @Nullable Double getMultiplier() {
+            return multiplier;
+        }
+
+        public void setMultiplier(@Nullable Double multiplier) {
+            this.multiplier = multiplier;
+        }
+
+        public @Nullable Double getJitter() {
+            return jitter;
+        }
+
+        public void setJitter(@Nullable Double jitter) {
+            this.jitter = jitter;
+        }
+
+        public @Nullable Integer getMaxAttempts() {
+            return maxAttempts;
+        }
+
+        public void setMaxAttempts(@Nullable Integer maxAttempts) {
+            this.maxAttempts = maxAttempts;
+        }
+
+        public @Nullable Duration getBudget() {
+            return budget;
+        }
+
+        public void setBudget(@Nullable Duration budget) {
+            this.budget = budget;
+        }
+
+        public @Nullable Boolean getForever() {
+            return forever;
+        }
+
+        public void setForever(@Nullable Boolean forever) {
+            this.forever = forever;
+        }
+
+        RetryPolicy applyTo(RetryPolicy base) {
+            RetryPolicy current = base;
+            if (initialDelay != null || maxDelay != null) {
+                current = current.withBackoff(
+                    initialDelay != null ? initialDelay : current.initialDelay(),
+                    maxDelay != null ? maxDelay : current.maxDelay()
+                );
+            }
+            if (multiplier != null) {
+                current = current.withMultiplier(multiplier);
+            }
+            if (jitter != null) {
+                current = current.withJitter(jitter);
+            }
+            if (Boolean.TRUE.equals(forever)) {
+                current = current.forever();
+            } else if (budget != null) {
+                current = current.giveUpAfter(budget);
+            } else if (maxAttempts != null) {
+                current = current.attempts(maxAttempts);
+            }
+            return current;
+        }
+    }
+
+    /** Metrics configuration under {@code varde.metrics.*}. */
+    public static final class Metrics {
+        private boolean queueGaugesEnabled = true;
+        private Duration queueRefreshInterval = Duration.ofSeconds(10);
+
+        public boolean isQueueGaugesEnabled() {
+            return queueGaugesEnabled;
+        }
+
+        public void setQueueGaugesEnabled(boolean queueGaugesEnabled) {
+            this.queueGaugesEnabled = queueGaugesEnabled;
+        }
+
+        public Duration getQueueRefreshInterval() {
+            return queueRefreshInterval;
+        }
+
+        public void setQueueRefreshInterval(Duration queueRefreshInterval) {
+            if (queueRefreshInterval.isZero() || queueRefreshInterval.isNegative()) {
+                throw new IllegalArgumentException("varde.metrics.queue-refresh-interval must be > 0");
+            }
+            this.queueRefreshInterval = queueRefreshInterval;
+        }
     }
 
     public static final class Ui {

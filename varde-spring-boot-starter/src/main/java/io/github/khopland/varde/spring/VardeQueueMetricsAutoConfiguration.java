@@ -1,0 +1,35 @@
+package io.github.khopland.varde.spring;
+
+import io.github.khopland.varde.Varde;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+
+/**
+ * Registers {@link VardeQueueMetrics} when Micrometer and {@link Varde} are available.
+ */
+@AutoConfiguration(
+    after = VardeAutoConfiguration.class,
+    afterName = {
+        "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"
+    }
+)
+@ConditionalOnClass(MeterRegistry.class)
+@ConditionalOnBean({Varde.class, MeterRegistry.class})
+@ConditionalOnProperty(prefix = "varde.metrics", name = "queue-gauges-enabled", havingValue = "true", matchIfMissing = true)
+public class VardeQueueMetricsAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean(VardeQueueMetrics.class)
+    public VardeQueueMetrics vardeQueueMetrics(Varde varde, MeterRegistry meterRegistry, VardeProperties properties) {
+        VardeQueueMetrics metrics = new VardeQueueMetrics(varde, properties.getMetrics().getQueueRefreshInterval());
+        metrics.bindTo(meterRegistry);
+        return metrics;
+    }
+}

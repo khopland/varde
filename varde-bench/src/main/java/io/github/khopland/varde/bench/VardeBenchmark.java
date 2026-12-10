@@ -48,6 +48,10 @@ import org.jspecify.annotations.Nullable;
  *   mvn -pl varde-bench -am test-compile exec:java \
  *       -Dexec.args="--jdbc-url=jdbc:postgresql://localhost:5432/varde_bench --user=postgres --password=postgres --tasks=20000"
  * </pre>
+ * With {@code --duration} it runs the sustained-load benchmark instead ({@link SustainedBenchmark}):
+ * <pre>
+ *   mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--duration=1h --rate=1000 --nodes=2"
+ * </pre>
  */
 public final class VardeBenchmark {
 
@@ -60,8 +64,22 @@ public final class VardeBenchmark {
         @Nullable String jdbcUrl,
         @Nullable String user,
         @Nullable String password,
-        @Nullable Path jsonOut
-    ) {}
+        @Nullable Path jsonOut,
+        @Nullable Duration duration,
+        int rate
+    ) {
+        public Config(
+            int tasks,
+            int latencySamples,
+            int nodes,
+            @Nullable String jdbcUrl,
+            @Nullable String user,
+            @Nullable String password,
+            @Nullable Path jsonOut
+        ) {
+            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, null, 1_000);
+        }
+    }
 
     public record ScenarioResult(
         String name,
@@ -82,6 +100,17 @@ public final class VardeBenchmark {
 
     public static void main(String[] args) throws Exception {
         Config cfg = parseArgs(args);
+        Duration duration = cfg.duration();
+        if (duration != null) {
+            SustainedBenchmark.Report report =
+                SustainedBenchmark.run(cfg, SustainedBenchmark.Options.of(duration, cfg.rate(), cfg.nodes()));
+            SustainedBenchmark.print(report);
+            if (cfg.jsonOut() != null) {
+                Files.writeString(cfg.jsonOut(), SustainedBenchmark.toJson(report), StandardCharsets.UTF_8);
+                System.out.println("Wrote JSON sustained report to: " + cfg.jsonOut().toAbsolutePath());
+            }
+            return;
+        }
         List<ScenarioResult> results = runAll(cfg);
         printTable(results);
         if (cfg.jsonOut() != null) {
@@ -509,6 +538,8 @@ public final class VardeBenchmark {
         String user = null;
         String password = null;
         Path jsonOut = null;
+        Duration duration = null;
+        int rate = 1_000;
 
         for (String arg : args) {
             if (arg.startsWith("--tasks=")) {
@@ -525,12 +556,36 @@ public final class VardeBenchmark {
                 password = arg.substring("--password=".length());
             } else if (arg.startsWith("--json-out=")) {
                 jsonOut = Path.of(arg.substring("--json-out=".length()));
+            } else if (arg.startsWith("--duration=")) {
+                duration = parseDuration(arg.substring("--duration=".length()));
+            } else if (arg.startsWith("--rate=")) {
+                rate = Integer.parseInt(arg.substring("--rate=".length()));
+            } else {
+                throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }
-        return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut);
+        return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate);
     }
 
-    private static BenchDb openDb(Config cfg) throws SQLException, IOException {
+    /** {@code 90s}, {@code 10m}, {@code 1h}, {@code 500ms}, or ISO-8601 ({@code PT1H}). */
+    static Duration parseDuration(String text) {
+        String t = text.trim().toLowerCase(Locale.ROOT);
+        if (t.startsWith("pt")) {
+            return Duration.parse(text.trim());
+        }
+        if (t.endsWith("ms")) {
+            return Duration.ofMillis(Long.parseLong(t.substring(0, t.length() - 2)));
+        }
+        long value = Long.parseLong(t.substring(0, t.length() - 1));
+        return switch (t.charAt(t.length() - 1)) {
+            case 's' -> Duration.ofSeconds(value);
+            case 'm' -> Duration.ofMinutes(value);
+            case 'h' -> Duration.ofHours(value);
+            default -> throw new IllegalArgumentException("Unsupported duration: " + text);
+        };
+    }
+
+    static BenchDb openDb(Config cfg) throws SQLException, IOException {
         if (cfg.jdbcUrl() == null) {
             EmbeddedVardePostgres.TestDatabase embedded = EmbeddedVardePostgres.createDatabase();
             return new BenchDb(embedded.dataSource(), embedded::close);
@@ -551,7 +606,7 @@ public final class VardeBenchmark {
         return new BenchDb(ds, ds::close);
     }
 
-    private record BenchDb(DataSource dataSource, Runnable closer) implements AutoCloseable {
+    record BenchDb(DataSource dataSource, Runnable closer) implements AutoCloseable {
         @Override
         public void close() {
             closer.run();

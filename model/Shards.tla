@@ -67,9 +67,8 @@ VARIABLES
     shardLock,  \* the shard's advisory lock: claimer or None
     alive,      \* claimer -> BOOLEAN
     crashes,
-    cpc,        \* claimer phase: "idle" | "locked" | "scan"
-    cand,       \* remaining candidates, in claim order
-    seen,       \* keys whose head this claim has looked at
+    cpc,        \* claimer phase: "idle" | "scan"
+    cand,       \* remaining head candidates (at most one per key), in claim order
     picked,     \* ids this claim has locked and will activate at commit
     snap,       \* the claim's candidate snapshot of rows
     snapDL,     \* ... and of dead letters
@@ -82,9 +81,9 @@ VARIABLES
     pushing     \* the application still pushes
 
 vars == <<rows, dl, settled, nextId, lock, shardLock, alive, crashes,
-          cpc, cand, seen, picked, snap, snapDL, ppc, pend, hpc, hsel, orderBad, running, pushing>>
+          cpc, cand, picked, snap, snapDL, ppc, pend, hpc, hsel, orderBad, running, pushing>>
 
-claimVars == <<cpc, cand, seen, picked, snap, snapDL>>
+claimVars == <<cpc, cand, picked, snap, snapDL>>
 
 -----------------------------------------------------------------------------
 (* Helpers *)
@@ -106,6 +105,12 @@ Eligible(R, D, i) ==
     /\ ~\E a \in DOMAIN R : R[a].key = R[i].key /\ R[a].st = "active"
     /\ ~\E w \in DOMAIN R : R[w].key = R[i].key /\ R[w].st = "waiting" /\ R[w].claims > 0 /\ ClaimsBefore(R, w, i)
     /\ ~(BlockDL /\ \E d \in DOMAIN D : D[d] = R[i].key)
+
+\* The first eligible candidate per key in (priority DESC, task_id ASC) order;
+\* later candidates for the same key are skipped locally without touching the DB.
+HeadCandidates(R, D) ==
+    LET elig == {i \in DOMAIN R : Eligible(R, D, i)}
+    IN {i \in elig : ~\E j \in elig : R[j].key = R[i].key /\ ClaimsBefore(R, j, i)}
 
 RECURSIVE SortCand(_, _)
 SortCand(R, S) ==
@@ -146,7 +151,6 @@ Init ==
     /\ crashes = 0
     /\ cpc = [c \in Claimers |-> "idle"]
     /\ cand = [c \in Claimers |-> <<>>]
-    /\ seen = [c \in Claimers |-> {}]
     /\ picked = [c \in Claimers |-> {}]
     /\ snap = [c \in Claimers |-> <<>>]
     /\ snapDL = [c \in Claimers |-> {}]
@@ -222,45 +226,39 @@ PushCommit(p) ==
     /\ UNCHANGED <<dl, settled, nextId, shardLock, alive, crashes, claimVars, hpc, hsel, orderBad, running, pushing>>
 
 -----------------------------------------------------------------------------
-(* Claim: try-lock, candidate statement, one head lock per step, commit *)
+(* Claim: try-lock + candidate snapshot, one head lock per step, commit *)
 
-ClaimLockShard(c) ==
+\* Acquire the shard advisory lock and take the fresh READ COMMITTED candidate snapshot.
+\* Only other claimers observe shardLock, so interleavings between the lock and the snapshot
+\* commute to before the lock; an empty candidate set would immediately release the lock as a no-op.
+ClaimStart(c) ==
     /\ alive[c]
     /\ cpc[c] = "idle"
     /\ shardLock = None
-    /\ \E i \in DOMAIN rows : rows[i].st = "ready"     \* the per-shard "anything ready" probe
-    /\ shardLock' = c
-    /\ cpc' = [cpc EXCEPT ![c] = "locked"]
-    /\ UNCHANGED <<rows, dl, settled, nextId, lock, alive, crashes, cand, seen, picked, snap, snapDL,
+    /\ LET heads == HeadCandidates(rows, dl) IN
+       /\ heads /= {}
+       /\ shardLock' = c
+       /\ cand' = [cand EXCEPT ![c] = SortCand(rows, heads)]
+       /\ snap' = [snap EXCEPT ![c] = rows]
+       /\ snapDL' = [snapDL EXCEPT ![c] = DOMAIN dl]
+       /\ cpc' = [cpc EXCEPT ![c] = "scan"]
+    /\ UNCHANGED <<rows, dl, settled, nextId, lock, alive, crashes, picked,
                    ppc, pend, hpc, hsel, orderBad, running, pushing>>
 
-\* A separate statement after the lock: a fresh READ COMMITTED snapshot
-ClaimCandidates(c) ==
-    /\ cpc[c] = "locked"
-    /\ cand' = [cand EXCEPT ![c] = SortCand(rows, {i \in DOMAIN rows : Eligible(rows, dl, i)})]
-    /\ snap' = [snap EXCEPT ![c] = rows]
-    /\ snapDL' = [snapDL EXCEPT ![c] = DOMAIN dl]
-    /\ cpc' = [cpc EXCEPT ![c] = "scan"]
-    /\ UNCHANGED <<rows, dl, settled, nextId, lock, shardLock, alive, crashes, seen, picked,
-                   ppc, pend, hpc, hsel, orderBad, running, pushing>>
-
-\* The first candidate seen for a key is its head: SELECT .. WHERE task_id = t AND state = 0
-\* FOR UPDATE SKIP LOCKED, evaluated on the newest committed version. Later candidates for a
-\* key already seen are skipped, whether or not its head was taken.
+\* Each entry in cand[c] is the head candidate for its key: SELECT .. WHERE task_id = t AND state = 0
+\* FOR UPDATE SKIP LOCKED, evaluated on the newest committed version. Later candidates for the same
+\* key were already filtered out in HeadCandidates.
 ClaimHead(c) ==
     /\ cpc[c] = "scan"
     /\ cand[c] /= <<>>
     /\ Cardinality(picked[c]) < ClaimLimit
     /\ LET t == Head(cand[c]) IN
        /\ cand' = [cand EXCEPT ![c] = Tail(cand[c])]
-       /\ IF snap[c][t].key \notin seen[c]
-             THEN /\ seen' = [seen EXCEPT ![c] = seen[c] \cup {snap[c][t].key}]
-                  /\ IF t \in DOMAIN rows /\ rows[t].st = "ready" /\ lock[t] = None
-                        THEN /\ lock' = [lock EXCEPT ![t] = c]
-                             /\ picked' = [picked EXCEPT ![c] = picked[c] \cup {t}]
-                             /\ orderBad' = (orderBad \/ OrderViolation(c, t))
-                        ELSE UNCHANGED <<lock, picked, orderBad>>
-             ELSE UNCHANGED <<seen, lock, picked, orderBad>>
+       /\ IF t \in DOMAIN rows /\ rows[t].st = "ready" /\ lock[t] = None
+             THEN /\ lock' = [lock EXCEPT ![t] = c]
+                  /\ picked' = [picked EXCEPT ![c] = picked[c] \cup {t}]
+                  /\ orderBad' = (orderBad \/ OrderViolation(c, t))
+             ELSE UNCHANGED <<lock, picked, orderBad>>
     /\ UNCHANGED <<rows, dl, settled, nextId, shardLock, alive, crashes, cpc, snap, snapDL,
                    ppc, pend, hpc, hsel, running, pushing>>
 
@@ -276,7 +274,6 @@ ClaimCommit(c) ==
     /\ shardLock' = None
     /\ cpc' = [cpc EXCEPT ![c] = "idle"]
     /\ cand' = [cand EXCEPT ![c] = <<>>]
-    /\ seen' = [seen EXCEPT ![c] = {}]
     /\ picked' = [picked EXCEPT ![c] = {}]
     /\ snap' = [snap EXCEPT ![c] = <<>>]
     /\ snapDL' = [snapDL EXCEPT ![c] = {}]
@@ -330,7 +327,6 @@ Crash(c) ==
     /\ shardLock' = IF shardLock = c THEN None ELSE shardLock
     /\ cpc' = [cpc EXCEPT ![c] = "idle"]
     /\ cand' = [cand EXCEPT ![c] = <<>>]
-    /\ seen' = [seen EXCEPT ![c] = {}]
     /\ picked' = [picked EXCEPT ![c] = {}]
     /\ snap' = [snap EXCEPT ![c] = <<>>]
     /\ snapDL' = [snapDL EXCEPT ![c] = {}]
@@ -390,7 +386,7 @@ PushStep(p) ==
           PushAppend(p, k, prio, delayed) \/ PushCoalesce(p, k, prio, delayed)
     \/ PushCommit(p)
 
-ClaimStep(c) == ClaimLockShard(c) \/ ClaimCandidates(c) \/ ClaimHead(c) \/ ClaimCommit(c)
+ClaimStep(c) == ClaimStart(c) \/ ClaimHead(c) \/ ClaimCommit(c)
 
 WorkStep(c) == \E t \in DOMAIN rows :
     Complete(c, t) \/ RetryLater(c, t) \/ RetryNow(c, t) \/ DeadLetter(c, t)
@@ -467,5 +463,5 @@ Drains ==
     /\ \A i \in Ids : (i \in DOMAIN rows) ~> (i \notin DOMAIN rows)
     /\ \A i \in Ids : (i \in DOMAIN dl) ~> (i \notin DOMAIN dl)
 
-Symmetry == Permutations(Keys) \cup Permutations(Claimers) \cup Permutations(Pushers)
+Symmetry == {pk @@ pc @@ pp : pk \in Permutations(Keys), pc \in Permutations(Claimers), pp \in Permutations(Pushers)}
 =============================================================================

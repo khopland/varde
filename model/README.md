@@ -22,11 +22,11 @@ crashed node's tasks, node crashes with late (fenced) commands, and revive and d
 
 ```bash
 curl -fsSL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-java -cp tla2tools.jar tlc2.TLC -workers auto -config Shards.cfg Shards.tla          # safety, ~12M states
-java -cp tla2tools.jar tlc2.TLC -workers auto -config ShardsLiveness.cfg Shards.tla  # liveness, ~0.7M states
+java -cp tla2tools.jar tlc2.TLC -workers auto -config Shards.cfg Shards.tla          # safety, ~8M states
+java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ShardsLiveness.cfg Shards.tla  # liveness, ~0.55M states
 ```
 
-`.github/workflows/model.yml` runs both when the model or the SQL functions change, and weekly.
+`.github/workflows/model.yml` runs both when the model or workflow changes, and weekly.
 
 ## Counterexamples
 

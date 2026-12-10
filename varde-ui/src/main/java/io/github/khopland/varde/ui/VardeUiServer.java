@@ -299,6 +299,18 @@ public final class VardeUiServer implements AutoCloseable {
                     sendJson(ex, 200, "{\"paused\":" + paused + "}");
                     return;
                 }
+                String deleteTopic = extractMiddle(path, "/api/topics/", "/delete");
+                if (deleteTopic != null) {
+                    try {
+                        Optional<VardeAdmin.DeletedTopic> deleted = varde.admin().deleteTopic(decodePathSegment(deleteTopic));
+                        sendJson(ex, deleted.isPresent() ? 200 : 404, deleted
+                            .map(d -> "{\"deleted\":true,\"deadLetters\":" + d.deadLetters() + ",\"outcomes\":" + d.outcomes() + "}")
+                            .orElse("{\"error\":\"not_found\"}"));
+                    } catch (VardeAdmin.TopicInUseException e) {
+                        sendJson(ex, 409, "{\"error\":" + q(Objects.requireNonNullElse(e.getMessage(), "topic_in_use")) + "}");
+                    }
+                    return;
+                }
                 String resumeTopic = extractMiddle(path, "/api/topics/", "/resume");
                 if (resumeTopic != null) {
                     boolean resumed = varde.admin().resume(decodePathSegment(resumeTopic));

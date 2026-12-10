@@ -2838,6 +2838,38 @@ public final class VardeEngine implements Varde {
         }
 
         @Override
+        public Optional<DeletedTopic> deleteTopic(TopicRef<?> topic) {
+            return deleteTopic(Objects.requireNonNull(topic, "topic").name());
+        }
+
+        @Override
+        public Optional<DeletedTopic> deleteTopic(String topic) {
+            Objects.requireNonNull(topic, "topic");
+            for (TopicRegistration<?> reg : registrations) {
+                if (reg.ref().name().equals(topic)) {
+                    throw new TopicInUseException("Topic '" + topic + "' is registered on this node;"
+                        + " remove it from every node's configuration before deleting it");
+                }
+            }
+            Optional<AdminStore.DroppedTopic> maybeDropped =
+                inTransaction(dataSource, conn -> protocol.dropTopic(conn, topic));
+            if (maybeDropped.isEmpty()) {
+                return Optional.empty();
+            }
+            AdminStore.DroppedTopic dropped = maybeDropped.get();
+            // Forget the cached id so a later push to this name creates a fresh topic row
+            topicIds.remove(topic, dropped.topicId());
+            long outcomes = 0;
+            int batch;
+            do {
+                batch = inTransaction(dataSource,
+                    conn -> protocol.purgeDroppedTopicOutcomes(conn, dropped.topicId(), PURGE_BATCH));
+                outcomes += batch;
+            } while (batch == PURGE_BATCH);
+            return Optional.of(new DeletedTopic(topic, dropped.deadLetters(), outcomes));
+        }
+
+        @Override
         public Optional<Long> replay(long taskId, Instant completedAt) {
             Objects.requireNonNull(completedAt, "completedAt");
             Optional<PostgresProtocol.NewTask> replayed =

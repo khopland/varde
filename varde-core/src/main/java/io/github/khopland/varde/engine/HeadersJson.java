@@ -1,0 +1,161 @@
+package io.github.khopland.varde.engine;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Tiny zero-dependency JSON encoder/decoder for flat {@code Map<String, String>} headers.
+ */
+final class HeadersJson {
+
+    private HeadersJson() {}
+
+    static String encode(Map<String, String> map) {
+        if (map.isEmpty()) {
+            return "{}";
+        }
+        StringBuilder sb = new StringBuilder(64);
+        sb.append('{');
+        boolean first = true;
+        for (Map.Entry<String, String> entry : map.entrySet()) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            appendString(sb, entry.getKey());
+            sb.append(':');
+            appendString(sb, entry.getValue());
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    static Map<String, String> decode(@Nullable String json) {
+        if (json == null || json.isBlank() || json.equals("{}")) {
+            return Map.of();
+        }
+        Parser p = new Parser(json);
+        return Collections.unmodifiableMap(p.parseObject());
+    }
+
+    private static void appendString(StringBuilder sb, String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        sb.append('"');
+    }
+
+    private static final class Parser {
+        private final String s;
+        private int pos;
+
+        Parser(String s) {
+            this.s = s;
+        }
+
+        Map<String, String> parseObject() {
+            skipWs();
+            expect('{');
+            Map<String, String> result = new LinkedHashMap<>();
+            skipWs();
+            if (peek() == '}') {
+                pos++;
+                return result;
+            }
+            while (true) {
+                skipWs();
+                String key = parseString();
+                skipWs();
+                expect(':');
+                skipWs();
+                String value = parseString();
+                result.put(key, value);
+                skipWs();
+                char next = peek();
+                if (next == ',') {
+                    pos++;
+                } else if (next == '}') {
+                    pos++;
+                    return result;
+                } else {
+                    throw new IllegalArgumentException("Unexpected character in JSON headers at " + pos);
+                }
+            }
+        }
+
+        private String parseString() {
+            expect('"');
+            StringBuilder sb = new StringBuilder();
+            while (pos < s.length()) {
+                char c = s.charAt(pos++);
+                if (c == '"') {
+                    return sb.toString();
+                }
+                if (c == '\\') {
+                    if (pos >= s.length()) {
+                        throw new IllegalArgumentException("Unterminated escape in JSON headers");
+                    }
+                    char esc = s.charAt(pos++);
+                    switch (esc) {
+                        case '"', '\\', '/' -> sb.append(esc);
+                        case 'b' -> sb.append('\b');
+                        case 'f' -> sb.append('\f');
+                        case 'n' -> sb.append('\n');
+                        case 'r' -> sb.append('\r');
+                        case 't' -> sb.append('\t');
+                        case 'u' -> {
+                            String hex = s.substring(pos, pos + 4);
+                            pos += 4;
+                            sb.append((char) Integer.parseInt(hex, 16));
+                        }
+                        default -> throw new IllegalArgumentException("Invalid escape \\" + esc);
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            throw new IllegalArgumentException("Unterminated string in JSON headers");
+        }
+
+        private void skipWs() {
+            while (pos < s.length() && Character.isWhitespace(s.charAt(pos))) {
+                pos++;
+            }
+        }
+
+        private char peek() {
+            if (pos >= s.length()) {
+                throw new IllegalArgumentException("Unexpected end of JSON headers");
+            }
+            return s.charAt(pos);
+        }
+
+        private void expect(char expected) {
+            char actual = peek();
+            if (actual != expected) {
+                throw new IllegalArgumentException("Expected '" + expected + "' at " + pos + " but got '" + actual + "'");
+            }
+            pos++;
+        }
+    }
+}

@@ -1,0 +1,193 @@
+package io.github.khopland.varde;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Immutable specification of a task to enqueue, built via {@link Builder}.
+ *
+ * @param <T> payload type
+ */
+public final class TaskDraft<T> {
+
+    private final TopicRef<T> topic;
+    private final String identifier;
+    private final @Nullable T payload;
+    private final Insertion insertion;
+    private final short priority;
+    private final @Nullable String groupKey;
+    private final @Nullable String dedupKey;
+    private final @Nullable Duration delay;
+    private final @Nullable Instant runAt;
+    private final @Nullable Duration ttl;
+    private final Map<String, String> headers;
+
+    private TaskDraft(Builder<T> b) {
+        this.topic = b.topic;
+        this.identifier = b.identifier;
+        this.payload = b.payload;
+        this.insertion = b.insertion;
+        this.priority = b.priority;
+        this.groupKey = b.groupKey;
+        this.dedupKey = b.dedupKey;
+        this.delay = b.delay;
+        this.runAt = b.runAt;
+        this.ttl = b.ttl;
+        this.headers = b.headers.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(b.headers));
+    }
+
+    public static <T> TaskDraft<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {
+        return builder(topic, identifier).payload(payload).build();
+    }
+
+    public static <T> Builder<T> builder(TopicRef<T> topic, String identifier) {
+        return new Builder<>(topic, identifier);
+    }
+
+    public TopicRef<T> topic() {
+        return topic;
+    }
+
+    public String identifier() {
+        return identifier;
+    }
+
+    public @Nullable T payload() {
+        return payload;
+    }
+
+    public Insertion insertion() {
+        return insertion;
+    }
+
+    public short priority() {
+        return priority;
+    }
+
+    public @Nullable String groupKey() {
+        return groupKey;
+    }
+
+    public @Nullable String dedupKey() {
+        return dedupKey;
+    }
+
+    public @Nullable Duration delay() {
+        return delay;
+    }
+
+    public @Nullable Instant runAt() {
+        return runAt;
+    }
+
+    public @Nullable Duration ttl() {
+        return ttl;
+    }
+
+    public Map<String, String> headers() {
+        return headers;
+    }
+
+    public static final class Builder<T> {
+        private final TopicRef<T> topic;
+        private final String identifier;
+        private @Nullable T payload;
+        private Insertion insertion = Insertion.APPEND;
+        private short priority = 0;
+        private @Nullable String groupKey;
+        private @Nullable String dedupKey;
+        private @Nullable Duration delay;
+        private @Nullable Instant runAt;
+        private @Nullable Duration ttl;
+        private final Map<String, String> headers = new LinkedHashMap<>();
+
+        private Builder(TopicRef<T> topic, String identifier) {
+            this.topic = Objects.requireNonNull(topic, "topic");
+            this.identifier = Objects.requireNonNull(identifier, "identifier");
+            if (identifier.isBlank()) {
+                throw new IllegalArgumentException("identifier must not be blank");
+            }
+        }
+
+        public Builder<T> payload(@Nullable T payload) {
+            this.payload = payload;
+            return this;
+        }
+
+        public Builder<T> insertion(Insertion insertion) {
+            this.insertion = Objects.requireNonNull(insertion, "insertion");
+            return this;
+        }
+
+        public Builder<T> coalesce() {
+            this.insertion = Insertion.COALESCE;
+            return this;
+        }
+
+        public Builder<T> priority(int priority) {
+            if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
+                throw new IllegalArgumentException("priority out of smallint range: " + priority);
+            }
+            this.priority = (short) priority;
+            return this;
+        }
+
+        public Builder<T> groupKey(@Nullable String groupKey) {
+            this.groupKey = groupKey;
+            return this;
+        }
+
+        public Builder<T> dedupKey(@Nullable String dedupKey) {
+            this.dedupKey = dedupKey;
+            return this;
+        }
+
+        public Builder<T> delay(Duration delay) {
+            Objects.requireNonNull(delay, "delay");
+            if (delay.isNegative()) {
+                throw new IllegalArgumentException("delay must be >= 0");
+            }
+            this.delay = delay;
+            this.runAt = null;
+            return this;
+        }
+
+        public Builder<T> runAt(Instant runAt) {
+            this.runAt = Objects.requireNonNull(runAt, "runAt");
+            this.delay = null;
+            return this;
+        }
+
+        public Builder<T> ttl(Duration ttl) {
+            Objects.requireNonNull(ttl, "ttl");
+            if (ttl.isZero() || ttl.isNegative()) {
+                throw new IllegalArgumentException("ttl must be > 0");
+            }
+            this.ttl = ttl;
+            return this;
+        }
+
+        public Builder<T> header(String key, String value) {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(value, "value");
+            this.headers.put(key, value);
+            return this;
+        }
+
+        public Builder<T> headers(Map<String, String> headers) {
+            Objects.requireNonNull(headers, "headers");
+            this.headers.putAll(headers);
+            return this;
+        }
+
+        public TaskDraft<T> build() {
+            return new TaskDraft<>(this);
+        }
+    }
+}

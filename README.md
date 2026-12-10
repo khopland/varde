@@ -1,0 +1,27 @@
+# Varde
+
+A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Spring Boot 4**, and **Jackson 3**.
+
+## Architecture
+
+- **Single protocol in `VOLATILE` PL/pgSQL (`varde._*`):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live once in Postgres — shared by JVM workers and thin SQL worker wrappers (`varde.push`, `varde.claim`, `varde.complete`, `varde.fail`).
+- **Vertical + horizontal table split:**
+  - `varde.run_queue`: narrow hot scheduling rows with minimal partial indexes (zero planner GUC hacks).
+  - `varde.task_body`: write-once partitioned `bytea` payload/headers store — never rewritten on claim, retry, or completion, joined via partition-pruned `(created_at, id)`.
+  - `varde.dead_letter`: cold dead-lettered tasks isolated from `run_queue` heap and autovacuum.
+  - `varde.task_outcome`: partitioned metadata-only completion log (replays join `task_body`).
+- **Lock-free `push()` + 64-way sharded `SINGULAR` claiming:** Application `@Transactional` pushes are plain `INSERT`s — zero `40P01` push deadlocks and zero stalled completions behind slow user transactions.
+- **Virtual threads + strict fencing:** Handlers run on Java 25 virtual threads holding no DB connection; every active-task mutation is fenced by `(task_id, claims)`; `task.onCommit(conn -> ...)` commits domain writes atomically with task completion.
+- **Runtime hygiene:** Dedicated heartbeat DataSource support, single post-commit debounced `NOTIFY` (with `originNodeId` self-echo filtering), event-driven `next_wake_at` housekeeping, and `manage-partitions=false` for DML-only DB roles.
+
+## Modules
+
+- `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, and optional Jackson 3 `TypeRef<T>` codec.
+- `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, and `SmartLifecycle`.
+- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`).
+
+## Build & Test
+
+```bash
+mvn test
+```

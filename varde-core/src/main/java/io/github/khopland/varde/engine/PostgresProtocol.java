@@ -1,0 +1,538 @@
+package io.github.khopland.varde.engine;
+
+import java.sql.Array;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.VardeAdmin;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Thin JDBC protocol calling Varde's {@code VOLATILE} PL/pgSQL state machine functions.
+ * Every operation executes in a single round trip (plus optional test clock GUC setup).
+ */
+final class PostgresProtocol {
+
+    static final String SQLSTATE_FENCED = "P0409";
+
+    private final Supplier<Duration> clockOffsetSupplier;
+
+    PostgresProtocol(Supplier<Duration> clockOffsetSupplier) {
+        this.clockOffsetSupplier = clockOffsetSupplier;
+    }
+
+    /** Applies {@code varde.clock_offset} locally to the active transaction when non-zero (tests only). */
+    void applyClockOffset(Connection conn) throws SQLException {
+        Duration offset = clockOffsetSupplier.get();
+        if (offset != null && !offset.isZero()) {
+            String interval = offset.toMillis() + " milliseconds";
+            try (PreparedStatement ps = conn.prepareStatement("SELECT set_config('varde.clock_offset', ?, true)")) {
+                ps.setString(1, interval);
+                ps.execute();
+            }
+        }
+    }
+
+    short ensureTopic(Connection conn, String name, TopicOptions options) throws SQLException {
+        applyClockOffset(conn);
+        RetryPolicy rp = options.retryPolicy();
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT varde._ensure_topic(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, name);
+            ps.setShort(2, options.ordering().code());
+            ps.setBoolean(3, options.blockLaneOnDeadLetter());
+            ps.setInt(4, options.maxActivePerGroup());
+            ps.setLong(5, rp.initialDelay().toMillis());
+            ps.setDouble(6, rp.multiplier());
+            ps.setLong(7, rp.maxDelay().toMillis());
+            ps.setDouble(8, rp.jitter());
+            ps.setInt(9, rp.maxAttempts());
+            if (rp.budget() != null) {
+                ps.setLong(10, rp.budget().toMillis());
+            } else {
+                ps.setNull(10, java.sql.Types.BIGINT);
+            }
+            ps.setInt(11, options.succeededRetentionDays());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getShort(1);
+            }
+        }
+    }
+
+    @Nullable Short findTopicId(Connection conn, String name) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getShort(1) : null;
+            }
+        }
+    }
+
+    long registerNode(Connection conn, String name, Duration lease) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node(?, ?)")) {
+            ps.setString(1, name);
+            ps.setLong(2, lease.toMillis());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    int unregisterNode(Connection conn, long nodeId) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._unregister_node(?)")) {
+            ps.setLong(1, nodeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    TickResult nodeTick(Connection conn, long nodeId, Duration lease, List<ProgressUpdate> progress) throws SQLException {
+        applyClockOffset(conn);
+        int n = progress.size();
+        Long[] ids = new Long[n];
+        Integer[] claims = new Integer[n];
+        Short[] pcts = new Short[n];
+        @Nullable String[] msgs = new @Nullable String[n];
+        for (int i = 0; i < n; i++) {
+            ProgressUpdate p = progress.get(i);
+            ids[i] = p.taskId();
+            claims[i] = p.claimToken();
+            pcts[i] = (short) p.percent();
+            msgs[i] = p.message();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT alive, server_now, cancel_requested_ids FROM varde._node_tick(?, ?, ?, ?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setLong(2, lease.toMillis());
+            ps.setArray(3, conn.createArrayOf("bigint", ids));
+            ps.setArray(4, conn.createArrayOf("int4", claims));
+            ps.setArray(5, conn.createArrayOf("int2", pcts));
+            ps.setArray(6, conn.createArrayOf("text", msgs));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                boolean alive = rs.getBoolean(1);
+                Instant serverNow = rs.getTimestamp(2).toInstant();
+                Array cancelArr = rs.getArray(3);
+                Set<Long> cancelled = Set.of();
+                if (cancelArr != null) {
+                    Long[] raw = (Long[]) cancelArr.getArray();
+                    if (raw != null && raw.length > 0) {
+                        Set<Long> set = new HashSet<>(raw.length * 2);
+                        for (Long id : raw) {
+                            if (id != null) {
+                                set.add(id);
+                            }
+                        }
+                        cancelled = set;
+                    }
+                }
+                return new TickResult(alive, serverNow, cancelled);
+            }
+        }
+    }
+
+    List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
+        applyClockOffset(conn);
+        int n = items.size();
+        String[] identifiers = new String[n];
+        String[] contentTypes = new String[n];
+        byte[] @Nullable [] payloads = new byte[n][];
+        String[] headers = new String[n];
+        String[] systemMetas = new String[n];
+        Boolean[] coalescable = new Boolean[n];
+        Short[] priorities = new Short[n];
+        @Nullable String[] groupKeys = new @Nullable String[n];
+        @Nullable String[] dedupKeys = new @Nullable String[n];
+        @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
+        @Nullable Timestamp[] expiresAts = new @Nullable Timestamp[n];
+
+        for (int i = 0; i < n; i++) {
+            EncodedPush e = items.get(i);
+            identifiers[i] = e.identifier();
+            contentTypes[i] = e.contentType();
+            payloads[i] = e.payload();
+            headers[i] = e.headersJson();
+            systemMetas[i] = "{}";
+            coalescable[i] = e.coalescable();
+            priorities[i] = e.priority();
+            groupKeys[i] = e.groupKey();
+            dedupKeys[i] = e.dedupKey();
+            runAts[i] = e.runAt() != null ? Timestamp.from(e.runAt()) : null;
+            expiresAts[i] = e.expiresAt() != null ? Timestamp.from(e.expiresAt()) : null;
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT idx, task_id, status FROM varde._push_batch(?, ?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?, ?) ORDER BY idx")) {
+            ps.setShort(1, topicId);
+            ps.setArray(2, conn.createArrayOf("text", identifiers));
+            ps.setArray(3, conn.createArrayOf("text", contentTypes));
+            ps.setArray(4, conn.createArrayOf("bytea", payloads));
+            ps.setArray(5, conn.createArrayOf("text", headers));
+            ps.setArray(6, conn.createArrayOf("text", systemMetas));
+            ps.setArray(7, conn.createArrayOf("bool", coalescable));
+            ps.setArray(8, conn.createArrayOf("int2", priorities));
+            ps.setArray(9, conn.createArrayOf("text", groupKeys));
+            ps.setArray(10, conn.createArrayOf("text", dedupKeys));
+            ps.setArray(11, conn.createArrayOf("timestamptz", runAts));
+            ps.setArray(12, conn.createArrayOf("timestamptz", expiresAts));
+            List<PushResult> results = new ArrayList<>(n);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    results.add(new PushResult(rs.getLong(2), PushResult.Status.fromCode(rs.getShort(3))));
+                }
+            }
+            return results;
+        }
+    }
+
+    List<ClaimedRow> claim(Connection conn, short topicId, long nodeId, int limit, int startShard) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers "
+                + "FROM varde._claim(?, ?, ?, ?)")) {
+            ps.setShort(1, topicId);
+            ps.setLong(2, nodeId);
+            ps.setInt(3, limit);
+            ps.setInt(4, startShard);
+            return readClaimedRows(ps);
+        }
+    }
+
+    int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._complete_batch(?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setArray(2, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", boxInts(claims)));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    List<ClaimedRow> completeAndClaim(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        short topicId,
+        int claimLimit,
+        int startShard
+    ) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers "
+                + "FROM varde._complete_and_claim(?, ?, ?, ?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setArray(2, conn.createArrayOf("bigint", boxLongs(doneTaskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", boxInts(doneClaims)));
+            ps.setShort(4, topicId);
+            ps.setInt(5, claimLimit);
+            ps.setInt(6, startShard);
+            return readClaimedRows(ps);
+        }
+    }
+
+    void failBatch(
+        Connection conn,
+        long nodeId,
+        long[] taskIds,
+        int[] claims,
+        short[] kinds,
+        String[] errors,
+        @Nullable Long[] retryInMs
+    ) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT task_id, dead, next_run FROM varde._fail_batch(?, ?, ?, ?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setArray(2, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", boxInts(claims)));
+            ps.setArray(4, conn.createArrayOf("int2", boxShorts(kinds)));
+            ps.setArray(5, conn.createArrayOf("text", errors));
+            ps.setArray(6, conn.createArrayOf("bigint", retryInMs));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    // consume
+                }
+            }
+        }
+    }
+
+    int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, Instant[] runAts) throws SQLException {
+        applyClockOffset(conn);
+        Timestamp[] ts = new Timestamp[runAts.length];
+        for (int i = 0; i < runAts.length; i++) {
+            ts[i] = Timestamp.from(runAts[i]);
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._later_batch(?, ?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setArray(2, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", boxInts(claims)));
+            ps.setArray(4, conn.createArrayOf("timestamptz", ts));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    HousekeepResult promoteAndExpire(Connection conn, int limit) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT promoted, expired_ttl, requeued, next_wake_at FROM varde._promote_and_expire(?)")) {
+            ps.setInt(1, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                Timestamp next = rs.getTimestamp(4);
+                return new HousekeepResult(
+                    rs.getInt(1),
+                    rs.getInt(2),
+                    rs.getInt(3),
+                    next != null ? next.toInstant() : null
+                );
+            }
+        }
+    }
+
+    void maintainPartitions(Connection conn, int retentionDays) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.ensure_partitions(varde.tx_now(), 1, 14)")) {
+            ps.execute();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.drop_expired_partitions(varde.tx_now(), ?)")) {
+            ps.setInt(1, retentionDays);
+            ps.execute();
+        }
+    }
+
+    Instant dbNow(Connection conn) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde.tx_now()")) {
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getTimestamp(1).toInstant();
+            }
+        }
+    }
+
+    VardeAdmin.TopicStats topicStats(Connection conn, short topicId) throws SQLException {
+        long ready = 0;
+        long active = 0;
+        long scheduled = 0;
+        long dead = 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT state, count(*) FROM varde.run_queue WHERE topic_id = ? GROUP BY state")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    switch (rs.getShort(1)) {
+                        case 0 -> ready = rs.getLong(2);
+                        case 1 -> active = rs.getLong(2);
+                        case 2 -> scheduled = rs.getLong(2);
+                        default -> {}
+                    }
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT count(*) FROM varde.dead_letter WHERE topic_id = ?")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    dead = rs.getLong(1);
+                }
+            }
+        }
+        return new VardeAdmin.TopicStats(ready, active, scheduled, dead);
+    }
+
+    List<VardeAdmin.DeadLetterTask> deadLetters(Connection conn, short topicId, String topicName, int limit) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT task_id, identifier, claims, failures, created_at, dead_at, content_type, payload, headers, last_error "
+                + "FROM varde.dead_letter WHERE topic_id = ? ORDER BY dead_at DESC LIMIT ?")) {
+            ps.setShort(1, topicId);
+            ps.setInt(2, limit);
+            List<VardeAdmin.DeadLetterTask> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new VardeAdmin.DeadLetterTask(
+                        rs.getLong(1),
+                        topicName,
+                        rs.getString(2),
+                        rs.getInt(3),
+                        rs.getInt(4),
+                        rs.getTimestamp(5).toInstant(),
+                        rs.getTimestamp(6).toInstant(),
+                        rs.getString(7),
+                        rs.getBytes(8),
+                        HeadersJson.decode(rs.getString(9)),
+                        rs.getString(10)
+                    ));
+                }
+            }
+            return result;
+        }
+    }
+
+    int reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._revive_dead_letters(?)")) {
+            ps.setArray(1, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    int cancelTasks(Connection conn, long[] taskIds) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._cancel_tasks(?)")) {
+            ps.setArray(1, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    Optional<Long> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._replay_outcome(?, ?)")) {
+            ps.setLong(1, taskId);
+            ps.setTimestamp(2, Timestamp.from(completedAt));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                long id = rs.getLong(1);
+                return rs.wasNull() ? Optional.empty() : Optional.of(id);
+            }
+        }
+    }
+
+    List<VardeAdmin.CompletedTask> recentOutcomes(Connection conn, short topicId, String topicName, int limit) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT task_id, identifier, outcome, claims, failures, created_at, completed_at, last_error "
+                + "FROM varde.task_outcome WHERE topic_id = ? ORDER BY completed_at DESC LIMIT ?")) {
+            ps.setShort(1, topicId);
+            ps.setInt(2, limit);
+            List<VardeAdmin.CompletedTask> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new VardeAdmin.CompletedTask(
+                        rs.getLong(1),
+                        topicName,
+                        rs.getString(2),
+                        VardeAdmin.Outcome.fromCode(rs.getShort(3)),
+                        rs.getInt(4),
+                        rs.getInt(5),
+                        rs.getTimestamp(6).toInstant(),
+                        rs.getTimestamp(7).toInstant(),
+                        rs.getString(8)
+                    ));
+                }
+            }
+            return result;
+        }
+    }
+
+    private static List<ClaimedRow> readClaimedRows(PreparedStatement ps) throws SQLException {
+        List<ClaimedRow> rows = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                rows.add(new ClaimedRow(
+                    rs.getLong(1),
+                    rs.getTimestamp(2).toInstant(),
+                    rs.getString(3),
+                    rs.getString(4),
+                    rs.getInt(5),
+                    rs.getInt(6),
+                    rs.getString(7),
+                    rs.getBytes(8),
+                    HeadersJson.decode(rs.getString(9))
+                ));
+            }
+        }
+        return rows;
+    }
+
+    private static Long[] boxLongs(long[] values) {
+        Long[] out = new Long[values.length];
+        for (int i = 0; i < values.length; i++) {
+            out[i] = values[i];
+        }
+        return out;
+    }
+
+    private static Integer[] boxInts(int[] values) {
+        Integer[] out = new Integer[values.length];
+        for (int i = 0; i < values.length; i++) {
+            out[i] = values[i];
+        }
+        return out;
+    }
+
+    private static Short[] boxShorts(short[] values) {
+        Short[] out = new Short[values.length];
+        for (int i = 0; i < values.length; i++) {
+            out[i] = values[i];
+        }
+        return out;
+    }
+
+    @SuppressWarnings("ArrayRecordComponent")
+    record EncodedPush(
+        String identifier,
+        String contentType,
+        byte @Nullable [] payload,
+        String headersJson,
+        boolean coalescable,
+        short priority,
+        @Nullable String groupKey,
+        @Nullable String dedupKey,
+        @Nullable Instant runAt,
+        @Nullable Instant expiresAt
+    ) {}
+
+    @SuppressWarnings("ArrayRecordComponent")
+    record ClaimedRow(
+        long taskId,
+        Instant createdAt,
+        String identifier,
+        @Nullable String groupKey,
+        int claimToken,
+        int failures,
+        String contentType,
+        byte @Nullable [] payload,
+        Map<String, String> headers
+    ) {}
+
+    record ProgressUpdate(long taskId, int claimToken, int percent, @Nullable String message) {}
+
+    record TickResult(boolean alive, Instant serverNow, Set<Long> cancelRequestedIds) {}
+
+    record HousekeepResult(int promoted, int expiredTtl, int requeued, @Nullable Instant nextWakeAt) {}
+}

@@ -1,0 +1,642 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Varde — Greenfield Roadmap</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--foreground, #e6e8ec);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    font-size: 13.5px;
+    line-height: 1.48;
+  }
+
+  .wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  /* KPI / Status Strip */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card, #181a20);
+    border: 1px solid var(--border, #2a2d36);
+    border-radius: var(--radius, 10px);
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted-foreground, #8e95a3);
+    margin-bottom: 4px;
+  }
+  .kpi-value {
+    font-size: 18px;
+    font-weight: 700;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    color: var(--foreground, #e6e8ec);
+  }
+  .kpi-sub {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #8e95a3);
+    margin-top: 2px;
+  }
+  .kpi-good { color: var(--success, #34d399); }
+
+  /* Card blocks */
+  .card {
+    background: var(--card, #181a20);
+    border: 1px solid var(--border, #2a2d36);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    margin: 0;
+  }
+  .section-note {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #8e95a3);
+  }
+
+  /* Spike Charts (fixed pixel height) */
+  .charts-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  @media (max-width: 600px) {
+    .charts-row { grid-template-columns: 1fr; }
+  }
+  .chart-box {
+    background: var(--secondary, #12141a);
+    border: 1px solid var(--border, #2a2d36);
+    border-radius: var(--radius, 8px);
+    padding: 12px 14px;
+    height: 164px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .chart-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--foreground, #e6e8ec);
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .chart-title span {
+    font-weight: 400;
+    font-size: 11px;
+    color: var(--muted-foreground, #8e95a3);
+  }
+  .bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .bar-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .bar-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+  }
+  .bar-meta strong {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-weight: 600;
+  }
+  .bar-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--code-background, #232630);
+    overflow: hidden;
+    display: flex;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+  .c1 { background: var(--chart-1, #60a5fa); }
+  .c2 { background: var(--chart-2, #34d399); }
+  .c3 { background: var(--chart-3, #fbbf24); }
+  .c4 { background: var(--chart-4, #a78bfa); }
+
+  /* Tabs */
+  .tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .tab {
+    appearance: none;
+    border: 1px solid var(--border, #2a2d36);
+    background: var(--secondary, #12141a);
+    color: var(--muted-foreground, #8e95a3);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 550;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+  .tab:hover {
+    color: var(--foreground, #e6e8ec);
+    border-color: var(--ring, #60a5fa);
+  }
+  .tab.active {
+    background: var(--primary, #3b82f6);
+    color: var(--primary-foreground, #ffffff);
+    border-color: var(--primary, #3b82f6);
+  }
+
+  /* Phase cards */
+  .phases {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .phase {
+    background: var(--card, #181a20);
+    border: 1px solid var(--border, #2a2d36);
+    border-radius: var(--radius, 10px);
+    padding: 12px 14px;
+  }
+  .phase.hidden { display: none; }
+  .phase-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .phase-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .phase-num {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--secondary, #12141a);
+    border: 1px solid var(--border, #2a2d36);
+  }
+  .phase-name {
+    font-size: 13.5px;
+    font-weight: 650;
+    margin: 0;
+  }
+  .pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .pill-done {
+    background: var(--accent-surface, rgba(52, 211, 153, 0.14));
+    color: var(--success, #34d399);
+    border: 1px solid var(--success, #34d399);
+  }
+  .pill-next {
+    background: var(--accent-surface, rgba(96, 165, 250, 0.14));
+    color: var(--info, #60a5fa);
+    border: 1px solid var(--info, #60a5fa);
+  }
+  .pill-later {
+    background: var(--warning-surface, rgba(251, 191, 36, 0.12));
+    color: var(--warning, #fbbf24);
+    border: 1px solid var(--warning, #fbbf24);
+  }
+  .pill-split {
+    background: var(--secondary, #12141a);
+    color: var(--muted-foreground, #8e95a3);
+    border: 1px solid var(--border, #2a2d36);
+  }
+
+  .items {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .item {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    background: var(--secondary, #12141a);
+    border: 1px solid var(--border, #2a2d36);
+  }
+  .item-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .item-check {
+    margin-top: 2px;
+    flex-shrink: 0;
+    accent-color: var(--primary, #3b82f6);
+    cursor: pointer;
+  }
+  .item-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--foreground, #e6e8ec);
+  }
+  .item.checked .item-title {
+    text-decoration: line-through;
+    color: var(--muted-foreground, #8e95a3);
+  }
+  .item-desc {
+    font-size: 11.8px;
+    color: var(--muted-foreground, #8e95a3);
+    margin-top: 2px;
+  }
+  code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    background: var(--code-background, #232630);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .src-tag {
+    flex-shrink: 0;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border, #2a2d36);
+    color: var(--muted-foreground, #8e95a3);
+    background: var(--card, #181a20);
+  }
+
+  /* Guardrails & Out-of-scope footer grid */
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 580px) {
+    .two-col { grid-template-columns: 1fr; }
+  }
+  .mini-list {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--muted-foreground, #8e95a3);
+  }
+  .mini-list strong { color: var(--foreground, #e6e8ec); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- KPI Strip -->
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">Runtime Stack</div>
+      <div class="kpi-value">JDK 25</div>
+      <div class="kpi-sub">PG 17+ · Boot 4.2 · Jackson 3</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Layout B WAL</div>
+      <div class="kpi-value kpi-good">-45%</div>
+      <div class="kpi-sub">3.5 KB vs 6.3 KB / 2KB task</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Core Modules</div>
+      <div class="kpi-value">3</div>
+      <div class="kpi-sub">Down from 27 in pgtasks</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Baseline Suite</div>
+      <div class="kpi-value kpi-good">13 / 13</div>
+      <div class="kpi-sub">NullAway · 9.8s embedded PG</div>
+    </div>
+  </div>
+
+  <!-- Spike Data Charts -->
+  <div class="card">
+    <div class="section-head">
+      <h2 class="section-title">Postgres 17 Spike Benchmarks (Locked Architecture Decisions)</h2>
+      <span class="section-note">20k tasks · batch 50 · 10% retry · sync commit</span>
+    </div>
+    <div class="charts-row">
+      <div class="chart-box">
+        <div class="chart-title">Vertical Split vs Copy-on-Complete <span>2 KB bytea payload</span></div>
+        <div class="bar-list">
+          <div class="bar-item">
+            <div class="bar-meta"><span>WAL / task (Layout A copy)</span><strong>6,322 B</strong></div>
+            <div class="bar-track"><div class="bar-fill c3" style="width:100%"></div></div>
+          </div>
+          <div class="bar-item">
+            <div class="bar-meta"><span>WAL / task (Layout B Varde)</span><strong class="kpi-good">3,502 B (-45%)</strong></div>
+            <div class="bar-track"><div class="bar-fill c2" style="width:55.4%"></div></div>
+          </div>
+          <div class="bar-item">
+            <div class="bar-meta"><span>Throughput (Layout A vs B)</span><strong class="kpi-good">6.1k → 8.1k /s (+32%)</strong></div>
+            <div class="bar-track">
+              <div class="bar-fill c1" style="width:76%"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chart-box">
+        <div class="chart-title">SINGULAR Contention <span>6 workers · batch=1</span></div>
+        <div class="bar-list">
+          <div class="bar-item">
+            <div class="bar-meta"><span>Topic lock (v1)</span><strong>2,122 /s</strong></div>
+            <div class="bar-track"><div class="bar-fill c3" style="width:43%"></div></div>
+          </div>
+          <div class="bar-item">
+            <div class="bar-meta"><span>64-Shard lock-free (Chosen)</span><strong class="kpi-good">2,733 /s</strong></div>
+            <div class="bar-track"><div class="bar-fill c2" style="width:55%"></div></div>
+          </div>
+          <div class="bar-item">
+            <div class="bar-meta"><span>Lanes (40P01 push risk)</span><strong>4,952 /s</strong></div>
+            <div class="bar-track"><div class="bar-fill c4" style="width:100%"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Phase Filter -->
+  <div class="section-head" style="margin-bottom: 0;">
+    <h2 class="section-title">Execution Roadmap</h2>
+    <div class="tabs" id="phaseTabs">
+      <button class="tab active" data-filter="all">All Phases</button>
+      <button class="tab" data-filter="done">Done (v0.1)</button>
+      <button class="tab" data-filter="next">Phase 1 · Hardening</button>
+      <button class="tab" data-filter="prod">Phase 2 · Prod &amp; Bench</button>
+      <button class="tab" data-filter="addons">Phase 3–4 · Add-ons</button>
+    </div>
+  </div>
+
+  <div class="phases" id="phaseList">
+    <!-- Phase 0 -->
+    <div class="phase" data-group="done">
+      <div class="phase-header">
+        <div class="phase-left">
+          <span class="phase-num">PHASE 0</span>
+          <h3 class="phase-name">Core Greenfield Foundation (v0.1 in /Users/kristoffer/dev/varde)</h3>
+        </div>
+        <span class="pill pill-done">Complete · 13/13 green</span>
+      </div>
+      <ul class="items">
+        <li class="item checked">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" checked />
+            <div>
+              <div class="item-title">Layout B Schema + VOLATILE PL/pgSQL Single Protocol</div>
+              <div class="item-desc"><code>run_queue</code> + partitioned <code>task_body</code> (<code>bytea</code>) + isolated <code>dead_letter</code> + partitioned <code>task_outcome</code>. 1-RT <code>_push_batch</code>, <code>_claim</code>, <code>_complete_and_claim</code>, <code>_node_tick</code>, and thin SQL worker wrappers.</div>
+            </div>
+          </div>
+          <span class="src-tag">Both Plans</span>
+        </li>
+        <li class="item checked">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" checked />
+            <div>
+              <div class="item-title">Java 25 Virtual-Thread Engine + Spring Boot 4 + JUnit 6</div>
+              <div class="item-desc">64-shard lock-free <code>SINGULAR</code>, <code>TypeRef&lt;T&gt;</code>, <code>CommitHook</code>, <code>claimToken()</code>, post-commit debounced <code>NOTIFY</code>, event-driven <code>next_wake_at</code> housekeeper, <code>varde.clock_offset</code> GUC, and <code>@Transactional</code> binding.</div>
+            </div>
+          </div>
+          <span class="src-tag">Clean-Slate</span>
+        </li>
+      </ul>
+    </div>
+
+    <!-- Phase 1 -->
+    <div class="phase" data-group="next">
+      <div class="phase-header">
+        <div class="phase-left">
+          <span class="phase-num">PHASE 1</span>
+          <h3 class="phase-name">Correctness, Resilience &amp; Formal Verification</h3>
+        </div>
+        <span class="pill pill-next">Next Up · Priority 1</span>
+      </div>
+      <ul class="items">
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">1.1 TLA+ Counterexample Replay Suite</div>
+              <div class="item-desc">Replay <code>ClaimRequeueUnfenced</code>, <code>GroupsCountFirst</code>, <code>CompleteAndClaimUnfenced</code>, <code>CoalesceWaitingIndex</code>, and <code>GroupsE1Unlocked</code> directly against <code>varde._*</code> SQL functions in Postgres tests.</div>
+            </div>
+          </div>
+          <span class="src-tag">Core Rethink</span>
+        </li>
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">1.2 Transient DB Retry &amp; Self-Fencing Isolation</div>
+              <div class="item-desc">Retry transient SQLSTATEs (<code>08*</code>, <code>40001</code>, <code>40P01</code>, <code>57P01</code>) with backoff <em>outside</em> <code>dbInFlight</code> semaphore; add integration test proving dedicated <code>heartbeatDataSource</code> prevents self-fencing when worker pool is saturated.</div>
+            </div>
+          </div>
+          <span class="src-tag">Clean-Slate</span>
+        </li>
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">1.3 Safe Partition Detach &amp; Long-Running Task Tests</div>
+              <div class="item-desc">Use <code>DETACH PARTITION CONCURRENTLY</code> with a safety buffer against in-flight <code>tx_now()</code> transactions; add end-to-end tests for cooperative <code>isCancelRequested()</code> and batched <code>reportProgress()</code> via <code>_node_tick</code>.</div>
+            </div>
+          </div>
+          <span class="src-tag">Both Plans</span>
+        </li>
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">1.4 DML-Only Role &amp; Flyway / Liquibase Parity</div>
+              <div class="item-desc">Verify runtime under a restricted Postgres role (DML-only, zero DDL) with <code>migrateSchema=false</code> and <code>managePartitions=false</code>, plus Flyway/Liquibase fresh-install migration tests.</div>
+            </div>
+          </div>
+          <span class="src-tag">Core Rethink</span>
+        </li>
+      </ul>
+    </div>
+
+    <!-- Phase 2 -->
+    <div class="phase" data-group="prod">
+      <div class="phase-header">
+        <div class="phase-left">
+          <span class="phase-num">PHASE 2</span>
+          <h3 class="phase-name">Observability, Actuator &amp; Sustained Benchmarks</h3>
+        </div>
+        <span class="pill pill-later">Before 1.0</span>
+      </div>
+      <ul class="items">
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">2.1 Micrometer Metrics &amp; Trace Context in system_meta</div>
+              <div class="item-desc">Counters/timers for push, claim, complete, retry, dead-letter; queue depth/age gauges; propagate W3C traceparent inside <code>system_meta</code> so user <code>headers</code> stay untouched.</div>
+            </div>
+          </div>
+          <span class="src-tag">Clean-Slate</span>
+        </li>
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">2.2 Spring Boot Actuator Health &amp; Rolling-Deploy Drift Check</div>
+              <div class="item-desc"><code>VardeHealthIndicator</code> surfacing fencing, heartbeat lag, missing upcoming partitions (when DBA-managed), and topic-option disagreements across rolling-deploy nodes.</div>
+            </div>
+          </div>
+          <span class="src-tag">Core Rethink</span>
+        </li>
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">2.3 Sustained 1h Benchmark + auto_explain PlanAudit Gate</div>
+              <div class="item-desc">Measure WAL/task, autovacuum, and 3-node 64-shard <code>SINGULAR</code> throughput; verify every PL/pgSQL statement plan after &gt;5 calls. <em>Data gate:</em> only revisit deferred sorted lanes if sharded <code>SINGULAR</code> trails FIFO by &gt;15%.</div>
+            </div>
+          </div>
+          <span class="src-tag">Core Rethink</span>
+        </li>
+      </ul>
+    </div>
+
+    <!-- Phase 3 & 4 -->
+    <div class="phase" data-group="addons">
+      <div class="phase-header">
+        <div class="phase-left">
+          <span class="phase-num">PHASE 3–4</span>
+          <h3 class="phase-name">Selective Core Add-Ons &amp; Separate Ecosystems</h3>
+        </div>
+        <span class="pill pill-split">Post-Core / Separate Repos</span>
+      </div>
+      <ul class="items">
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">3.1 Envelope Encryption (varde-crypto)</div>
+              <div class="item-desc">Encrypt <code>payload</code>, <code>headers</code>, <code>last_error</code>, and tokenized <code>identifier</code> at the envelope layer with per-subject key crypto-shredding (no plaintext PII leaks).</div>
+            </div>
+          </div>
+          <span class="src-tag">Clean-Slate</span>
+        </li>
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">3.2 SQL-Native Recurring Schedules (varde-recurring) &amp; Admin UI</div>
+              <div class="item-desc">Real <code>varde.schedule</code> table using <code>WHERE next_fire_at &lt;= tx_now() FOR UPDATE SKIP LOCKED</code> (no 1s cluster scans, no flat KV), plus optional lightweight dashboard for dead-letter revive &amp; replay.</div>
+            </div>
+          </div>
+          <span class="src-tag">Clean-Slate</span>
+        </li>
+        <li class="item">
+          <div class="item-main">
+            <input class="item-check" type="checkbox" />
+            <div>
+              <div class="item-title">4.0 Separate Repos: varde-flows &amp; varde-feeds</div>
+              <div class="item-desc">If built later, keep outside <code>varde</code> core: command-buffered journaling on its own <code>flow_run.ready_at</code> index (with <code>FlowRef</code> split from workers), and connectors using <code>task.onCommit()</code> for atomic cursors.</div>
+            </div>
+          </div>
+          <span class="src-tag">Clean-Slate</span>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Guardrails & Explicitly Dropped -->
+  <div class="two-col">
+    <div class="card">
+      <div class="section-head" style="margin-bottom: 8px;">
+        <h2 class="section-title">Non-Negotiable Rules</h2>
+      </div>
+      <ul class="mini-list">
+        <li><strong>One implementation:</strong> every scheduling/retry/fencing rule lives once in <code>VOLATILE</code> PL/pgSQL.</li>
+        <li><strong>Zero in-tx NOTIFY:</strong> all wake-ups go through the post-commit debouncer with <code>originNodeId</code>.</li>
+        <li><strong>Measure first:</strong> benchmark + <code>auto_explain</code> (&gt;5 calls) before adding complexity.</li>
+        <li><strong>Real SQL tables:</strong> extensions own real tables and use <code>onCommit(Connection)</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="section-head" style="margin-bottom: 8px;">
+        <h2 class="section-title">Explicitly Left Behind</h2>
+      </div>
+      <ul class="mini-list">
+        <li><strong>No <code>InMemoryTaskStore</code> / 48-method SPI:</strong> test directly on embedded Postgres.</li>
+        <li><strong>No <code>extension_data</code> flat KV table:</strong> eliminated source of lock &amp; NOTIFY storms.</li>
+        <li><strong>No <code>SUPERSEDE</code> / <code>REPLACE</code> / <code>merge</code>:</strong> only <code>APPEND</code> + never-claimed <code>COALESCE</code>.</li>
+        <li><strong>No <code>suspendedUntil</code> / <code>release</code>:</strong> deferred unless a concrete consumer needs latches.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('#phaseTabs .tab');
+  const phases = document.querySelectorAll('#phaseList .phase');
+  tabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      tabs.forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      const filter = tab.dataset.filter;
+      phases.forEach(p => {
+        p.classList.toggle('hidden', filter !== 'all' && p.dataset.group !== filter);
+      });
+    });
+  });
+
+  document.querySelectorAll('.item-check').forEach(cb => {
+    cb.addEventListener('change', () => {
+      cb.closest('.item').classList.toggle('checked', cb.checked);
+    });
+  });
+</script>
+</body>
+</html>

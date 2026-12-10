@@ -1,0 +1,167 @@
+package io.github.khopland.varde.junit;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import io.github.khopland.varde.engine.SchemaMigrator;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Shared embedded Postgres server (one per JVM) with a pre-migrated Varde template database.
+ * Each test gets a fresh cloned database in milliseconds with zero Docker dependency.
+ */
+public final class EmbeddedVardePostgres {
+
+    private static final AtomicInteger DB_SEQ = new AtomicInteger();
+    private static volatile @Nullable Server server;
+    private static volatile @Nullable String templateDb;
+
+    private EmbeddedVardePostgres() {}
+
+    public static TestDatabase createDatabase() {
+        Server s = ensureServer();
+        String tpl = ensureTemplate(s);
+        String name = "varde_t_" + ProcessHandle.current().pid() + "_" + DB_SEQ.incrementAndGet();
+        try (Connection conn = s.adminConnection(); Statement stmt = conn.createStatement()) {
+            for (int attempt = 1; ; attempt++) {
+                stmt.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + tpl + "' AND pid <> pg_backend_pid()");
+                try {
+                    stmt.execute("CREATE DATABASE " + name + " TEMPLATE " + tpl);
+                    return new TestDatabase(s, name);
+                } catch (SQLException e) {
+                    if (!"55006".equals(e.getSQLState()) || attempt == 50) {
+                        throw e;
+                    }
+                    Thread.sleep(20);
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to clone Varde template database " + name, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while cloning test database", e);
+        }
+    }
+
+    private static Server ensureServer() {
+        Server s = server;
+        if (s == null) {
+            synchronized (EmbeddedVardePostgres.class) {
+                s = server;
+                if (s == null) {
+                    s = startEmbedded();
+                    server = s;
+                }
+            }
+        }
+        return s;
+    }
+
+    private static String ensureTemplate(Server s) {
+        String tpl = templateDb;
+        if (tpl == null) {
+            synchronized (EmbeddedVardePostgres.class) {
+                tpl = templateDb;
+                if (tpl == null) {
+                    String name = "varde_tpl_" + ProcessHandle.current().pid();
+                    try (Connection conn = s.adminConnection(); Statement stmt = conn.createStatement()) {
+                        stmt.execute("CREATE DATABASE " + name);
+                    } catch (SQLException e) {
+                        throw new IllegalStateException("Failed to create template DB", e);
+                    }
+                    try (HikariDataSource ds = s.newPool(name, 4)) {
+                        SchemaMigrator.migrate(ds);
+                    }
+                    templateDb = name;
+                    tpl = name;
+                }
+            }
+        }
+        return tpl;
+    }
+
+    private static Server startEmbedded() {
+        try {
+            EmbeddedPostgres pg = EmbeddedPostgres.builder()
+                .setServerConfig("max_connections", "300")
+                .setServerConfig("fsync", "off")
+                .setServerConfig("synchronous_commit", "off")
+                .setServerConfig("full_page_writes", "off")
+                .start();
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                try {
+                    pg.close();
+                } catch (IOException ignored) {
+                    // JVM shutting down
+                }
+            }, "varde-embedded-pg-shutdown"));
+            return new Server("localhost", pg.getPort());
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to start embedded Postgres", e);
+        }
+    }
+
+    private record Server(String host, int port) {
+        String jdbcUrl(String db) {
+            return "jdbc:postgresql://" + host + ":" + port + "/" + db;
+        }
+
+        Connection adminConnection() throws SQLException {
+            return DriverManager.getConnection(jdbcUrl("postgres"), "postgres", "");
+        }
+
+        HikariDataSource newPool(String db, int maxPoolSize) {
+            HikariConfig cfg = new HikariConfig();
+            cfg.setJdbcUrl(jdbcUrl(db));
+            cfg.setUsername("postgres");
+            cfg.setPassword("");
+            cfg.setMaximumPoolSize(maxPoolSize);
+            cfg.setPoolName("varde-test-" + db);
+            return new HikariDataSource(cfg);
+        }
+    }
+
+    public static final class TestDatabase implements AutoCloseable {
+        private final Server server;
+        private final String name;
+        private final HikariDataSource dataSource;
+
+        private TestDatabase(Server server, String name) {
+            this.server = server;
+            this.name = name;
+            this.dataSource = server.newPool(name, 12);
+        }
+
+        public String name() {
+            return name;
+        }
+
+        public HikariDataSource dataSource() {
+            return dataSource;
+        }
+
+        public HikariDataSource newPool(int maxPoolSize) {
+            return server.newPool(name, maxPoolSize);
+        }
+
+        @Override
+        public void close() {
+            dataSource.close();
+            try (Connection conn = server.adminConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + name + "' AND pid <> pg_backend_pid()");
+                stmt.execute("DROP DATABASE IF EXISTS " + name);
+            } catch (SQLException ignored) {
+                // Best effort cleanup
+            }
+        }
+    }
+}

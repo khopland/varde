@@ -61,6 +61,7 @@ public final class VardeEngine implements Varde {
 
     private static final Logger log = LoggerFactory.getLogger(VardeEngine.class);
     private static final Duration MAX_SAFE_DELAY = Duration.ofDays(3650);
+    private static final int PURGE_BATCH = 5000;
 
     private final DataSource dataSource;
     private final DataSource heartbeatDataSource;
@@ -188,9 +189,8 @@ public final class VardeEngine implements Varde {
             long hbMs = heartbeatInterval.toMillis();
             var _ = heartbeatScheduler.scheduleWithFixedDelay(this::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
 
-            if (managePartitions) {
-                var _ = maintenanceScheduler.scheduleWithFixedDelay(this::runPartitionMaintenance, 1, 6, TimeUnit.HOURS);
-            }
+            // Partition DDL only when this node manages partitions; the short-retention purge is DML and always runs
+            var _ = maintenanceScheduler.scheduleWithFixedDelay(this::runMaintenance, 1, 6, TimeUnit.HOURS);
 
             this.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(this::housekeepLoop);
 
@@ -318,10 +318,7 @@ public final class VardeEngine implements Varde {
             if (boundConn.isPresent()) {
                 // H7: Do not cache newly created topic IDs while inside a caller tx that may roll back
                 PushOutcome outcome = pushOnConnection(boundConn.get(), drafts, false);
-                tx.afterCommit(() -> {
-                    topicIds.putIfAbsent(outcome.topicName(), outcome.topicId());
-                    notifyAfterPush(outcome);
-                });
+                tx.afterCommit(() -> announceCommitted(outcome));
                 return outcome.results();
             }
             // M12: Active transaction belongs to another DataSource/manager -> fail fast rather than silently splitting tx
@@ -336,6 +333,9 @@ public final class VardeEngine implements Varde {
     public Pusher on(Connection connection) {
         Objects.requireNonNull(connection, "connection");
         return new Pusher() {
+            // Pushes made inside the caller's open transaction, announced by afterCommit()
+            private final java.util.Queue<PushOutcome> pending = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
             @Override
             public <T> PushResult push(TaskDraft<T> draft) {
                 return pushAll(List.of(draft)).getFirst();
@@ -346,9 +346,39 @@ public final class VardeEngine implements Varde {
                 if (drafts.isEmpty()) {
                     return List.of();
                 }
-                return pushOnConnection(connection, drafts, false).results();
+                PushOutcome outcome = pushOnConnection(connection, drafts, false);
+                if (isAutoCommit(connection)) {
+                    // Already committed: wake workers now, exactly like a push outside any transaction
+                    announceCommitted(outcome);
+                } else {
+                    pending.add(outcome);
+                }
+                return outcome.results();
+            }
+
+            @Override
+            public void afterCommit() {
+                PushOutcome outcome = pending.poll();
+                while (outcome != null) {
+                    announceCommitted(outcome);
+                    outcome = pending.poll();
+                }
             }
         };
+    }
+
+    private void announceCommitted(PushOutcome outcome) {
+        topicIds.putIfAbsent(outcome.topicName(), outcome.topicId());
+        notifyAfterPush(outcome);
+    }
+
+    private static boolean isAutoCommit(Connection connection) {
+        try {
+            return connection.getAutoCommit();
+        } catch (SQLException e) {
+            // Unknown: assume an open transaction, so the caller's afterCommit() (or the next poll) wakes workers
+            return false;
+        }
     }
 
     @Override
@@ -715,9 +745,10 @@ public final class VardeEngine implements Varde {
     /** Runs one partition maintenance pass (ensure upcoming + DETACH PARTITION CONCURRENTLY on expired). */
     public int maintainPartitionsOnce() {
         inTransactionVoid(dataSource, protocol::ensurePartitions);
+        // Horizon = the longest retention any topic asks for (shorter topics are purged row by row)
         List<PostgresProtocol.ExpiredPartition> expired = inTransaction(
             dataSource,
-            conn -> protocol.findExpiredPartitions(conn, 7)
+            conn -> protocol.findExpiredPartitions(conn, 1)
         );
         int dropped = 0;
         if (!expired.isEmpty()) {
@@ -744,14 +775,35 @@ public final class VardeEngine implements Varde {
         return dropped;
     }
 
-    private void runPartitionMaintenance() {
+    /**
+     * Deletes outcomes (and their payload bodies) of topics whose retention is shorter than the longest
+     * retention of any topic, which is what whole-partition drops honour. Returns the number of outcomes deleted.
+     */
+    public int purgeShortRetentionOnce() {
+        int total = 0;
+        int batch;
+        do {
+            batch = inTransaction(dataSource, conn -> protocol.purgeShortRetention(conn, PURGE_BATCH));
+            total += batch;
+        } while (batch >= PURGE_BATCH && !draining.get() && !closed.get());
+        return total;
+    }
+
+    private void runMaintenance() {
         if (draining.get() || closed.get() || isFenced()) {
             return;
         }
+        if (managePartitions) {
+            try {
+                maintainPartitionsOnce();
+            } catch (RuntimeException e) {
+                log.warn("Partition maintenance failed: {}", e.getMessage());
+            }
+        }
         try {
-            maintainPartitionsOnce();
+            purgeShortRetentionOnce();
         } catch (RuntimeException e) {
-            log.warn("Partition maintenance failed: {}", e.getMessage());
+            log.warn("Short-retention purge failed: {}", e.getMessage());
         }
     }
 
@@ -924,6 +976,7 @@ public final class VardeEngine implements Varde {
         private final @Nullable TaskHandler<T> singleHandler;
         private final @Nullable BatchHandler<T> batchHandler;
         private final PayloadCodec<T> codec;
+        private final java.util.concurrent.ThreadFactory handlerThreads;
         private final AtomicInteger shardCursor = new AtomicInteger();
         private final ReentrantLock wakeLock = new ReentrantLock();
         private final Condition wakeCond = wakeLock.newCondition();
@@ -943,13 +996,28 @@ public final class VardeEngine implements Varde {
             this.singleHandler = singleHandler;
             this.batchHandler = batchHandler;
             this.codec = codec;
+            this.handlerThreads = Thread.ofVirtual().name("varde-" + topicRef.name() + "-task-", 0).factory();
         }
 
         void start() {
             ExecutorService exec = Objects.requireNonNull(workerExecutor);
-            for (int i = 0; i < options.concurrency(); i++) {
+            if (batchHandler != null) {
+                // Batch handlers: concurrency = batch invocations at once, each with up to batchSize tasks
+                for (int i = 0; i < options.concurrency(); i++) {
+                    final int slot = i;
+                    var _ = exec.submit(() -> workerLoop(slot, options.batchSize()));
+                }
+                return;
+            }
+            // Single-task handlers: concurrency = handlers running at once. Each loop claims up to
+            // batchSize tasks and runs them in parallel, so we need ceil(concurrency / batchSize) loops,
+            // the last one claiming only the remainder.
+            int remaining = options.concurrency();
+            for (int i = 0; remaining > 0; i++) {
                 final int slot = i;
-                var _ = exec.submit(() -> workerLoop(slot));
+                final int claimLimit = Math.min(options.batchSize(), remaining);
+                var _ = exec.submit(() -> workerLoop(slot, claimLimit));
+                remaining -= claimLimit;
             }
         }
 
@@ -987,7 +1055,8 @@ public final class VardeEngine implements Varde {
                     for (PostgresProtocol.ClaimedRow row : prefetched) {
                         decisions.put(row.taskId(), retry);
                     }
-                    commitDecisionsWithFallback(prefetched, List.of(), decisions);
+                    // claimLimit 0: never complete-and-claim while releasing
+                    commitDecisionsWithFallback(prefetched, List.of(), decisions, 0);
                 }
             } catch (RuntimeException e) {
                 log.debug("Failed to release {} prefetched row(s) on drain for topic {}: {}",
@@ -997,12 +1066,15 @@ public final class VardeEngine implements Varde {
             }
         }
 
-        private void workerLoop(int slot) {
+        private void workerLoop(int slot, int claimLimit) {
             Thread.currentThread().setName("varde-" + topicRef.name() + "-" + slot);
             List<PostgresProtocol.ClaimedRow> prefetched = List.of();
             try {
                 while (!draining.get() && !closed.get() && !isFenced()) {
                     try {
+                        // Read the wake epoch BEFORE claiming: a push that commits while the claim is in
+                        // flight (and so is not seen by it) must still cut the following poll wait short.
+                        long wakeSeen = wakeEpoch.get();
                         List<PostgresProtocol.ClaimedRow> rows;
                         if (!prefetched.isEmpty()) {
                             rows = prefetched;
@@ -1012,17 +1084,17 @@ public final class VardeEngine implements Varde {
                             rows = inTransactionRetrying(
                                 dataSource,
                                 false,
-                                conn -> protocol.claim(conn, topicId, nodeId.get(), options.batchSize(), shard)
+                                conn -> protocol.claim(conn, topicId, nodeId.get(), claimLimit, shard)
                             );
                             trackClaimed(rows);
                         }
 
                         if (rows.isEmpty()) {
-                            awaitWake(options.pollInterval().toMillis());
+                            awaitWake(wakeSeen, options.pollInterval().toMillis());
                             continue;
                         }
 
-                        prefetched = executeAndFinish(rows);
+                        prefetched = executeAndFinish(rows, claimLimit);
                     } catch (Throwable t) {
                         if (isFatalError(t)) {
                             throw (Error) t;
@@ -1041,7 +1113,7 @@ public final class VardeEngine implements Varde {
             }
         }
 
-        private List<PostgresProtocol.ClaimedRow> executeAndFinish(List<PostgresProtocol.ClaimedRow> rows) {
+        private List<PostgresProtocol.ClaimedRow> executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
             try {
                 safeObserve(() -> observer.onClaim(topicRef.name(), rows.size()));
                 List<ActiveTaskHandle<T>> handles = new ArrayList<>(rows.size());
@@ -1070,21 +1142,29 @@ public final class VardeEngine implements Varde {
                 if (!publicTasks.isEmpty()) {
                     try {
                         if (singleHandler != null) {
-                            for (ActiveTaskHandle<T> handle : handles) {
-                                long t0 = System.nanoTime();
-                                try (VardeObserver.Scope _ = safeOpenScope(handle)) {
-                                    Decision d = Objects.requireNonNull(singleHandler.handle(handle), "handler returned null Decision");
-                                    decisions.put(handle.id(), d);
-                                } catch (Throwable t) {
-                                    // H2 & M-11: Catch Throwable (AssertionError, StackOverflowError, etc.) so worker slot survives
-                                    decisions.put(handle.id(), Decision.retry(t));
-                                    if (isFatalError(t)) {
-                                        fatal = (Error) t;
-                                        break;
+                            if (handles.size() == 1) {
+                                fatal = runOne(singleHandler, handles.getFirst(), decisions, durations);
+                            } else {
+                                // Run the claimed batch in parallel, one virtual thread per task. close() waits for
+                                // all of them; if this worker is interrupted (shutdown past the drain timeout) it
+                                // interrupts the handlers and still waits for them to return.
+                                Map<Long, Decision> parallelDecisions = new ConcurrentHashMap<>();
+                                Map<Long, Duration> parallelDurations = new ConcurrentHashMap<>();
+                                AtomicReference<@Nullable Error> parallelFatal = new AtomicReference<>();
+                                TaskHandler<T> handler = singleHandler;
+                                try (ExecutorService batchExec = Executors.newThreadPerTaskExecutor(handlerThreads)) {
+                                    for (ActiveTaskHandle<T> handle : handles) {
+                                        batchExec.execute(() -> {
+                                            Error e = runOne(handler, handle, parallelDecisions, parallelDurations);
+                                            if (e != null) {
+                                                parallelFatal.compareAndSet(null, e);
+                                            }
+                                        });
                                     }
-                                } finally {
-                                    durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
                                 }
+                                decisions.putAll(parallelDecisions);
+                                durations.putAll(parallelDurations);
+                                fatal = parallelFatal.get();
                             }
                         } else if (batchHandler != null) {
                             long t0 = System.nanoTime();
@@ -1147,7 +1227,7 @@ public final class VardeEngine implements Varde {
                     }
                 }
 
-                List<PostgresProtocol.ClaimedRow> next = commitDecisionsWithFallback(rows, handles, decisions);
+                List<PostgresProtocol.ClaimedRow> next = commitDecisionsWithFallback(rows, handles, decisions, claimLimit);
                 if (fatal != null) {
                     if (!next.isEmpty()) {
                         releasePrefetchedOnDrain(next);
@@ -1161,13 +1241,38 @@ public final class VardeEngine implements Varde {
             }
         }
 
+        /**
+         * Runs one task's handler on the current thread, recording its decision and duration.
+         * H2 & M-11: catches Throwable (AssertionError, StackOverflowError, ...) so the worker survives;
+         * returns the error only if it is fatal.
+         */
+        private @Nullable Error runOne(
+            TaskHandler<T> handler,
+            ActiveTaskHandle<T> handle,
+            Map<Long, Decision> decisions,
+            Map<Long, Duration> durations
+        ) {
+            long t0 = System.nanoTime();
+            try (VardeObserver.Scope _ = safeOpenScope(handle)) {
+                Decision d = Objects.requireNonNull(handler.handle(handle), "handler returned null Decision");
+                decisions.put(handle.id(), d);
+                return null;
+            } catch (Throwable t) {
+                decisions.put(handle.id(), Decision.retry(t));
+                return isFatalError(t) ? (Error) t : null;
+            } finally {
+                durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
+            }
+        }
+
         private List<PostgresProtocol.ClaimedRow> commitDecisionsWithFallback(
             List<PostgresProtocol.ClaimedRow> rows,
             List<ActiveTaskHandle<T>> handles,
-            Map<Long, Decision> decisions
+            Map<Long, Decision> decisions,
+            int claimLimit
         ) {
             try {
-                return commitDecisions(rows, handles, decisions, true);
+                return commitDecisions(rows, handles, decisions, claimLimit);
             } catch (RuntimeException e) {
                 if (rows.size() <= 1 || isFenced() || closed.get()) {
                     throw e;
@@ -1186,7 +1291,7 @@ public final class VardeEngine implements Varde {
                     ActiveTaskHandle<T> h = handleById.get(row.taskId());
                     List<ActiveTaskHandle<T>> singleHandle = h != null ? List.of(h) : List.of();
                     try {
-                        commitDecisions(List.of(row), singleHandle, decisions, false);
+                        commitDecisions(List.of(row), singleHandle, decisions, 0);
                     } catch (RuntimeException singleErr) {
                         log.warn("Failed to commit task {} on topic {}: {}",
                             row.taskId(), topicRef.name(), singleErr.getMessage());
@@ -1196,11 +1301,15 @@ public final class VardeEngine implements Varde {
             }
         }
 
+        /**
+         * Commits the batch's decisions in one transaction. When the whole batch succeeded and filled
+         * {@code claimLimit} (0 disables this), completes it and claims the next batch in one round trip (E1).
+         */
         private List<PostgresProtocol.ClaimedRow> commitDecisions(
             List<PostgresProtocol.ClaimedRow> rows,
             List<ActiveTaskHandle<T>> handles,
             Map<Long, Decision> decisions,
-            boolean allowCompleteAndClaim
+            int claimLimit
         ) {
             List<PostgresProtocol.ClaimedRow> succeeded = new ArrayList<>();
             List<PostgresProtocol.ClaimedRow> cancelled = new ArrayList<>();
@@ -1244,10 +1353,10 @@ public final class VardeEngine implements Varde {
             }
 
             // E1 fast path: full succeeded batch with no commit hooks & not draining -> complete_and_claim in 1 RT!
-            if (allowCompleteAndClaim
+            if (claimLimit > 0
                 && succeeded.size() == rows.size()
                 && hooks.isEmpty()
-                && rows.size() == options.batchSize()
+                && rows.size() == claimLimit
                 && !draining.get()
                 && !closed.get()
                 && !isFenced()) {
@@ -1260,7 +1369,7 @@ public final class VardeEngine implements Varde {
                 int nextShard = shardCursor.getAndIncrement() & 63;
                 try {
                     List<PostgresProtocol.ClaimedRow> prefetchedRows = inTransactionRetrying(dataSource, false, conn ->
-                        protocol.completeAndClaim(conn, nodeId.get(), ids, claims, topicId, options.batchSize(), nextShard));
+                        protocol.completeAndClaim(conn, nodeId.get(), ids, claims, topicId, claimLimit, nextShard));
                     trackClaimed(prefetchedRows);
                     return prefetchedRows;
                 } catch (VardeException e) {
@@ -1340,8 +1449,8 @@ public final class VardeEngine implements Varde {
             return List.of();
         }
 
-        private void awaitWake(long timeoutMs) {
-            long seen = wakeEpoch.get();
+        /** Waits up to {@code timeoutMs} unless a wake-up arrived since {@code seen} was read. */
+        private void awaitWake(long seen, long timeoutMs) {
             long remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
             wakeLock.lock();
             try {

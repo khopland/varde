@@ -352,6 +352,17 @@ final class PostgresProtocol {
         }
     }
 
+    int purgeShortRetention(Connection conn, int limit) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._purge_short_retention(varde.tx_now(), ?)")) {
+            ps.setInt(1, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
     List<ExpiredPartition> findExpiredPartitions(Connection conn, int minRetentionDays) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement(

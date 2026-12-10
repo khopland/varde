@@ -133,7 +133,8 @@ public final class VardeBenchmark {
                     .nodeLease(Duration.ofSeconds(15))
                     .topic(topic, TopicOptions.builder()
                         .ordering(ordering)
-                        .concurrency(concurrency)
+                        // `concurrency` here = claim loops; each loop runs a full batch in parallel
+                        .concurrency(concurrency * batchSize)
                         .batchSize(batchSize)
                         .pollInterval(Duration.ofMillis(10))
                         .build(), task -> {

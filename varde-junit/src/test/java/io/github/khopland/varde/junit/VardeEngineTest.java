@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,6 +24,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
@@ -44,6 +46,23 @@ class VardeEngineTest {
         TopicRef.of("blocked-lane", String.class);
     private static final TopicRef<String> GROUPED =
         TopicRef.of("grouped", String.class);
+    private static final TopicRef<String> SINGULAR_ORDERED =
+        TopicRef.of("singular-ordered", String.class);
+    private static final TopicRef<String> PARALLEL =
+        TopicRef.of("parallel-batch", String.class);
+    private static final TopicRef<String> WAKE_ON_CONN =
+        TopicRef.of("wake-on-conn", String.class);
+
+    private final Map<String, List<Integer>> orderedByKey = new ConcurrentHashMap<>();
+    private final AtomicInteger orderedSucceeded = new AtomicInteger();
+    private final Set<String> activeOrderedKeys = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger orderedOverlaps = new AtomicInteger();
+
+    private final AtomicInteger parallelRunning = new AtomicInteger();
+    private final AtomicInteger parallelMaxRunning = new AtomicInteger();
+    private final AtomicInteger parallelDone = new AtomicInteger();
+
+    private final List<String> wakeHandled = new CopyOnWriteArrayList<>();
 
     private final List<List<OrderItem>> receivedOrders = new CopyOnWriteArrayList<>();
     private final List<Map<String, String>> receivedHeaders = new CopyOnWriteArrayList<>();
@@ -131,6 +150,54 @@ class VardeEngineTest {
                     activeGroups.remove(g);
                 }
             }
+            return Decision.success();
+        })
+        .topic(SINGULAR_ORDERED, TopicOptions.builder()
+            .ordering(Ordering.SINGULAR)
+            .concurrency(6)
+            .batchSize(3)
+            .pollInterval(Duration.ofMillis(20))
+            .build(), task -> {
+            String[] parts = String.valueOf(task.payload()).split(":");
+            String key = parts[0];
+            int seq = Integer.parseInt(parts[1]);
+            if (!activeOrderedKeys.add(key)) {
+                orderedOverlaps.incrementAndGet();
+            }
+            try {
+                // Every third task fails its first attempt and must still run before the next one for its key
+                if (seq % 3 == 0 && task.failures() == 0) {
+                    return Decision.retryAfter(Duration.ofMillis(30), new IllegalStateException("first attempt"));
+                }
+                orderedByKey.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(seq);
+                orderedSucceeded.incrementAndGet();
+                return Decision.success();
+            } finally {
+                activeOrderedKeys.remove(key);
+            }
+        })
+        .topic(PARALLEL, TopicOptions.builder()
+            .concurrency(3)
+            .batchSize(10)
+            .pollInterval(Duration.ofMillis(20))
+            .build(), task -> {
+            int now = parallelRunning.incrementAndGet();
+            parallelMaxRunning.accumulateAndGet(now, Math::max);
+            try {
+                Thread.sleep(150);
+            } finally {
+                parallelRunning.decrementAndGet();
+                parallelDone.incrementAndGet();
+            }
+            return Decision.success();
+        })
+        .topic(WAKE_ON_CONN, TopicOptions.builder()
+            .concurrency(1)
+            .batchSize(1)
+            // Long poll: only an explicit wake-up gets a task picked up quickly
+            .pollInterval(Duration.ofSeconds(30))
+            .build(), task -> {
+            wakeHandled.add(String.valueOf(task.payload()));
             return Decision.success();
         })
     );
@@ -287,5 +354,82 @@ class VardeEngineTest {
         assertThat(r2.status()).isEqualTo(PushResult.Status.DEDUPLICATED);
         assertThat(r2.taskId()).isEqualTo(r1.taskId());
         assertThat(release.await(1, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void singularRunsEachKeyInPushOrderAcrossRetries() throws Exception {
+        int keys = 5;
+        int perKey = 8;
+        List<TaskDraft<String>> drafts = new ArrayList<>();
+        for (int seq = 0; seq < perKey; seq++) {
+            for (int k = 0; k < keys; k++) {
+                drafts.add(TaskDraft.of(SINGULAR_ORDERED, "key-" + k, "key-" + k + ":" + seq));
+            }
+        }
+        varde.varde().pushAll(drafts);
+
+        awaitCount(orderedSucceeded, keys * perKey, Duration.ofSeconds(20));
+
+        List<Integer> expected = new ArrayList<>();
+        for (int seq = 0; seq < perKey; seq++) {
+            expected.add(seq);
+        }
+        for (int k = 0; k < keys; k++) {
+            assertThat(orderedByKey.get("key-" + k)).as("order for key-" + k).isEqualTo(expected);
+        }
+        assertThat(orderedOverlaps.get()).isZero();
+    }
+
+    @Test
+    void claimedBatchRunsInParallelButNeverAboveConcurrency() throws Exception {
+        List<TaskDraft<String>> drafts = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            drafts.add(TaskDraft.of(PARALLEL, "p-" + i, "p-" + i));
+        }
+        varde.varde().pushAll(drafts);
+
+        awaitCount(parallelDone, 9, Duration.ofSeconds(10));
+        assertThat(parallelMaxRunning.get()).isEqualTo(3);
+    }
+
+    @Test
+    void explicitConnectionPushWakesWorkersAfterCommit() throws Exception {
+        // Let the worker finish its first (empty) claim and settle into its 30s poll wait
+        Thread.sleep(300);
+
+        try (Connection conn = varde.dataSource().getConnection()) {
+            conn.setAutoCommit(false);
+            Varde.Pusher pusher = varde.varde().on(conn);
+            pusher.push(TaskDraft.of(WAKE_ON_CONN, "w-1", "in-tx"));
+            conn.commit();
+
+            Thread.sleep(500);
+            assertThat(wakeHandled).as("committed but not announced yet").isEmpty();
+
+            pusher.afterCommit();
+            awaitContains(wakeHandled, "in-tx", Duration.ofSeconds(3));
+        }
+
+        try (Connection conn = varde.dataSource().getConnection()) {
+            conn.setAutoCommit(true);
+            varde.varde().on(conn).push(TaskDraft.of(WAKE_ON_CONN, "w-2", "auto-commit"));
+            awaitContains(wakeHandled, "auto-commit", Duration.ofSeconds(3));
+        }
+    }
+
+    private static void awaitCount(AtomicInteger counter, int target, Duration timeout) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (counter.get() < target && System.nanoTime() < deadline) {
+            Thread.sleep(15);
+        }
+        assertThat(counter.get()).isEqualTo(target);
+    }
+
+    private static void awaitContains(List<String> list, String value, Duration timeout) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!list.contains(value) && System.nanoTime() < deadline) {
+            Thread.sleep(15);
+        }
+        assertThat(list).contains(value);
     }
 }

@@ -113,6 +113,7 @@ public class VardeProperties {
         private @Nullable Integer concurrency;
         private @Nullable Integer batchSize;
         private @Nullable Duration pollInterval;
+        private @Nullable Duration listeningPollInterval;
         private @Nullable Duration batchDeadline;
         private @Nullable Integer succeededRetentionDays;
         private @Nullable Integer settingsVersion;
@@ -166,6 +167,14 @@ public class VardeProperties {
             this.pollInterval = pollInterval;
         }
 
+        public @Nullable Duration getListeningPollInterval() {
+            return listeningPollInterval;
+        }
+
+        public void setListeningPollInterval(@Nullable Duration listeningPollInterval) {
+            this.listeningPollInterval = listeningPollInterval;
+        }
+
         public @Nullable Duration getBatchDeadline() {
             return batchDeadline;
         }
@@ -205,7 +214,8 @@ public class VardeProperties {
                 pollInterval != null ? pollInterval : base.pollInterval(),
                 succeededRetentionDays != null ? succeededRetentionDays : base.succeededRetentionDays(),
                 settingsVersion != null ? settingsVersion : base.settingsVersion(),
-                batchDeadline != null ? batchDeadline : base.batchDeadline()
+                batchDeadline != null ? batchDeadline : base.batchDeadline(),
+                listeningPollInterval != null ? listeningPollInterval : base.listeningPollInterval()
             );
         }
     }

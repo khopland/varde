@@ -210,7 +210,8 @@ public final class VardeEngine implements Varde {
             this.notifyScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
             boolean shouldListen = processingEnabled && listenNotifications && !enabledWorkerTopics.isEmpty();
-            this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, shouldListen, notifyScheduler, this::wakeTopic);
+            this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, shouldListen, notifyScheduler,
+                this::wakeTopic, this::wakeAllTopics);
             this.wakeUpBus.start();
 
             if (!processingEnabled) {
@@ -489,15 +490,19 @@ public final class VardeEngine implements Varde {
     /** Executes one immediate promote/expire pass synchronously (useful in tests). */
     public int runHousekeepingOnce() {
         PostgresProtocol.HousekeepResult res = inTransaction(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
-        if (res.promoted() > 0 || res.requeued() > 0) {
-            wakeAllTopics();
-        }
+        announceTopics(res.topicIds());
         return res.promoted() + res.expiredTtl() + res.requeued();
     }
 
     /** Returns the registered node id, or -1 if not started. */
     public long nodeId() {
         return nodeId.get();
+    }
+
+    /** True while this node's LISTEN connection is up (idle workers then poll every {@code listeningPollInterval}). */
+    public boolean isListening() {
+        WakeUpBus bus = this.wakeUpBus;
+        return bus != null && bus.isListening();
     }
 
     /** True when the LISTEN wake-up connection bypasses the connection pool. */
@@ -898,15 +903,13 @@ public final class VardeEngine implements Varde {
                 if (res.promoted() > 0 || res.expiredTtl() > 0 || res.requeued() > 0) {
                     safeObserve(() -> observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued()));
                 }
-                if (res.promoted() > 0 || res.requeued() > 0) {
-                    wakeAllTopics();
-                }
+                // Promoted or requeued tasks may belong to topics processed on other nodes
+                announceTopics(res.topicIds());
                 if (res.promoted() >= 500 || res.expiredTtl() >= 500 || res.requeued() >= 500) {
                     continue;
                 }
                 if (res.nextWakeAt() != null) {
-                    Instant now = inTransaction(dataSource, protocol::dbNow);
-                    long delta = Duration.between(now, res.nextWakeAt()).toMillis();
+                    long delta = Duration.between(res.serverNow(), res.nextWakeAt()).toMillis();
                     sleepMs = Math.clamp(delta, 50L, 30_000L);
                 }
             } catch (RuntimeException e) {
@@ -1307,7 +1310,7 @@ public final class VardeEngine implements Varde {
                         }
 
                         if (rows.isEmpty()) {
-                            awaitWake(wakeSeen, options.pollInterval().toMillis());
+                            awaitWake(wakeSeen, idlePollMillis());
                             continue;
                         }
 
@@ -1813,6 +1816,15 @@ public final class VardeEngine implements Varde {
             }
             inTransactionVoidRetrying(dataSource, true, conn ->
                 protocol.failBatch(conn, nodeId.get(), ids, claims, kinds, errs, retryMs));
+        }
+
+        /** Idle wait: longer while LISTEN is up, since other nodes' pushes and admin actions arrive as wake-ups. */
+        private long idlePollMillis() {
+            WakeUpBus bus = wakeUpBus;
+            if (bus != null && bus.isListening()) {
+                return options.effectiveListeningPollInterval().toMillis();
+            }
+            return options.pollInterval().toMillis();
         }
 
         /** Waits up to {@code timeoutMs} unless a wake-up arrived since {@code seen} was read. */

@@ -1186,15 +1186,21 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- Event-driven housekeeper: promote due tasks, expire TTL, fenced dead-node requeue (M5 LEFT JOIN
--- + crash-loop guard + H5 mark expired nodes stopped), and return next_wake_at.
+-- + crash-loop guard + H5 mark expired nodes stopped), and return next_wake_at. Also returns the
+-- server clock (so the caller can compute its sleep without a second round trip) and the topics
+-- that gained ready tasks (so the caller can wake their workers on every node).
 -- ---------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS varde._promote_and_expire(int);
+
 CREATE OR REPLACE FUNCTION varde._promote_and_expire(
     p_limit int DEFAULT 500
 ) RETURNS TABLE(
     promoted      int,
     expired_ttl   int,
     requeued      int,
-    next_wake_at  timestamptz
+    next_wake_at  timestamptz,
+    server_now    timestamptz,
+    topic_ids     smallint[]
 )
 LANGUAGE plpgsql
 VOLATILE
@@ -1213,6 +1219,8 @@ DECLARE
     v_next_sched  timestamptz;
     v_next_ttl    timestamptz;
     v_next_node   timestamptz;
+    v_promoted_topics smallint[] := '{}';
+    v_requeued_topics smallint[] := '{}';
 BEGIN
     -- 1) Promote due scheduled tasks
     WITH due AS (
@@ -1222,12 +1230,17 @@ BEGIN
         ORDER BY q.run_at ASC
         LIMIT p_limit
         FOR UPDATE SKIP LOCKED
+    ),
+    upd AS (
+        UPDATE varde.run_queue q
+        SET state = 0
+        FROM due
+        WHERE q.task_id = due.task_id
+        RETURNING q.topic_id AS tid
     )
-    UPDATE varde.run_queue q
-    SET state = 0
-    FROM due
-    WHERE q.task_id = due.task_id;
-    GET DIAGNOSTICS v_promoted = ROW_COUNT;
+    SELECT count(*)::int, COALESCE(array_agg(DISTINCT upd.tid), '{}')
+    INTO v_promoted, v_promoted_topics
+    FROM upd;
 
     -- 2) Expire TTL-exceeded waiting tasks
     WITH exp AS (
@@ -1272,18 +1285,23 @@ BEGIN
     ) s;
 
     IF v_dead_ids IS NOT NULL AND array_length(v_dead_ids, 1) > 0 THEN
-        UPDATE varde.run_queue q
-        SET state            = 0,
-            node_id          = NULL,
-            lease_requeues   = q.lease_requeues + 1,
-            progress         = NULL,
-            progress_message = NULL,
-            progress_at      = NULL
-        FROM unnest(v_dead_ids, v_dead_claims) AS u(id, claims)
-        WHERE q.task_id = u.id
-          AND q.claims  = u.claims
-          AND q.state   = 1;
-        GET DIAGNOSTICS v_requeued = ROW_COUNT;
+        WITH upd AS (
+            UPDATE varde.run_queue q
+            SET state            = 0,
+                node_id          = NULL,
+                lease_requeues   = q.lease_requeues + 1,
+                progress         = NULL,
+                progress_message = NULL,
+                progress_at      = NULL
+            FROM unnest(v_dead_ids, v_dead_claims) AS u(id, claims)
+            WHERE q.task_id = u.id
+              AND q.claims  = u.claims
+              AND q.state   = 1
+            RETURNING q.topic_id AS tid
+        )
+        SELECT count(*)::int, COALESCE(array_agg(DISTINCT upd.tid), '{}')
+        INTO v_requeued, v_requeued_topics
+        FROM upd;
     END IF;
 
     -- Dead-letter tasks stuck in repeated JVM crash loops (M5)
@@ -1320,7 +1338,9 @@ BEGIN
     SELECT min(q.expires_at) INTO v_next_ttl FROM varde.run_queue q WHERE q.state IN (0, 2) AND q.expires_at IS NOT NULL;
     SELECT min(n.expires_at) INTO v_next_node FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > v_clock;
 
-    RETURN QUERY SELECT v_promoted, v_expired_ttl, v_requeued, LEAST(v_next_sched, v_next_ttl, v_next_node);
+    RETURN QUERY SELECT v_promoted, v_expired_ttl, v_requeued, LEAST(v_next_sched, v_next_ttl, v_next_node),
+        varde.clock_now(),
+        ARRAY(SELECT DISTINCT t FROM unnest(v_promoted_topics || v_requeued_topics) AS t ORDER BY t);
 END;
 $$;
 
@@ -1937,20 +1957,23 @@ $$;
 -- One housekeeping pass for SQL-only workers: promote due scheduled tasks, expire TTLs, and
 -- requeue active tasks of dead nodes. Safe to run alongside JVM nodes (every step uses SKIP LOCKED).
 -- Call again at next_wake_at, or right away when a count reached p_limit.
+DROP FUNCTION IF EXISTS varde.housekeep(int);
+
 CREATE OR REPLACE FUNCTION varde.housekeep(
     p_limit int DEFAULT 500
 ) RETURNS TABLE(
     promoted     int,
     expired_ttl  int,
     requeued     int,
-    next_wake_at timestamptz
+    next_wake_at timestamptz,
+    server_now   timestamptz
 )
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 BEGIN
     RETURN QUERY
-    SELECT h.promoted, h.expired_ttl, h.requeued, h.next_wake_at
+    SELECT h.promoted, h.expired_ttl, h.requeued, h.next_wake_at, h.server_now
     FROM varde._promote_and_expire(p_limit) h;
 END;
 $$;

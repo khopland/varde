@@ -365,16 +365,25 @@ final class PostgresProtocol {
     HousekeepResult promoteAndExpire(Connection conn, int limit) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT promoted, expired_ttl, requeued, next_wake_at FROM varde._promote_and_expire(?)")) {
+            "SELECT promoted, expired_ttl, requeued, next_wake_at, server_now, topic_ids FROM varde._promote_and_expire(?)")) {
             ps.setInt(1, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 Timestamp next = rs.getTimestamp(4);
+                Set<Short> topics = new LinkedHashSet<>();
+                Array topicArray = rs.getArray(6);
+                if (topicArray != null) {
+                    for (Object id : (Object[]) topicArray.getArray()) {
+                        topics.add(((Number) id).shortValue());
+                    }
+                }
                 return new HousekeepResult(
                     rs.getInt(1),
                     rs.getInt(2),
                     rs.getInt(3),
-                    next != null ? next.toInstant() : null
+                    next != null ? next.toInstant() : null,
+                    rs.getTimestamp(5).toInstant(),
+                    Collections.unmodifiableSet(topics)
                 );
             }
         }
@@ -1211,7 +1220,15 @@ final class PostgresProtocol {
         int[] activeClaims
     ) {}
 
-    record HousekeepResult(int promoted, int expiredTtl, int requeued, @Nullable Instant nextWakeAt) {}
+    /** One housekeeping pass: counts, the next due time, the server clock, and topics that gained ready tasks. */
+    record HousekeepResult(
+        int promoted,
+        int expiredTtl,
+        int requeued,
+        @Nullable Instant nextWakeAt,
+        Instant serverNow,
+        Set<Short> topicIds
+    ) {}
 
     record ExpiredPartition(String parentRel, String partitionRel, boolean detachPending) {}
 

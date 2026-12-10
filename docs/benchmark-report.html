@@ -44,7 +44,7 @@
     border: 1px solid var(--border, #2a2d36);
     border-radius: var(--radius, 8px);
     padding: 12px 14px;
-    height: 196px;
+    height: 204px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -117,22 +117,22 @@
     </div>
 
     <div class="chart">
-      <div class="chart-title">Cross-Node Wake Latency &amp; WAL <span>2 separate Varde nodes</span></div>
+      <div class="chart-title">Cross-Node Wake Latency &amp; WAL <span>2 separate nodes</span></div>
       <div class="bars">
         <div class="bar-row">
-          <div class="bar-meta"><span>LISTEN/NOTIFY (20ms debounce)</span><strong class="good">p50 21.0 · p99 23.6 ms</strong></div>
+          <div class="bar-meta"><span>LISTEN/NOTIFY (20ms)</span><strong class="good">p50 21.0 · p99 23.6ms</strong></div>
           <div class="track"><div class="fill c2" style="width:42.8%"></div></div>
         </div>
         <div class="bar-row">
-          <div class="bar-meta"><span>Polling (50ms interval)</span><strong>p50 49.1 · p99 51.5 ms</strong></div>
+          <div class="bar-meta"><span>Polling (50ms)</span><strong>p50 49.1 · p99 51.5ms</strong></div>
           <div class="track"><div class="fill c3" style="width:100%"></div></div>
         </div>
         <div class="bar-row">
-          <div class="bar-meta"><span>WAL/task: 256B → 2KB (+1,792B raw)</span><strong class="good">1,723 → 3,799 B (1× write)</strong></div>
+          <div class="bar-meta"><span>WAL/task (256B → 2KB)</span><strong class="good">1,723 → 3,799 B (1×)</strong></div>
           <div class="track"><div class="fill c1" style="width:74%"></div></div>
         </div>
         <div class="bar-row">
-          <div class="bar-meta"><span>run_queue size (256B vs 2KB)</span><strong class="good">2.28 vs 2.30 MB (flat)</strong></div>
+          <div class="bar-meta"><span>run_queue (256B vs 2KB)</span><strong class="good">2.28 vs 2.30 MB</strong></div>
           <div class="track"><div class="fill c4" style="width:45%"></div></div>
         </div>
       </div>

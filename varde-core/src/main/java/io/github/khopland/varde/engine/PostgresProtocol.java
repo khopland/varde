@@ -212,6 +212,9 @@ final class PostgresProtocol {
         @Nullable String[] dedupKeys = new @Nullable String[n];
         @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
         @Nullable Timestamp[] expiresAts = new @Nullable Timestamp[n];
+        @Nullable Long[] parentIds = new @Nullable Long[n];
+        @Nullable Long[] rootIds = new @Nullable Long[n];
+        boolean hasLineage = false;
 
         for (int i = 0; i < n; i++) {
             EncodedPush e = items.get(i);
@@ -226,10 +229,15 @@ final class PostgresProtocol {
             dedupKeys[i] = e.dedupKey();
             runAts[i] = e.runAt() != null ? Timestamp.from(e.runAt()) : null;
             expiresAts[i] = e.expiresAt() != null ? Timestamp.from(e.expiresAt()) : null;
+            parentIds[i] = e.parentId();
+            rootIds[i] = e.rootId();
+            if (e.parentId() != null || e.rootId() != null) {
+                hasLineage = true;
+            }
         }
 
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT idx, task_id, status FROM varde._push_batch(?, ?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?, ?) ORDER BY idx")) {
+            "SELECT idx, task_id, status FROM varde._push_batch(?, ?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?, ?, ?, ?) ORDER BY idx")) {
             ps.setShort(1, topicId);
             ps.setArray(2, conn.createArrayOf("text", identifiers));
             ps.setArray(3, conn.createArrayOf("text", contentTypes));
@@ -242,6 +250,13 @@ final class PostgresProtocol {
             ps.setArray(10, conn.createArrayOf("text", dedupKeys));
             ps.setArray(11, conn.createArrayOf("timestamptz", runAts));
             ps.setArray(12, conn.createArrayOf("timestamptz", expiresAts));
+            if (hasLineage) {
+                ps.setArray(13, conn.createArrayOf("bigint", parentIds));
+                ps.setArray(14, conn.createArrayOf("bigint", rootIds));
+            } else {
+                ps.setNull(13, java.sql.Types.ARRAY);
+                ps.setNull(14, java.sql.Types.ARRAY);
+            }
             List<PushResult> results = new ArrayList<>(n);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -255,7 +270,7 @@ final class PostgresProtocol {
     List<ClaimedRow> claim(Connection conn, short topicId, long nodeId, int limit, int startShard) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers, system_meta "
+            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id "
                 + "FROM varde._claim(?, ?, ?, ?)")) {
             ps.setShort(1, topicId);
             ps.setLong(2, nodeId);
@@ -289,7 +304,7 @@ final class PostgresProtocol {
     ) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers, system_meta "
+            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id "
                 + "FROM varde._complete_and_claim(?, ?, ?, ?, ?, ?)")) {
             ps.setLong(1, nodeId);
             ps.setArray(2, conn.createArrayOf("bigint", boxLongs(doneTaskIds)));
@@ -703,6 +718,10 @@ final class PostgresProtocol {
         List<ClaimedRow> rows = new ArrayList<>();
         try (ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
+                long rawParent = rs.getLong(11);
+                Long parentId = rs.wasNull() ? null : rawParent;
+                long rawRoot = rs.getLong(12);
+                Long rootId = rs.wasNull() ? null : rawRoot;
                 rows.add(new ClaimedRow(
                     rs.getLong(1),
                     rs.getTimestamp(2).toInstant(),
@@ -713,7 +732,9 @@ final class PostgresProtocol {
                     rs.getString(7),
                     rs.getBytes(8),
                     HeadersJson.decode(rs.getString(9)),
-                    HeadersJson.decode(rs.getString(10))
+                    HeadersJson.decode(rs.getString(10)),
+                    parentId,
+                    rootId
                 ));
             }
         }
@@ -803,7 +824,9 @@ final class PostgresProtocol {
         @Nullable String groupKey,
         @Nullable String dedupKey,
         @Nullable Instant runAt,
-        @Nullable Instant expiresAt
+        @Nullable Instant expiresAt,
+        @Nullable Long parentId,
+        @Nullable Long rootId
     ) {}
 
     @SuppressWarnings("ArrayRecordComponent")
@@ -817,7 +840,9 @@ final class PostgresProtocol {
         String contentType,
         byte @Nullable [] payload,
         Map<String, String> headers,
-        Map<String, String> systemMeta
+        Map<String, String> systemMeta,
+        @Nullable Long parentId,
+        @Nullable Long rootId
     ) {}
 
     record ProgressUpdate(long taskId, int claimToken, int percent, @Nullable String message) {}

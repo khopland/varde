@@ -301,6 +301,8 @@ $$;
 -- Push batch: 100% lock-free APPEND + atomic never-claimed COALESCE + dedup
 -- status: 0=enqueued, 1=coalesced, 2=deduplicated
 -- ---------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS varde._push_batch(smallint, text[], text[], bytea[], jsonb[], jsonb[], boolean[], smallint[], text[], text[], timestamptz[], timestamptz[]);
+
 CREATE OR REPLACE FUNCTION varde._push_batch(
     p_topic_id      smallint,
     p_identifiers   text[],
@@ -313,7 +315,9 @@ CREATE OR REPLACE FUNCTION varde._push_batch(
     p_group_keys    text[],
     p_dedup_keys    text[],
     p_run_ats       timestamptz[],
-    p_expires_ats   timestamptz[]
+    p_expires_ats   timestamptz[],
+    p_parent_ids    bigint[] DEFAULT NULL,
+    p_root_ids      bigint[] DEFAULT NULL
 ) RETURNS TABLE(
     idx     int,
     task_id bigint,
@@ -334,6 +338,8 @@ DECLARE
     v_state        smallint;
     v_shard        smallint;
     v_all_simple   boolean := true;
+    v_parent_id    bigint;
+    v_root_id      bigint;
 BEGIN
     IF v_len = 0 THEN
         RETURN;
@@ -359,6 +365,8 @@ BEGIN
                 u.payload                                     AS payload,
                 COALESCE(u.hdrs, '{}'::jsonb)                 AS headers,
                 COALESCE(u.smeta, '{}'::jsonb)                AS system_meta,
+                p_parent_ids[u.ord]                           AS parent_id,
+                p_root_ids[u.ord]                             AS root_id,
                 COALESCE(u.prio, 0::smallint)                 AS priority,
                 u.gkey                                        AS group_key,
                 COALESCE(u.rat, v_now)                        AS run_at,
@@ -370,9 +378,11 @@ BEGIN
         ),
         ins_body AS (
             INSERT INTO varde.task_body (
-                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta
+                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+                parent_id, root_id
             )
-            SELECT id, created_at, p_topic_id, identifier, content_type, payload, headers, system_meta
+            SELECT id, created_at, p_topic_id, identifier, content_type, payload, headers, system_meta,
+                   parent_id, root_id
             FROM items
             RETURNING id
         ),
@@ -396,9 +406,11 @@ BEGIN
     END IF;
 
     FOR v_i IN 1..v_len LOOP
-        v_run_at := COALESCE(p_run_ats[v_i], v_now);
-        v_state  := CASE WHEN v_run_at <= v_now THEN 0 ELSE 2 END;
-        v_shard  := (hashtext(p_identifiers[v_i]) & 63)::smallint;
+        v_run_at    := COALESCE(p_run_ats[v_i], v_now);
+        v_state     := CASE WHEN v_run_at <= v_now THEN 0 ELSE 2 END;
+        v_shard     := (hashtext(p_identifiers[v_i]) & 63)::smallint;
+        v_parent_id := CASE WHEN p_parent_ids IS NOT NULL THEN p_parent_ids[v_i] ELSE NULL END;
+        v_root_id   := CASE WHEN p_root_ids IS NOT NULL THEN p_root_ids[v_i] ELSE NULL END;
 
         IF p_dedup_keys[v_i] IS NOT NULL THEN
             v_new_id := nextval('varde.task_id_seq');
@@ -420,10 +432,12 @@ BEGIN
                 RETURN QUERY SELECT v_i, COALESCE(v_res_id, 0::bigint), 2::smallint;
             ELSE
                 INSERT INTO varde.task_body (
-                    id, created_at, topic_id, identifier, content_type, payload, headers, system_meta
+                    id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+                    parent_id, root_id
                 ) VALUES (
                     v_res_id, v_now, p_topic_id, p_identifiers[v_i], COALESCE(p_content_types[v_i], 'bin'),
-                    p_payloads[v_i], COALESCE(p_headers[v_i], '{}'::jsonb), COALESCE(p_system_metas[v_i], '{}'::jsonb)
+                    p_payloads[v_i], COALESCE(p_headers[v_i], '{}'::jsonb), COALESCE(p_system_metas[v_i], '{}'::jsonb),
+                    v_parent_id, v_root_id
                 );
                 RETURN QUERY SELECT v_i, v_res_id, 0::smallint;
             END IF;
@@ -448,10 +462,12 @@ BEGIN
 
             IF v_res_id = v_new_id THEN
                 INSERT INTO varde.task_body (
-                    id, created_at, topic_id, identifier, content_type, payload, headers, system_meta
+                    id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+                    parent_id, root_id
                 ) VALUES (
                     v_res_id, v_res_created, p_topic_id, p_identifiers[v_i], COALESCE(p_content_types[v_i], 'bin'),
-                    p_payloads[v_i], COALESCE(p_headers[v_i], '{}'::jsonb), COALESCE(p_system_metas[v_i], '{}'::jsonb)
+                    p_payloads[v_i], COALESCE(p_headers[v_i], '{}'::jsonb), COALESCE(p_system_metas[v_i], '{}'::jsonb),
+                    v_parent_id, v_root_id
                 );
                 RETURN QUERY SELECT v_i, v_res_id, 0::smallint;
             ELSE
@@ -459,7 +475,9 @@ BEGIN
                 SET content_type = COALESCE(p_content_types[v_i], 'bin'),
                     payload      = p_payloads[v_i],
                     headers      = COALESCE(p_headers[v_i], '{}'::jsonb),
-                    system_meta  = COALESCE(p_system_metas[v_i], '{}'::jsonb)
+                    system_meta  = COALESCE(p_system_metas[v_i], '{}'::jsonb),
+                    parent_id    = COALESCE(v_parent_id, parent_id),
+                    root_id      = COALESCE(v_root_id, root_id)
                 WHERE created_at = v_res_created AND id = v_res_id;
                 RETURN QUERY SELECT v_i, v_res_id, 1::smallint;
             END IF;
@@ -467,10 +485,12 @@ BEGIN
         ELSE
             v_new_id := nextval('varde.task_id_seq');
             INSERT INTO varde.task_body (
-                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta
+                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+                parent_id, root_id
             ) VALUES (
                 v_new_id, v_now, p_topic_id, p_identifiers[v_i], COALESCE(p_content_types[v_i], 'bin'),
-                p_payloads[v_i], COALESCE(p_headers[v_i], '{}'::jsonb), COALESCE(p_system_metas[v_i], '{}'::jsonb)
+                p_payloads[v_i], COALESCE(p_headers[v_i], '{}'::jsonb), COALESCE(p_system_metas[v_i], '{}'::jsonb),
+                v_parent_id, v_root_id
             );
             INSERT INTO varde.run_queue (
                 task_id, created_at, topic_id, lane_shard, identifier, group_key,
@@ -546,6 +566,8 @@ $$;
 -- Claim batch: 1 RT, node liveness gate (H8), FIFO or 64-way sharded SINGULAR,
 -- fair group caps, O(1) cancel-on-claim index (H9), partition-pruned task_body join.
 -- ---------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS varde._claim(smallint, bigint, int, int);
+
 CREATE OR REPLACE FUNCTION varde._claim(
     p_topic_id    smallint,
     p_node_id     bigint,
@@ -561,7 +583,9 @@ CREATE OR REPLACE FUNCTION varde._claim(
     content_type text,
     payload      bytea,
     headers      jsonb,
-    system_meta  jsonb
+    system_meta  jsonb,
+    parent_id    bigint,
+    root_id      bigint
 )
 LANGUAGE plpgsql
 VOLATILE
@@ -649,7 +673,7 @@ BEGIN
             RETURNING q.task_id, q.created_at, q.identifier, q.group_key, q.claims, q.failures
         )
         SELECT c.task_id, c.created_at, c.identifier, c.group_key, c.claims, c.failures,
-               b.content_type, b.payload, b.headers, b.system_meta
+               b.content_type, b.payload, b.headers, b.system_meta, b.parent_id, b.root_id
         FROM claimed c
         JOIN varde.task_body b ON b.created_at = c.created_at AND b.id = c.task_id
         ORDER BY c.task_id ASC;
@@ -807,7 +831,7 @@ BEGIN
 
     RETURN QUERY
     SELECT q.task_id, q.created_at, q.identifier, q.group_key, q.claims, q.failures,
-           b.content_type, b.payload, b.headers, b.system_meta
+           b.content_type, b.payload, b.headers, b.system_meta, b.parent_id, b.root_id
     FROM varde.run_queue q
     JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
     WHERE q.task_id = ANY(v_picked_ids)
@@ -940,6 +964,8 @@ $$;
 -- Complete and claim next batch in one transaction (E1)
 -- Rolls back everything with SQLSTATE 'P0409' if any completion was fenced/stale.
 -- ---------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS varde._complete_and_claim(bigint, bigint[], int[], smallint, int, int);
+
 CREATE OR REPLACE FUNCTION varde._complete_and_claim(
     p_node_id        bigint,
     p_done_task_ids  bigint[],
@@ -957,7 +983,9 @@ CREATE OR REPLACE FUNCTION varde._complete_and_claim(
     content_type text,
     payload      bytea,
     headers      jsonb,
-    system_meta  jsonb
+    system_meta  jsonb,
+    parent_id    bigint,
+    root_id      bigint
 )
 LANGUAGE plpgsql
 VOLATILE
@@ -1048,20 +1076,24 @@ BEGIN
         SELECT * INTO v_t FROM varde.topic WHERE id = v_q.topic_id;
 
         v_new_failures := CASE WHEN v_item.kind = 1 THEN v_q.failures ELSE v_q.failures + 1 END;
-        v_first_fail   := COALESCE(v_q.first_failed_at, v_now);
+        v_first_fail   := CASE WHEN v_item.kind = 1 THEN v_q.first_failed_at ELSE COALESCE(v_q.first_failed_at, v_now) END;
         v_is_dead      := (v_item.kind = 2)
-                          OR (v_new_failures >= v_t.retry_max_attempts)
-                          OR (v_t.retry_budget_ms IS NOT NULL
-                              AND extract(epoch FROM (v_now - v_first_fail)) * 1000.0 >= v_t.retry_budget_ms);
+                          OR (v_item.kind = 0 AND (
+                              v_new_failures >= v_t.retry_max_attempts
+                              OR (v_t.retry_budget_ms IS NOT NULL
+                                  AND extract(epoch FROM (v_now - v_first_fail)) * 1000.0 >= v_t.retry_budget_ms)
+                          ));
 
         IF v_is_dead THEN
             INSERT INTO varde.dead_letter (
                 task_id, topic_id, identifier, group_key, claims, failures,
-                created_at, dead_at, content_type, payload, headers, system_meta, last_error
+                created_at, dead_at, content_type, payload, headers, system_meta, last_error,
+                parent_id, root_id
             )
             SELECT
                 v_q.task_id, v_q.topic_id, v_q.identifier, v_q.group_key, v_q.claims, v_new_failures,
-                v_q.created_at, v_now, b.content_type, b.payload, b.headers, b.system_meta, v_item.err
+                v_q.created_at, v_now, b.content_type, b.payload, b.headers, b.system_meta, v_item.err,
+                b.parent_id, b.root_id
             FROM varde.task_body b
             WHERE b.created_at = v_q.created_at AND b.id = v_q.task_id;
 
@@ -1071,6 +1103,13 @@ BEGIN
             IF v_item.retry_ms IS NOT NULL THEN
                 -- Clamp to 10 years max so interval arithmetic never overflows (L4)
                 v_delay_ms := LEAST(315360000000::bigint, GREATEST(0::bigint, v_item.retry_ms));
+            ELSIF v_item.kind = 1 AND v_t.retry_initial_ms <= 0 THEN
+                -- Uncounted failure on a zero-backoff policy (e.g. RetryPolicy.none().notCounting(...)):
+                -- fall back to standard backoff so transient errors never tight-spin at 0ms
+                v_exp := LEAST(60, GREATEST(0, v_new_failures));
+                v_raw_delay := LEAST(300000.0::double precision, 1000.0 * power(2.0, v_exp));
+                v_jitter_mult := 1.0 + ((random() * 2.0 - 1.0) * 0.2);
+                v_delay_ms := GREATEST(100::bigint, LEAST(300000::bigint, (v_raw_delay * v_jitter_mult)::bigint));
             ELSE
                 -- H6 & L4: compute in log-safe double with clamped exponent, apply jitter, then cap at retry_max_ms
                 v_exp := LEAST(60, GREATEST(0, v_new_failures - 1));
@@ -1341,11 +1380,13 @@ BEGIN
     LOOP
         v_new_id := nextval('varde.task_id_seq');
         INSERT INTO varde.task_body (
-            id, created_at, topic_id, identifier, content_type, payload, headers, system_meta
+            id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+            parent_id, root_id
         ) VALUES (
             v_new_id, v_now, v_rec.topic_id, v_rec.identifier,
             v_rec.content_type, v_rec.payload, v_rec.headers,
-            v_rec.system_meta || jsonb_build_object('revived_from', v_rec.task_id)
+            v_rec.system_meta || jsonb_build_object('revived_from', v_rec.task_id),
+            v_rec.parent_id, v_rec.root_id
         );
         -- Elevated priority (1) so revived dead letters run ahead of tasks queued behind them (M2)
         INSERT INTO varde.run_queue (
@@ -1373,7 +1414,7 @@ DECLARE
     v_rec    record;
     v_new_id bigint;
 BEGIN
-    SELECT o.topic_id, o.identifier, b.content_type, b.payload, b.headers, b.system_meta
+    SELECT o.topic_id, o.identifier, b.content_type, b.payload, b.headers, b.system_meta, b.root_id
     INTO v_rec
     FROM varde.task_outcome o
     JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
@@ -1385,11 +1426,13 @@ BEGIN
 
     v_new_id := nextval('varde.task_id_seq');
     INSERT INTO varde.task_body (
-        id, created_at, topic_id, identifier, content_type, payload, headers, system_meta
+        id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+        parent_id, root_id
     ) VALUES (
         v_new_id, v_now, v_rec.topic_id, v_rec.identifier,
         v_rec.content_type, v_rec.payload, v_rec.headers,
-        v_rec.system_meta || jsonb_build_object('replayed_from', p_task_id)
+        v_rec.system_meta || jsonb_build_object('replayed_from', p_task_id),
+        p_task_id, COALESCE(v_rec.root_id, p_task_id)
     );
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
@@ -1612,6 +1655,8 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS varde.claim(text, bigint, int);
+
 CREATE OR REPLACE FUNCTION varde.claim(
     p_topic    text,
     p_node_id  bigint,
@@ -1626,7 +1671,9 @@ CREATE OR REPLACE FUNCTION varde.claim(
     content_type text,
     payload      bytea,
     headers      jsonb,
-    system_meta  jsonb
+    system_meta  jsonb,
+    parent_id    bigint,
+    root_id      bigint
 )
 LANGUAGE plpgsql
 VOLATILE

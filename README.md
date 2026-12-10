@@ -135,6 +135,7 @@ assertThat(VALIDATE.apply(tasks.get(0), TaskSupplement.of(CUSTOMER, inactiveCust
 | `varde.node-lease` | `30s` | Lease TTL before another node reclaims active tasks |
 | `varde.shutdown-drain-timeout` | `30s` | Graceful drain window for in-flight handlers on shutdown |
 | `varde.max-db-in-flight` | `16` | Max concurrent worker DB operations |
+| `varde.max-payload-bytes` | `0` | Max encoded payload size in bytes on push (`0` = unlimited) |
 | `varde.recurring.enabled` | `true` | Auto-configure `VardeScheduler` when `varde-recurring` is on classpath |
 | `varde.recurring.migrate-schema` | inherits `varde.migrate-schema` | Auto-migrate `varde.schedule` table |
 | `varde.recurring.prune-unregistered` | `false` | Delete DB schedules not present as Spring `RecurringSchedule` beans |

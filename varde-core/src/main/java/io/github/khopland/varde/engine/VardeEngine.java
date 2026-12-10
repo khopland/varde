@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -11,12 +12,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,6 +75,8 @@ public final class VardeEngine implements Varde {
     private final Duration heartbeatInterval;
     private final Duration nodeLease;
     private final Duration shutdownDrainTimeout;
+    private final int maxDbInFlight;
+    private final int maxPayloadBytes;
     private final Semaphore dbInFlight;
     private final TransactionBinding transactionBinding;
     private final VardeObserver observer;
@@ -106,6 +111,7 @@ public final class VardeEngine implements Varde {
     private @Nullable ScheduledExecutorService heartbeatScheduler;
     private @Nullable ScheduledExecutorService maintenanceScheduler;
     private @Nullable ScheduledExecutorService notifyScheduler;
+    private @Nullable ScheduledExecutorService deadlineScheduler;
     private @Nullable ExecutorService workerExecutor;
     private @Nullable WakeUpBus wakeUpBus;
     private @Nullable Thread housekeeperThread;
@@ -121,6 +127,7 @@ public final class VardeEngine implements Varde {
         Duration nodeLease,
         Duration shutdownDrainTimeout,
         int maxDbInFlight,
+        int maxPayloadBytes,
         TransactionBinding transactionBinding,
         Supplier<Duration> clockOffsetSupplier,
         VardeObserver observer,
@@ -136,6 +143,8 @@ public final class VardeEngine implements Varde {
         this.heartbeatInterval = heartbeatInterval;
         this.nodeLease = nodeLease;
         this.shutdownDrainTimeout = shutdownDrainTimeout;
+        this.maxDbInFlight = maxDbInFlight;
+        this.maxPayloadBytes = maxPayloadBytes;
         this.dbInFlight = new Semaphore(maxDbInFlight);
         this.transactionBinding = transactionBinding;
         this.observer = observer;
@@ -154,6 +163,12 @@ public final class VardeEngine implements Varde {
         fenced.set(false);
 
         try {
+            OptionalInt poolMax = PoolInfo.maximumSize(dataSource);
+            if (poolMax.isPresent() && maxDbInFlight > poolMax.getAsInt()) {
+                log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
+                    maxDbInFlight, poolMax.getAsInt());
+            }
+
             if (migrateSchema) {
                 SchemaMigrator.migrate(dataSource);
             }
@@ -184,6 +199,8 @@ public final class VardeEngine implements Varde {
                 Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
             this.notifyScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
+            this.deadlineScheduler = Executors.newSingleThreadScheduledExecutor(r ->
+                Thread.ofPlatform().daemon(true).name("varde-deadline-" + id).unstarted(r));
             this.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
             this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, notifyScheduler, this::wakeTopic);
@@ -430,6 +447,12 @@ public final class VardeEngine implements Varde {
         return nodeId.get();
     }
 
+    /** True when the LISTEN wake-up connection bypasses the connection pool. */
+    public boolean usesDirectListenConnection() {
+        WakeUpBus bus = this.wakeUpBus;
+        return bus != null && bus.usesDirectListenConnection();
+    }
+
     @Override
     public void close() {
         if (!draining.compareAndSet(false, true)) {
@@ -467,6 +490,9 @@ public final class VardeEngine implements Varde {
         if (notifyScheduler != null) {
             notifyScheduler.shutdownNow();
         }
+        if (deadlineScheduler != null) {
+            deadlineScheduler.shutdownNow();
+        }
         if (housekeeperThread != null) {
             housekeeperThread.interrupt();
         }
@@ -485,6 +511,16 @@ public final class VardeEngine implements Varde {
     // Push encoding & post-commit wake-up
     // -----------------------------------------------------------------------
     private <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts, boolean allowCacheTopicId) {
+        return pushOnConnection(conn, drafts, allowCacheTopicId, null, null);
+    }
+
+    private <T> PushOutcome pushOnConnection(
+        Connection conn,
+        List<TaskDraft<T>> drafts,
+        boolean allowCacheTopicId,
+        @Nullable Long parentId,
+        @Nullable Long rootId
+    ) {
         TopicRef<T> topic = drafts.getFirst().topic();
         for (int i = 1; i < drafts.size(); i++) {
             if (!drafts.get(i).topic().name().equals(topic.name())) {
@@ -521,6 +557,11 @@ public final class VardeEngine implements Varde {
                     hasScheduled = true;
                 }
                 byte[] bytes = draft.payload() != null ? codec.encode(draft.payload()) : null;
+                if (maxPayloadBytes > 0 && bytes != null && bytes.length > maxPayloadBytes) {
+                    throw new IllegalArgumentException(
+                        "Encoded payload for topic '" + topic.name() + "' is " + bytes.length
+                            + " bytes, exceeding maxPayloadBytes=" + maxPayloadBytes);
+                }
                 Map<String, String> capturedMeta = safeCaptureSystemMeta(topic.name());
                 encoded.add(new PostgresProtocol.EncodedPush(
                     draft.identifier(),
@@ -533,7 +574,9 @@ public final class VardeEngine implements Varde {
                     draft.groupKey(),
                     draft.dedupKey(),
                     runAt,
-                    expiresAt
+                    expiresAt,
+                    parentId,
+                    rootId
                 ));
             }
 
@@ -545,6 +588,10 @@ public final class VardeEngine implements Varde {
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topic.name(), e);
         }
+    }
+
+    private <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
+        return pushOnConnection(conn, staged.drafts(), false, staged.parentId(), staged.rootId());
     }
 
     private void notifyAfterPush(PushOutcome outcome) {
@@ -1120,6 +1167,8 @@ public final class VardeEngine implements Varde {
         private List<PostgresProtocol.ClaimedRow> executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
             try {
                 safeObserve(() -> observer.onClaim(topicRef.name(), rows.size()));
+                BatchDeadline batchDeadline = new BatchDeadline(options.batchDeadline(), InstantSource.system());
+                boolean interruptOnCancel = singleHandler != null || rows.size() == 1;
                 List<ActiveTaskHandle<T>> handles = new ArrayList<>(rows.size());
                 List<Task<T>> publicTasks = new ArrayList<>(rows.size());
                 Map<Long, Decision> decodeFailures = new LinkedHashMap<>();
@@ -1127,7 +1176,8 @@ public final class VardeEngine implements Varde {
                 for (PostgresProtocol.ClaimedRow row : rows) {
                     try {
                         T payload = row.payload() != null ? codec.decode(row.payload()) : null;
-                        ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(row, topicRef.name(), payload);
+                        ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(
+                            row, topicRef.name(), payload, batchDeadline, interruptOnCancel);
                         handles.add(handle);
                         publicTasks.add(handle);
                         activeTasks.put(row.taskId(), handle);
@@ -1144,10 +1194,11 @@ public final class VardeEngine implements Varde {
                 Error fatal = null;
 
                 if (!publicTasks.isEmpty()) {
+                    DeadlineGuard deadlineGuard = armDeadline(batchDeadline, handles);
                     try {
                         if (singleHandler != null) {
                             if (handles.size() == 1) {
-                                fatal = runOne(singleHandler, handles.getFirst(), decisions, durations);
+                                fatal = runOne(singleHandler, handles.getFirst(), batchDeadline, decisions, durations);
                             } else {
                                 // Run the claimed batch in parallel, one virtual thread per task. close() waits for
                                 // all of them; if this worker is interrupted (shutdown past the drain timeout) it
@@ -1159,7 +1210,7 @@ public final class VardeEngine implements Varde {
                                 try (ExecutorService batchExec = Executors.newThreadPerTaskExecutor(handlerThreads)) {
                                     for (ActiveTaskHandle<T> handle : handles) {
                                         batchExec.execute(() -> {
-                                            Error e = runOne(handler, handle, parallelDecisions, parallelDurations);
+                                            Error e = runOne(handler, handle, batchDeadline, parallelDecisions, parallelDurations);
                                             if (e != null) {
                                                 parallelFatal.compareAndSet(null, e);
                                             }
@@ -1172,6 +1223,10 @@ public final class VardeEngine implements Varde {
                             }
                         } else if (batchHandler != null) {
                             long t0 = System.nanoTime();
+                            Thread current = Thread.currentThread();
+                            for (ActiveTaskHandle<T> h : handles) {
+                                h.attachThread(current);
+                            }
                             VardeObserver.Scope scope = handles.size() == 1
                                 ? safeOpenScope(handles.getFirst())
                                 : VardeObserver.Scope.NOOP;
@@ -1179,16 +1234,35 @@ public final class VardeEngine implements Varde {
                                 Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
                                 for (ActiveTaskHandle<T> h : handles) {
                                     Decision d = returned.get(h.id());
+                                    if (d instanceof Decision.Retry r && r.cause() instanceof InterruptedException) {
+                                        if (h.isCancelRequested()) {
+                                            d = Decision.cancelled();
+                                        } else if (batchDeadline.isPassed()) {
+                                            d = classifyFailure(new VardeException(batchDeadline.exceededMessage(), r.cause()));
+                                        }
+                                    }
                                     decisions.put(h.id(), d != null ? d : Decision.success());
                                 }
                             } catch (Throwable t) {
+                                boolean deadlineHit = batchDeadline.isPassed() && (t instanceof InterruptedException || current.isInterrupted());
                                 for (ActiveTaskHandle<T> h : handles) {
-                                    decisions.putIfAbsent(h.id(), Decision.retry(t));
+                                    Decision d;
+                                    if (h.isCancelRequested() && (t instanceof InterruptedException || current.isInterrupted())) {
+                                        d = Decision.cancelled();
+                                    } else if (deadlineHit) {
+                                        d = classifyFailure(new VardeException(batchDeadline.exceededMessage(), t));
+                                    } else {
+                                        d = classifyFailure(t);
+                                    }
+                                    decisions.putIfAbsent(h.id(), d);
                                 }
                                 if (isFatalError(t)) {
                                     fatal = (Error) t;
                                 }
                             } finally {
+                                for (ActiveTaskHandle<T> h : handles) {
+                                    h.detachThread();
+                                }
                                 Duration batchDur = Duration.ofNanos(System.nanoTime() - t0);
                                 for (ActiveTaskHandle<T> h : handles) {
                                     durations.put(h.id(), batchDur);
@@ -1196,8 +1270,13 @@ public final class VardeEngine implements Varde {
                             }
                         }
                     } finally {
+                        deadlineGuard.close();
                         for (ActiveTaskHandle<T> h : handles) {
                             activeTasks.remove(h.id());
+                        }
+                        if (!draining.get() && !closed.get()) {
+                            // Clear any deadline/cancel interrupt before committing decisions to Postgres
+                            Thread.interrupted();
                         }
                     }
                 }
@@ -1216,6 +1295,14 @@ public final class VardeEngine implements Varde {
                         throw fatal;
                     }
                     return List.of();
+                }
+
+                // Apply RetryPolicy exception classification to default counted retries (e.g. from Pipeline steps)
+                for (PostgresProtocol.ClaimedRow row : rows) {
+                    Decision raw = decisions.get(row.taskId());
+                    if (raw != null) {
+                        decisions.put(row.taskId(), classifyDecision(raw));
+                    }
                 }
 
                 Decision missingFallback = Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));
@@ -1246,6 +1333,29 @@ public final class VardeEngine implements Varde {
             }
         }
 
+        private Decision classifyFailure(Throwable cause) {
+            return switch (options.retryPolicy().classify(cause)) {
+                case DEAD_LETTER -> Decision.deadLetter(cause);
+                case NOT_COUNTED -> Decision.retryUncounted(cause);
+                case COUNTED -> Decision.retry(cause);
+            };
+        }
+
+        private Decision classifyDecision(Decision decision) {
+            if (decision instanceof Decision.Retry r && r.counted() && r.retryAfter() == null) {
+                return classifyFailure(r.cause());
+            }
+            return decision;
+        }
+
+        private DeadlineGuard armDeadline(BatchDeadline deadline, List<ActiveTaskHandle<T>> handles) {
+            ScheduledExecutorService sched = deadlineScheduler;
+            if (sched == null || sched.isShutdown()) {
+                return DeadlineGuard.NOOP;
+            }
+            return new DeadlineGuard(sched, deadline, handles);
+        }
+
         /**
          * Runs one task's handler on the current thread, recording its decision and duration.
          * H2 & M-11: catches Throwable (AssertionError, StackOverflowError, ...) so the worker survives;
@@ -1254,18 +1364,30 @@ public final class VardeEngine implements Varde {
         private @Nullable Error runOne(
             TaskHandler<T> handler,
             ActiveTaskHandle<T> handle,
+            BatchDeadline batchDeadline,
             Map<Long, Decision> decisions,
             Map<Long, Duration> durations
         ) {
             long t0 = System.nanoTime();
+            Thread current = Thread.currentThread();
+            handle.attachThread(current);
             try (VardeObserver.Scope _ = safeOpenScope(handle)) {
                 Decision d = Objects.requireNonNull(handler.handle(handle), "handler returned null Decision");
                 decisions.put(handle.id(), d);
                 return null;
             } catch (Throwable t) {
-                decisions.put(handle.id(), Decision.retry(t));
+                Decision decision;
+                if (handle.isCancelRequested() && (t instanceof InterruptedException || current.isInterrupted())) {
+                    decision = Decision.cancelled();
+                } else if (batchDeadline.isPassed() && (t instanceof InterruptedException || current.isInterrupted())) {
+                    decision = classifyFailure(new VardeException(batchDeadline.exceededMessage(), t));
+                } else {
+                    decision = classifyFailure(t);
+                }
+                decisions.put(handle.id(), decision);
                 return isFatalError(t) ? (Error) t : null;
             } finally {
+                handle.detachThread();
                 durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
             }
         }
@@ -1320,6 +1442,7 @@ public final class VardeEngine implements Varde {
             List<PostgresProtocol.ClaimedRow> cancelled = new ArrayList<>();
             List<FilteredItem> filtered = new ArrayList<>();
             List<CommitHook> hooks = new ArrayList<>();
+            List<StagedPush<?>> stagedPushes = new ArrayList<>();
             List<FailedItem> failed = new ArrayList<>();
             List<LaterItem> later = new ArrayList<>();
 
@@ -1337,6 +1460,7 @@ public final class VardeEngine implements Varde {
                         ActiveTaskHandle<T> h = handleById.get(row.taskId());
                         if (h != null) {
                             hooks.addAll(h.commitHooks());
+                            stagedPushes.addAll(h.stagedPushes());
                         }
                     }
                     case Decision.Cancelled _ -> cancelled.add(row);
@@ -1359,10 +1483,11 @@ public final class VardeEngine implements Varde {
                 }
             }
 
-            // E1 fast path: full succeeded batch with no commit hooks & not draining -> complete_and_claim in 1 RT!
+            // E1 fast path: full succeeded batch with no commit hooks or staged pushes & not draining -> complete_and_claim in 1 RT!
             if (claimLimit > 0
                 && succeeded.size() == rows.size()
                 && hooks.isEmpty()
+                && stagedPushes.isEmpty()
                 && rows.size() == claimLimit
                 && !draining.get()
                 && !closed.get()
@@ -1389,7 +1514,9 @@ public final class VardeEngine implements Varde {
             }
 
             // General atomic completion transaction (allowed during graceful drain H3!)
+            List<PushOutcome> committedPushes = new ArrayList<>();
             inTransactionVoidRetrying(dataSource, true, conn -> {
+                committedPushes.clear();
                 if (!succeeded.isEmpty()) {
                     long[] ids = new long[succeeded.size()];
                     int[] claims = new int[succeeded.size()];
@@ -1403,6 +1530,9 @@ public final class VardeEngine implements Varde {
                     }
                     for (CommitHook hook : hooks) {
                         hook.onCommit(conn);
+                    }
+                    for (StagedPush<?> staged : stagedPushes) {
+                        committedPushes.add(pushStaged(conn, staged));
                     }
                 }
 
@@ -1463,6 +1593,10 @@ public final class VardeEngine implements Varde {
                     protocol.laterBatch(conn, nodeId.get(), ids, claims, runAts);
                 }
             });
+
+            for (PushOutcome pushed : committedPushes) {
+                announceCommitted(pushed);
+            }
 
             if (!failed.isEmpty() || !later.isEmpty()) {
                 wakeHousekeeper();
@@ -1533,6 +1667,69 @@ public final class VardeEngine implements Varde {
 
     private record FilteredItem(long taskId, int claimToken, String reason) {}
 
+    private record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId) {}
+
+    private static final class DeadlineGuard implements AutoCloseable {
+        static final DeadlineGuard NOOP = new DeadlineGuard();
+
+        private final @Nullable ScheduledExecutorService scheduler;
+        private final @Nullable BatchDeadline deadline;
+        private final List<? extends ActiveTaskHandle<?>> handles;
+        private final AtomicBoolean done = new AtomicBoolean();
+        private final AtomicReference<@Nullable ScheduledFuture<?>> pending = new AtomicReference<>();
+
+        private DeadlineGuard() {
+            this.scheduler = null;
+            this.deadline = null;
+            this.handles = List.of();
+            this.done.set(true);
+        }
+
+        DeadlineGuard(ScheduledExecutorService scheduler, BatchDeadline deadline, List<? extends ActiveTaskHandle<?>> handles) {
+            this.scheduler = scheduler;
+            this.deadline = deadline;
+            this.handles = handles;
+            scheduleNext(deadline.remainingNanos());
+        }
+
+        private void scheduleNext(long delayNanos) {
+            if (done.get() || scheduler == null) {
+                return;
+            }
+            try {
+                ScheduledFuture<?> future = scheduler.schedule(this::onTick, Math.max(1L, delayNanos), TimeUnit.NANOSECONDS);
+                pending.set(future);
+                if (done.get()) {
+                    future.cancel(false);
+                }
+            } catch (RuntimeException ignored) {
+                // Scheduler shut down during close()
+            }
+        }
+
+        private void onTick() {
+            if (done.get() || deadline == null) {
+                return;
+            }
+            if (deadline.pass()) {
+                for (ActiveTaskHandle<?> handle : handles) {
+                    handle.interruptForDeadline();
+                }
+            } else {
+                scheduleNext(deadline.remainingNanos());
+            }
+        }
+
+        @Override
+        public void close() {
+            done.set(true);
+            ScheduledFuture<?> future = pending.getAndSet(null);
+            if (future != null) {
+                future.cancel(false);
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Active task handle
     // -----------------------------------------------------------------------
@@ -1540,21 +1737,61 @@ public final class VardeEngine implements Varde {
         private final PostgresProtocol.ClaimedRow row;
         private final String topicName;
         private final @Nullable T payload;
+        private final BatchDeadline batchDeadline;
+        private final boolean interruptOnCancel;
         private final AtomicBoolean cancelRequested = new AtomicBoolean();
+        private final AtomicReference<@Nullable Thread> runningThread = new AtomicReference<>();
         private final List<CommitHook> hooks = new CopyOnWriteArrayList<>();
+        private final List<StagedPush<?>> staged = new CopyOnWriteArrayList<>();
 
-        ActiveTaskHandle(PostgresProtocol.ClaimedRow row, String topicName, @Nullable T payload) {
+        ActiveTaskHandle(
+            PostgresProtocol.ClaimedRow row,
+            String topicName,
+            @Nullable T payload,
+            BatchDeadline batchDeadline,
+            boolean interruptOnCancel
+        ) {
             this.row = row;
             this.topicName = topicName;
             this.payload = payload;
+            this.batchDeadline = batchDeadline;
+            this.interruptOnCancel = interruptOnCancel;
+        }
+
+        void attachThread(Thread thread) {
+            runningThread.set(thread);
+            if ((cancelRequested.get() && interruptOnCancel) || batchDeadline.isPassed()) {
+                thread.interrupt();
+            }
+        }
+
+        void detachThread() {
+            runningThread.set(null);
         }
 
         void markCancelRequested() {
             cancelRequested.set(true);
+            if (interruptOnCancel) {
+                Thread t = runningThread.get();
+                if (t != null) {
+                    t.interrupt();
+                }
+            }
+        }
+
+        void interruptForDeadline() {
+            Thread t = runningThread.get();
+            if (t != null) {
+                t.interrupt();
+            }
         }
 
         List<CommitHook> commitHooks() {
             return hooks;
+        }
+
+        List<StagedPush<?>> stagedPushes() {
+            return staged;
         }
 
         Map<String, String> systemMeta() {
@@ -1574,6 +1811,16 @@ public final class VardeEngine implements Varde {
         @Override
         public String identifier() {
             return row.identifier();
+        }
+
+        @Override
+        public @Nullable Long parentId() {
+            return row.parentId();
+        }
+
+        @Override
+        public @Nullable Long rootId() {
+            return row.rootId();
         }
 
         @Override
@@ -1621,8 +1868,42 @@ public final class VardeEngine implements Varde {
         }
 
         @Override
+        public Instant deadline() {
+            return batchDeadline.instant();
+        }
+
+        @Override
+        public Instant extendDeadline(Duration atLeast) {
+            return batchDeadline.extend(atLeast);
+        }
+
+        @Override
         public void onCommit(CommitHook hook) {
             hooks.add(Objects.requireNonNull(hook, "hook"));
+        }
+
+        @Override
+        public <C> void push(TaskDraft<C> draft) {
+            Objects.requireNonNull(draft, "draft");
+            long root = row.rootId() != null ? row.rootId() : row.taskId();
+            staged.add(new StagedPush<>(List.of(draft), row.taskId(), root));
+        }
+
+        @Override
+        public <C> void pushAll(List<TaskDraft<C>> drafts) {
+            Objects.requireNonNull(drafts, "drafts");
+            if (drafts.isEmpty()) {
+                return;
+            }
+            List<TaskDraft<C>> copy = List.copyOf(drafts);
+            String firstTopic = copy.getFirst().topic().name();
+            for (int i = 1; i < copy.size(); i++) {
+                if (!copy.get(i).topic().name().equals(firstTopic)) {
+                    throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
+                }
+            }
+            long root = row.rootId() != null ? row.rootId() : row.taskId();
+            staged.add(new StagedPush<>(copy, row.taskId(), root));
         }
     }
 

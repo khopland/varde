@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS varde.task_body (
     payload       bytea,
     headers       jsonb NOT NULL DEFAULT '{}'::jsonb,
     system_meta   jsonb NOT NULL DEFAULT '{}'::jsonb,
+    parent_id     bigint,
+    root_id       bigint,
     PRIMARY KEY (created_at, id)
 ) PARTITION BY RANGE (created_at);
 
@@ -204,7 +206,9 @@ CREATE TABLE IF NOT EXISTS varde.dead_letter (
     payload       bytea,
     headers       jsonb NOT NULL DEFAULT '{}'::jsonb,
     system_meta   jsonb NOT NULL DEFAULT '{}'::jsonb,
-    last_error    text
+    last_error    text,
+    parent_id     bigint,
+    root_id       bigint
 );
 
 CREATE INDEX IF NOT EXISTS dead_letter_topic_ident_idx

@@ -83,6 +83,7 @@ public interface Varde extends AutoCloseable {
         private Duration nodeLease = Duration.ofSeconds(30);
         private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
         private int maxDbInFlight = 16;
+        private int maxPayloadBytes = 0;
         private TransactionBinding transactionBinding = TransactionBinding.NONE;
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
         private final List<VardeObserver> observers = new ArrayList<>();
@@ -149,6 +150,15 @@ public interface Varde extends AutoCloseable {
                 throw new IllegalArgumentException("maxDbInFlight must be >= 1");
             }
             this.maxDbInFlight = maxDbInFlight;
+            return this;
+        }
+
+        /** Maximum encoded payload size in bytes allowed on any push; 0 (default) means unlimited. */
+        public Builder maxPayloadBytes(int maxPayloadBytes) {
+            if (maxPayloadBytes < 0) {
+                throw new IllegalArgumentException("maxPayloadBytes must be >= 0");
+            }
+            this.maxPayloadBytes = maxPayloadBytes;
             return this;
         }
 
@@ -243,6 +253,7 @@ public interface Varde extends AutoCloseable {
                 nodeLease,
                 shutdownDrainTimeout,
                 maxDbInFlight,
+                maxPayloadBytes,
                 transactionBinding,
                 clockOffsetSupplier,
                 VardeObserver.composite(observers),

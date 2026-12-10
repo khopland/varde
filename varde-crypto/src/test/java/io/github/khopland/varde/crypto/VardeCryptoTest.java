@@ -7,6 +7,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -15,12 +16,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+import io.github.khopland.varde.junit.TestTask;
+import io.github.khopland.varde.steps.Pipeline;
+import io.github.khopland.varde.steps.TaskKey;
 
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -214,6 +219,102 @@ class VardeCryptoTest {
             } finally {
                 varde.close();
             }
+        }
+    }
+
+    @Test
+    void batchHandlerRunsAPlaintextPipelineOnAnEncryptedTopicAndDecidesTasksItCannotOpen() throws Exception {
+        TopicRef<TaxPayload> taxBatch = TopicRef.of("tax-batch", TaxPayload.class);
+        TaskKey<String> subject = TaskKey.of("subject");
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            PostgresKeyStore keyStore = new PostgresKeyStore(db.dataSource(), KeyWrapper.aesGcm(KEK_1), SUBJECT_HASH_KEY);
+            PostgresKeyStore.migrate(db.dataSource());
+            VardeCrypto crypto = new VardeCrypto(keyStore, new JacksonPayloadCodecs(JsonMapper.builder().build()));
+
+            List<String> seen = new CopyOnWriteArrayList<>();
+            List<Integer> batchSizes = new CopyOnWriteArrayList<>();
+            // Written against the logical payload type, exactly as it would be for a plaintext topic.
+            Pipeline<TaxPayload> pipeline = Pipeline.<TaxPayload>builder()
+                .withBatch((tasks, supplement) -> {
+                    batchSizes.add(tasks.size());
+                    return Map.of();
+                })
+                .provideEach(subject, task -> VardeCrypto.decrypted(task).subjectId())
+                .requireEach(subject, (task, subjectId) -> {
+                    TaxPayload payload = Objects.requireNonNull(task.payload());
+                    if (payload.amountNok() < 0) {
+                        throw new IllegalStateException("Negative amount for " + payload.fnr() + " " + payload.fullName());
+                    }
+                    if (payload.amountNok() == 0) {
+                        return Decision.deadLetter(new IllegalArgumentException("Invalid fnr " + payload.fnr()));
+                    }
+                    VardeCrypto.DecryptedTask<TaxPayload> decrypted = VardeCrypto.decrypted(task);
+                    assertThat(task.identifier()).startsWith("tok:");
+                    seen.add(subjectId + "|" + decrypted.rawIdentifier() + "|" + payload.amountNok()
+                        + "|" + decrypted.sensitiveHeaders().get("email"));
+                    return Decision.success();
+                })
+                .build();
+
+            Varde varde = Varde.builder(db.dataSource())
+                .migrateSchema(false)
+                .managePartitions(false)
+                .heartbeatInterval(Duration.ofMillis(100))
+                .nodeLease(Duration.ofSeconds(2))
+                .topicBatch(VardeCrypto.wireTopic(taxBatch), TopicOptions.builder()
+                    .retryPolicy(RetryPolicy.none())
+                    .concurrency(1)
+                    .batchSize(16)
+                    .pollInterval(Duration.ofMillis(20))
+                    .build(), crypto.decryptingBatchHandler(taxBatch, pipeline))
+                .build();
+
+            // Everything is queued before the node starts so it arrives as one batch.
+            for (int amount : new int[] {100, 101, 102, 0, -1}) {
+                varde.push(crypto.encryptDraft(taxBatch, "subj-ola", "11223344556",
+                    new TaxPayload("11223344556", "Ola Nordmann", amount), Map.of("email", "ola@example.no")));
+            }
+            varde.push(crypto.encryptDraft(taxBatch, "subj-kari", "99887766554",
+                new TaxPayload("99887766554", "Kari Nordmann", 7), Map.of()));
+            keyStore.shred("subj-kari");
+            varde.push(TaskDraft.of(VardeCrypto.wireTopic(taxBatch), "tok:forged", new byte[] {1, 2, 3}));
+
+            varde.start();
+            try {
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (System.nanoTime() < deadline
+                    && (varde.admin().deadLetters(VardeCrypto.wireTopic(taxBatch), 10).size() < 3
+                        || varde.admin().recentOutcomes(VardeCrypto.wireTopic(taxBatch), 10).size() < 4)) {
+                    Thread.sleep(20);
+                }
+
+                assertThat(batchSizes).containsExactly(5);
+                assertThat(seen).containsExactlyInAnyOrder(
+                    "subj-ola|11223344556|100|ola@example.no",
+                    "subj-ola|11223344556|101|ola@example.no",
+                    "subj-ola|11223344556|102|ola@example.no");
+                assertThat(varde.admin().recentOutcomes(VardeCrypto.wireTopic(taxBatch), 10))
+                    .extracting(VardeAdmin.CompletedTask::outcome)
+                    .containsExactlyInAnyOrder(
+                        VardeAdmin.Outcome.SUCCEEDED,
+                        VardeAdmin.Outcome.SUCCEEDED,
+                        VardeAdmin.Outcome.SUCCEEDED,
+                        VardeAdmin.Outcome.CANCELLED);
+                var deadLetters = varde.admin().deadLetters(VardeCrypto.wireTopic(taxBatch), 10);
+                assertThat(deadLetters).hasSize(3);
+                for (var dl : deadLetters) {
+                    assertThat(dl.lastError())
+                        .isNotBlank()
+                        .doesNotContain("11223344556")
+                        .doesNotContain("Nordmann");
+                }
+            } finally {
+                varde.close();
+            }
+
+            assertThatThrownBy(() -> VardeCrypto.decrypted(TestTask.of("plain", "x")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("decryptingBatchHandler");
         }
     }
 }

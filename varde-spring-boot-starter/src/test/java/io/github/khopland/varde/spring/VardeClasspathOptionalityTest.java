@@ -3,6 +3,7 @@ package io.github.khopland.varde.spring;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.crypto.VardeCrypto;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -20,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Verifies all optional Spring Boot 4 auto-configurations load cleanly with zero NoClassDefFoundError
- * when HikariCP, Micrometer, varde-recurring, varde-ui, or Jackson 3 are absent from the classpath.
+ * when HikariCP, Micrometer, varde-recurring, varde-ui, varde-crypto, or Jackson 3 are absent from the classpath.
  */
 class VardeClasspathOptionalityTest {
 
@@ -32,9 +33,11 @@ class VardeClasspathOptionalityTest {
             VardeAutoConfiguration.class,
             VardeQueueMetricsAutoConfiguration.class,
             VardeRecurringAutoConfiguration.class,
-            VardeUiAutoConfiguration.class
+            VardeUiAutoConfiguration.class,
+            VardeCryptoAutoConfiguration.class
         ))
-        .withPropertyValues("varde.auto-start=false")
+        // KEKs set so the crypto auto-configuration would create beans if its classes were present
+        .withPropertyValues("varde.auto-start=false", "varde.crypto.keks.k1=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
         .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"));
 
     @Test
@@ -46,6 +49,7 @@ class VardeClasspathOptionalityTest {
                 ObservationRegistry.class,
                 VardeScheduler.class,
                 VardeUiServer.class,
+                VardeCrypto.class,
                 tools.jackson.databind.json.JsonMapper.class
             ))
             .run(ctx -> {
@@ -58,6 +62,7 @@ class VardeClasspathOptionalityTest {
                 assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(JacksonPayloadCodecs.class);
+                assertThat(ctx).doesNotHaveBean(VardeCryptoProperties.class);
             });
     }
 }

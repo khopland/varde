@@ -140,6 +140,43 @@ assertThat(VALIDATE.apply(tasks.get(0), TaskSupplement.of(CUSTOMER, inactiveCust
     .isEqualTo(Decision.filtered("customer inactive"));
 ```
 
+## Encrypted Topics (`varde-crypto`)
+
+`varde-crypto` keeps personal data out of Postgres: the payload, the raw identifier, the subject id, and sensitive
+headers travel inside an AES-256-GCM envelope; the stored identifier is a per-subject HMAC token; errors are scrubbed
+before they reach `dead_letter.last_error`; and `shred(subjectId)` makes every task of that subject unreadable
+(handlers then cancel or dead-letter it, per `varde.crypto.on-shredded`).
+
+With the starter, setting the keys is enough to get a `VardeCrypto` bean backed by `PostgresKeyStore`:
+
+```yaml
+varde:
+  crypto:
+    keks:                                  # base64, 32 bytes each; wrap the per-subject keys stored in Postgres
+      kek-2026: ${VARDE_KEK_2026}
+    subject-hash-key: ${VARDE_SUBJECT_HASH_KEY}   # base64, >= 32 bytes; hashes subject ids
+```
+
+Define your own `KeyWrapper` bean to keep KEKs in a KMS or Vault (the key store is still built from it), or your
+own `KeyProvider` or `VardeCrypto` to replace the rest. Encrypted topics are registered on the wire topic, with
+either a single-task handler or any batch handler, including a `Pipeline` written for the plaintext payload:
+
+```java
+@Bean
+VardeConfigurer taxTopics(VardeCrypto crypto, Pipeline<TaxReturn> assess) {
+    return b -> b
+        .topic(VardeCrypto.wireTopic(NOTICES), options, crypto.decryptingHandler(NOTICES, task -> {
+            mailer.send(task.sensitiveHeaders().get("email"), task.payload());
+            return Decision.success();
+        }))
+        .topicBatch(VardeCrypto.wireTopic(RETURNS), options, crypto.decryptingBatchHandler(RETURNS, assess));
+}
+
+varde.push(crypto.encryptDraft(RETURNS, subjectId, rawIdentifier, taxReturn, Map.of("email", email)));
+```
+
+Inside a batch handler, `VardeCrypto.decrypted(task)` gives a step the subject, raw identifier, and sensitive headers.
+
 ## Operations (`VardeAdmin` and `varde-ui`)
 
 `varde.admin()` covers day-one operator work. Every action that makes work runnable announces the affected
@@ -246,14 +283,20 @@ These are deliberate choices, not omissions:
 | `varde.ui.enabled` | `false` | Enable JDK 25 virtual-thread admin UI server (`varde-ui`) |
 | `varde.ui.host` / `varde.ui.port` | `127.0.0.1` / `8085` | Bind host & port (non-loopback requires `bearer-token` or custom authorizer) |
 | `varde.ui.bearer-token` | unset | Constant-time Bearer token enforced on all `/api/*` reads and writes |
+| `varde.crypto.keks.<id>` | unset | Base64 32-byte KEKs; setting one auto-configures `KeyWrapper`, `PostgresKeyStore`, and `VardeCrypto` |
+| `varde.crypto.active-kek-id` | the only KEK | KEK that wraps new subject keys (required with more than one) |
+| `varde.crypto.subject-hash-key` | unset | Base64 key (>= 32 bytes) hashing subject ids; required for `PostgresKeyStore` |
+| `varde.crypto.on-shredded` | `cancel` | `cancel` or `dead-letter` tasks whose subject has been shredded |
+| `varde.crypto.migrate-schema` | inherits `varde.migrate-schema` | Auto-create the `varde.crypto_key` table |
+| `varde.crypto.enabled` | `true` | Set `false` to skip the crypto auto-configuration |
 
 ## Modules
 
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
 - `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, batch-step `Pipeline`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
-- `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui` auto-wiring, and `SmartLifecycle`.
+- `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui`/`varde-crypto` auto-wiring, and `SmartLifecycle`.
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`); `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks; and `TestTask` for testing handlers and pipeline steps without a database.
-- `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, and GDPR crypto-shredding.
+- `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

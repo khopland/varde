@@ -285,6 +285,10 @@ public final class PostgresProtocol {
         return adminStore.cancelTasks(conn, taskIds);
     }
 
+    public int cancelPending(Connection conn, short topicId, String identifier) throws SQLException {
+        return adminStore.cancelPending(conn, topicId, identifier);
+    }
+
     public Optional<NewTask> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
         return adminStore.replayOutcome(conn, taskId, completedAt);
     }

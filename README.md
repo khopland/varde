@@ -49,6 +49,19 @@ takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
+A producer can withdraw work it queued earlier with `varde.cancelPending(topic, identifier)` (or the same method on
+`varde.on(connection)`). It runs in the caller's transaction, like a push, and cancels every ready or scheduled task
+for that identifier that no worker has claimed yet; those tasks finish as `CANCELLED`. Tasks that were ever claimed,
+including ones waiting to retry, are left alone. It returns how many tasks it cancelled.
+
+```java
+@Transactional
+public void cancelOrder(long orderId) {
+    orders.markCancelled(orderId);
+    varde.cancelPending(SHIPMENTS, "order-" + orderId); // rolls back with the order update
+}
+```
+
 Idle workers elect a single poller per topic (rather than polling from every concurrency slot) and poll every
 `pollInterval` (250 ms) only while the node's `LISTEN` connection is down. While it is up, pushes, completions, admin
 actions, and housekeeping on any node wake workers directly, so an idle topic re-polls only once every

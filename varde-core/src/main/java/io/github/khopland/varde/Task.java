@@ -65,13 +65,19 @@ public interface Task<T> {
      */
     Instant extendDeadline(Duration atLeast);
 
-    /** Registers a JDBC callback executed inside the task's completion transaction (only on {@link Decision#success()}). */
+    /**
+     * Registers a JDBC callback executed inside the task's completion transaction (only on
+     * {@link Decision#success()}). Follow-up work may also be staged via {@link #push} /
+     * {@link #pushAll} / {@link #coalesce} from inside the hook (e.g. conditional fan-in triggers);
+     * hooks must be idempotent if the completion transaction is retried on a transient SQL error.
+     */
     void onCommit(CommitHook hook);
 
     /**
      * Stages a downstream task to be enqueued atomically inside this task's completion transaction
      * (only when this task finishes with {@link Decision#success()}), automatically threading
-     * {@code parentId}/{@code rootId} lineage and waking downstream workers post-commit.
+     * {@code parentId}/{@code rootId} lineage and waking downstream workers post-commit. May be
+     * called either during handler execution or from inside a {@link #onCommit(CommitHook)} hook.
      */
     <C> void push(TaskDraft<C> draft);
 

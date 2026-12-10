@@ -17,6 +17,8 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.TaskInterceptor;
+import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import io.micrometer.core.instrument.MeterRegistry;
@@ -28,6 +30,7 @@ import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.annotation.Transactional;
@@ -56,6 +59,7 @@ class VardeSpringBootTest {
     static final List<CustomPayload> PROCESSED_CUSTOM = new CopyOnWriteArrayList<>();
     static final List<String> CAPTURED_TRACEPARENTS = new CopyOnWriteArrayList<>();
     static final List<Map<String, String>> HANDLER_HEADERS = new CopyOnWriteArrayList<>();
+    static final List<String> EXTENSION_ORDER = new CopyOnWriteArrayList<>();
 
     @Autowired
     Varde varde;
@@ -109,10 +113,14 @@ class VardeSpringBootTest {
     void multiplePayloadCodecsBeansAllRegisterWithoutDroppingJackson() throws Exception {
         varde.push(TaskDraft.of(CUSTOM, "c-1", new CustomPayload("hello")));
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && PROCESSED_CUSTOM.isEmpty()) {
+        while (System.nanoTime() < deadline && (PROCESSED_CUSTOM.isEmpty() || EXTENSION_ORDER.size() < 4)) {
             Thread.sleep(20);
         }
         assertThat(PROCESSED_CUSTOM).containsExactly(new CustomPayload("hello"));
+        assertThat(EXTENSION_ORDER).containsExactly("first:before", "second:before", "second:after", "first:after");
+        assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
+        assertThat(healthIndicator.health().getDetails())
+            .containsEntry("extensions", Map.of("first-ext", Map.of("custom-codec", "READY")));
     }
 
     @Test
@@ -191,6 +199,63 @@ class VardeSpringBootTest {
                     return new CustomPayload(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
                 }
             } : null;
+        }
+
+        @Bean
+        @Order(1)
+        TopicExtension firstExtension() {
+            return new TopicExtension() {
+                @Override
+                public String name() {
+                    return "first-ext";
+                }
+
+                @Override
+                public boolean appliesTo(String topic, TopicOptions options) {
+                    return CUSTOM.name().equals(topic);
+                }
+
+                @Override
+                public TaskInterceptor taskInterceptor(String topic, TopicOptions options) {
+                    return (task, next) -> {
+                        EXTENSION_ORDER.add("first:before");
+                        Decision d = next.proceed();
+                        EXTENSION_ORDER.add("first:after");
+                        return d;
+                    };
+                }
+
+                @Override
+                public Map<String, String> diagnostics() {
+                    return Map.of(CUSTOM.name(), "READY");
+                }
+            };
+        }
+
+        @Bean
+        @Order(2)
+        TopicExtension secondExtension() {
+            return new TopicExtension() {
+                @Override
+                public String name() {
+                    return "second-ext";
+                }
+
+                @Override
+                public boolean appliesTo(String topic, TopicOptions options) {
+                    return CUSTOM.name().equals(topic);
+                }
+
+                @Override
+                public TaskInterceptor taskInterceptor(String topic, TopicOptions options) {
+                    return (task, next) -> {
+                        EXTENSION_ORDER.add("second:before");
+                        Decision d = next.proceed();
+                        EXTENSION_ORDER.add("second:after");
+                        return d;
+                    };
+                }
+            };
         }
 
         @Bean

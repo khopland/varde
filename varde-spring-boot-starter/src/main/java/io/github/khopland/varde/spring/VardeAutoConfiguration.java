@@ -5,6 +5,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.jspecify.annotations.Nullable;
@@ -44,6 +45,7 @@ public class VardeAutoConfiguration {
         @Nullable VardeHeartbeatPool heartbeatPool,
         ObjectProvider<PayloadCodecs> codecProviders,
         ObjectProvider<VardeObserver> observerProviders,
+        ObjectProvider<TopicExtension> extensionProviders,
         ObjectProvider<VardeConfigurer> configurers
     ) {
         Varde.Builder builder = Varde.builder(dataSource)
@@ -76,9 +78,10 @@ public class VardeAutoConfiguration {
             builder.nodeName(properties.getNodeName());
         }
 
-        // Register ALL PayloadCodecs and VardeObserver beans in order
+        // Register ALL PayloadCodecs, VardeObserver, and TopicExtension beans in order
         codecProviders.orderedStream().forEach(builder::codecs);
         observerProviders.orderedStream().forEach(builder::observer);
+        extensionProviders.orderedStream().forEach(builder::extension);
         configurers.orderedStream().forEach(c -> c.configure(builder));
 
         // Apply per-topic YAML overrides after all configurers have registered their topics

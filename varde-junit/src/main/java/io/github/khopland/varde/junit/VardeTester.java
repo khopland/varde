@@ -134,6 +134,26 @@ public final class VardeTester {
             if (stats.ready() == 0 && stats.active() == 0 && stats.scheduled() == 0) {
                 return stats;
             }
+            if (stats.ready() > 0 && stats.active() == 0) {
+                Optional<Duration> gateDefer = earliestGateDeferDelay(topic.name());
+                if (gateDefer.isPresent()) {
+                    if (System.nanoTime() > deadline) {
+                        throw new AssertionError("Timed out draining claim-gated tasks on " + topic.name() + ": " + stats);
+                    }
+                    Duration delta = gateDefer.get();
+                    if (clockAdvancer != null) {
+                        clockAdvancer.accept(delta.plusMillis(1));
+                        runHousekeepingAll();
+                        wakeAll();
+                    } else {
+                        long sleepMs = Math.min(Math.max(10L, delta.toMillis() + 5L),
+                            Math.max(10L, (deadline - System.nanoTime()) / 1_000_000L));
+                        sleepQuietly(sleepMs);
+                        wakeAll();
+                    }
+                    continue;
+                }
+            }
             if (stats.ready() > 0 || stats.active() > 0) {
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("Timed out draining " + topic.name() + ": " + stats);
@@ -331,18 +351,53 @@ public final class VardeTester {
                 return false;
             }
             VardeAdmin.TopicStats stats = admin.stats(focusedTopic);
-            return stats.ready() > 0 || stats.active() > 0;
+            if (stats.active() > 0) {
+                return true;
+            }
+            return stats.ready() > 0 && !isDeferredEverywhere(focusedTopic);
         }
         for (VardeAdmin.TopicInfo info : admin.topics()) {
             if (info.paused() || !hasUnheldWorker(info.name())) {
                 continue;
             }
             VardeAdmin.TopicStats stats = admin.stats(info.name());
-            if (stats.ready() > 0 || stats.active() > 0) {
+            if (stats.active() > 0) {
+                return true;
+            }
+            if (stats.ready() > 0 && !isDeferredEverywhere(info.name())) {
                 return true;
             }
         }
         return false;
+    }
+
+    private boolean isDeferredEverywhere(String topicName) {
+        boolean hasUnheld = false;
+        for (VardeEngine engine : engines) {
+            if (engine.processingTopicNames().contains(topicName) && !engine.isTopicHeld(topicName)) {
+                hasUnheld = true;
+                if (engine.claimGateDeferDelay(topicName).isEmpty()) {
+                    return false;
+                }
+            }
+        }
+        return hasUnheld;
+    }
+
+    private Optional<Duration> earliestGateDeferDelay(String topicName) {
+        Duration earliest = null;
+        for (VardeEngine engine : engines) {
+            if (engine.processingTopicNames().contains(topicName) && !engine.isTopicHeld(topicName)) {
+                Optional<Duration> delay = engine.claimGateDeferDelay(topicName);
+                if (delay.isEmpty()) {
+                    return Optional.empty();
+                }
+                if (earliest == null || delay.get().compareTo(earliest) < 0) {
+                    earliest = delay.get();
+                }
+            }
+        }
+        return Optional.ofNullable(earliest);
     }
 
     private boolean hasUnheldWorker(String topicName) {

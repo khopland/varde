@@ -214,7 +214,9 @@ These are deliberate choices, not omissions:
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
 - **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter` and `maxActivePerGroup`) are the
-  only orderings; there are no lanes, rate limits, circuit breakers, flows/feeds, or `suspendedUntil`.
+  only orderings in the SQL state machine; there are no lanes, flows/feeds, or `suspendedUntil`. Topic-level traffic
+  controls (such as rate limiters and circuit breakers) can be built on top via the JVM `TopicExtension` API
+  (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming.
 
 ## Spring Boot Configuration (`varde.*`)
 

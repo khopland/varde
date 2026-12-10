@@ -509,9 +509,9 @@ $$;
 -- SINGULAR candidates for one shard, in claim order (priority DESC, task_id ASC).
 -- A row qualifies only if its key has:
 --   * no active task;
---   * no earlier task that was claimed and is waiting to run again (retry backoff,
---     uncounted retry or Decision.later) -- it keeps its place in line regardless of
---     block_lane_on_dead_letter;
+--   * no claimed task ahead of it in (priority DESC, task_id ASC) order that is waiting to
+--     run again (retry backoff, uncounted retry or Decision.later) -- it keeps its place in
+--     line regardless of block_lane_on_dead_letter;
 --   * no dead letter, when block_lane_on_dead_letter is set.
 -- Read-only: _claim calls it after taking the shard lock and locks the rows it takes.
 -- PlanAuditTest mirrors this query; keep the two in step.
@@ -548,7 +548,7 @@ BEGIN
             AND r.identifier = q.identifier
             AND r.state = 2
             AND r.claims > 0
-            AND r.task_id < q.task_id
+            AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
       )
       AND (
           NOT p_block_dl

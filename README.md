@@ -278,6 +278,11 @@ mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=c
 mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=<seed> -Dvarde.random.steps=<step>
 ```
 
+[`model/Shards.tla`](model/README.md) is a TLA+ model of the sharded `SINGULAR` claim protocol under
+`READ COMMITTED`, checked with TLC in CI whenever the model or the SQL functions change. It checks that at most
+one task per identifier runs, that claims keep the documented order, that no task is lost, and that nothing is
+wedged once pushing stops.
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).

@@ -11,9 +11,11 @@ public enum Ordering {
      *
      * <ul>
      *   <li><b>Order</b> is priority first, then push order ({@code task_id}). A higher-priority task
-     *       runs before earlier lower-priority tasks for the same identifier.</li>
+     *       runs before lower-priority tasks for the same identifier.</li>
      *   <li><b>A claimed task keeps its place.</b> While it waits to run again (retry backoff or
-     *       {@link Decision#later}), later tasks for its identifier wait too.</li>
+     *       {@link Decision#later}), tasks behind it in {@code (priority, task_id)} order for its
+     *       identifier wait too; higher-priority tasks (or earlier tasks of the same priority) are
+     *       not held back.</li>
      *   <li><b>Dead letters</b> leave the line by default; set
      *       {@link TopicOptions.Builder#blockLaneOnDeadLetter(boolean)} to hold the identifier until the
      *       dead letter is revived or discarded.</li>

@@ -28,8 +28,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Replays the TLA+ counterexamples from pgtasks's READ COMMITTED model directly against
- * Varde's VOLATILE PL/pgSQL state machine on Postgres 17.
+ * Replays TLA+ counterexamples directly against Varde's VOLATILE PL/pgSQL state machine on Postgres 17:
+ * those from pgtasks's READ COMMITTED model, and those found by Varde's own model of the sharded
+ * SINGULAR protocol ({@code model/Shards.tla}).
  */
 class TlaCounterexampleReplayTest {
 
@@ -318,6 +319,122 @@ class TlaCounterexampleReplayTest {
                     assertThat(rs.next()).isTrue();
                     assertThat(rs.getShort(1)).isEqualTo((short) 0);
                 }
+            }
+        }
+    }
+
+    /**
+     * Replays the Shards.tla counterexample to "priority first": a waiting retry holds back only tasks behind
+     * it in {@code (priority DESC, task_id ASC)} order, matching claim order when it becomes due.
+     *
+     * <p>Covers both halves of the rule:
+     * <ul>
+     *   <li>A higher-priority task pushed after a lower-priority waiting retry is not held behind it and runs
+     *       ahead of both the retry and an earlier lower-priority task.</li>
+     *   <li>A higher-priority waiting retry holds back an earlier lower-priority task, and a same-priority
+     *       waiting retry still holds back tasks pushed after it.</li>
+     * </ul>
+     */
+    @Test
+    void waitingRetryOrdersByPriorityAndTaskId() throws SQLException {
+        String topic = "tla-waiting-retry-order";
+        try (Connection conn = ds.getConnection()) {
+            short topicId = ensureTopic(conn, topic, 1, 0);
+            long node = registerNode(conn, "held-node", 60_000);
+
+            long delayed = pushWithPriority(conn, topic, 0, true);
+            long first = pushWithPriority(conn, topic, 0, false);
+            long afterFirst = pushWithPriority(conn, topic, 0, false);
+            // A delayed task that has never run does not block its identifier
+            assertThat(claimIds(conn, topicId, node)).containsExactly(first);
+            failWithRetry(conn, node, first, 3_600_000);
+
+            runNow(conn, delayed);
+            long urgent = pushWithPriority(conn, topic, 1, false);
+
+            // urgent (prio 1) beats both first (prio 0, retrying) and delayed (prio 0, earlier id)
+            assertThat(claimIds(conn, topicId, node)).containsExactly(urgent);
+            // If urgent itself fails and retries, it holds back delayed (prio 0) and afterFirst (prio 0)
+            failWithRetry(conn, node, urgent, 3_600_000);
+            assertThat(claimIds(conn, topicId, node)).isEmpty();
+
+            runNow(conn, urgent);
+            assertThat(claimIds(conn, topicId, node)).containsExactly(urgent);
+            complete(conn, node, urgent, 2);
+
+            // With urgent done, delayed (id < first) is ahead of the retrying first; afterFirst (id > first) waits
+            assertThat(claimIds(conn, topicId, node)).containsExactly(delayed);
+            complete(conn, node, delayed, 1);
+            assertThat(claimIds(conn, topicId, node)).isEmpty();
+
+            // Once first is due, it runs ahead of afterFirst
+            runNow(conn, first);
+            assertThat(claimIds(conn, topicId, node)).containsExactly(first);
+            complete(conn, node, first, 2);
+            assertThat(claimIds(conn, topicId, node)).containsExactly(afterFirst);
+            complete(conn, node, afterFirst, 1);
+        }
+    }
+
+    private static long pushWithPriority(Connection conn, String topic, int priority, boolean delayed) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT varde.push(?, 'k', '\\x00'::bytea, 'bin', '{}'::jsonb, false, ?, NULL, NULL, "
+                + "CASE WHEN ? THEN now() + interval '1 hour' END)")) {
+            ps.setString(1, topic);
+            ps.setInt(2, priority);
+            ps.setBoolean(3, delayed);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static List<Long> claimIds(Connection conn, short topicId, long nodeId) throws SQLException {
+        List<Long> ids = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT task_id FROM varde._claim(?, ?, 10, 0) ORDER BY task_id")) {
+            ps.setShort(1, topicId);
+            ps.setLong(2, nodeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getLong(1));
+                }
+            }
+        }
+        return ids;
+    }
+
+    private static void failWithRetry(Connection conn, long nodeId, long taskId, long retryMs) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT dead FROM varde._fail_batch(?, ARRAY[?::bigint], ARRAY[1], ARRAY[0::smallint], ARRAY['boom'], ARRAY[?::bigint])")) {
+            ps.setLong(1, nodeId);
+            ps.setLong(2, taskId);
+            ps.setLong(3, retryMs);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getBoolean(1)).isFalse();
+            }
+        }
+    }
+
+    private static void runNow(Connection conn, long taskId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT sum(affected) FROM varde._run_now(ARRAY[?::bigint])")) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                assertThat(rs.getInt(1)).isEqualTo(1);
+            }
+        }
+    }
+
+    private static void complete(Connection conn, long nodeId, long taskId, int claims) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._complete_batch(?, ARRAY[?::bigint], ARRAY[?::int])")) {
+            ps.setLong(1, nodeId);
+            ps.setLong(2, taskId);
+            ps.setInt(3, claims);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                assertThat(rs.getInt(1)).isEqualTo(1);
             }
         }
     }

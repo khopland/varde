@@ -4,3 +4,5 @@ target/
 .DS_Store
 *.log
 .plans/
+model/states/
+model/*_TTrace_*

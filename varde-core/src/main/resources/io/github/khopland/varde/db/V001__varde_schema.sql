@@ -155,7 +155,7 @@ CREATE INDEX IF NOT EXISTS run_queue_shard_ready_idx
 -- Every such row has claims > 0 (failures > 0 implies claims > 0), so the predicate is
 -- claims > 0 rather than failures > 0, which would miss uncounted retries and Decision.later.
 CREATE INDEX IF NOT EXISTS run_queue_lane_wait_idx
-    ON varde.run_queue (topic_id, identifier, task_id)
+    ON varde.run_queue (topic_id, identifier, priority DESC, task_id ASC)
     WHERE state = 2 AND claims > 0;
 
 -- Scheduled promotion & TTL expiry

@@ -931,7 +931,7 @@ class SqlStateMachineRandomTest {
                 if (blockDl && dead.values().stream().anyMatch(d -> d.topic() == t && d.ident().equals(q.ident))) {
                     hit("claim.singular-dead-letter-blocked");
                 } else if (queue.values().stream().anyMatch(o -> o.topic == t && o.ident.equals(q.ident)
-                    && (o.state == 1 || (o.state == 2 && o.claims > 0 && o.id < q.id)))) {
+                    && (o.state == 1 || (o.state == 2 && o.claims > 0 && CLAIM_ORDER.compare(o, q) < 0)))) {
                     hit("claim.singular-blocked");
                 }
             }
@@ -939,7 +939,7 @@ class SqlStateMachineRandomTest {
                 .filter(q -> shard(q.ident) == shard)
                 .filter(q -> queue.values().stream().noneMatch(a -> a.topic == t && a.ident.equals(q.ident) && a.state == 1))
                 .filter(q -> queue.values().stream().noneMatch(w -> w.topic == t && w.ident.equals(q.ident)
-                    && w.state == 2 && w.claims > 0 && w.id < q.id))
+                    && w.state == 2 && w.claims > 0 && CLAIM_ORDER.compare(w, q) < 0))
                 .filter(q -> !blockDl || dead.values().stream().noneMatch(d -> d.topic() == t && d.ident().equals(q.ident)))
                 .sorted(CLAIM_ORDER)
                 .limit(limit)

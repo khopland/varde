@@ -1,0 +1,559 @@
+package io.github.khopland.varde.bench;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Self-contained Postgres 17 end-to-end benchmark harness for Varde.
+ *
+ * <p>Run directly via:
+ * <pre>
+ *   mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
+ * </pre>
+ * Or point at an external Postgres 17 instance:
+ * <pre>
+ *   mvn -pl varde-bench -am test-compile exec:java \
+ *       -Dexec.args="--jdbc-url=jdbc:postgresql://localhost:5432/varde_bench --user=postgres --password=postgres --tasks=20000"
+ * </pre>
+ */
+public final class VardeBenchmark {
+
+    private VardeBenchmark() {}
+
+    public record Config(
+        int tasks,
+        int latencySamples,
+        int nodes,
+        @Nullable String jdbcUrl,
+        @Nullable String user,
+        @Nullable String password,
+        @Nullable Path jsonOut
+    ) {}
+
+    public record ScenarioResult(
+        String name,
+        int pushed,
+        int executed,
+        int coalesced,
+        double pushPerSec,
+        double drainPerSec,
+        double walBytesPerTask,
+        long runQueueBytes,
+        long taskBodyBytes,
+        long taskOutcomeBytes,
+        double p50Ms,
+        double p95Ms,
+        double p99Ms,
+        int singularOverlaps
+    ) {}
+
+    public static void main(String[] args) throws Exception {
+        Config cfg = parseArgs(args);
+        List<ScenarioResult> results = runAll(cfg);
+        printTable(results);
+        if (cfg.jsonOut() != null) {
+            Files.writeString(cfg.jsonOut(), toJson(results), StandardCharsets.UTF_8);
+            System.out.println("Wrote JSON benchmark report to: " + cfg.jsonOut().toAbsolutePath());
+        }
+    }
+
+    public static List<ScenarioResult> runAll(Config cfg) throws Exception {
+        List<ScenarioResult> results = new ArrayList<>();
+        results.add(runThroughputScenario("fifo-256b", Ordering.FIFO, 256, 50, 4, cfg.tasks(), cfg.tasks(), cfg));
+        results.add(runThroughputScenario("fifo-2kb", Ordering.FIFO, 2048, 50, 4, cfg.tasks(), cfg.tasks(), cfg));
+        results.add(runThroughputScenario("singular-64shard", Ordering.SINGULAR, 256, 10, 6, 100, cfg.tasks(), cfg));
+        results.add(runCoalesceScenario("singular-coalesce", 256, Math.max(500, cfg.tasks() / 2), 16, cfg));
+        results.add(runLatencyScenario("wakeup-notify", true, Duration.ofSeconds(5), cfg.latencySamples(), cfg));
+        results.add(runLatencyScenario("wakeup-poll-50ms", false, Duration.ofMillis(50), cfg.latencySamples(), cfg));
+        return results;
+    }
+
+    private static ScenarioResult runThroughputScenario(
+        String name,
+        Ordering ordering,
+        int payloadBytes,
+        int batchSize,
+        int concurrency,
+        int distinctKeys,
+        int totalTasks,
+        Config cfg
+    ) throws Exception {
+        TopicRef<byte[]> topic = TopicRef.of("bench-" + name, byte[].class);
+        byte[] payload = new byte[payloadBytes];
+        new Random(42L + payloadBytes).nextBytes(payload);
+
+        try (BenchDb db = openDb(cfg)) {
+            CountDownLatch allDone = new CountDownLatch(totalTasks);
+            Set<String> activeKeys = ConcurrentHashMap.newKeySet();
+            AtomicInteger overlaps = new AtomicInteger();
+            AtomicInteger executed = new AtomicInteger();
+
+            List<Varde> engines = new ArrayList<>(cfg.nodes());
+            for (int n = 0; n < cfg.nodes(); n++) {
+                Varde engine = Varde.builder(db.dataSource())
+                    .nodeName("bench-" + name + "-" + n)
+                    .migrateSchema(n == 0 && cfg.jdbcUrl() != null)
+                    .managePartitions(false)
+                    .listenNotifications(true)
+                    .maxDbInFlight(Math.max(16, concurrency * 2))
+                    .heartbeatInterval(Duration.ofSeconds(2))
+                    .nodeLease(Duration.ofSeconds(15))
+                    .topic(topic, TopicOptions.builder()
+                        .ordering(ordering)
+                        .concurrency(concurrency)
+                        .batchSize(batchSize)
+                        .pollInterval(Duration.ofMillis(10))
+                        .build(), task -> {
+                        if (ordering == Ordering.SINGULAR && !activeKeys.add(task.identifier())) {
+                            overlaps.incrementAndGet();
+                        }
+                        try {
+                            executed.incrementAndGet();
+                            allDone.countDown();
+                            return Decision.success();
+                        } finally {
+                            if (ordering == Ordering.SINGULAR) {
+                                activeKeys.remove(task.identifier());
+                            }
+                        }
+                    })
+                    .build();
+                engines.add(engine);
+            }
+
+            try {
+                // Start first engine so topic exists, then pause workers? Instead push first while stopped, then measure drain!
+                // Wait: pushing via a producer-only Varde lets us measure push rate and drain rate cleanly & separately.
+                Varde producer = Varde.builder(db.dataSource())
+                    .nodeName("bench-producer")
+                    .migrateSchema(cfg.jdbcUrl() != null)
+                    .managePartitions(false)
+                    .listenNotifications(false)
+                    .build();
+                producer.start();
+
+                long walBefore = walLsnBytes(db.dataSource());
+                long pushStart = System.nanoTime();
+                int chunk = 200;
+                for (int i = 0; i < totalTasks; i += chunk) {
+                    int end = Math.min(totalTasks, i + chunk);
+                    List<TaskDraft<byte[]>> batch = new ArrayList<>(end - i);
+                    for (int j = i; j < end; j++) {
+                        String key = "k-" + (j % distinctKeys);
+                        batch.add(TaskDraft.of(topic, key, payload));
+                    }
+                    producer.pushAll(batch);
+                }
+                long pushElapsedNs = Math.max(1L, System.nanoTime() - pushStart);
+                producer.close();
+
+                long drainStart = System.nanoTime();
+                for (Varde engine : engines) {
+                    engine.start();
+                }
+                if (!allDone.await(120, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Benchmark " + name + " timed out with remaining=" + allDone.getCount());
+                }
+                // Wait briefly for the final commit transaction(s) to land
+                awaitEmptyQueue(db.dataSource());
+                long drainElapsedNs = Math.max(1L, System.nanoTime() - drainStart);
+                long walAfter = walLsnBytes(db.dataSource());
+
+                TableSizes sizes = tableSizes(db.dataSource());
+                double pushPerSec = totalTasks / (pushElapsedNs / 1e9);
+                double drainPerSec = executed.get() / (drainElapsedNs / 1e9);
+                double walPerTask = (walAfter - walBefore) / (double) Math.max(1, totalTasks);
+
+                return new ScenarioResult(
+                    name,
+                    totalTasks,
+                    executed.get(),
+                    0,
+                    pushPerSec,
+                    drainPerSec,
+                    walPerTask,
+                    sizes.runQueueBytes(),
+                    sizes.taskBodyBytes(),
+                    sizes.taskOutcomeBytes(),
+                    0.0,
+                    0.0,
+                    0.0,
+                    overlaps.get()
+                );
+            } finally {
+                for (Varde engine : engines) {
+                    engine.close();
+                }
+            }
+        }
+    }
+
+    private static ScenarioResult runCoalesceScenario(
+        String name,
+        int payloadBytes,
+        int totalPushes,
+        int hotKeys,
+        Config cfg
+    ) throws Exception {
+        TopicRef<byte[]> topic = TopicRef.of("bench-" + name, byte[].class);
+        byte[] payload = new byte[payloadBytes];
+        new Random(99L + payloadBytes).nextBytes(payload);
+
+        try (BenchDb db = openDb(cfg)) {
+            AtomicInteger executed = new AtomicInteger();
+            AtomicInteger overlaps = new AtomicInteger();
+            Set<String> activeKeys = ConcurrentHashMap.newKeySet();
+
+            Varde engine = Varde.builder(db.dataSource())
+                .nodeName("bench-" + name)
+                .migrateSchema(cfg.jdbcUrl() != null)
+                .managePartitions(false)
+                .listenNotifications(true)
+                .topic(topic, TopicOptions.builder()
+                    .ordering(Ordering.SINGULAR)
+                    .concurrency(4)
+                    .batchSize(1)
+                    .pollInterval(Duration.ofMillis(10))
+                    .build(), task -> {
+                    if (!activeKeys.add(task.identifier())) {
+                        overlaps.incrementAndGet();
+                    }
+                    try {
+                        executed.incrementAndGet();
+                        return Decision.success();
+                    } finally {
+                        activeKeys.remove(task.identifier());
+                    }
+                })
+                .build();
+
+            engine.start();
+            try {
+                long walBefore = walLsnBytes(db.dataSource());
+                long t0 = System.nanoTime();
+                int coalesced = 0;
+                int chunk = 50;
+                for (int i = 0; i < totalPushes; i += chunk) {
+                    int end = Math.min(totalPushes, i + chunk);
+                    List<TaskDraft<byte[]>> batch = new ArrayList<>(end - i);
+                    for (int j = i; j < end; j++) {
+                        batch.add(TaskDraft.builder(topic, "hot-" + (j % hotKeys))
+                            .payload(payload)
+                            .insertion(Insertion.COALESCE)
+                            .build());
+                    }
+                    List<PushResult> res = engine.pushAll(batch);
+                    for (PushResult r : res) {
+                        if (r.status() == PushResult.Status.COALESCED) {
+                            coalesced++;
+                        }
+                    }
+                }
+                long pushNs = Math.max(1L, System.nanoTime() - t0);
+                awaitEmptyQueue(db.dataSource());
+                long totalNs = Math.max(1L, System.nanoTime() - t0);
+                long walAfter = walLsnBytes(db.dataSource());
+                TableSizes sizes = tableSizes(db.dataSource());
+
+                return new ScenarioResult(
+                    name,
+                    totalPushes,
+                    executed.get(),
+                    coalesced,
+                    totalPushes / (pushNs / 1e9),
+                    totalPushes / (totalNs / 1e9),
+                    (walAfter - walBefore) / (double) Math.max(1, totalPushes),
+                    sizes.runQueueBytes(),
+                    sizes.taskBodyBytes(),
+                    sizes.taskOutcomeBytes(),
+                    0.0,
+                    0.0,
+                    0.0,
+                    overlaps.get()
+                );
+            } finally {
+                engine.close();
+            }
+        }
+    }
+
+    private static ScenarioResult runLatencyScenario(
+        String name,
+        boolean listenNotifications,
+        Duration pollInterval,
+        int samples,
+        Config cfg
+    ) throws Exception {
+        TopicRef<String> topic = TopicRef.of("bench-" + name, String.class);
+        try (BenchDb db = openDb(cfg)) {
+            AtomicLong startHolder = new AtomicLong();
+            AtomicLong latencyHolder = new AtomicLong();
+            var latchHolder = new java.util.concurrent.atomic.AtomicReference<CountDownLatch>();
+
+            Varde worker = Varde.builder(db.dataSource())
+                .nodeName("bench-worker-" + name)
+                .migrateSchema(cfg.jdbcUrl() != null)
+                .managePartitions(false)
+                .listenNotifications(listenNotifications)
+                .topic(topic, TopicOptions.builder()
+                    .concurrency(2)
+                    .batchSize(1)
+                    .pollInterval(pollInterval)
+                    .build(), task -> {
+                    latencyHolder.set(System.nanoTime() - startHolder.get());
+                    CountDownLatch l = latchHolder.get();
+                    if (l != null) {
+                        l.countDown();
+                    }
+                    return Decision.success();
+                })
+                .build();
+
+            // Separate producer node so we measure REAL cross-node LISTEN/NOTIFY vs polling wake-up latency!
+            Varde producer = Varde.builder(db.dataSource())
+                .nodeName("bench-prod-" + name)
+                .migrateSchema(false)
+                .managePartitions(false)
+                .listenNotifications(listenNotifications)
+                .build();
+
+            worker.start();
+            producer.start();
+            try {
+                // Brief settle so LISTEN connection is subscribed before timing
+                Thread.sleep(50);
+
+                // Warmup 5 tasks
+                for (int i = 0; i < 5; i++) {
+                    CountDownLatch l = new CountDownLatch(1);
+                    latchHolder.set(l);
+                    startHolder.set(System.nanoTime());
+                    producer.push(TaskDraft.of(topic, "warm-" + i, "w"));
+                    if (!l.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Warmup timed out on " + name);
+                    }
+                }
+
+                long walBefore = walLsnBytes(db.dataSource());
+                double[] latMs = new double[samples];
+                long wallStart = System.nanoTime();
+                for (int i = 0; i < samples; i++) {
+                    // Brief pause between pushes so the worker actually goes back to sleep (measures true wake-up latency)
+                    Thread.sleep(5);
+                    CountDownLatch l = new CountDownLatch(1);
+                    latchHolder.set(l);
+                    startHolder.set(System.nanoTime());
+                    producer.push(TaskDraft.of(topic, "lat-" + i, "x"));
+                    if (!l.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Latency sample timed out on " + name);
+                    }
+                    latMs[i] = latencyHolder.get() / 1_000_000.0;
+                }
+                long wallNs = Math.max(1L, System.nanoTime() - wallStart);
+                awaitEmptyQueue(db.dataSource());
+                long walAfter = walLsnBytes(db.dataSource());
+                TableSizes sizes = tableSizes(db.dataSource());
+
+                Arrays.sort(latMs);
+                return new ScenarioResult(
+                    name,
+                    samples,
+                    samples,
+                    0,
+                    samples / (wallNs / 1e9),
+                    samples / (wallNs / 1e9),
+                    (walAfter - walBefore) / (double) Math.max(1, samples),
+                    sizes.runQueueBytes(),
+                    sizes.taskBodyBytes(),
+                    sizes.taskOutcomeBytes(),
+                    percentile(latMs, 50),
+                    percentile(latMs, 95),
+                    percentile(latMs, 99),
+                    0
+                );
+            } finally {
+                producer.close();
+                worker.close();
+            }
+        }
+    }
+
+    private static double percentile(double[] sorted, int pct) {
+        if (sorted.length == 0) {
+            return 0.0;
+        }
+        int idx = Math.clamp((int) Math.ceil((pct / 100.0) * sorted.length) - 1, 0, sorted.length - 1);
+        return sorted[idx];
+    }
+
+    private static void awaitEmptyQueue(DataSource ds) throws SQLException, InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        while (System.nanoTime() < deadline) {
+            try (Connection conn = ds.getConnection();
+                 Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT count(*) FROM varde.run_queue")) {
+                rs.next();
+                if (rs.getLong(1) == 0L) {
+                    return;
+                }
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    private static long walLsnBytes(DataSource ds) throws SQLException {
+        try (Connection conn = ds.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    private record TableSizes(long runQueueBytes, long taskBodyBytes, long taskOutcomeBytes) {}
+
+    private static TableSizes tableSizes(DataSource ds) throws SQLException {
+        String sql = """
+            SELECT
+                pg_total_relation_size('varde.run_queue')::bigint,
+                COALESCE((SELECT sum(pg_total_relation_size(c.oid)) FROM pg_inherits i
+                          JOIN pg_class c ON c.oid = i.inhrelid
+                          WHERE i.inhparent = 'varde.task_body'::regclass), 0)::bigint,
+                COALESCE((SELECT sum(pg_total_relation_size(c.oid)) FROM pg_inherits i
+                          JOIN pg_class c ON c.oid = i.inhrelid
+                          WHERE i.inhparent = 'varde.task_outcome'::regclass), 0)::bigint
+            """;
+        try (Connection conn = ds.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            rs.next();
+            return new TableSizes(rs.getLong(1), rs.getLong(2), rs.getLong(3));
+        }
+    }
+
+    private static void printTable(List<ScenarioResult> results) {
+        System.out.println();
+        System.out.printf(Locale.ROOT,
+            "%-19s %7s %7s %6s %9s %9s %8s %7s %7s %7s %8s%n",
+            "Scenario", "Pushed", "Exec", "Coal", "Push/s", "Drain/s", "WAL B/t", "p50 ms", "p95 ms", "p99 ms", "RQ KB");
+        System.out.println("-".repeat(106));
+        for (ScenarioResult r : results) {
+            System.out.printf(Locale.ROOT,
+                "%-19s %7d %7d %6d %9.0f %9.0f %8.0f %7.2f %7.2f %7.2f %8.0f%n",
+                r.name(), r.pushed(), r.executed(), r.coalesced(),
+                r.pushPerSec(), r.drainPerSec(), r.walBytesPerTask(),
+                r.p50Ms(), r.p95Ms(), r.p99Ms(), r.runQueueBytes() / 1024.0);
+        }
+        System.out.println();
+    }
+
+    private static String toJson(List<ScenarioResult> results) {
+        StringBuilder sb = new StringBuilder("[\n");
+        for (int i = 0; i < results.size(); i++) {
+            ScenarioResult r = results.get(i);
+            if (i > 0) {
+                sb.append(",\n");
+            }
+            sb.append(String.format(Locale.ROOT,
+                "  {\"name\":\"%s\",\"pushed\":%d,\"executed\":%d,\"coalesced\":%d,"
+                    + "\"pushPerSec\":%.1f,\"drainPerSec\":%.1f,\"walBytesPerTask\":%.1f,"
+                    + "\"runQueueBytes\":%d,\"taskBodyBytes\":%d,\"taskOutcomeBytes\":%d,"
+                    + "\"p50Ms\":%.2f,\"p95Ms\":%.2f,\"p99Ms\":%.2f,\"singularOverlaps\":%d}",
+                r.name(), r.pushed(), r.executed(), r.coalesced(),
+                r.pushPerSec(), r.drainPerSec(), r.walBytesPerTask(),
+                r.runQueueBytes(), r.taskBodyBytes(), r.taskOutcomeBytes(),
+                r.p50Ms(), r.p95Ms(), r.p99Ms(), r.singularOverlaps()));
+        }
+        return sb.append("\n]\n").toString();
+    }
+
+    private static Config parseArgs(String[] args) {
+        int tasks = 5_000;
+        int latencySamples = 60;
+        int nodes = 1;
+        String jdbcUrl = null;
+        String user = null;
+        String password = null;
+        Path jsonOut = null;
+
+        for (String arg : args) {
+            if (arg.startsWith("--tasks=")) {
+                tasks = Integer.parseInt(arg.substring("--tasks=".length()));
+            } else if (arg.startsWith("--latency-samples=")) {
+                latencySamples = Integer.parseInt(arg.substring("--latency-samples=".length()));
+            } else if (arg.startsWith("--nodes=")) {
+                nodes = Integer.parseInt(arg.substring("--nodes=".length()));
+            } else if (arg.startsWith("--jdbc-url=")) {
+                jdbcUrl = arg.substring("--jdbc-url=".length());
+            } else if (arg.startsWith("--user=")) {
+                user = arg.substring("--user=".length());
+            } else if (arg.startsWith("--password=")) {
+                password = arg.substring("--password=".length());
+            } else if (arg.startsWith("--json-out=")) {
+                jsonOut = Path.of(arg.substring("--json-out=".length()));
+            }
+        }
+        return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut);
+    }
+
+    private static BenchDb openDb(Config cfg) throws SQLException, IOException {
+        if (cfg.jdbcUrl() == null) {
+            EmbeddedVardePostgres.TestDatabase embedded = EmbeddedVardePostgres.createDatabase();
+            return new BenchDb(embedded.dataSource(), embedded::close);
+        }
+        HikariConfig hc = new HikariConfig();
+        hc.setJdbcUrl(cfg.jdbcUrl());
+        if (cfg.user() != null) {
+            hc.setUsername(cfg.user());
+        }
+        if (cfg.password() != null) {
+            hc.setPassword(cfg.password());
+        }
+        hc.setMaximumPoolSize(32);
+        HikariDataSource ds = new HikariDataSource(hc);
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("DROP SCHEMA IF EXISTS varde CASCADE");
+        }
+        return new BenchDb(ds, ds::close);
+    }
+
+    private record BenchDb(DataSource dataSource, Runnable closer) implements AutoCloseable {
+        @Override
+        public void close() {
+            closer.run();
+        }
+    }
+}

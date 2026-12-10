@@ -41,6 +41,7 @@
     <module>varde-crypto</module>
     <module>varde-recurring</module>
     <module>varde-ui</module>
+    <module>varde-bench</module>
   </modules>
 
   <properties>
@@ -226,6 +227,15 @@
             <systemPropertyVariables>
               <org.slf4j.simpleLogger.defaultLogLevel>warn</org.slf4j.simpleLogger.defaultLogLevel>
             </systemPropertyVariables>
+          </configuration>
+        </plugin>
+        <plugin>
+          <groupId>org.codehaus.mojo</groupId>
+          <artifactId>exec-maven-plugin</artifactId>
+          <version>3.5.0</version>
+          <configuration>
+            <skip>true</skip>
+            <mainClass>io.github.khopland.varde.bench.VardeBenchmark</mainClass>
           </configuration>
         </plugin>
       </plugins>

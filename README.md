@@ -22,9 +22,11 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (payload + headers + raw identifier), deterministic HMAC-SHA256 identifier tokenization, error PII scrubbing, and Postgres-backed GDPR crypto-shredding.
 - `varde-recurring` — SQL-native cron & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` (zero thundering herd, zero flat KV).
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (health, topic stats, dead-letter revive, outcome replay, authorizer hook).
+- `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency).
 
-## Build & Test
+## Build, Test & Benchmark
 
 ```bash
 mvn test
+mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
 ```

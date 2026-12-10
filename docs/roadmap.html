@@ -347,14 +347,14 @@
       <div class="kpi-sub">3.5 KB vs 6.3 KB / 2KB task</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Core Modules</div>
-      <div class="kpi-value">3</div>
-      <div class="kpi-sub">Down from 27 in pgtasks</div>
+      <div class="kpi-label">Modules</div>
+      <div class="kpi-value">6</div>
+      <div class="kpi-sub">3 core + crypto · recurring · ui</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Test Suite</div>
-      <div class="kpi-value kpi-good">33 / 33</div>
-      <div class="kpi-sub">NullAway · 17.8s embedded PG</div>
+      <div class="kpi-value kpi-good">37 / 37</div>
+      <div class="kpi-sub">NullAway · 24.6s embedded PG</div>
     </div>
   </div>
 
@@ -554,12 +554,12 @@
           <span class="phase-num">PHASE 3–4</span>
           <h3 class="phase-name">Selective Core Add-Ons &amp; Separate Ecosystems</h3>
         </div>
-        <span class="pill pill-next">Next Up · Optional Modules</span>
+        <span class="pill pill-done">Phase 3 Complete · 37/37 green</span>
       </div>
       <ul class="items">
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
               <div class="item-title">3.1 Envelope Encryption (varde-crypto)</div>
               <div class="item-desc">Encrypt <code>payload</code>, <code>headers</code>, <code>last_error</code>, and tokenized <code>identifier</code> at the envelope layer with per-subject key crypto-shredding (no plaintext PII leaks).</div>
@@ -567,12 +567,12 @@
           </div>
           <span class="src-tag">Clean-Slate</span>
         </li>
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
-              <div class="item-title">3.2 SQL-Native Recurring Schedules (varde-recurring) &amp; Admin UI</div>
-              <div class="item-desc">Real <code>varde.schedule</code> table using <code>WHERE next_fire_at &lt;= tx_now() FOR UPDATE SKIP LOCKED</code> (no 1s cluster scans, no flat KV), plus optional lightweight dashboard for dead-letter revive &amp; replay.</div>
+              <div class="item-title">3.2 SQL-Native Recurring Schedules (varde-recurring) &amp; 3.3 Admin UI (varde-ui)</div>
+              <div class="item-desc">Real <code>varde.schedule</code> table using <code>WHERE next_fire_at &lt;= tx_now() FOR UPDATE SKIP LOCKED</code> (no 1s cluster scans, no flat KV), plus zero-dependency JDK 25 virtual-thread dashboard for dead-letter revive &amp; replay.</div>
             </div>
           </div>
           <span class="src-tag">Clean-Slate</span>

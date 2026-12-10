@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Varde Admin</title>
+<style>
+  :root {
+    --bg: #0f1117; --card: #171a22; --border: #272b36; --fg: #e7eaf0;
+    --muted: #8b93a6; --accent: #3b82f6; --ok: #34d399; --warn: #fbbf24; --bad: #f87171;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7fb; --card: #ffffff; --border: #e2e6ef; --fg: #111827;
+      --muted: #6b7280; --accent: #2563eb; --ok: #059669; --warn: #d97706; --bad: #dc2626;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; }
+  .wrap { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  h1 { margin: 0; font-size: 20px; }
+  .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); }
+  .pill.UP { color: var(--ok); border-color: var(--ok); }
+  .pill.DEGRADED { color: var(--warn); border-color: var(--warn); }
+  .pill.DOWN { color: var(--bad); border-color: var(--bad); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  h2 { margin: 0 0 12px 0; font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover { background: rgba(59, 130, 246, 0.08); }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  button:hover { opacity: 0.9; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Varde Admin</h1>
+    <div style="display:flex;gap:10px;align-items:center">
+      <span id="healthPill" class="pill">Loading…</span>
+      <button onclick="refresh()">Refresh</button>
+    </div>
+  </header>
+
+  <div class="card">
+    <h2>Topics</h2>
+    <table>
+      <thead><tr><th>Topic</th><th>Ordering</th><th>Ready</th><th>Active</th><th>Scheduled</th><th>Dead Letter</th></tr></thead>
+      <tbody id="topicsBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card" id="detailCard" style="display:none">
+    <h2 id="detailTitle">Topic Details</h2>
+    <h3 style="font-size:13px;margin:10px 0 6px">Dead Letters</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Identifier</th><th>Failures</th><th>Error</th><th>Action</th></tr></thead>
+      <tbody id="dlBody"></tbody>
+    </table>
+    <h3 style="font-size:13px;margin:16px 0 6px">Recent Outcomes</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Identifier</th><th>Outcome</th><th>Completed</th><th>Action</th></tr></thead>
+      <tbody id="outBody"></tbody>
+    </table>
+  </div>
+</div>
+<script>
+let selectedTopic = null;
+
+async function refresh() {
+  const h = await fetch('/api/health').then(r => r.json());
+  const pill = document.getElementById('healthPill');
+  pill.textContent = h.status + ' (node ' + h.nodeId + ')';
+  pill.className = 'pill ' + h.status;
+
+  const topics = await fetch('/api/topics').then(r => r.json());
+  const tb = document.getElementById('topicsBody');
+  tb.innerHTML = topics.length ? topics.map(t => `
+    <tr class="clickable" onclick="selectTopic('${encodeURIComponent(t.name)}')">
+      <td class="mono">${esc(t.name)}</td>
+      <td>${esc(t.ordering)}</td>
+      <td>${t.ready}</td>
+      <td>${t.active}</td>
+      <td>${t.scheduled}</td>
+      <td style="color:${t.deadLetter > 0 ? 'var(--bad)' : 'inherit'}">${t.deadLetter}</td>
+    </tr>`).join('') : '<tr><td colspan="6" class="muted">No topics yet</td></tr>';
+
+  if (selectedTopic) await loadTopic(selectedTopic);
+}
+
+async function selectTopic(encName) {
+  selectedTopic = decodeURIComponent(encName);
+  await loadTopic(selectedTopic);
+}
+
+async function loadTopic(name) {
+  document.getElementById('detailCard').style.display = 'block';
+  document.getElementById('detailTitle').textContent = 'Topic: ' + name;
+  const enc = encodeURIComponent(name);
+  const [dls, outs] = await Promise.all([
+    fetch(`/api/topics/${enc}/dead-letters?limit=25`).then(r => r.json()),
+    fetch(`/api/topics/${enc}/outcomes?limit=25`).then(r => r.json())
+  ]);
+  document.getElementById('dlBody').innerHTML = dls.length ? dls.map(d => `
+    <tr>
+      <td class="mono">${d.taskId}</td>
+      <td class="mono">${esc(d.identifier)}</td>
+      <td>${d.failures}</td>
+      <td class="mono">${esc(d.lastError || '')}</td>
+      <td><button onclick="revive(${d.taskId})">Revive</button></td>
+    </tr>`).join('') : '<tr><td colspan="5" class="muted">None</td></tr>';
+
+  document.getElementById('outBody').innerHTML = outs.length ? outs.map(o => `
+    <tr>
+      <td class="mono">${o.taskId}</td>
+      <td class="mono">${esc(o.identifier)}</td>
+      <td>${esc(o.outcome)}</td>
+      <td class="mono">${esc(o.completedAt)}</td>
+      <td><button onclick="replay(${o.taskId}, '${encodeURIComponent(o.completedAt)}')">Replay</button></td>
+    </tr>`).join('') : '<tr><td colspan="5" class="muted">None</td></tr>';
+}
+
+async function revive(id) {
+  await fetch(`/api/dead-letters/${id}/revive`, { method: 'POST' });
+  await refresh();
+}
+
+async function replay(id, completedAt) {
+  await fetch(`/api/outcomes/${id}/replay?completedAt=${completedAt}`, { method: 'POST' });
+  await refresh();
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

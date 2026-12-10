@@ -80,6 +80,11 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         return Objects.requireNonNull(database, "VardeExtension has not been initialized").dataSource();
     }
 
+    /** Current simulated DB clock offset applied via {@code varde.clock_offset}. */
+    public Duration clockOffset() {
+        return clockOffset.get();
+    }
+
     /**
      * Advances Postgres's {@code varde.tx_now()}/{@code clock_now()} clock and triggers housekeeping,
      * keeping this test node's lease alive as simulated time passes.

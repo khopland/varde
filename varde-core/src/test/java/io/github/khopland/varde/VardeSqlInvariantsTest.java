@@ -85,7 +85,7 @@ class VardeSqlInvariantsTest {
             long nodeId = PROTOCOL.registerNode(conn, "audit", Duration.ofSeconds(30));
 
             List<PostgresProtocol.EncodedPush> batch = new ArrayList<>();
-            for (int i = 0; i < 50; i++) {
+            for (int i = 0; i < 200; i++) {
                 batch.add(new PostgresProtocol.EncodedPush(
                     "k-" + i, "bin", "abc".getBytes(StandardCharsets.UTF_8), "{}", "{}",
                     false, (short) 0, null, null, null, null, null
@@ -105,7 +105,7 @@ class VardeSqlInvariantsTest {
                 EXPLAIN (COSTS OFF)
                 SELECT q.task_id
                 FROM varde.run_queue q
-                WHERE q.topic_id = ? AND q.state = 0 AND q.cancel_requested_at IS NULL
+                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL AND q.cancel_requested_at IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
                 FOR UPDATE SKIP LOCKED
@@ -197,5 +197,70 @@ class VardeSqlInvariantsTest {
         Decision merged2 = Decision.merge(Decision.later(Duration.ofSeconds(5)), Decision.retry(retryCause));
         assertThat(merged2).isInstanceOf(Decision.Retry.class);
         assertThat(((Decision.Retry) merged2).cause()).isSameAs(retryCause);
+    }
+
+    @Test
+    void laneShardIsNullForFifoPopulatedForSingularAndBackfilledOnOrderingSwitch() throws SQLException {
+        try (Connection conn = ds.getConnection()) {
+            short fifoTopic = PROTOCOL.ensureTopic(conn, "shard-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            short singularTopic = PROTOCOL.ensureTopic(conn, "shard-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long nodeId = PROTOCOL.registerNode(conn, "shard-node", Duration.ofSeconds(30));
+
+            long fifoTaskId = PROTOCOL.pushBatch(conn, fifoTopic, List.of(new PostgresProtocol.EncodedPush(
+                "f-1", "text", "1".getBytes(StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, null, null, null, null
+            ))).getFirst().taskId();
+            long singularTaskId = PROTOCOL.pushBatch(conn, singularTopic, List.of(new PostgresProtocol.EncodedPush(
+                "s-1", "text", "2".getBytes(StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, null, null, null, null
+            ))).getFirst().taskId();
+
+            // FIFO row has NULL lane_shard; SINGULAR row has non-null 0..63 lane_shard
+            assertThat(laneShardOf(conn, fifoTaskId)).isNull();
+            assertThat(laneShardOf(conn, singularTaskId)).isNotNull().isBetween((short) 0, (short) 63);
+
+            // Switching shard-fifo from FIFO -> SINGULAR via settingsVersion bump backfills lane_shard
+            PROTOCOL.ensureTopic(conn, "shard-fifo", TopicOptions.builder()
+                .ordering(Ordering.SINGULAR)
+                .settingsVersion(1)
+                .build());
+            assertThat(laneShardOf(conn, fifoTaskId)).isNotNull().isBetween((short) 0, (short) 63);
+
+            // Claiming on the now-SINGULAR topic finds the backfilled row
+            assertThat(PROTOCOL.claim(conn, fifoTopic, nodeId, 5, 0))
+                .extracting(PostgresProtocol.ClaimedRow::taskId)
+                .containsExactly(fifoTaskId);
+
+            // Switching shard-singular from SINGULAR -> FIFO clears lane_shard to NULL and remains claimable
+            PROTOCOL.ensureTopic(conn, "shard-singular", TopicOptions.builder()
+                .ordering(Ordering.FIFO)
+                .settingsVersion(1)
+                .build());
+            assertThat(laneShardOf(conn, singularTaskId)).isNull();
+
+            // Simulate a concurrent push racing an ordering switch by manually misaligning lane_shard
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.run_queue SET lane_shard = 7 WHERE task_id = ?")) {
+                ps.setLong(1, singularTaskId);
+                ps.executeUpdate();
+            }
+            PROTOCOL.promoteAndExpire(conn, 100);
+            assertThat(laneShardOf(conn, singularTaskId)).isNull();
+
+            assertThat(PROTOCOL.claim(conn, singularTopic, nodeId, 5, 0))
+                .extracting(PostgresProtocol.ClaimedRow::taskId)
+                .containsExactly(singularTaskId);
+        }
+    }
+
+    private static Short laneShardOf(Connection conn, long taskId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT lane_shard FROM varde.run_queue WHERE task_id = ?")) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                Object val = rs.getObject(1);
+                return val == null ? null : ((Number) val).shortValue();
+            }
+        }
     }
 }

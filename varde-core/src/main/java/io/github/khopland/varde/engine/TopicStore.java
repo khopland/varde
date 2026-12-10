@@ -116,6 +116,15 @@ final class TopicStore {
                 ps.setShort(11, existing.id());
                 ps.executeUpdate();
             }
+            if (existing.ordering() != options.ordering().code()) {
+                String backfillSql = options.ordering() == Ordering.SINGULAR
+                    ? "UPDATE varde.run_queue SET lane_shard = (hashtext(identifier) & 63)::smallint WHERE topic_id = ? AND lane_shard IS NULL"
+                    : "UPDATE varde.run_queue SET lane_shard = NULL WHERE topic_id = ? AND lane_shard IS NOT NULL";
+                try (PreparedStatement ps = conn.prepareStatement(backfillSql)) {
+                    ps.setShort(1, existing.id());
+                    ps.executeUpdate();
+                }
+            }
             return existing.id();
         }
 

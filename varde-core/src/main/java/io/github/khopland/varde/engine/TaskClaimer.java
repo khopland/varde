@@ -132,6 +132,7 @@ final class TaskClaimer {
                 FROM varde.run_queue q
                 WHERE q.topic_id = ?
                   AND q.state = 0
+                  AND q.lane_shard IS NULL
                   AND q.cancel_requested_at IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT ?
@@ -230,7 +231,7 @@ final class TaskClaimer {
         String sql = """
             SELECT DISTINCT q.lane_shard
             FROM varde.run_queue q
-            WHERE q.topic_id = ? AND q.state = 0
+            WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NOT NULL
             """;
         List<Short> shards = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -276,7 +277,7 @@ final class TaskClaimer {
               AND q.state = 0
               AND NOT EXISTS (
                   SELECT 1 FROM varde.run_queue a
-                  WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1
+                  WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1 AND a.lane_shard IS NOT NULL
               )
               AND NOT EXISTS (
                   SELECT 1 FROM varde.run_queue r
@@ -284,6 +285,7 @@ final class TaskClaimer {
                     AND r.identifier = q.identifier
                     AND r.state = 2
                     AND r.claims > 0
+                    AND r.lane_shard IS NOT NULL
                     AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
               )
               AND (

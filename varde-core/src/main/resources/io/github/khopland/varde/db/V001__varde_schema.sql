@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     task_id              bigint PRIMARY KEY,
     created_at           timestamptz NOT NULL,
     topic_id             smallint NOT NULL,
-    lane_shard           smallint NOT NULL,
+    lane_shard           smallint,
     identifier           text NOT NULL,
     dedup_key            text,
     coalescable          boolean NOT NULL DEFAULT false,
@@ -102,14 +102,14 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     progress_message     text,
     progress_at          timestamptz,
     CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2)),
-    CONSTRAINT run_queue_shard_chk CHECK (lane_shard >= 0 AND lane_shard < 64),
+    CONSTRAINT run_queue_shard_chk CHECK (lane_shard IS NULL OR (lane_shard >= 0 AND lane_shard < 64)),
     CONSTRAINT run_queue_progress_chk CHECK (progress IS NULL OR (progress >= 0 AND progress <= 100))
 ) WITH (fillfactor = 80);
 
--- Ready queues (FIFO and 64-way sharded SINGULAR)
+-- Ready queues (FIFO has lane_shard IS NULL; 64-way sharded SINGULAR has lane_shard IS NOT NULL)
 CREATE INDEX IF NOT EXISTS run_queue_fifo_ready_idx
     ON varde.run_queue (topic_id, priority DESC, task_id ASC)
-    WHERE state = 0;
+    WHERE state = 0 AND lane_shard IS NULL;
 
 -- Tiny partial index for cancel-on-claim drain (H9: avoids scanning full ready backlog)
 CREATE INDEX IF NOT EXISTS run_queue_cancel_ready_idx
@@ -118,7 +118,7 @@ CREATE INDEX IF NOT EXISTS run_queue_cancel_ready_idx
 
 CREATE INDEX IF NOT EXISTS run_queue_shard_ready_idx
     ON varde.run_queue (topic_id, lane_shard, priority DESC, task_id ASC)
-    WHERE state = 0;
+    WHERE state = 0 AND lane_shard IS NOT NULL;
 
 -- SINGULAR lane-wait index (M2: preserves order across retries). A task that was claimed and
 -- is now waiting to run again (retry backoff, uncounted retry, or Decision.later) still holds
@@ -127,7 +127,7 @@ CREATE INDEX IF NOT EXISTS run_queue_shard_ready_idx
 -- claims > 0 rather than failures > 0, which would miss uncounted retries and Decision.later.
 CREATE INDEX IF NOT EXISTS run_queue_lane_wait_idx
     ON varde.run_queue (topic_id, identifier, priority DESC, task_id ASC)
-    WHERE state = 2 AND claims > 0;
+    WHERE state = 2 AND claims > 0 AND lane_shard IS NOT NULL;
 
 -- Scheduled promotion & TTL expiry
 CREATE INDEX IF NOT EXISTS run_queue_sched_idx
@@ -145,7 +145,7 @@ CREATE INDEX IF NOT EXISTS run_queue_active_node_idx
 
 CREATE INDEX IF NOT EXISTS run_queue_active_ident_idx
     ON varde.run_queue (topic_id, identifier, task_id)
-    WHERE state = 1;
+    WHERE state = 1 AND lane_shard IS NOT NULL;
 
 -- Admin keyset paging (queuedTasks, activeTasks) and topic/state counts
 CREATE INDEX IF NOT EXISTS run_queue_topic_state_id_idx

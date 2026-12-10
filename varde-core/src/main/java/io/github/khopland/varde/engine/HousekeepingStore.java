@@ -46,7 +46,10 @@ final class HousekeepingStore {
         // 4) Mark expired nodes with zero remaining active tasks as stopped so next_wake_at never spins
         markExpiredNodesStopped(conn, clockNow);
 
-        // 5) Compute next wake-up timestamp (min of next scheduled run_at, TTL expires_at, future node lease expiry)
+        // 5) Reconcile any ready row whose lane_shard drifted from its topic's ordering (e.g. a push racing an ordering switch)
+        reconcileMisalignedShards(conn, limit, wokenTopics);
+
+        // 6) Compute next wake-up timestamp (min of next scheduled run_at, TTL expires_at, future node lease expiry)
         Instant nextWakeAt = computeNextWakeAt(conn, clockNow);
         Instant serverNow = clock.clockNow(conn);
 
@@ -66,9 +69,11 @@ final class HousekeepingStore {
             ),
             upd AS (
                 UPDATE varde.run_queue q
-                SET state = 0
-                FROM due
+                SET state      = 0,
+                    lane_shard = CASE WHEN t.ordering = 1 THEN (hashtext(q.identifier) & 63)::smallint ELSE NULL::smallint END
+                FROM due, varde.topic t
                 WHERE q.task_id = due.task_id
+                  AND t.id = q.topic_id
                 RETURNING q.topic_id
             )
             SELECT topic_id, count(*)::int FROM upd GROUP BY topic_id
@@ -256,6 +261,56 @@ final class HousekeepingStore {
             ps.setTimestamp(1, ts);
             ps.setTimestamp(2, ts);
             ps.executeUpdate();
+        }
+    }
+
+    private static void reconcileMisalignedShards(Connection conn, int limit, Set<Short> wokenTopics)
+            throws SQLException {
+        String sql = """
+            WITH misaligned_singular AS (
+                SELECT q.task_id
+                FROM varde.topic t
+                JOIN varde.run_queue q ON q.topic_id = t.id AND q.state = 0 AND q.lane_shard IS NULL
+                WHERE t.ordering = 1
+                LIMIT ?
+                FOR UPDATE OF q SKIP LOCKED
+            ),
+            misaligned_fifo AS (
+                SELECT q.task_id
+                FROM varde.topic t
+                JOIN varde.run_queue q ON q.topic_id = t.id AND q.state = 0 AND q.lane_shard IS NOT NULL
+                WHERE t.ordering = 0
+                LIMIT ?
+                FOR UPDATE OF q SKIP LOCKED
+            ),
+            repaired_singular AS (
+                UPDATE varde.run_queue q
+                SET lane_shard = (hashtext(q.identifier) & 63)::smallint
+                FROM misaligned_singular m
+                WHERE q.task_id = m.task_id
+                RETURNING q.topic_id AS tid
+            ),
+            repaired_fifo AS (
+                UPDATE varde.run_queue q
+                SET lane_shard = NULL
+                FROM misaligned_fifo m
+                WHERE q.task_id = m.task_id
+                RETURNING q.topic_id AS tid
+            )
+            SELECT DISTINCT tid FROM (
+                SELECT tid FROM repaired_singular
+                UNION ALL
+                SELECT tid FROM repaired_fifo
+            ) u
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, limit);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    wokenTopics.add(rs.getShort(1));
+                }
+            }
         }
     }
 

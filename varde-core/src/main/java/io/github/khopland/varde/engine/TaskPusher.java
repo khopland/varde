@@ -34,6 +34,7 @@ final class TaskPusher {
             return List.of();
         }
         Instant now = clock.txNow(conn);
+        boolean isSingular = isSingularTopic(conn, topicId);
 
         boolean allSimple = true;
         for (EncodedPush item : items) {
@@ -43,25 +44,35 @@ final class TaskPusher {
             }
         }
         if (allSimple) {
-            return pushSimpleBatch(conn, topicId, items, now);
+            return pushSimpleBatch(conn, topicId, isSingular, items, now);
         }
 
         List<PushResult> results = new ArrayList<>(items.size());
         for (EncodedPush item : items) {
             if (item.dedupKey() != null) {
-                results.add(pushDedup(conn, topicId, item, now));
+                results.add(pushDedup(conn, topicId, isSingular, item, now));
             } else if (item.coalescable()) {
-                results.add(pushCoalesce(conn, topicId, item, now));
+                results.add(pushCoalesce(conn, topicId, isSingular, item, now));
             } else {
-                results.add(pushAppend(conn, topicId, item, now));
+                results.add(pushAppend(conn, topicId, isSingular, item, now));
             }
         }
         return results;
     }
 
+    private static boolean isSingularTopic(Connection conn, short topicId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT ordering = 1 FROM varde.topic WHERE id = ?")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        }
+    }
+
     private static List<PushResult> pushSimpleBatch(
         Connection conn,
         short topicId,
+        boolean isSingular,
         List<EncodedPush> items,
         Instant now
     ) throws SQLException {
@@ -97,9 +108,9 @@ final class TaskPusher {
                     u.ord::int                           AS idx,
                     nextval('varde.task_id_seq')         AS id,
                     ?::timestamptz                       AS created_at,
-                    u.ident                              AS identifier,
-                    (hashtext(u.ident) & 63)::smallint   AS lane_shard,
-                    COALESCE(u.ctype, 'bin')             AS content_type,
+                    u.ident                                                                        AS identifier,
+                    CASE WHEN ? THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END    AS lane_shard,
+                    COALESCE(u.ctype, 'bin')                                                       AS content_type,
                     u.payload                            AS payload,
                     COALESCE(u.hdrs, '{}'::jsonb)        AS headers,
                     COALESCE(u.smeta, '{}'::jsonb)       AS system_meta,
@@ -142,19 +153,20 @@ final class TaskPusher {
         Timestamp nowTs = Timestamp.from(now);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, nowTs);
-            ps.setTimestamp(2, nowTs);
-            ps.setArray(3, conn.createArrayOf("text", identifiers));
-            ps.setArray(4, conn.createArrayOf("text", contentTypes));
-            ps.setArray(5, conn.createArrayOf("bytea", payloads));
-            ps.setArray(6, conn.createArrayOf("text", headers));
-            ps.setArray(7, conn.createArrayOf("text", systemMetas));
-            ps.setArray(8, conn.createArrayOf("int2", priorities));
-            ps.setArray(9, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(10, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(11, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(12, conn.createArrayOf("bigint", rootIds));
-            ps.setShort(13, topicId);
+            ps.setBoolean(2, isSingular);
+            ps.setTimestamp(3, nowTs);
+            ps.setArray(4, conn.createArrayOf("text", identifiers));
+            ps.setArray(5, conn.createArrayOf("text", contentTypes));
+            ps.setArray(6, conn.createArrayOf("bytea", payloads));
+            ps.setArray(7, conn.createArrayOf("text", headers));
+            ps.setArray(8, conn.createArrayOf("text", systemMetas));
+            ps.setArray(9, conn.createArrayOf("int2", priorities));
+            ps.setArray(10, conn.createArrayOf("timestamptz", runAts));
+            ps.setArray(11, conn.createArrayOf("timestamptz", expiresAts));
+            ps.setArray(12, conn.createArrayOf("bigint", parentIds));
+            ps.setArray(13, conn.createArrayOf("bigint", rootIds));
             ps.setShort(14, topicId);
+            ps.setShort(15, topicId);
 
             List<PushResult> results = new ArrayList<>(n);
             try (ResultSet rs = ps.executeQuery()) {
@@ -166,7 +178,7 @@ final class TaskPusher {
         }
     }
 
-    private static PushResult pushDedup(Connection conn, short topicId, EncodedPush item, Instant now)
+    private static PushResult pushDedup(Connection conn, short topicId, boolean isSingular, EncodedPush item, Instant now)
             throws SQLException {
         long newId = nextTaskId(conn);
         Instant runAt = item.runAt() != null ? item.runAt() : now;
@@ -176,7 +188,7 @@ final class TaskPusher {
             INSERT INTO varde.run_queue (
                 task_id, created_at, topic_id, lane_shard, identifier,
                 dedup_key, coalescable, state, priority, run_at, expires_at
-            ) VALUES (?, ?, ?, (hashtext(?) & 63)::smallint, ?, ?, false, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, CASE WHEN ? THEN (hashtext(?) & 63)::smallint ELSE NULL::smallint END, ?, ?, false, ?, ?, ?, ?)
             ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
             RETURNING task_id
             """;
@@ -185,13 +197,14 @@ final class TaskPusher {
             ps.setLong(1, newId);
             ps.setTimestamp(2, Timestamp.from(now));
             ps.setShort(3, topicId);
-            ps.setString(4, item.identifier());
+            ps.setBoolean(4, isSingular);
             ps.setString(5, item.identifier());
-            ps.setString(6, item.dedupKey());
-            ps.setShort(7, state);
-            ps.setShort(8, item.priority());
-            ps.setTimestamp(9, Timestamp.from(runAt));
-            setNullableTimestamp(ps, 10, item.expiresAt());
+            ps.setString(6, item.identifier());
+            ps.setString(7, item.dedupKey());
+            ps.setShort(8, state);
+            ps.setShort(9, item.priority());
+            ps.setTimestamp(10, Timestamp.from(runAt));
+            setNullableTimestamp(ps, 11, item.expiresAt());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     insertedId = rs.getLong(1);
@@ -218,7 +231,7 @@ final class TaskPusher {
         return new PushResult(insertedId, PushResult.Status.ENQUEUED);
     }
 
-    private static PushResult pushCoalesce(Connection conn, short topicId, EncodedPush item, Instant now)
+    private static PushResult pushCoalesce(Connection conn, short topicId, boolean isSingular, EncodedPush item, Instant now)
             throws SQLException {
         long newId = nextTaskId(conn);
         Instant runAt = item.runAt() != null ? item.runAt() : now;
@@ -228,7 +241,7 @@ final class TaskPusher {
             INSERT INTO varde.run_queue AS q (
                 task_id, created_at, topic_id, lane_shard, identifier,
                 dedup_key, coalescable, state, priority, run_at, expires_at
-            ) VALUES (?, ?, ?, (hashtext(?) & 63)::smallint, ?, NULL, true, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, CASE WHEN ? THEN (hashtext(?) & 63)::smallint ELSE NULL::smallint END, ?, NULL, true, ?, ?, ?, ?)
             ON CONFLICT (topic_id, identifier) WHERE coalescable AND claims = 0 AND state IN (0, 2)
             DO UPDATE SET
                 priority   = GREATEST(q.priority, EXCLUDED.priority),
@@ -243,13 +256,14 @@ final class TaskPusher {
             ps.setLong(1, newId);
             ps.setTimestamp(2, Timestamp.from(now));
             ps.setShort(3, topicId);
-            ps.setString(4, item.identifier());
+            ps.setBoolean(4, isSingular);
             ps.setString(5, item.identifier());
-            ps.setShort(6, state);
-            ps.setShort(7, item.priority());
-            ps.setTimestamp(8, Timestamp.from(runAt));
-            setNullableTimestamp(ps, 9, item.expiresAt());
-            ps.setTimestamp(10, Timestamp.from(now));
+            ps.setString(6, item.identifier());
+            ps.setShort(7, state);
+            ps.setShort(8, item.priority());
+            ps.setTimestamp(9, Timestamp.from(runAt));
+            setNullableTimestamp(ps, 10, item.expiresAt());
+            ps.setTimestamp(11, Timestamp.from(now));
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 resId = rs.getLong(1);
@@ -290,7 +304,7 @@ final class TaskPusher {
         return new PushResult(resId, PushResult.Status.COALESCED);
     }
 
-    private static PushResult pushAppend(Connection conn, short topicId, EncodedPush item, Instant now)
+    private static PushResult pushAppend(Connection conn, short topicId, boolean isSingular, EncodedPush item, Instant now)
             throws SQLException {
         long newId = nextTaskId(conn);
         Instant runAt = item.runAt() != null ? item.runAt() : now;
@@ -301,18 +315,19 @@ final class TaskPusher {
             INSERT INTO varde.run_queue (
                 task_id, created_at, topic_id, lane_shard, identifier,
                 dedup_key, coalescable, state, priority, run_at, expires_at
-            ) VALUES (?, ?, ?, (hashtext(?) & 63)::smallint, ?, NULL, false, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, CASE WHEN ? THEN (hashtext(?) & 63)::smallint ELSE NULL::smallint END, ?, NULL, false, ?, ?, ?, ?)
             """;
         try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
             ps.setLong(1, newId);
             ps.setTimestamp(2, Timestamp.from(now));
             ps.setShort(3, topicId);
-            ps.setString(4, item.identifier());
+            ps.setBoolean(4, isSingular);
             ps.setString(5, item.identifier());
-            ps.setShort(6, state);
-            ps.setShort(7, item.priority());
-            ps.setTimestamp(8, Timestamp.from(runAt));
-            setNullableTimestamp(ps, 9, item.expiresAt());
+            ps.setString(6, item.identifier());
+            ps.setShort(7, state);
+            ps.setShort(8, item.priority());
+            ps.setTimestamp(9, Timestamp.from(runAt));
+            setNullableTimestamp(ps, 10, item.expiresAt());
             ps.executeUpdate();
         }
         return new PushResult(newId, PushResult.Status.ENQUEUED);

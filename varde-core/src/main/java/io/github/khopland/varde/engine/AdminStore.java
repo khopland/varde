@@ -199,15 +199,21 @@ final class AdminStore {
             INSERT INTO varde.run_queue (
                 task_id, created_at, topic_id, lane_shard, identifier,
                 dedup_key, coalescable, state, priority, run_at
-            ) VALUES (?, ?, ?, (hashtext(?) & 63)::smallint, ?, NULL, false, 0, 1, ?)
+            )
+            SELECT ?, ?, ?,
+                   CASE WHEN COALESCE((SELECT ordering FROM varde.topic WHERE id = ?), 0) = 1
+                        THEN (hashtext(?) & 63)::smallint
+                        ELSE NULL::smallint END,
+                   ?, NULL, false, 0, 1, ?
             """;
         try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
             ps.setLong(1, newId);
             ps.setTimestamp(2, ts);
             ps.setShort(3, row.topicId());
-            ps.setString(4, row.identifier());
+            ps.setShort(4, row.topicId());
             ps.setString(5, row.identifier());
-            ps.setTimestamp(6, ts);
+            ps.setString(6, row.identifier());
+            ps.setTimestamp(7, ts);
             ps.executeUpdate();
         }
         return newId;
@@ -357,15 +363,21 @@ final class AdminStore {
             INSERT INTO varde.run_queue (
                 task_id, created_at, topic_id, lane_shard, identifier,
                 dedup_key, coalescable, state, priority, run_at
-            ) VALUES (?, ?, ?, (hashtext(?) & 63)::smallint, ?, NULL, false, 0, 0, ?)
+            )
+            SELECT ?, ?, ?,
+                   CASE WHEN COALESCE((SELECT ordering FROM varde.topic WHERE id = ?), 0) = 1
+                        THEN (hashtext(?) & 63)::smallint
+                        ELSE NULL::smallint END,
+                   ?, NULL, false, 0, 0, ?
             """;
         try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
             ps.setLong(1, newId);
             ps.setTimestamp(2, ts);
             ps.setShort(3, topicId);
-            ps.setString(4, identifier);
+            ps.setShort(4, topicId);
             ps.setString(5, identifier);
-            ps.setTimestamp(6, ts);
+            ps.setString(6, identifier);
+            ps.setTimestamp(7, ts);
             ps.executeUpdate();
         }
         return Optional.of(new NewTask(newId, topicId));

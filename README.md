@@ -201,14 +201,24 @@ does not process the topic (a separate admin service or UI pod).
 | Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task) |
 | Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
 | Stop a topic | `pause` / `resume` (cluster-wide; queued tasks keep their place) |
+| Retire a topic | `deleteTopic` (removes the topic row, its dead letters, outcomes and their task bodies) |
 | Cluster state | `topics`, `nodes`, `queueSnapshots` |
 
 `discardDeadLetters` records outcome `DISCARDED` with the last error and unblocks a `SINGULAR` key held by
 `blockLaneOnDeadLetter(true)` without re-running the poison task. It deletes the dead letter's own payload copy,
 so a discarded task can be replayed only while its original `task_body` partition is still retained.
 
+`deleteTopic` is strict and throws `VardeAdmin.TopicInUseException` without changing anything while the calling
+node registers the topic, the topic still has ready, scheduled or active tasks, or a `varde-recurring` schedule
+targets it. Postgres does not record which topics other nodes use, so redeploy every node without the topic
+before deleting it; a node that still has the topic cached would keep pushing to the deleted id. The topic row and
+its dead letters go in one transaction, then outcomes and their task bodies are deleted in batches. Bodies no
+outcome or dead letter points to age out with their daily partition. Pushing to or registering the same name later
+creates a new topic. Topic ids are never reused, and `smallint` caps the total ever created at 32,767.
+
 The `varde-ui` dashboard exposes the same actions: per-topic queued tasks with run-now and cancel, dead letters
-with revive and discard, outcome replay, pause/resume, identifier search, and node liveness. Every `POST` needs an
+with revive and discard, outcome replay, pause/resume, topic delete (offered for topics with no queued tasks),
+identifier search, and node liveness. Every `POST` needs an
 authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on every request.
 
 ## Inspection View (`varde.task_view`)

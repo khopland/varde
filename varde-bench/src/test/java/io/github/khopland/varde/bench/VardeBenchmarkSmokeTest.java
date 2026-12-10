@@ -20,8 +20,11 @@ class VardeBenchmarkSmokeTest {
             assertThat(r.drainPerSec()).isGreaterThan(0.0);
             assertThat(r.walBytesPerTask()).isGreaterThan(0.0);
         }
+        // The notify worker polls only every 5 s, so a p50 far below that shows NOTIFY woke it.
+        // Don't compare with the 50 ms poll scenario: NOTIFY is debounced 15 ms, and the poll
+        // scenario's latency depends on how its two worker slots line up with the push rhythm,
+        // anywhere from ~0 to 50 ms, so either can win on a given run.
         var notify = results.stream().filter(r -> r.name().equals("wakeup-notify")).findFirst().orElseThrow();
-        var poll = results.stream().filter(r -> r.name().equals("wakeup-poll-50ms")).findFirst().orElseThrow();
-        assertThat(notify.p50Ms()).isLessThan(poll.p50Ms());
+        assertThat(notify.p50Ms()).isLessThan(1_000.0);
     }
 }

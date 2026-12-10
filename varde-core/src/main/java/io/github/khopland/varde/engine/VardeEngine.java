@@ -86,6 +86,7 @@ public final class VardeEngine implements Varde {
     private final Set<String> enabledWorkerTopics;
     private final Duration heartbeatInterval;
     private final Duration nodeLease;
+    private final Duration nodeRetention;
     private final Duration shutdownDrainTimeout;
     private final int maxDbInFlight;
     private final int maxPayloadBytes;
@@ -147,6 +148,7 @@ public final class VardeEngine implements Varde {
         Set<String> enabledWorkerTopics,
         Duration heartbeatInterval,
         Duration nodeLease,
+        Duration nodeRetention,
         Duration shutdownDrainTimeout,
         int maxDbInFlight,
         int maxPayloadBytes,
@@ -167,6 +169,7 @@ public final class VardeEngine implements Varde {
         this.enabledWorkerTopics = enabledWorkerTopics;
         this.heartbeatInterval = heartbeatInterval;
         this.nodeLease = nodeLease;
+        this.nodeRetention = nodeRetention;
         this.shutdownDrainTimeout = shutdownDrainTimeout;
         this.maxDbInFlight = maxDbInFlight;
         this.maxPayloadBytes = maxPayloadBytes;
@@ -244,7 +247,7 @@ public final class VardeEngine implements Varde {
             long hbMs = heartbeatInterval.toMillis();
             var _ = heartbeatScheduler.scheduleWithFixedDelay(this::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
 
-            // Partition DDL only when this node manages partitions; the short-retention purge is DML and always runs
+            // Partition DDL only when this node manages partitions; the short-retention purge and stopped-node prune are DML and always run
             var _ = maintenanceScheduler.scheduleWithFixedDelay(this::runMaintenance, 1, 6, TimeUnit.HOURS);
 
             this.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(this::housekeepLoop);
@@ -1237,6 +1240,20 @@ public final class VardeEngine implements Varde {
         return total;
     }
 
+    /**
+     * Deletes {@code varde.node} rows that stopped (or whose lease expired) longer than the configured node
+     * retention ago and that no claimed task references. Returns the number of node rows deleted.
+     */
+    public int pruneStoppedNodesOnce() {
+        int total = 0;
+        int batch;
+        do {
+            batch = inTransaction(dataSource, conn -> protocol.pruneStoppedNodes(conn, nodeRetention, PURGE_BATCH));
+            total += batch;
+        } while (batch >= PURGE_BATCH && !draining.get() && !closed.get());
+        return total;
+    }
+
     private void runMaintenance() {
         if (draining.get() || closed.get() || isFenced()) {
             return;
@@ -1252,6 +1269,11 @@ public final class VardeEngine implements Varde {
             purgeShortRetentionOnce();
         } catch (RuntimeException e) {
             log.warn("Short-retention purge failed: {}", e.getMessage());
+        }
+        try {
+            pruneStoppedNodesOnce();
+        } catch (RuntimeException e) {
+            log.warn("Stopped-node prune failed: {}", e.getMessage());
         }
     }
 

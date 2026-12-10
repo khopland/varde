@@ -246,6 +246,7 @@ These are deliberate choices, not omissions:
 | `varde.dedicated-heartbeat-pool` | `true` | Isolate heartbeats on a dedicated 2-connection Hikari pool |
 | `varde.heartbeat-interval` | `5s` | Node lease renewal & orphan reconciliation interval |
 | `varde.node-lease` | `30s` | Lease TTL before another node reclaims active tasks |
+| `varde.node-retention` | `7d` | How long stopped/expired `varde.node` rows are kept before housekeeping deletes them (rows referenced by a claimed task are kept) |
 | `varde.shutdown-drain-timeout` | `30s` | Graceful drain window for in-flight handlers on shutdown |
 | `varde.max-db-in-flight` | `16` | Max concurrent worker DB operations |
 | `varde.max-payload-bytes` | `0` | Max encoded payload size in bytes on push (`0` = unlimited) |

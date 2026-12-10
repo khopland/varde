@@ -27,6 +27,7 @@ public class VardeProperties {
     private boolean listenNotifications = true;
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);
+    private Duration nodeRetention = Duration.ofDays(7);
     private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
     private int maxDbInFlight = 16;
     private int maxPayloadBytes = 0;
@@ -464,6 +465,14 @@ public class VardeProperties {
 
     public void setNodeLease(Duration nodeLease) {
         this.nodeLease = nodeLease;
+    }
+
+    public Duration getNodeRetention() {
+        return nodeRetention;
+    }
+
+    public void setNodeRetention(Duration nodeRetention) {
+        this.nodeRetention = nodeRetention;
     }
 
     public Duration getShutdownDrainTimeout() {

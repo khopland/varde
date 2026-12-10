@@ -38,6 +38,7 @@ public class VardeAutoConfiguration {
     public Varde varde(
         DataSource dataSource,
         VardeProperties properties,
+        ObjectProvider<VardeHeartbeatPool> heartbeatPoolProvider,
         ObjectProvider<PayloadCodecs> codecProviders,
         ObjectProvider<VardeObserver> observerProviders,
         ObjectProvider<VardeConfigurer> configurers
@@ -51,6 +52,11 @@ public class VardeAutoConfiguration {
             .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
             .maxDbInFlight(properties.getMaxDbInFlight())
             .transactionBinding(new SpringTransactionBinding(dataSource));
+
+        VardeHeartbeatPool hbPool = heartbeatPoolProvider.getIfAvailable();
+        if (hbPool != null && hbPool.dataSource() != null) {
+            builder.heartbeatDataSource(hbPool.dataSource());
+        }
 
         if (properties.getNodeName() != null && !properties.getNodeName().isBlank()) {
             builder.nodeName(properties.getNodeName());

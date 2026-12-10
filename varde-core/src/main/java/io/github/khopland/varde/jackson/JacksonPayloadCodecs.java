@@ -6,11 +6,14 @@ import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TypeRef;
 
+import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Jackson 3 byte-native JSON codec supporting generic {@link TypeRef} payloads.
+ * Defers {@code byte[]} and {@code Void} to {@link PayloadCodecs#builtIn()} so raw binary
+ * envelopes (e.g. {@code varde-crypto}) are never Base64-wrapped inside JSON.
  */
 public final class JacksonPayloadCodecs implements PayloadCodecs {
 
@@ -21,7 +24,10 @@ public final class JacksonPayloadCodecs implements PayloadCodecs {
     }
 
     @Override
-    public PayloadCodec<?> codecFor(TypeRef<?> type) {
+    public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
+        if (type.type() == byte[].class || type.type() == Void.class) {
+            return null;
+        }
         JavaType javaType = mapper.constructType(type.type());
         return new PayloadCodec<Object>() {
             @Override

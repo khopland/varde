@@ -17,7 +17,7 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 ## Modules
 
 - `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
-- `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, Micrometer metrics, Actuator `VardeHealthIndicator`, and `SmartLifecycle`.
+- `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui` auto-wiring, and `SmartLifecycle`.
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`).
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (payload + headers + raw identifier), deterministic HMAC-SHA256 identifier tokenization, error PII scrubbing, and Postgres-backed GDPR crypto-shredding.
 - `varde-recurring` — SQL-native cron & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` (zero thundering herd, zero flat KV).

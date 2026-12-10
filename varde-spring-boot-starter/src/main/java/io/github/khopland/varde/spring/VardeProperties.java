@@ -21,6 +21,85 @@ public class VardeProperties {
     private Duration nodeLease = Duration.ofSeconds(30);
     private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
     private int maxDbInFlight = 16;
+    private boolean dedicatedHeartbeatPool = true;
+    private final Ui ui = new Ui();
+    private final Recurring recurring = new Recurring();
+
+    public boolean isDedicatedHeartbeatPool() {
+        return dedicatedHeartbeatPool;
+    }
+
+    public void setDedicatedHeartbeatPool(boolean dedicatedHeartbeatPool) {
+        this.dedicatedHeartbeatPool = dedicatedHeartbeatPool;
+    }
+
+    public Ui getUi() {
+        return ui;
+    }
+
+    public Recurring getRecurring() {
+        return recurring;
+    }
+
+    public static final class Ui {
+        private boolean enabled = false;
+        private String host = "127.0.0.1";
+        private int port = 8085;
+        private @Nullable String bearerToken;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getHost() {
+            return host;
+        }
+
+        public void setHost(String host) {
+            this.host = host;
+        }
+
+        public int getPort() {
+            return port;
+        }
+
+        public void setPort(int port) {
+            this.port = port;
+        }
+
+        public @Nullable String getBearerToken() {
+            return bearerToken;
+        }
+
+        public void setBearerToken(@Nullable String bearerToken) {
+            this.bearerToken = bearerToken;
+        }
+    }
+
+    public static final class Recurring {
+        private boolean enabled = true;
+        private boolean migrateSchema = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isMigrateSchema() {
+            return migrateSchema;
+        }
+
+        public void setMigrateSchema(boolean migrateSchema) {
+            this.migrateSchema = migrateSchema;
+        }
+    }
 
     public boolean isEnabled() {
         return enabled;

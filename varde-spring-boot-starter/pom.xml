@@ -39,6 +39,21 @@
       <artifactId>varde-core</artifactId>
     </dependency>
     <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-recurring</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-ui</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>com.zaxxer</groupId>
+      <artifactId>HikariCP</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
     </dependency>

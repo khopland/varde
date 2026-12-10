@@ -1,0 +1,125 @@
+package io.github.khopland.varde.spring;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+import io.github.khopland.varde.recurring.RecurringSchedule;
+import io.github.khopland.varde.recurring.VardeScheduler;
+import io.github.khopland.varde.ui.VardeUiServer;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.test.annotation.DirtiesContext;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(
+    classes = VardeAddonsAutoConfigTest.TestApp.class,
+    properties = {
+        "varde.heartbeat-interval=250ms",
+        "varde.node-lease=2s",
+        "varde.manage-partitions=false",
+        "varde.dedicated-heartbeat-pool=true",
+        "varde.ui.enabled=true",
+        "varde.ui.port=0",
+        "varde.ui.bearer-token=top-secret"
+    }
+)
+@DirtiesContext
+class VardeAddonsAutoConfigTest {
+
+    static final TopicRef<String> TICK_TOPIC = TopicRef.of("spring-tick", String.class);
+    static final List<String> HANDLED = new CopyOnWriteArrayList<>();
+
+    @Autowired
+    DataSource primaryDataSource;
+
+    @Autowired
+    VardeHeartbeatPool heartbeatPool;
+
+    @Autowired
+    VardeScheduler scheduler;
+
+    @Autowired
+    VardeUiServer uiServer;
+
+    @Test
+    void autoConfiguresDedicatedHeartbeatPoolRecurringSchedulerAndUiServer() throws Exception {
+        // 1) Dedicated heartbeat pool created and isolated from primary HikariDataSource
+        assertThat(heartbeatPool.dataSource()).isNotNull().isNotSameAs(primaryDataSource);
+
+        // 2) Recurring schedule bean auto-registered and fires cleanly
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline && HANDLED.isEmpty()) {
+            Thread.sleep(25);
+        }
+        assertThat(HANDLED).contains("tick");
+
+        // 3) UI server auto-started on ephemeral port with bearer-token auth
+        String base = "http://127.0.0.1:" + uiServer.port();
+        HttpClient client = HttpClient.newHttpClient();
+        HttpResponse<String> health = client.send(
+            HttpRequest.newBuilder(URI.create(base + "/api/health")).GET().build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertThat(health.statusCode()).isEqualTo(200);
+        assertThat(health.body()).contains("\"status\":\"UP\"");
+
+        HttpResponse<String> denied = client.send(
+            HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/999/revive"))
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertThat(denied.statusCode()).isEqualTo(403);
+
+        HttpResponse<String> allowed = client.send(
+            HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/999/revive"))
+                .header("Authorization", "Bearer top-secret")
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertThat(allowed.statusCode()).isEqualTo(200);
+        assertThat(allowed.body()).contains("\"revived\":0");
+    }
+
+    @SpringBootApplication
+    static class TestApp {
+        @Bean(destroyMethod = "close")
+        EmbeddedVardePostgres.TestDatabase testDatabase() {
+            return EmbeddedVardePostgres.createDatabase();
+        }
+
+        @Bean
+        DataSource dataSource(EmbeddedVardePostgres.TestDatabase testDatabase) {
+            return testDatabase.dataSource();
+        }
+
+        @Bean
+        VardeConfigurer topics() {
+            return b -> b.topic(TICK_TOPIC, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                HANDLED.add(task.payload());
+                return Decision.success();
+            });
+        }
+
+        @Bean
+        RecurringSchedule<String> fastSchedule() {
+            return RecurringSchedule.fixedRate("fast-tick", TICK_TOPIC, "tick-1", "tick", Duration.ofMillis(80));
+        }
+    }
+}

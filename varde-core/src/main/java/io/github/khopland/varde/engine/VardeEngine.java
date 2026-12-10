@@ -352,6 +352,21 @@ public final class VardeEngine implements Varde {
         return new AdminImpl();
     }
 
+    /** Wakes local workers and schedules cross-node wake-up for a topic with newly ready work. */
+    public void announceReady(String topicName) {
+        Objects.requireNonNull(topicName, "topicName");
+        Short topicId = topicIds.get(topicName);
+        if (topicId != null) {
+            if (wakeUpBus != null) {
+                wakeUpBus.announceReady(topicId);
+            } else {
+                wakeTopic(topicId);
+            }
+        } else {
+            wakeAllTopics();
+        }
+    }
+
     /** Wakes the event-driven housekeeper immediately (useful in tests after advancing clock). */
     public void wakeHousekeeper() {
         housekeepEpoch.incrementAndGet();

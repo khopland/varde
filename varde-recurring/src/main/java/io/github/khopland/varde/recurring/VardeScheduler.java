@@ -12,8 +12,10 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -22,14 +24,12 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -198,6 +198,7 @@ public final class VardeScheduler implements AutoCloseable {
     /** Executes one immediate fire pass synchronously (useful in tests after advancing clock). */
     public int fireDueOnce() {
         int fired = 0;
+        Set<String> firedTopics = new LinkedHashSet<>();
         try (Connection conn = dataSource.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
@@ -205,7 +206,7 @@ public final class VardeScheduler implements AutoCloseable {
                 applyClockOffset(conn);
                 Instant now = dbNow(conn);
                 try (PreparedStatement sel = conn.prepareStatement("""
-                    SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id, content_type, payload
+                    SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id, content_type, payload, headers::text
                     FROM varde.schedule
                     WHERE NOT paused AND next_fire_at <= varde.tx_now()
                     ORDER BY next_fire_at ASC
@@ -221,16 +222,20 @@ public final class VardeScheduler implements AutoCloseable {
                         long intervalMs = rs.getLong(5);
                         boolean hasInterval = !rs.wasNull();
                         ZoneId zone = ZoneId.of(rs.getString(6));
+                        String contentType = rs.getString(7);
                         byte[] payload = rs.getBytes(8);
+                        String headersJson = rs.getString(9);
 
-                        // Enqueue atomically on the same connection with COALESCE (D3/D7)
-                        TopicRef<byte[]> rawTopic = TopicRef.of(topicName, byte[].class);
-                        varde.on(conn).push(
-                            TaskDraft.builder(rawTopic, identifier)
-                                .payload(payload)
-                                .insertion(Insertion.COALESCE)
-                                .build()
-                        );
+                        // Enqueue pre-encoded bytes atomically via varde.push(..., coalesce => true) (D3/D7)
+                        try (PreparedStatement pushPs = conn.prepareStatement(
+                            "SELECT varde.push(?, ?, ?, ?, ?::jsonb, true)")) {
+                            pushPs.setString(1, topicName);
+                            pushPs.setString(2, identifier);
+                            pushPs.setBytes(3, payload);
+                            pushPs.setString(4, contentType);
+                            pushPs.setString(5, headersJson != null ? headersJson : "{}");
+                            pushPs.execute();
+                        }
 
                         Instant nextFire = computeNextFire(
                             cronExpr != null ? CronExpression.parse(cronExpr) : null,
@@ -246,6 +251,7 @@ public final class VardeScheduler implements AutoCloseable {
                             upd.setString(4, name);
                             upd.executeUpdate();
                         }
+                        firedTopics.add(topicName);
                         fired++;
                     }
                 }
@@ -264,6 +270,11 @@ public final class VardeScheduler implements AutoCloseable {
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to fire due recurring schedules", e);
+        }
+        if (!firedTopics.isEmpty() && varde instanceof VardeEngine engine) {
+            for (String topic : firedTopics) {
+                engine.announceReady(topic);
+            }
         }
         return fired;
     }
@@ -352,6 +363,13 @@ public final class VardeScheduler implements AutoCloseable {
                     conn.commit();
                     return ts != null ? ts.toInstant() : null;
                 }
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                throw t;
             } finally {
                 if (!conn.isClosed()) {
                     conn.setAutoCommit(prevAuto);
@@ -371,6 +389,13 @@ public final class VardeScheduler implements AutoCloseable {
                 Instant now = dbNow(conn);
                 conn.commit();
                 return now;
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                throw t;
             } finally {
                 if (!conn.isClosed()) {
                     conn.setAutoCommit(prevAuto);

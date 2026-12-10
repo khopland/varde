@@ -49,6 +49,21 @@ public interface Varde extends AutoCloseable {
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
     /**
+     * Cancels every waiting, never-claimed task for {@code identifier} on {@code topic}, joining the
+     * active {@link TransactionBinding} if one exists, so the cancel commits or rolls back with the
+     * caller's own writes. Ready and scheduled tasks that no worker has claimed yet finish as
+     * {@code CANCELLED}. Tasks that were ever claimed are untouched: running tasks keep running and
+     * tasks waiting to retry still retry (use {@link VardeAdmin#cancel} for those).
+     *
+     * <p>Cancelling frees the task's {@code dedupKey} and its {@link Insertion#COALESCE} slot. The
+     * lookup scans the topic's waiting tasks, so it is meant for occasional use, not as a hot path
+     * on topics with a large backlog.
+     *
+     * @return the number of tasks cancelled (0 if the topic does not exist)
+     */
+    int cancelPending(TopicRef<?> topic, String identifier);
+
+    /**
      * Returns a pusher bound explicitly to the given JDBC connection (caller commits).
      *
      * <p>If the connection is in auto-commit mode, workers are woken right after each push. Otherwise
@@ -70,6 +85,9 @@ public interface Varde extends AutoCloseable {
 
         /** Same chunking as {@link Varde#pushAll}; every chunk runs on this pusher's connection. */
         <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
+
+        /** Same as {@link Varde#cancelPending}, on this pusher's connection. */
+        int cancelPending(TopicRef<?> topic, String identifier);
 
         /**
          * Wakes workers (on this node and, via {@code NOTIFY}, on other nodes) for everything pushed

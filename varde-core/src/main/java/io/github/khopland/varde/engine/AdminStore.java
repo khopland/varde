@@ -73,6 +73,40 @@ final class AdminStore {
         }
     }
 
+    /**
+     * Cancels every never-claimed waiting task ({@code claims = 0}, ready or scheduled) for one
+     * identifier on one topic, recording each as {@code CANCELLED}. Claimed tasks, including ones
+     * waiting to retry, are left alone, so no node's fencing token is ever invalidated.
+     */
+    int cancelPending(Connection conn, short topicId, String identifier) throws SQLException {
+        Instant now = clock.txNow(conn);
+        String sql = """
+            WITH del AS (
+                DELETE FROM varde.run_queue q
+                WHERE q.topic_id = ? AND q.identifier = ? AND q.claims = 0 AND q.state IN (0, 2)
+                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+            ),
+            ins AS (
+                INSERT INTO varde.task_outcome (
+                    task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+                )
+                SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 2, d.claims, d.failures
+                FROM del d
+                RETURNING 1
+            )
+            SELECT count(*)::int FROM ins
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setString(2, identifier);
+            ps.setTimestamp(3, Timestamp.from(now));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
     TopicEffect reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
         if (taskIds.length == 0) {
             return new TopicEffect(0, Set.of());

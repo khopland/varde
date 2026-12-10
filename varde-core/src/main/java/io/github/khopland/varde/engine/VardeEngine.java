@@ -630,6 +630,38 @@ public final class VardeEngine implements Varde {
     }
 
     @Override
+    public int cancelPending(TopicRef<?> topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(identifier, "identifier");
+        Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
+        if (activeTx.isPresent()) {
+            Optional<Connection> boundConn = activeTx.get().connection();
+            if (boundConn.isPresent()) {
+                return cancelPendingOnConnection(boundConn.get(), topic.name(), identifier);
+            }
+            throw new VardeException("Active transaction is not bound to Varde's DataSource");
+        }
+        return inTransaction(dataSource, conn -> cancelPendingOnConnection(conn, topic.name(), identifier));
+    }
+
+    private int cancelPendingOnConnection(Connection conn, String topicName, String identifier) {
+        try {
+            // Read-only lookup: a topic that was never pushed to has nothing to cancel
+            Short topicId = topicIds.get(topicName);
+            if (topicId == null) {
+                topicId = protocol.findTopicId(conn, topicName);
+                if (topicId == null) {
+                    return 0;
+                }
+            }
+            // No wake-up needed: removing never-claimed tasks never makes other work claimable
+            return protocol.cancelPending(conn, topicId, identifier);
+        } catch (SQLException e) {
+            throw new VardeException("Failed to cancel pending tasks on topic " + topicName, e);
+        }
+    }
+
+    @Override
     public Pusher on(Connection connection) {
         Objects.requireNonNull(connection, "connection");
         return new Pusher() {
@@ -654,6 +686,13 @@ public final class VardeEngine implements Varde {
                     pending.add(outcome);
                 }
                 return outcome.results();
+            }
+
+            @Override
+            public int cancelPending(TopicRef<?> topic, String identifier) {
+                Objects.requireNonNull(topic, "topic");
+                Objects.requireNonNull(identifier, "identifier");
+                return cancelPendingOnConnection(connection, topic.name(), identifier);
             }
 
             @Override

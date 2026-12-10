@@ -33,7 +33,7 @@ import org.junit.jupiter.api.TestFactory;
  * Seeded random-sequence test of the Java + plain-SQL state machine against a small in-memory reference model.
  *
  * <p>Each step runs one operation (push in every insertion mode, claim, complete, fail, later, filter,
- * cancel, revive, discard, run-now, replay, housekeeping, node loss, pause/resume, and fenced probes with
+ * cancel, cancel-pending, revive, discard, run-now, replay, housekeeping, node loss, pause/resume, and fenced probes with
  * stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
  * {@code dead_letter}, {@code task_outcome}, and node liveness with the model.
  */
@@ -86,7 +86,7 @@ class SqlStateMachineRandomTest {
         "claim.task", "claim.cancel-on-claim", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.singular-dead-letter-blocked",
         "fence.refused", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
-        "later", "filter", "cancel.active", "cancel.queued", "cancel.request",
+        "later", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
         "housekeep.promoted", "housekeep.expired", "housekeep.requeued", "housekeep.node-stopped",
         "unregister.requeued", "complete-and-claim.ok", "complete-and-claim.rolled-back");
@@ -275,7 +275,11 @@ class SqlStateMachineRandomTest {
             } else if (roll < 63) {
                 filterOrCancelActive();
             } else if (roll < 66) {
-                adminCancel();
+                if (rnd.nextInt(3) == 0) {
+                    cancelPending();
+                } else {
+                    adminCancel();
+                }
             } else if (roll < 69) {
                 reviveOrDiscard();
             } else if (roll < 71) {
@@ -522,6 +526,23 @@ class SqlStateMachineRandomTest {
                 expected = 1;
             }
             expect("cancel count", expected, got);
+        }
+
+        private void cancelPending() throws SQLException {
+            int t = rnd.nextInt(TOPICS.size());
+            String ident = pick(IDENTS);
+            note("cancelPending t" + t + " " + ident);
+            int got = op(c -> protocol.cancelPending(c, topicIds[t], ident));
+            List<Row> waiting = queue.values().stream()
+                .filter(r -> r.topic == t && r.ident.equals(ident) && r.claims == 0 && r.state != 1)
+                .toList();
+            for (Row r : waiting) {
+                finish(r, 2);
+            }
+            if (!waiting.isEmpty()) {
+                hit("cancel.pending");
+            }
+            expect("cancelPending count", waiting.size(), got);
         }
 
         private void reviveOrDiscard() throws SQLException {

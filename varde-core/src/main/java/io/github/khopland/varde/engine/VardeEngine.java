@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -52,12 +53,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Core Varde runtime engine: virtual-thread workers, isolated heartbeat loop, strict DB semaphore
- * discipline, event-driven housekeeper, and post-commit wake-ups.
+ * Core Varde runtime engine: virtual-thread workers, dedicated heartbeat thread, strict DB
+ * semaphore discipline, live-node orphan reconciliation, graceful drain, event-driven housekeeper,
+ * and post-commit wake-ups.
  */
 public final class VardeEngine implements Varde {
 
     private static final Logger log = LoggerFactory.getLogger(VardeEngine.class);
+    private static final Duration MAX_SAFE_DELAY = Duration.ofDays(3650);
 
     private final DataSource dataSource;
     private final DataSource heartbeatDataSource;
@@ -79,19 +82,27 @@ public final class VardeEngine implements Varde {
     private final Map<Short, TopicWorker<?>> workersByTopicId = new ConcurrentHashMap<>();
     private final Map<Long, ActiveTaskHandle<?>> activeTasks = new ConcurrentHashMap<>();
     private final Map<Long, PostgresProtocol.ProgressUpdate> pendingProgress = new ConcurrentHashMap<>();
+    private final Map<Long, Integer> orphanCandidates = new ConcurrentHashMap<>();
 
     private final AtomicBoolean started = new AtomicBoolean();
-    private final AtomicBoolean stopping = new AtomicBoolean();
+    /** Stops claiming new tasks while still allowing in-flight handlers to finish & commit (H3). */
+    private final AtomicBoolean draining = new AtomicBoolean();
+    /** Set only after in-flight handlers have drained (or timed out) to tear down heartbeats & pools. */
+    private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean fenced = new AtomicBoolean();
     private final AtomicBoolean lastHeartbeatOk = new AtomicBoolean();
     private final AtomicReference<@Nullable Instant> lastHeartbeatAt = new AtomicReference<>();
+    private final AtomicLong lastHeartbeatSuccessNanos = new AtomicLong();
     private final AtomicLong nodeId = new AtomicLong(-1);
 
     private final ReentrantLock housekeepLock = new ReentrantLock();
     private final Condition housekeepWake = housekeepLock.newCondition();
     private final AtomicLong housekeepEpoch = new AtomicLong();
 
-    private @Nullable ScheduledExecutorService systemScheduler;
+    // H4: Dedicated single-thread platform executors — heartbeat is never shared with maintenance or NOTIFY
+    private @Nullable ScheduledExecutorService heartbeatScheduler;
+    private @Nullable ScheduledExecutorService maintenanceScheduler;
+    private @Nullable ScheduledExecutorService notifyScheduler;
     private @Nullable ExecutorService workerExecutor;
     private @Nullable WakeUpBus wakeUpBus;
     private @Nullable Thread housekeeperThread;
@@ -135,53 +146,60 @@ public final class VardeEngine implements Varde {
         if (!started.compareAndSet(false, true)) {
             return;
         }
-        stopping.set(false);
+        draining.set(false);
+        closed.set(false);
         fenced.set(false);
 
-        if (migrateSchema) {
-            SchemaMigrator.migrate(dataSource);
-        }
+        try {
+            if (migrateSchema) {
+                SchemaMigrator.migrate(dataSource);
+            }
 
-        // Register topics & node in one startup pass
-        long id = inTransaction(dataSource, conn -> {
+            long id = inTransaction(dataSource, conn -> {
+                if (managePartitions) {
+                    protocol.ensurePartitions(conn);
+                }
+                for (TopicRegistration<?> reg : registrations) {
+                    short tid = protocol.ensureTopic(conn, reg.ref().name(), reg.options());
+                    topicIds.put(reg.ref().name(), tid);
+                }
+                return protocol.registerNode(conn, nodeName, nodeLease);
+            });
+            nodeId.set(id);
+            lastHeartbeatOk.set(true);
+            lastHeartbeatAt.set(Instant.now());
+            lastHeartbeatSuccessNanos.set(System.nanoTime());
+
+            this.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r ->
+                Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
+            this.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(r ->
+                Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
+            this.notifyScheduler = Executors.newSingleThreadScheduledExecutor(r ->
+                Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
+            this.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
+
+            this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, notifyScheduler, this::wakeTopic);
+            this.wakeUpBus.start();
+
+            long hbMs = heartbeatInterval.toMillis();
+            var _ = heartbeatScheduler.scheduleWithFixedDelay(this::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
+
             if (managePartitions) {
-                protocol.ensurePartitions(conn);
+                var _ = maintenanceScheduler.scheduleWithFixedDelay(this::runPartitionMaintenance, 1, 6, TimeUnit.HOURS);
             }
+
+            this.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(this::housekeepLoop);
+
             for (TopicRegistration<?> reg : registrations) {
-                short tid = protocol.ensureTopic(conn, reg.ref().name(), reg.options());
-                topicIds.put(reg.ref().name(), tid);
+                if (reg.hasWorker()) {
+                    short tid = Objects.requireNonNull(topicIds.get(reg.ref().name()));
+                    startTopicWorker(tid, reg);
+                }
             }
-            return protocol.registerNode(conn, nodeName, nodeLease);
-        });
-        nodeId.set(id);
-        lastHeartbeatOk.set(true);
-        lastHeartbeatAt.set(Instant.now());
-
-        this.systemScheduler = Executors.newScheduledThreadPool(2, r -> {
-            Thread t = Thread.ofPlatform().daemon(true).name("varde-sys-" + id).unstarted(r);
-            return t;
-        });
-        this.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
-        this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, systemScheduler, this::wakeTopic);
-        this.wakeUpBus.start();
-
-        // Dedicated heartbeat loop (uses isolated heartbeatDataSource when provided)
-        long hbMs = heartbeatInterval.toMillis();
-        var _ = systemScheduler.scheduleWithFixedDelay(this::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
-
-        if (managePartitions) {
-            var _ = systemScheduler.scheduleWithFixedDelay(this::runPartitionMaintenance, 1, 6, TimeUnit.HOURS);
-        }
-
-        // Event-driven housekeeper
-        this.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(this::housekeepLoop);
-
-        // Start virtual-thread topic workers
-        for (TopicRegistration<?> reg : registrations) {
-            if (reg.hasWorker()) {
-                short tid = Objects.requireNonNull(topicIds.get(reg.ref().name()));
-                startTopicWorker(tid, reg);
-            }
+        } catch (Throwable t) {
+            // L7: Reset started flag if startup fails so caller can retry or inspect cleanly
+            started.set(false);
+            throw t;
         }
     }
 
@@ -194,7 +212,12 @@ public final class VardeEngine implements Varde {
 
     @Override
     public boolean isRunning() {
-        return started.get() && !stopping.get() && !fenced.get();
+        return started.get() && !draining.get() && !closed.get() && !isFenced();
+    }
+
+    /** True from {@link #start()} until {@link #close()}, even if fenced (L7: ensures Spring always calls stop()). */
+    public boolean isLifecycleActive() {
+        return started.get() && !closed.get();
     }
 
     @Override
@@ -202,18 +225,49 @@ public final class VardeEngine implements Varde {
         return isRunning() && lastHeartbeatOk.get();
     }
 
+    /** H8: Checks both DB-reported fencing and local lease deadline watchdog. */
+    private boolean isFenced() {
+        if (fenced.get()) {
+            return true;
+        }
+        if (!started.get() || closed.get()) {
+            return false;
+        }
+        long lastOk = lastHeartbeatSuccessNanos.get();
+        if (lastOk == 0L) {
+            return false;
+        }
+        long marginNanos = Math.max(heartbeatInterval.toNanos(), nodeLease.toNanos() / 4);
+        long maxSilentNanos = Math.max(heartbeatInterval.toNanos(), nodeLease.toNanos() - marginNanos);
+        if (System.nanoTime() - lastOk > maxSilentNanos) {
+            if (fenced.compareAndSet(false, true)) {
+                lastHeartbeatOk.set(false);
+                log.error("Varde node {} locally self-fenced: heartbeat silent longer than lease safety margin", nodeId.get());
+                wakeAllTopics();
+            }
+            return true;
+        }
+        return false;
+    }
+
     @Override
     public VardeHealth health() {
         boolean running = isRunning();
-        boolean isFenced = fenced.get();
+        boolean isFencedNow = isFenced();
         boolean hbOk = lastHeartbeatOk.get();
         Instant hbAt = lastHeartbeatAt.get();
         long id = nodeId.get();
-        if (!running || isFenced || !hbOk) {
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFenced, hbOk, hbAt, List.of(), List.of());
+        if (!running || isFencedNow || !hbOk) {
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), List.of());
         }
+        // M11: Bounded tryAcquire so health probes never block indefinitely under worker saturation
+        boolean acquired = false;
         try {
-            return inTransaction(dataSource, conn -> {
+            acquired = dbInFlight.tryAcquire(2, TimeUnit.SECONDS);
+            if (!acquired) {
+                return new VardeHealth(VardeHealth.Status.DEGRADED, id, true, false, hbOk, hbAt, List.of(), List.of("dbInFlight saturated"));
+            }
+            return inTransactionDirect(dataSource, conn -> {
                 List<String> missing = protocol.findMissingUpcomingPartitions(conn, 2);
                 List<String> drifts = protocol.findTopicConfigDrifts(conn, registrations);
                 VardeHealth.Status status = (missing.isEmpty() && drifts.isEmpty())
@@ -221,12 +275,19 @@ public final class VardeEngine implements Varde {
                     : VardeHealth.Status.DEGRADED;
                 return new VardeHealth(status, id, true, false, true, hbAt, missing, drifts);
             });
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, false, hbAt, List.of(), List.of());
         } catch (RuntimeException e) {
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFenced, false, hbAt, List.of(), List.of());
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, false, hbAt, List.of(), List.of());
+        } finally {
+            if (acquired) {
+                dbInFlight.release();
+            }
         }
     }
 
-    /** Returns the names of topics registered on this node (useful for gauge registration). */
+    /** Returns the names of topics registered on this node. */
     public List<String> registeredTopicNames() {
         List<String> names = new ArrayList<>(registrations.size());
         for (TopicRegistration<?> reg : registrations) {
@@ -249,13 +310,20 @@ public final class VardeEngine implements Varde {
         Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
         if (activeTx.isPresent()) {
             TransactionBinding.ActiveTransaction tx = activeTx.get();
-            Connection conn = tx.connection().orElseThrow(() ->
-                new VardeException("Active transaction is not bound to Varde's DataSource"));
-            PushOutcome outcome = pushOnConnection(conn, drafts);
-            tx.afterCommit(() -> notifyAfterPush(outcome));
-            return outcome.results();
+            Optional<Connection> boundConn = tx.connection();
+            if (boundConn.isPresent()) {
+                // H7: Do not cache newly created topic IDs while inside a caller tx that may roll back
+                PushOutcome outcome = pushOnConnection(boundConn.get(), drafts, false);
+                tx.afterCommit(() -> {
+                    topicIds.putIfAbsent(outcome.topicName(), outcome.topicId());
+                    notifyAfterPush(outcome);
+                });
+                return outcome.results();
+            }
+            // M12: Active transaction belongs to another DataSource/manager -> fail fast rather than silently splitting tx
+            throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
-        PushOutcome outcome = inTransaction(dataSource, conn -> pushOnConnection(conn, drafts));
+        PushOutcome outcome = inTransaction(dataSource, conn -> pushOnConnection(conn, drafts, true));
         notifyAfterPush(outcome);
         return outcome.results();
     }
@@ -274,7 +342,7 @@ public final class VardeEngine implements Varde {
                 if (drafts.isEmpty()) {
                     return List.of();
                 }
-                return pushOnConnection(connection, drafts).results();
+                return pushOnConnection(connection, drafts, false).results();
             }
         };
     }
@@ -311,21 +379,13 @@ public final class VardeEngine implements Varde {
 
     @Override
     public void close() {
-        if (!stopping.compareAndSet(false, true)) {
+        if (!draining.compareAndSet(false, true)) {
             return;
         }
+        // H3: Phase 1 of graceful shutdown — stop claiming new tasks, keep heartbeats & commits alive while draining!
         wakeAllTopics();
         wakeHousekeeper();
 
-        if (wakeUpBus != null) {
-            wakeUpBus.close();
-        }
-        if (systemScheduler != null) {
-            systemScheduler.shutdownNow();
-        }
-        if (housekeeperThread != null) {
-            housekeeperThread.interrupt();
-        }
         if (workerExecutor != null) {
             workerExecutor.shutdown();
             try {
@@ -338,10 +398,30 @@ public final class VardeEngine implements Varde {
             }
         }
 
+        // H3: Phase 2 — workers have drained; now tear down heartbeats, NOTIFY, maintenance, and unregister node
+        closed.set(true);
+        wakeHousekeeper();
+
+        if (wakeUpBus != null) {
+            wakeUpBus.close();
+        }
+        if (heartbeatScheduler != null) {
+            heartbeatScheduler.shutdownNow();
+        }
+        if (maintenanceScheduler != null) {
+            maintenanceScheduler.shutdownNow();
+        }
+        if (notifyScheduler != null) {
+            notifyScheduler.shutdownNow();
+        }
+        if (housekeeperThread != null) {
+            housekeeperThread.interrupt();
+        }
+
         long id = nodeId.get();
         if (id > 0 && !fenced.get()) {
             try {
-                inTransaction(heartbeatDataSource, conn -> protocol.unregisterNode(conn, id));
+                inTransactionDirect(heartbeatDataSource, conn -> protocol.unregisterNode(conn, id));
             } catch (RuntimeException e) {
                 log.debug("Failed to unregister node {} on shutdown: {}", id, e.getMessage());
             }
@@ -351,7 +431,7 @@ public final class VardeEngine implements Varde {
     // -----------------------------------------------------------------------
     // Push encoding & post-commit wake-up
     // -----------------------------------------------------------------------
-    private <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts) {
+    private <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts, boolean allowCacheTopicId) {
         TopicRef<T> topic = drafts.getFirst().topic();
         for (int i = 1; i < drafts.size(); i++) {
             if (!drafts.get(i).topic().name().equals(topic.name())) {
@@ -360,26 +440,27 @@ public final class VardeEngine implements Varde {
         }
         PayloadCodec<T> codec = resolveCodec(topic.payloadType());
         try {
-            short topicId = resolveOrCreateTopicId(conn, topic.name());
+            short topicId = resolveOrCreateTopicId(conn, topic.name(), allowCacheTopicId);
             Instant dbNow = null;
             boolean hasReady = false;
             boolean hasScheduled = false;
             List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(drafts.size());
 
             for (TaskDraft<T> draft : drafts) {
+                validateNoNul(draft.identifier(), "identifier");
                 Instant runAt = draft.runAt();
                 if (draft.delay() != null && !draft.delay().isZero()) {
                     if (dbNow == null) {
                         dbNow = protocol.dbNow(conn);
                     }
-                    runAt = dbNow.plus(draft.delay());
+                    runAt = dbNow.plus(clampDelay(draft.delay()));
                 }
                 Instant expiresAt = null;
                 if (draft.ttl() != null) {
                     if (dbNow == null) {
                         dbNow = protocol.dbNow(conn);
                     }
-                    expiresAt = dbNow.plus(draft.ttl());
+                    expiresAt = dbNow.plus(clampDelay(draft.ttl()));
                 }
                 if (runAt == null) {
                     hasReady = true;
@@ -387,7 +468,7 @@ public final class VardeEngine implements Varde {
                     hasScheduled = true;
                 }
                 byte[] bytes = draft.payload() != null ? codec.encode(draft.payload()) : null;
-                Map<String, String> capturedMeta = observer.captureSystemMeta(topic.name());
+                Map<String, String> capturedMeta = safeCaptureSystemMeta(topic.name());
                 encoded.add(new PostgresProtocol.EncodedPush(
                     draft.identifier(),
                     codec.contentType(),
@@ -405,9 +486,9 @@ public final class VardeEngine implements Varde {
 
             List<PushResult> results = protocol.pushBatch(conn, topicId, encoded);
             for (PushResult r : results) {
-                observer.onPush(topic.name(), r.status());
+                safeObserve(() -> observer.onPush(topic.name(), r.status()));
             }
-            return new PushOutcome(topicId, results, hasReady, hasScheduled);
+            return new PushOutcome(topic.name(), topicId, results, hasReady, hasScheduled);
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topic.name(), e);
         }
@@ -424,14 +505,16 @@ public final class VardeEngine implements Varde {
         }
     }
 
-    private short resolveOrCreateTopicId(Connection conn, String topicName) throws SQLException {
+    private short resolveOrCreateTopicId(Connection conn, String topicName, boolean allowCache) throws SQLException {
         Short cached = topicIds.get(topicName);
         if (cached != null) {
             return cached;
         }
-        Short existing = protocol.findTopicId(conn, topicName);
-        short id = existing != null ? existing : protocol.ensureTopic(conn, topicName, TopicOptions.defaults());
-        topicIds.put(topicName, id);
+        // M1: Non-destructive create-if-missing; never overwrites a registered JVM's topic settings
+        short id = protocol.getOrCreateTopic(conn, topicName);
+        if (allowCache) {
+            topicIds.put(topicName, id);
+        }
         return id;
     }
 
@@ -445,10 +528,10 @@ public final class VardeEngine implements Varde {
     }
 
     // -----------------------------------------------------------------------
-    // Heartbeat & fencing (isolated pool, 1-RT _node_tick)
+    // Heartbeat, local self-fencing & live-node orphan reconciliation (H1, H4, H8)
     // -----------------------------------------------------------------------
     private void runHeartbeatTick() {
-        if (stopping.get() || fenced.get()) {
+        if (closed.get() || isFenced()) {
             return;
         }
         long id = nodeId.get();
@@ -463,7 +546,7 @@ public final class VardeEngine implements Varde {
                 conn -> protocol.nodeTick(conn, id, nodeLease, batch)
             );
             Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);
-            observer.onHeartbeat(tick.alive(), elapsed);
+            safeObserve(() -> observer.onHeartbeat(tick.alive(), elapsed));
             if (!tick.alive()) {
                 fenced.set(true);
                 lastHeartbeatOk.set(false);
@@ -473,16 +556,77 @@ public final class VardeEngine implements Varde {
             }
             lastHeartbeatOk.set(true);
             lastHeartbeatAt.set(Instant.now());
+            lastHeartbeatSuccessNanos.set(System.nanoTime());
+
             for (Long cancelledId : tick.cancelRequestedIds()) {
                 ActiveTaskHandle<?> handle = activeTasks.get(cancelledId);
                 if (handle != null) {
                     handle.markCancelRequested();
                 }
             }
+
+            // H1: Reconcile DB-active rows owned by this node against local activeTasks map.
+            // Require absence across 2 consecutive ticks so we never race an in-flight claim().
+            reconcileOrphans(id, tick.activeTaskIds(), tick.activeClaims());
         } catch (RuntimeException e) {
             lastHeartbeatOk.set(false);
-            observer.onHeartbeat(false, Duration.ofNanos(System.nanoTime() - startNanos));
+            safeObserve(() -> observer.onHeartbeat(false, Duration.ofNanos(System.nanoTime() - startNanos)));
             log.warn("Varde heartbeat tick failed for node {}: {}", id, e.getMessage());
+            // Re-evaluate local watchdog immediately on failure
+            var _ = isFenced();
+        }
+    }
+
+    private void reconcileOrphans(long myNodeId, long[] dbActiveIds, int[] dbActiveClaims) {
+        if (dbActiveIds.length == 0) {
+            orphanCandidates.clear();
+            return;
+        }
+        Set<Long> seenDb = ConcurrentHashMap.newKeySet(dbActiveIds.length);
+        List<Long> toRequeueIds = null;
+        List<Integer> toRequeueClaims = null;
+
+        for (int i = 0; i < dbActiveIds.length; i++) {
+            long taskId = dbActiveIds[i];
+            int claims = dbActiveClaims[i];
+            seenDb.add(taskId);
+            if (activeTasks.containsKey(taskId)) {
+                orphanCandidates.remove(taskId);
+                continue;
+            }
+            Integer prevClaims = orphanCandidates.putIfAbsent(taskId, claims);
+            if (prevClaims != null && prevClaims == claims) {
+                if (toRequeueIds == null || toRequeueClaims == null) {
+                    toRequeueIds = new ArrayList<>();
+                    toRequeueClaims = new ArrayList<>();
+                }
+                toRequeueIds.add(taskId);
+                toRequeueClaims.add(claims);
+                orphanCandidates.remove(taskId);
+            }
+        }
+        for (Long key : new ArrayList<>(orphanCandidates.keySet())) {
+            if (!seenDb.contains(key)) {
+                orphanCandidates.remove(key);
+            }
+        }
+
+        if (toRequeueIds != null && toRequeueClaims != null && !toRequeueIds.isEmpty()) {
+            long[] ids = new long[toRequeueIds.size()];
+            int[] cls = new int[toRequeueClaims.size()];
+            for (int i = 0; i < ids.length; i++) {
+                ids[i] = toRequeueIds.get(i);
+                cls[i] = toRequeueClaims.get(i);
+            }
+            try {
+                int requeued = inTransactionDirect(heartbeatDataSource, conn -> protocol.requeueOrphans(conn, myNodeId, ids, cls));
+                if (requeued > 0) {
+                    log.warn("Reconciled {} orphaned active task(s) on node {}", requeued, myNodeId);
+                    wakeAllTopics();
+                }
+            } catch (RuntimeException e) {
+                log.debug("Failed to requeue orphaned tasks on node {}: {}", myNodeId, e.getMessage());
+            }
         }
     }
 
@@ -504,7 +648,7 @@ public final class VardeEngine implements Varde {
     // Event-driven housekeeper (sleeps until next_wake_at)
     // -----------------------------------------------------------------------
     private void housekeepLoop() {
-        while (!stopping.get() && !fenced.get()) {
+        while (!draining.get() && !closed.get() && !isFenced()) {
             long sleepMs = 30_000L;
             try {
                 PostgresProtocol.HousekeepResult res = inTransaction(
@@ -512,21 +656,21 @@ public final class VardeEngine implements Varde {
                     conn -> protocol.promoteAndExpire(conn, 500)
                 );
                 if (res.promoted() > 0 || res.expiredTtl() > 0 || res.requeued() > 0) {
-                    observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued());
+                    safeObserve(() -> observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued()));
                 }
                 if (res.promoted() > 0 || res.requeued() > 0) {
                     wakeAllTopics();
                 }
                 if (res.promoted() >= 500 || res.expiredTtl() >= 500 || res.requeued() >= 500) {
-                    continue; // more backlog immediately ready
+                    continue;
                 }
                 if (res.nextWakeAt() != null) {
                     Instant now = inTransaction(dataSource, protocol::dbNow);
                     long delta = Duration.between(now, res.nextWakeAt()).toMillis();
-                    sleepMs = Math.clamp(delta, 25L, 30_000L);
+                    sleepMs = Math.clamp(delta, 50L, 30_000L);
                 }
             } catch (RuntimeException e) {
-                if (!stopping.get()) {
+                if (!draining.get() && !closed.get()) {
                     log.warn("Housekeeper cycle failed: {}", e.getMessage());
                     sleepMs = 1_000L;
                 }
@@ -536,7 +680,7 @@ public final class VardeEngine implements Varde {
             long remainingNanos = TimeUnit.MILLISECONDS.toNanos(sleepMs);
             housekeepLock.lock();
             try {
-                while (remainingNanos > 0 && housekeepEpoch.get() == seen && !stopping.get() && !fenced.get()) {
+                while (remainingNanos > 0 && housekeepEpoch.get() == seen && !draining.get() && !closed.get() && !isFenced()) {
                     remainingNanos = housekeepWake.awaitNanos(remainingNanos);
                 }
             } catch (InterruptedException e) {
@@ -553,7 +697,7 @@ public final class VardeEngine implements Varde {
         inTransactionVoid(dataSource, protocol::ensurePartitions);
         List<PostgresProtocol.ExpiredPartition> expired = inTransaction(
             dataSource,
-            conn -> protocol.findExpiredPartitions(conn, maxRetentionDays())
+            conn -> protocol.findExpiredPartitions(conn, 7)
         );
         int dropped = 0;
         if (!expired.isEmpty()) {
@@ -562,11 +706,16 @@ public final class VardeEngine implements Varde {
                 conn.setAutoCommit(true);
                 try {
                     for (PostgresProtocol.ExpiredPartition part : expired) {
-                        protocol.detachAndDropPartitionConcurrently(conn, part);
-                        dropped++;
+                        if (protocol.detachAndDropPartitionConcurrently(conn, part)) {
+                            dropped++;
+                        }
                     }
                 } finally {
-                    conn.setAutoCommit(prevAuto);
+                    try {
+                        conn.setAutoCommit(prevAuto);
+                    } catch (SQLException ignored) {
+                        // Connection may be closed
+                    }
                 }
             } catch (SQLException e) {
                 throw new VardeException("Failed to detach expired partitions", e);
@@ -576,7 +725,7 @@ public final class VardeEngine implements Varde {
     }
 
     private void runPartitionMaintenance() {
-        if (stopping.get() || fenced.get()) {
+        if (draining.get() || closed.get() || isFenced()) {
             return;
         }
         try {
@@ -584,14 +733,6 @@ public final class VardeEngine implements Varde {
         } catch (RuntimeException e) {
             log.warn("Partition maintenance failed: {}", e.getMessage());
         }
-    }
-
-    private int maxRetentionDays() {
-        int max = 7;
-        for (TopicRegistration<?> reg : registrations) {
-            max = Math.max(max, reg.options().succeededRetentionDays());
-        }
-        return max;
     }
 
     private void wakeTopic(short topicId) {
@@ -608,22 +749,19 @@ public final class VardeEngine implements Varde {
     }
 
     // -----------------------------------------------------------------------
-    // Transaction helpers with strict dbInFlight semaphore discipline
+    // Transaction helpers (C1 rollback on Throwable, H3 allow commits during drain)
     // -----------------------------------------------------------------------
-    /**
-     * Retries transient Postgres errors with bounded exponential backoff, releasing {@code dbInFlight}
-     * before sleeping and aborting immediately if the node becomes fenced or stopping.
-     */
-    private <R> R inTransactionRetrying(DataSource ds, SqlWork<R> work) {
+    private <R> R inTransactionRetrying(DataSource ds, boolean allowDuringDrain, SqlWork<R> work) {
         long backoffMs = 25L;
         for (int attempt = 1; ; attempt++) {
-            if (fenced.get() || stopping.get()) {
-                throw new VardeException("Aborted DB retry because node is fenced or stopping");
+            if (isFenced() || closed.get() || (!allowDuringDrain && draining.get())) {
+                throw new VardeException("Aborted DB retry because node is fenced or closing");
             }
             try {
                 return inTransaction(ds, work);
             } catch (VardeException e) {
-                if (attempt >= 4 || !TransientSql.isTransient(e) || fenced.get() || stopping.get()) {
+                if (attempt >= 4 || !TransientSql.isTransient(e) || isFenced() || closed.get()
+                    || (!allowDuringDrain && draining.get())) {
                     throw e;
                 }
                 log.debug("Transient DB error on attempt {}, backing off {}ms: {}", attempt, backoffMs, e.getMessage());
@@ -633,8 +771,8 @@ public final class VardeEngine implements Varde {
         }
     }
 
-    private void inTransactionVoidRetrying(DataSource ds, SqlAction action) {
-        inTransactionRetrying(ds, conn -> {
+    private void inTransactionVoidRetrying(DataSource ds, boolean allowDuringDrain, SqlAction action) {
+        inTransactionRetrying(ds, allowDuringDrain, conn -> {
             action.run(conn);
             return Boolean.TRUE;
         });
@@ -663,26 +801,67 @@ public final class VardeEngine implements Varde {
         }
     }
 
+    /**
+     * C1 fix: catches {@link Throwable} (not just {@link SQLException}) so any {@link RuntimeException}
+     * from a {@link CommitHook}, decoder, or observer rolls back cleanly BEFORE restoring autoCommit.
+     */
     private <R> R inTransactionDirect(DataSource ds, SqlWork<R> work) {
         try (Connection conn = ds.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
+            boolean committed = false;
             try {
                 R result = work.run(conn);
                 conn.commit();
+                committed = true;
                 return result;
-            } catch (SQLException e) {
+            } catch (Throwable t) {
                 try {
                     conn.rollback();
                 } catch (SQLException suppressed) {
-                    e.addSuppressed(suppressed);
+                    t.addSuppressed(suppressed);
                 }
-                throw e;
+                if (t instanceof SQLException sql) {
+                    throw new VardeException("Database transaction failed: " + sql.getMessage(), sql);
+                }
+                throw t;
             } finally {
-                conn.setAutoCommit(prevAuto);
+                if (committed || !conn.isClosed()) {
+                    try {
+                        conn.setAutoCommit(prevAuto);
+                    } catch (SQLException ignored) {
+                        // Connection may already be broken
+                    }
+                }
             }
         } catch (SQLException e) {
             throw new VardeException("Database transaction failed: " + e.getMessage(), e);
+        }
+    }
+
+    private Map<String, String> safeCaptureSystemMeta(String topic) {
+        try {
+            return observer.captureSystemMeta(topic);
+        } catch (RuntimeException e) {
+            log.debug("Observer captureSystemMeta failed for topic {}: {}", topic, e.getMessage());
+            return Map.of();
+        }
+    }
+
+    private void safeObserve(Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException e) {
+            log.debug("Observer callback failed: {}", e.getMessage());
+        }
+    }
+
+    private VardeObserver.Scope safeOpenScope(ActiveTaskHandle<?> handle) {
+        try {
+            return observer.openExecutionScope(handle, handle.systemMeta());
+        } catch (RuntimeException e) {
+            log.debug("Observer openExecutionScope failed: {}", e.getMessage());
+            return VardeObserver.Scope.NOOP;
         }
     }
 
@@ -696,7 +875,13 @@ public final class VardeEngine implements Varde {
         void run(Connection conn) throws SQLException;
     }
 
-    private record PushOutcome(short topicId, List<PushResult> results, boolean hasReady, boolean hasScheduled) {}
+    private record PushOutcome(
+        String topicName,
+        short topicId,
+        List<PushResult> results,
+        boolean hasReady,
+        boolean hasScheduled
+    ) {}
 
     // -----------------------------------------------------------------------
     // Virtual-thread topic worker (zero DB connection held during handler!)
@@ -711,6 +896,7 @@ public final class VardeEngine implements Varde {
         private final AtomicInteger shardCursor = new AtomicInteger();
         private final ReentrantLock wakeLock = new ReentrantLock();
         private final Condition wakeCond = wakeLock.newCondition();
+        private final AtomicLong wakeEpoch = new AtomicLong();
 
         TopicWorker(
             short topicId,
@@ -749,7 +935,7 @@ public final class VardeEngine implements Varde {
         private void workerLoop(int slot) {
             Thread.currentThread().setName("varde-" + topicRef.name() + "-" + slot);
             List<PostgresProtocol.ClaimedRow> prefetched = List.of();
-            while (!stopping.get() && !fenced.get()) {
+            while (!draining.get() && !closed.get() && !isFenced()) {
                 try {
                     List<PostgresProtocol.ClaimedRow> rows;
                     if (!prefetched.isEmpty()) {
@@ -759,6 +945,7 @@ public final class VardeEngine implements Varde {
                         int shard = shardCursor.getAndIncrement() & 63;
                         rows = inTransactionRetrying(
                             dataSource,
+                            false,
                             conn -> protocol.claim(conn, topicId, nodeId.get(), options.batchSize(), shard)
                         );
                     }
@@ -769,18 +956,21 @@ public final class VardeEngine implements Varde {
                     }
 
                     prefetched = executeAndFinish(rows);
-                } catch (RuntimeException e) {
-                    if (stopping.get() || fenced.get()) {
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError vme) {
+                        throw vme;
+                    }
+                    if (draining.get() || closed.get() || isFenced()) {
                         return;
                     }
-                    log.warn("Worker loop error on topic {}: {}", topicRef.name(), e.getMessage());
+                    log.warn("Worker loop error on topic {}: {}", topicRef.name(), t.getMessage());
                     sleepQuietly(Math.min(options.pollInterval().toMillis(), 500L));
                 }
             }
         }
 
         private List<PostgresProtocol.ClaimedRow> executeAndFinish(List<PostgresProtocol.ClaimedRow> rows) {
-            observer.onClaim(topicRef.name(), rows.size());
+            safeObserve(() -> observer.onClaim(topicRef.name(), rows.size()));
             List<ActiveTaskHandle<T>> handles = new ArrayList<>(rows.size());
             List<Task<T>> publicTasks = new ArrayList<>(rows.size());
             Map<Long, Decision> decodeFailures = new LinkedHashMap<>();
@@ -792,23 +982,33 @@ public final class VardeEngine implements Varde {
                     handles.add(handle);
                     publicTasks.add(handle);
                     activeTasks.put(row.taskId(), handle);
-                } catch (RuntimeException e) {
-                    decodeFailures.put(row.taskId(), Decision.deadLetter(e));
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError vme) {
+                        throw vme;
+                    }
+                    decodeFailures.put(row.taskId(), Decision.deadLetter(t));
                 }
             }
 
             Map<Long, Decision> decisions = new LinkedHashMap<>(decodeFailures);
             Map<Long, Duration> durations = new LinkedHashMap<>(rows.size());
+            VirtualMachineError fatal = null;
+
             if (!publicTasks.isEmpty()) {
                 try {
                     if (singleHandler != null) {
                         for (ActiveTaskHandle<T> handle : handles) {
                             long t0 = System.nanoTime();
-                            try (VardeObserver.Scope _ = observer.openExecutionScope(handle, handle.systemMeta())) {
+                            try (VardeObserver.Scope _ = safeOpenScope(handle)) {
                                 Decision d = Objects.requireNonNull(singleHandler.handle(handle), "handler returned null Decision");
                                 decisions.put(handle.id(), d);
-                            } catch (Exception e) {
-                                decisions.put(handle.id(), Decision.retry(e));
+                            } catch (Throwable t) {
+                                // H2: Catch Throwable (AssertionError, StackOverflowError, etc.) so worker slot survives
+                                decisions.put(handle.id(), Decision.retry(t));
+                                if (t instanceof VirtualMachineError vme) {
+                                    fatal = vme;
+                                    break;
+                                }
                             } finally {
                                 durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
                             }
@@ -816,7 +1016,7 @@ public final class VardeEngine implements Varde {
                     } else if (batchHandler != null) {
                         long t0 = System.nanoTime();
                         VardeObserver.Scope scope = handles.size() == 1
-                            ? observer.openExecutionScope(handles.getFirst(), handles.getFirst().systemMeta())
+                            ? safeOpenScope(handles.getFirst())
                             : VardeObserver.Scope.NOOP;
                         try (scope) {
                             Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
@@ -824,9 +1024,12 @@ public final class VardeEngine implements Varde {
                                 Decision d = returned.get(h.id());
                                 decisions.put(h.id(), d != null ? d : Decision.success());
                             }
-                        } catch (Exception e) {
+                        } catch (Throwable t) {
                             for (ActiveTaskHandle<T> h : handles) {
-                                decisions.putIfAbsent(h.id(), Decision.retry(e));
+                                decisions.putIfAbsent(h.id(), Decision.retry(t));
+                            }
+                            if (t instanceof VirtualMachineError vme) {
+                                fatal = vme;
                             }
                         } finally {
                             Duration batchDur = Duration.ofNanos(System.nanoTime() - t0);
@@ -843,7 +1046,10 @@ public final class VardeEngine implements Varde {
             }
 
             // If fenced while executing, drop immediately — do NOT hammer an unreachable DB
-            if (fenced.get()) {
+            if (isFenced() || closed.get()) {
+                if (fatal != null) {
+                    throw fatal;
+                }
                 return List.of();
             }
 
@@ -851,22 +1057,64 @@ public final class VardeEngine implements Varde {
                 Decision d = decisions.getOrDefault(row.taskId(), Decision.success());
                 Duration dur = durations.getOrDefault(row.taskId(), Duration.ZERO);
                 switch (d) {
-                    case Decision.Success _ -> observer.onComplete(topicRef.name(), dur);
-                    case Decision.Retry _ -> observer.onRetry(topicRef.name(), dur);
-                    case Decision.DeadLetter _ -> observer.onDeadLetter(topicRef.name(), dur);
-                    case Decision.Later _ -> observer.onLater(topicRef.name(), dur);
+                    case Decision.Success _ -> safeObserve(() -> observer.onComplete(topicRef.name(), dur));
+                    case Decision.Retry _ -> safeObserve(() -> observer.onRetry(topicRef.name(), dur));
+                    case Decision.DeadLetter _ -> safeObserve(() -> observer.onDeadLetter(topicRef.name(), dur));
+                    case Decision.Later _ -> safeObserve(() -> observer.onLater(topicRef.name(), dur));
+                    case Decision.Cancelled _ -> safeObserve(() -> observer.onComplete(topicRef.name(), dur));
                 }
             }
 
-            return commitDecisions(rows, handles, decisions);
+            List<PostgresProtocol.ClaimedRow> next = commitDecisionsWithFallback(rows, handles, decisions);
+            if (fatal != null) {
+                throw fatal;
+            }
+            return next;
+        }
+
+        private List<PostgresProtocol.ClaimedRow> commitDecisionsWithFallback(
+            List<PostgresProtocol.ClaimedRow> rows,
+            List<ActiveTaskHandle<T>> handles,
+            Map<Long, Decision> decisions
+        ) {
+            try {
+                return commitDecisions(rows, handles, decisions, true);
+            } catch (RuntimeException e) {
+                if (rows.size() <= 1 || isFenced() || closed.get()) {
+                    throw e;
+                }
+                // H1: Isolate per-task commits so one fenced task or bad CommitHook never strands healthy siblings!
+                log.warn("Batch commit failed on topic {} ({}); retrying {} tasks individually",
+                    topicRef.name(), e.getMessage(), rows.size());
+                Map<Long, ActiveTaskHandle<T>> handleById = new LinkedHashMap<>(handles.size());
+                for (ActiveTaskHandle<T> h : handles) {
+                    handleById.put(h.id(), h);
+                }
+                for (PostgresProtocol.ClaimedRow row : rows) {
+                    if (isFenced() || closed.get()) {
+                        break;
+                    }
+                    ActiveTaskHandle<T> h = handleById.get(row.taskId());
+                    List<ActiveTaskHandle<T>> singleHandle = h != null ? List.of(h) : List.of();
+                    try {
+                        commitDecisions(List.of(row), singleHandle, decisions, false);
+                    } catch (RuntimeException singleErr) {
+                        log.warn("Failed to commit task {} on topic {}: {}",
+                            row.taskId(), topicRef.name(), singleErr.getMessage());
+                    }
+                }
+                return List.of();
+            }
         }
 
         private List<PostgresProtocol.ClaimedRow> commitDecisions(
             List<PostgresProtocol.ClaimedRow> rows,
             List<ActiveTaskHandle<T>> handles,
-            Map<Long, Decision> decisions
+            Map<Long, Decision> decisions,
+            boolean allowCompleteAndClaim
         ) {
             List<PostgresProtocol.ClaimedRow> succeeded = new ArrayList<>();
+            List<PostgresProtocol.ClaimedRow> cancelled = new ArrayList<>();
             List<CommitHook> hooks = new ArrayList<>();
             List<FailedItem> failed = new ArrayList<>();
             List<LaterItem> later = new ArrayList<>();
@@ -886,12 +1134,13 @@ public final class VardeEngine implements Varde {
                             hooks.addAll(h.commitHooks());
                         }
                     }
+                    case Decision.Cancelled _ -> cancelled.add(row);
                     case Decision.Retry r -> failed.add(new FailedItem(
                         row.taskId(),
                         row.claimToken(),
                         (short) (r.counted() ? 0 : 1),
                         formatError(r.cause()),
-                        r.retryAfter() != null ? r.retryAfter().toMillis() : null
+                        r.retryAfter() != null ? clampDelay(r.retryAfter()).toMillis() : null
                     ));
                     case Decision.DeadLetter dl -> failed.add(new FailedItem(
                         row.taskId(),
@@ -900,16 +1149,18 @@ public final class VardeEngine implements Varde {
                         formatError(dl.cause()),
                         null
                     ));
-                    case Decision.Later l -> later.add(new LaterItem(row.taskId(), row.claimToken(), l.delay()));
+                    case Decision.Later l -> later.add(new LaterItem(row.taskId(), row.claimToken(), clampDelay(l.delay())));
                 }
             }
 
-            // E1 fast path: full succeeded batch with no commit hooks & not stopping -> complete_and_claim in 1 RT!
-            if (succeeded.size() == rows.size()
+            // E1 fast path: full succeeded batch with no commit hooks & not draining -> complete_and_claim in 1 RT!
+            if (allowCompleteAndClaim
+                && succeeded.size() == rows.size()
                 && hooks.isEmpty()
                 && rows.size() == options.batchSize()
-                && !stopping.get()
-                && !fenced.get()) {
+                && !draining.get()
+                && !closed.get()
+                && !isFenced()) {
                 long[] ids = new long[succeeded.size()];
                 int[] claims = new int[succeeded.size()];
                 for (int i = 0; i < succeeded.size(); i++) {
@@ -918,19 +1169,19 @@ public final class VardeEngine implements Varde {
                 }
                 int nextShard = shardCursor.getAndIncrement() & 63;
                 try {
-                    return inTransactionRetrying(dataSource, conn ->
+                    return inTransactionRetrying(dataSource, false, conn ->
                         protocol.completeAndClaim(conn, nodeId.get(), ids, claims, topicId, options.batchSize(), nextShard));
                 } catch (VardeException e) {
                     if (isFencedSqlError(e)) {
                         log.warn("Completion fenced on topic {} — rolled back complete_and_claim", topicRef.name());
-                        return List.of();
+                        throw e;
                     }
                     throw e;
                 }
             }
 
-            // General atomic completion transaction (including CommitHooks)
-            inTransactionVoidRetrying(dataSource, conn -> {
+            // General atomic completion transaction (allowed during graceful drain H3!)
+            inTransactionVoidRetrying(dataSource, true, conn -> {
                 if (!succeeded.isEmpty()) {
                     long[] ids = new long[succeeded.size()];
                     int[] claims = new int[succeeded.size()];
@@ -940,12 +1191,21 @@ public final class VardeEngine implements Varde {
                     }
                     int completed = protocol.completeBatch(conn, nodeId.get(), ids, claims);
                     if (completed < succeeded.size()) {
-                        // Fenced completion: rollback CommitHooks as well!
                         throw new SQLException("Fenced completion on topic " + topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
                     }
                     for (CommitHook hook : hooks) {
                         hook.onCommit(conn);
                     }
+                }
+
+                if (!cancelled.isEmpty()) {
+                    long[] ids = new long[cancelled.size()];
+                    int[] claims = new int[cancelled.size()];
+                    for (int i = 0; i < cancelled.size(); i++) {
+                        ids[i] = cancelled.get(i).taskId();
+                        claims[i] = cancelled.get(i).claimToken();
+                    }
+                    protocol.cancelActiveBatch(conn, nodeId.get(), ids, claims);
                 }
 
                 if (!failed.isEmpty()) {
@@ -988,14 +1248,12 @@ public final class VardeEngine implements Varde {
             return List.of();
         }
 
-        private final AtomicLong wakeEpoch = new AtomicLong();
-
         private void awaitWake(long timeoutMs) {
             long seen = wakeEpoch.get();
             long remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
             wakeLock.lock();
             try {
-                while (remainingNanos > 0 && wakeEpoch.get() == seen && !stopping.get() && !fenced.get()) {
+                while (remainingNanos > 0 && wakeEpoch.get() == seen && !draining.get() && !closed.get() && !isFenced()) {
                     remainingNanos = wakeCond.awaitNanos(remainingNanos);
                 }
             } catch (InterruptedException e) {
@@ -1011,9 +1269,26 @@ public final class VardeEngine implements Varde {
         return cause instanceof SQLException sql && PostgresProtocol.SQLSTATE_FENCED.equals(sql.getSQLState());
     }
 
+    private static Duration clampDelay(Duration d) {
+        if (d.isNegative()) {
+            return Duration.ZERO;
+        }
+        return d.compareTo(MAX_SAFE_DELAY) > 0 ? MAX_SAFE_DELAY : d;
+    }
+
+    private static void validateNoNul(String value, String field) {
+        if (value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException(field + " must not contain NUL characters");
+        }
+    }
+
+    /** H1 fix: strips NUL characters rejected by Postgres text columns and bounds length. */
     private static String formatError(Throwable t) {
         String msg = t.getMessage();
         String base = t.getClass().getName() + (msg != null ? ": " + msg : "");
+        if (base.indexOf('\0') >= 0) {
+            base = base.replace("\0", "");
+        }
         return base.length() > 2000 ? base.substring(0, 2000) : base;
     }
 
@@ -1112,7 +1387,8 @@ public final class VardeEngine implements Varde {
             if (percent < 0 || percent > 100) {
                 throw new IllegalArgumentException("Progress percent must be in [0, 100]: " + percent);
             }
-            pendingProgress.put(row.taskId(), new PostgresProtocol.ProgressUpdate(row.taskId(), row.claimToken(), percent, message));
+            String clean = message != null && message.indexOf('\0') >= 0 ? message.replace("\0", "") : message;
+            pendingProgress.put(row.taskId(), new PostgresProtocol.ProgressUpdate(row.taskId(), row.claimToken(), percent, clean));
         }
 
         @Override

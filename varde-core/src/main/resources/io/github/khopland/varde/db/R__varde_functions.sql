@@ -3,8 +3,31 @@
 -- and any read that must observe post-lock state MUST execute in a separate statement after the lock.
 
 -- ---------------------------------------------------------------------------
--- Topic registration / upsert
+-- Topic registration & non-destructive create-if-missing (M1)
 -- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION varde._get_or_create_topic(
+    p_name text
+) RETURNS smallint
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_id smallint;
+BEGIN
+    SELECT id INTO v_id FROM varde.topic WHERE name = p_name;
+    IF v_id IS NOT NULL THEN
+        RETURN v_id;
+    END IF;
+
+    INSERT INTO varde.topic (name, created_at)
+    VALUES (p_name, varde.tx_now())
+    ON CONFLICT (name) DO NOTHING;
+
+    SELECT id INTO v_id FROM varde.topic WHERE name = p_name;
+    RETURN v_id;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION varde._ensure_topic(
     p_name                     text,
     p_ordering                 smallint DEFAULT 0,
@@ -51,7 +74,7 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Node lifecycle & unified 1-RT heartbeat tick
+-- Node lifecycle, unified 1-RT heartbeat tick, and live-node orphan reconciliation (H1)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION varde._register_node(
     p_name     text,
@@ -99,6 +122,8 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS varde._node_tick(bigint, bigint, bigint[], int[], smallint[], text[]);
+
 CREATE OR REPLACE FUNCTION varde._node_tick(
     p_node_id         bigint,
     p_lease_ms        bigint,
@@ -107,19 +132,22 @@ CREATE OR REPLACE FUNCTION varde._node_tick(
     p_progress_pcts   smallint[] DEFAULT '{}',
     p_progress_msgs   text[]     DEFAULT '{}'
 ) RETURNS TABLE(
-    alive                  boolean,
-    server_now             timestamptz,
-    cancel_requested_ids   bigint[]
+    alive                boolean,
+    server_now           timestamptz,
+    cancel_requested_ids bigint[],
+    active_task_ids      bigint[],
+    active_claims        int[]
 )
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
-    v_now    timestamptz := varde.clock_now();
-    v_alive  boolean;
-    v_cancel bigint[];
+    v_now           timestamptz := varde.clock_now();
+    v_alive         boolean;
+    v_cancel        bigint[];
+    v_active_ids    bigint[];
+    v_active_claims int[];
 BEGIN
-    -- Renew lease only if node has not stopped or already expired
     UPDATE varde.node
     SET heartbeat_at = v_now,
         expires_at   = v_now + (p_lease_ms * interval '1 millisecond')
@@ -129,11 +157,10 @@ BEGIN
 
     v_alive := FOUND;
     IF NOT v_alive THEN
-        RETURN QUERY SELECT false, v_now, '{}'::bigint[];
+        RETURN QUERY SELECT false, v_now, '{}'::bigint[], '{}'::bigint[], '{}'::int[];
         RETURN;
     END IF;
 
-    -- Flush batched progress updates fenced by (task_id, claims, node_id)
     IF p_progress_ids IS NOT NULL AND array_length(p_progress_ids, 1) > 0 THEN
         UPDATE varde.run_queue q
         SET progress         = u.pct,
@@ -147,15 +174,45 @@ BEGIN
           AND q.state   = 1;
     END IF;
 
-    -- Fetch cancel-requested active tasks for this node
-    SELECT COALESCE(array_agg(q.task_id), '{}'::bigint[])
-    INTO v_cancel
+    SELECT
+        COALESCE(array_agg(q.task_id) FILTER (WHERE q.cancel_requested_at IS NOT NULL), '{}'::bigint[]),
+        COALESCE(array_agg(q.task_id), '{}'::bigint[]),
+        COALESCE(array_agg(q.claims), '{}'::int[])
+    INTO v_cancel, v_active_ids, v_active_claims
     FROM varde.run_queue q
     WHERE q.node_id = p_node_id
-      AND q.state = 1
-      AND q.cancel_requested_at IS NOT NULL;
+      AND q.state = 1;
 
-    RETURN QUERY SELECT true, v_now, v_cancel;
+    RETURN QUERY SELECT true, v_now, v_cancel, v_active_ids, v_active_claims;
+END;
+$$;
+
+-- Requeues orphaned active tasks owned by this live node that are no longer tracked in local memory (H1).
+CREATE OR REPLACE FUNCTION varde._requeue_orphans(
+    p_node_id  bigint,
+    p_task_ids bigint[],
+    p_claims   int[]
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_cnt int;
+BEGIN
+    UPDATE varde.run_queue q
+    SET state            = 0,
+        node_id          = NULL,
+        progress         = NULL,
+        progress_message = NULL,
+        progress_at      = NULL
+    FROM unnest(p_task_ids, p_claims) AS u(id, claims)
+    WHERE q.task_id = u.id
+      AND q.claims  = u.claims
+      AND q.node_id = p_node_id
+      AND q.state   = 1;
+
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    RETURN v_cnt;
 END;
 $$;
 
@@ -201,7 +258,6 @@ BEGIN
         RETURN;
     END IF;
 
-    -- Fast path: check if entire batch is plain lock-free APPEND without dedup keys
     FOR v_i IN 1..v_len LOOP
         IF COALESCE(p_coalescable[v_i], false) OR p_dedup_keys[v_i] IS NOT NULL THEN
             v_all_simple := false;
@@ -217,7 +273,7 @@ BEGIN
                 nextval('varde.task_id_seq')                  AS id,
                 v_now                                         AS created_at,
                 u.ident                                       AS identifier,
-                (abs(hashtext(u.ident)) % 64)::smallint       AS lane_shard,
+                (hashtext(u.ident) & 63)::smallint            AS lane_shard,
                 COALESCE(u.ctype, 'bin')                      AS content_type,
                 u.payload                                     AS payload,
                 COALESCE(u.hdrs, '{}'::jsonb)                 AS headers,
@@ -258,14 +314,12 @@ BEGIN
         RETURN;
     END IF;
 
-    -- General path: supports COALESCE (never-claimed upsert) and dedup_key per item
     FOR v_i IN 1..v_len LOOP
         v_run_at := COALESCE(p_run_ats[v_i], v_now);
         v_state  := CASE WHEN v_run_at <= v_now THEN 0 ELSE 2 END;
-        v_shard  := (abs(hashtext(p_identifiers[v_i])) % 64)::smallint;
+        v_shard  := (hashtext(p_identifiers[v_i]) & 63)::smallint;
 
         IF p_dedup_keys[v_i] IS NOT NULL THEN
-            -- Check active deduplication key first; insert with ON CONFLICT DO NOTHING
             v_new_id := nextval('varde.task_id_seq');
             v_res_id := NULL;
             INSERT INTO varde.run_queue (
@@ -320,7 +374,6 @@ BEGIN
                 );
                 RETURN QUERY SELECT v_i, v_res_id, 0::smallint;
             ELSE
-                -- Coalesced into an existing never-claimed row: update its immutable-once-claimed body
                 UPDATE varde.task_body
                 SET content_type = COALESCE(p_content_types[v_i], 'bin'),
                     payload      = p_payloads[v_i],
@@ -352,8 +405,8 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Claim batch: 1 RT, FIFO or 64-way sharded SINGULAR, fair group caps,
--- cancel-on-claim, partition-pruned join to task_body.
+-- Claim batch: 1 RT, node liveness gate (H8), FIFO or 64-way sharded SINGULAR,
+-- fair group caps, O(1) cancel-on-claim index (H9), partition-pruned task_body join.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION varde._claim(
     p_topic_id    smallint,
@@ -378,6 +431,7 @@ AS $$
 #variable_conflict use_column
 DECLARE
     v_now           timestamptz := varde.tx_now();
+    v_clock         timestamptz := varde.clock_now();
     v_ordering      smallint;
     v_block_dl      boolean;
     v_max_group     int;
@@ -387,20 +441,31 @@ DECLARE
     v_shard         smallint;
     v_group_active  int;
     v_seen_idents   text[] := '{}';
-    v_cancelled     int;
 BEGIN
+    IF p_limit <= 0 THEN
+        RETURN;
+    END IF;
+
+    -- H8: Refuse to claim if this node is stopped or its lease has expired
+    IF NOT EXISTS (
+        SELECT 1 FROM varde.node n
+        WHERE n.id = p_node_id AND n.stopped_at IS NULL AND n.expires_at > v_clock
+    ) THEN
+        RETURN;
+    END IF;
+
     SELECT t.ordering, t.block_lane_on_dead_letter, t.max_active_per_group
     INTO v_ordering, v_block_dl, v_max_group
     FROM varde.topic t
     WHERE t.id = p_topic_id;
 
-    IF NOT FOUND OR p_limit <= 0 THEN
+    IF NOT FOUND THEN
         RETURN;
     END IF;
 
     -- Fast path: FIFO without fair group caps
     IF v_ordering = 0 AND v_max_group = 0 THEN
-        -- First drain any cancel-requested ready tasks (bounded)
+        -- Uses tiny partial index run_queue_cancel_ready_idx (H9)
         WITH cancelled AS (
             DELETE FROM varde.run_queue q
             WHERE q.task_id IN (
@@ -454,16 +519,25 @@ BEGIN
 
     -- General path: FIFO with fair groups, or 64-way sharded SINGULAR
     IF v_ordering = 0 THEN
-        -- FIFO + fair group caps (GroupsCountFirst: lock group BEFORE counting in a separate statement)
+        -- Exclude currently saturated groups up front (M3), then verify under group try-lock (GroupsCountFirst)
         FOR v_cand IN
             SELECT q.task_id, q.created_at, q.identifier, q.group_key, q.claims, q.failures, q.cancel_requested_at
             FROM varde.run_queue q
-            WHERE q.topic_id = p_topic_id AND q.state = 0
+            WHERE q.topic_id = p_topic_id
+              AND q.state = 0
+              AND (
+                  q.group_key IS NULL
+                  OR v_max_group = 0
+                  OR (
+                      SELECT count(*)::int FROM varde.run_queue a
+                      WHERE a.topic_id = p_topic_id AND a.group_key = q.group_key AND a.state = 1
+                  ) < v_max_group
+              )
             ORDER BY q.priority DESC, q.task_id ASC
             LIMIT p_limit * 4
             FOR UPDATE SKIP LOCKED
         LOOP
-            EXIT WHEN array_length(v_picked_ids, 1) >= p_limit;
+            EXIT WHEN COALESCE(array_length(v_picked_ids, 1), 0) >= p_limit;
 
             IF v_cand.cancel_requested_at IS NOT NULL THEN
                 DELETE FROM varde.run_queue WHERE varde.run_queue.task_id = v_cand.task_id;
@@ -479,7 +553,7 @@ BEGIN
                 IF NOT pg_try_advisory_xact_lock(1002, hashtext(p_topic_id::text || ':' || v_cand.group_key)) THEN
                     CONTINUE;
                 END IF;
-                -- Separate statement after lock for fresh READ COMMITTED snapshot (GroupsCountFirst invariant)
+                -- Separate statement after lock for fresh READ COMMITTED snapshot (GroupsCountFirst)
                 SELECT count(*)::int INTO v_group_active
                 FROM varde.run_queue
                 WHERE topic_id = p_topic_id AND group_key = v_cand.group_key AND state = 1;
@@ -487,32 +561,24 @@ BEGIN
                 IF v_group_active >= v_max_group THEN
                     CONTINUE;
                 END IF;
-
-                -- Claim immediately so subsequent count in same tx observes it
-                UPDATE varde.run_queue
-                SET state = 1, node_id = p_node_id, claims = varde.run_queue.claims + 1,
-                    progress = NULL, progress_message = NULL, progress_at = NULL
-                WHERE varde.run_queue.task_id = v_cand.task_id;
-                v_picked_ids := array_append(v_picked_ids, v_cand.task_id);
-            ELSE
-                UPDATE varde.run_queue
-                SET state = 1, node_id = p_node_id, claims = varde.run_queue.claims + 1,
-                    progress = NULL, progress_message = NULL, progress_at = NULL
-                WHERE varde.run_queue.task_id = v_cand.task_id;
-                v_picked_ids := array_append(v_picked_ids, v_cand.task_id);
             END IF;
+
+            UPDATE varde.run_queue
+            SET state = 1, node_id = p_node_id, claims = varde.run_queue.claims + 1,
+                progress = NULL, progress_message = NULL, progress_at = NULL
+            WHERE varde.run_queue.task_id = v_cand.task_id;
+            v_picked_ids := array_append(v_picked_ids, v_cand.task_id);
         END LOOP;
     ELSE
-        -- SINGULAR: 64-way sharded claim try-locks (lock-free push!)
+        -- SINGULAR: 64-way sharded claim try-locks (lock-free push, M9 bitwise shard mask)
         FOR v_shard_offset IN 0..63 LOOP
             EXIT WHEN COALESCE(array_length(v_picked_ids, 1), 0) >= p_limit;
-            v_shard := ((abs(p_start_shard) + v_shard_offset) % 64)::smallint;
+            v_shard := (((p_start_shard & 63) + v_shard_offset) & 63)::smallint;
 
             IF NOT pg_try_advisory_xact_lock(1001, (p_topic_id::int << 8) | v_shard::int) THEN
                 CONTINUE;
             END IF;
 
-            -- Separate statement after shard lock for fresh READ COMMITTED snapshot
             FOR v_cand IN
                 SELECT q.task_id, q.created_at, q.identifier, q.group_key, q.claims, q.failures, q.cancel_requested_at
                 FROM varde.run_queue q
@@ -525,9 +591,19 @@ BEGIN
                   )
                   AND (
                       NOT v_block_dl
-                      OR NOT EXISTS (
-                          SELECT 1 FROM varde.dead_letter d
-                          WHERE d.topic_id = p_topic_id AND d.identifier = q.identifier
+                      OR (
+                          NOT EXISTS (
+                              SELECT 1 FROM varde.dead_letter d
+                              WHERE d.topic_id = p_topic_id AND d.identifier = q.identifier
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM varde.run_queue r
+                              WHERE r.topic_id = p_topic_id
+                                AND r.identifier = q.identifier
+                                AND r.state = 2
+                                AND r.failures > 0
+                                AND r.task_id < q.task_id
+                          )
                       )
                   )
                 ORDER BY q.priority DESC, q.task_id ASC
@@ -536,7 +612,6 @@ BEGIN
             LOOP
                 EXIT WHEN COALESCE(array_length(v_picked_ids, 1), 0) >= p_limit;
 
-                -- At most one task per identifier in this claim batch
                 IF v_cand.identifier = ANY(v_seen_idents) THEN
                     CONTINUE;
                 END IF;
@@ -589,7 +664,7 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Complete batch (fenced by task_id, claims, node_id)
+-- Complete batch (fenced by task_id, claims, node_id; deduplicates input L2)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION varde._complete_batch(
     p_node_id  bigint,
@@ -603,9 +678,13 @@ DECLARE
     v_now timestamptz := varde.tx_now();
     v_cnt int;
 BEGIN
-    WITH del AS (
+    WITH uniq AS (
+        SELECT DISTINCT u.id, u.claims
+        FROM unnest(p_task_ids, p_claims) AS u(id, claims)
+    ),
+    del AS (
         DELETE FROM varde.run_queue q
-        USING unnest(p_task_ids, p_claims) AS u(id, claims)
+        USING uniq u
         WHERE q.task_id = u.id
           AND q.claims  = u.claims
           AND q.node_id = p_node_id
@@ -616,6 +695,45 @@ BEGIN
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
     )
     SELECT d.task_id, d.created_at, v_now, d.topic_id, d.identifier, 1, d.claims, d.failures
+    FROM del d;
+
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    RETURN v_cnt;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Cooperatively cancel active tasks (M4: Decision.cancelled())
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION varde._cancel_active_batch(
+    p_node_id  bigint,
+    p_task_ids bigint[],
+    p_claims   int[]
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_now timestamptz := varde.tx_now();
+    v_cnt int;
+BEGIN
+    WITH uniq AS (
+        SELECT DISTINCT u.id, u.claims
+        FROM unnest(p_task_ids, p_claims) AS u(id, claims)
+    ),
+    del AS (
+        DELETE FROM varde.run_queue q
+        USING uniq u
+        WHERE q.task_id = u.id
+          AND q.claims  = u.claims
+          AND q.node_id = p_node_id
+          AND q.state   = 1
+        RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+    )
+    INSERT INTO varde.task_outcome (
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+    )
+    SELECT d.task_id, d.created_at, v_now, d.topic_id, d.identifier, 2, d.claims, d.failures
     FROM del d;
 
     GET DIAGNOSTICS v_cnt = ROW_COUNT;
@@ -650,9 +768,10 @@ LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
-    v_expected int := COALESCE(array_length(p_done_task_ids, 1), 0);
+    v_expected int;
     v_done     int;
 BEGIN
+    SELECT count(DISTINCT id)::int INTO v_expected FROM unnest(p_done_task_ids) AS id;
     IF v_expected > 0 THEN
         v_done := varde._complete_batch(p_node_id, p_done_task_ids, p_done_claims);
         IF v_done < v_expected THEN
@@ -667,7 +786,7 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Fail batch (fenced): retry with exponential backoff + jitter, or move to dead_letter
+-- Fail batch (fenced, sorted locking L3, overflow-safe backoff H6/L4, cancel-aware M4)
 -- kind: 0=counted retry, 1=uncounted retry, 2=dead_letter immediately
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION varde._fail_batch(
@@ -688,22 +807,29 @@ AS $$
 #variable_conflict use_column
 DECLARE
     v_now          timestamptz := varde.tx_now();
-    v_len          int := COALESCE(array_length(p_task_ids, 1), 0);
-    v_i            int;
+    v_item         record;
     v_q            record;
     v_t            record;
     v_new_failures int;
     v_first_fail   timestamptz;
     v_is_dead      boolean;
+    v_exp          int;
+    v_raw_delay    double precision;
     v_delay_ms     bigint;
     v_jitter_mult  double precision;
     v_next_run     timestamptz;
 BEGIN
-    FOR v_i IN 1..v_len LOOP
+    -- Lock in ascending task_id order to prevent cross-transaction deadlocks (L3)
+    FOR v_item IN
+        SELECT u.id, u.claims, u.kind, u.err, u.retry_ms
+        FROM unnest(p_task_ids, p_claims, p_kinds, p_errors, p_retry_in_ms)
+             AS u(id, claims, kind, err, retry_ms)
+        ORDER BY u.id ASC
+    LOOP
         SELECT q.* INTO v_q
         FROM varde.run_queue q
-        WHERE q.task_id = p_task_ids[v_i]
-          AND q.claims  = p_claims[v_i]
+        WHERE q.task_id = v_item.id
+          AND q.claims  = v_item.claims
           AND q.node_id = p_node_id
           AND q.state   = 1
         FOR UPDATE;
@@ -712,11 +838,23 @@ BEGIN
             CONTINUE;
         END IF;
 
+        -- M4: if cancel was requested while running and handler failed, honor cancellation
+        IF v_q.cancel_requested_at IS NOT NULL AND v_item.kind <> 2 THEN
+            DELETE FROM varde.run_queue WHERE varde.run_queue.task_id = v_q.task_id;
+            INSERT INTO varde.task_outcome (
+                task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
+            ) VALUES (
+                v_q.task_id, v_q.created_at, v_now, v_q.topic_id, v_q.identifier, 2, v_q.claims, v_q.failures, v_item.err
+            );
+            RETURN QUERY SELECT v_q.task_id, false, NULL::timestamptz;
+            CONTINUE;
+        END IF;
+
         SELECT * INTO v_t FROM varde.topic WHERE id = v_q.topic_id;
 
-        v_new_failures := CASE WHEN p_kinds[v_i] = 1 THEN v_q.failures ELSE v_q.failures + 1 END;
+        v_new_failures := CASE WHEN v_item.kind = 1 THEN v_q.failures ELSE v_q.failures + 1 END;
         v_first_fail   := COALESCE(v_q.first_failed_at, v_now);
-        v_is_dead      := (p_kinds[v_i] = 2)
+        v_is_dead      := (v_item.kind = 2)
                           OR (v_new_failures >= v_t.retry_max_attempts)
                           OR (v_t.retry_budget_ms IS NOT NULL
                               AND extract(epoch FROM (v_now - v_first_fail)) * 1000.0 >= v_t.retry_budget_ms);
@@ -728,24 +866,26 @@ BEGIN
             )
             SELECT
                 v_q.task_id, v_q.topic_id, v_q.identifier, v_q.group_key, v_q.claims, v_new_failures,
-                v_q.created_at, v_now, b.content_type, b.payload, b.headers, b.system_meta, p_errors[v_i]
+                v_q.created_at, v_now, b.content_type, b.payload, b.headers, b.system_meta, v_item.err
             FROM varde.task_body b
             WHERE b.created_at = v_q.created_at AND b.id = v_q.task_id;
 
             DELETE FROM varde.run_queue WHERE varde.run_queue.task_id = v_q.task_id;
             RETURN QUERY SELECT v_q.task_id, true, NULL::timestamptz;
         ELSE
-            IF p_retry_in_ms[v_i] IS NOT NULL THEN
-                v_delay_ms := GREATEST(0, p_retry_in_ms[v_i]);
+            IF v_item.retry_ms IS NOT NULL THEN
+                -- Clamp to 10 years max so interval arithmetic never overflows (L4)
+                v_delay_ms := LEAST(315360000000::bigint, GREATEST(0::bigint, v_item.retry_ms));
             ELSE
-                v_delay_ms := LEAST(
-                    v_t.retry_max_ms,
-                    (v_t.retry_initial_ms * power(v_t.retry_multiplier, GREATEST(0, v_new_failures - 1)))::bigint
-                );
+                -- H6 & L4: compute in double with clamped exponent, apply jitter, then cap at retry_max_ms
+                v_exp := LEAST(60, GREATEST(0, v_new_failures - 1));
+                v_raw_delay := v_t.retry_initial_ms::double precision * power(v_t.retry_multiplier, v_exp);
+                v_raw_delay := LEAST(v_t.retry_max_ms::double precision, v_raw_delay);
                 IF v_t.retry_jitter > 0 THEN
                     v_jitter_mult := 1.0 + ((random() * 2.0 - 1.0) * v_t.retry_jitter);
-                    v_delay_ms := GREATEST(0, (v_delay_ms * v_jitter_mult)::bigint);
+                    v_raw_delay := v_raw_delay * v_jitter_mult;
                 END IF;
+                v_delay_ms := GREATEST(0::bigint, LEAST(v_t.retry_max_ms, v_raw_delay::bigint));
             END IF;
 
             v_next_run := v_now + (v_delay_ms * interval '1 millisecond');
@@ -804,8 +944,8 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Event-driven housekeeper: promote due tasks, expire TTL, fenced dead-node requeue,
--- and return next_wake_at so idle clusters run near-zero QPS.
+-- Event-driven housekeeper: promote due tasks, expire TTL, fenced dead-node requeue (M5 LEFT JOIN
+-- + crash-loop guard + H5 mark expired nodes stopped), and return next_wake_at.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION varde._promote_and_expire(
     p_limit int DEFAULT 500
@@ -821,11 +961,14 @@ AS $$
 #variable_conflict use_column
 DECLARE
     v_now         timestamptz := varde.tx_now();
+    v_clock       timestamptz := varde.clock_now();
     v_promoted    int := 0;
     v_expired_ttl int := 0;
     v_requeued    int := 0;
     v_dead_ids    bigint[];
     v_dead_claims int[];
+    v_crash_ids   bigint[];
+    v_crash_claims int[];
     v_next_sched  timestamptz;
     v_next_ttl    timestamptz;
     v_next_node   timestamptz;
@@ -867,16 +1010,23 @@ BEGIN
     FROM exp e;
     GET DIAGNOSTICS v_expired_ttl = ROW_COUNT;
 
-    -- 3) Two-phase fenced requeue of dead nodes' active tasks (ClaimRequeueUnfenced invariant:
-    --    never relies on ctid; fences every update by (task_id, claims, state = 1)).
-    SELECT array_agg(s.task_id), array_agg(s.claims)
-    INTO v_dead_ids, v_dead_claims
+    -- 3) Two-phase fenced requeue of dead/missing nodes' active tasks (ClaimRequeueUnfenced + M5 LEFT JOIN + crash-loop cap)
+    SELECT
+        array_agg(s.task_id) FILTER (WHERE NOT s.crash_loop),
+        array_agg(s.claims)  FILTER (WHERE NOT s.crash_loop),
+        array_agg(s.task_id) FILTER (WHERE s.crash_loop),
+        array_agg(s.claims)  FILTER (WHERE s.crash_loop)
+    INTO v_dead_ids, v_dead_claims, v_crash_ids, v_crash_claims
     FROM (
-        SELECT q.task_id, q.claims
+        SELECT
+            q.task_id,
+            q.claims,
+            (q.claims >= GREATEST(10, t.retry_max_attempts * 3)) AS crash_loop
         FROM varde.run_queue q
-        JOIN varde.node n ON n.id = q.node_id
+        JOIN varde.topic t ON t.id = q.topic_id
+        LEFT JOIN varde.node n ON n.id = q.node_id
         WHERE q.state = 1
-          AND (n.stopped_at IS NOT NULL OR n.expires_at <= v_now)
+          AND (n.id IS NULL OR n.stopped_at IS NOT NULL OR n.expires_at <= v_clock)
         LIMIT p_limit
     ) s;
 
@@ -894,10 +1044,39 @@ BEGIN
         GET DIAGNOSTICS v_requeued = ROW_COUNT;
     END IF;
 
-    -- 4) Compute next wake-up timestamp
+    -- Dead-letter tasks stuck in repeated JVM crash loops (M5)
+    IF v_crash_ids IS NOT NULL AND array_length(v_crash_ids, 1) > 0 THEN
+        WITH dead AS (
+            DELETE FROM varde.run_queue q
+            USING unnest(v_crash_ids, v_crash_claims) AS u(id, claims)
+            WHERE q.task_id = u.id AND q.claims = u.claims AND q.state = 1
+            RETURNING q.*
+        )
+        INSERT INTO varde.dead_letter (
+            task_id, topic_id, identifier, group_key, claims, failures,
+            created_at, dead_at, content_type, payload, headers, system_meta, last_error
+        )
+        SELECT
+            d.task_id, d.topic_id, d.identifier, d.group_key, d.claims, d.failures,
+            d.created_at, v_now, b.content_type, b.payload, b.headers, b.system_meta,
+            'Exceeded maximum claim limit (suspected crash loop)'
+        FROM dead d
+        JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id;
+    END IF;
+
+    -- H5: Mark expired nodes with zero remaining active tasks as stopped so next_wake_at never spins at 40 Hz
+    UPDATE varde.node n
+    SET stopped_at = v_clock
+    WHERE n.stopped_at IS NULL
+      AND n.expires_at <= v_clock
+      AND NOT EXISTS (
+          SELECT 1 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = 1
+      );
+
+    -- 4) Compute next wake-up timestamp (H5: only future node expirations)
     SELECT min(q.run_at) INTO v_next_sched FROM varde.run_queue q WHERE q.state = 2;
     SELECT min(q.expires_at) INTO v_next_ttl FROM varde.run_queue q WHERE q.state IN (0, 2) AND q.expires_at IS NOT NULL;
-    SELECT min(n.expires_at) INTO v_next_node FROM varde.node n WHERE n.stopped_at IS NULL;
+    SELECT min(n.expires_at) INTO v_next_node FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > v_clock;
 
     RETURN QUERY SELECT v_promoted, v_expired_ttl, v_requeued, LEAST(v_next_sched, v_next_ttl, v_next_node);
 END;
@@ -917,7 +1096,6 @@ DECLARE
     v_deleted  int := 0;
     v_marked   int := 0;
 BEGIN
-    -- Waiting tasks are cancelled immediately
     WITH del AS (
         DELETE FROM varde.run_queue q
         WHERE q.task_id = ANY(p_task_ids) AND q.state IN (0, 2)
@@ -930,7 +1108,6 @@ BEGIN
     FROM del d;
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
 
-    -- Active tasks receive a cooperative cancel request delivered via _node_tick
     UPDATE varde.run_queue q
     SET cancel_requested_at = COALESCE(q.cancel_requested_at, v_now)
     WHERE q.task_id = ANY(p_task_ids) AND q.state = 1;
@@ -947,15 +1124,18 @@ LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
-    v_now timestamptz := varde.tx_now();
-    v_rec record;
-    v_cnt int := 0;
+    v_now    timestamptz := varde.tx_now();
+    v_rec    record;
+    v_cnt    int := 0;
     v_new_id bigint;
 BEGIN
     FOR v_rec IN
-        DELETE FROM varde.dead_letter d
-        WHERE d.task_id = ANY(p_task_ids)
-        RETURNING *
+        WITH del AS (
+            DELETE FROM varde.dead_letter d
+            WHERE d.task_id = ANY(p_task_ids)
+            RETURNING *
+        )
+        SELECT * FROM del ORDER BY task_id ASC
     LOOP
         v_new_id := nextval('varde.task_id_seq');
         INSERT INTO varde.task_body (
@@ -965,12 +1145,13 @@ BEGIN
             v_rec.content_type, v_rec.payload, v_rec.headers,
             v_rec.system_meta || jsonb_build_object('revived_from', v_rec.task_id)
         );
+        -- Elevated priority (1) so revived dead letters run ahead of tasks queued behind them (M2)
         INSERT INTO varde.run_queue (
             task_id, created_at, topic_id, lane_shard, identifier, group_key,
             dedup_key, coalescable, state, priority, run_at
         ) VALUES (
-            v_new_id, v_now, v_rec.topic_id, (abs(hashtext(v_rec.identifier)) % 64)::smallint,
-            v_rec.identifier, v_rec.group_key, NULL, false, 0, 0, v_now
+            v_new_id, v_now, v_rec.topic_id, (hashtext(v_rec.identifier) & 63)::smallint,
+            v_rec.identifier, v_rec.group_key, NULL, false, 0, 1, v_now
         );
         v_cnt := v_cnt + 1;
     END LOOP;
@@ -1012,7 +1193,7 @@ BEGIN
         task_id, created_at, topic_id, lane_shard, identifier,
         dedup_key, coalescable, state, priority, run_at
     ) VALUES (
-        v_new_id, v_now, v_rec.topic_id, (abs(hashtext(v_rec.identifier)) % 64)::smallint,
+        v_new_id, v_now, v_rec.topic_id, (hashtext(v_rec.identifier) & 63)::smallint,
         v_rec.identifier, NULL, false, 0, 0, v_now
     );
 
@@ -1021,20 +1202,22 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Public thin SQL worker wrappers (zero duplicated rules!)
+-- Public thin SQL worker wrappers (zero duplicated rules; M1 non-destructive topic lookup)
 -- ---------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS varde.push(text, text, bytea, text, jsonb, boolean, smallint, text, text, timestamptz, timestamptz);
+
 CREATE OR REPLACE FUNCTION varde.push(
-    p_topic       text,
-    p_identifier  text,
-    p_payload     bytea,
+    p_topic        text,
+    p_identifier   text,
+    p_payload      bytea,
     p_content_type text DEFAULT 'json',
-    p_headers     jsonb DEFAULT '{}'::jsonb,
-    p_coalesce    boolean DEFAULT false,
-    p_priority    smallint DEFAULT 0,
-    p_group_key   text DEFAULT NULL,
-    p_dedup_key   text DEFAULT NULL,
-    p_run_at      timestamptz DEFAULT NULL,
-    p_expires_at  timestamptz DEFAULT NULL
+    p_headers      jsonb DEFAULT '{}'::jsonb,
+    p_coalesce     boolean DEFAULT false,
+    p_priority     int DEFAULT 0,
+    p_group_key    text DEFAULT NULL,
+    p_dedup_key    text DEFAULT NULL,
+    p_run_at       timestamptz DEFAULT NULL,
+    p_expires_at   timestamptz DEFAULT NULL
 ) RETURNS bigint
 LANGUAGE plpgsql
 VOLATILE
@@ -1043,10 +1226,7 @@ DECLARE
     v_topic_id smallint;
     v_res_id   bigint;
 BEGIN
-    SELECT id INTO v_topic_id FROM varde.topic WHERE name = p_topic;
-    IF v_topic_id IS NULL THEN
-        v_topic_id := varde._ensure_topic(p_topic);
-    END IF;
+    v_topic_id := varde._get_or_create_topic(p_topic);
 
     SELECT r.task_id INTO v_res_id
     FROM varde._push_batch(
@@ -1057,7 +1237,7 @@ BEGIN
         ARRAY[p_headers],
         ARRAY['{}'::jsonb],
         ARRAY[p_coalesce],
-        ARRAY[p_priority],
+        ARRAY[p_priority::smallint],
         ARRAY[p_group_key],
         ARRAY[p_dedup_key],
         ARRAY[p_run_at],
@@ -1135,5 +1315,28 @@ BEGIN
         ARRAY[p_retry_in_ms]
     ) r;
     RETURN COALESCE(v_dead, false);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde.register_node(
+    p_name     text,
+    p_lease_ms bigint DEFAULT 30000
+) RETURNS bigint
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+BEGIN
+    RETURN varde._register_node(p_name, p_lease_ms);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde.unregister_node(
+    p_node_id bigint
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+BEGIN
+    RETURN varde._unregister_node(p_node_id);
 END;
 $$;

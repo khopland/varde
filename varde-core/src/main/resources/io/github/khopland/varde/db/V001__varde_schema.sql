@@ -134,9 +134,19 @@ CREATE INDEX IF NOT EXISTS run_queue_fifo_ready_idx
     ON varde.run_queue (topic_id, priority DESC, task_id ASC)
     WHERE state = 0;
 
+-- Tiny partial index for cancel-on-claim drain (H9: avoids scanning full ready backlog)
+CREATE INDEX IF NOT EXISTS run_queue_cancel_ready_idx
+    ON varde.run_queue (topic_id, priority DESC, task_id ASC)
+    WHERE state = 0 AND cancel_requested_at IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS run_queue_shard_ready_idx
     ON varde.run_queue (topic_id, lane_shard, priority DESC, task_id ASC)
     WHERE state = 0;
+
+-- Partial index for retrying tasks on SINGULAR topics (M2: preserves order across retries)
+CREATE INDEX IF NOT EXISTS run_queue_retrying_ident_idx
+    ON varde.run_queue (topic_id, identifier, task_id)
+    WHERE state = 2 AND failures > 0;
 
 -- Scheduled promotion & TTL expiry
 CREATE INDEX IF NOT EXISTS run_queue_sched_idx
@@ -241,6 +251,7 @@ DECLARE
     v_out_rel  text;
 BEGIN
     PERFORM pg_advisory_xact_lock(1003, 1);
+    SET LOCAL lock_timeout = '2s';
 
     FOR v_day IN
         SELECT generate_series(
@@ -276,30 +287,40 @@ BEGIN
 END;
 $$;
 
--- Lists partitions eligible for safe DETACH PARTITION CONCURRENTLY + DROP.
--- Includes a 1-day grace buffer beyond retention so in-flight tx_now() transactions near UTC midnight
--- never race with partition detachment, and skips task_body partitions still referenced by run_queue.
+-- Lists partitions eligible for safe DETACH PARTITION CONCURRENTLY + DROP (or FINALIZE if pending).
+-- Uses max(succeeded_retention_days) across ALL topics in varde.topic (H10), includes a 1-day grace
+-- buffer beyond retention, and skips task_body partitions still referenced by run_queue.
+DROP FUNCTION IF EXISTS varde.find_expired_partitions(timestamptz, int);
+
 CREATE OR REPLACE FUNCTION varde.find_expired_partitions(
     p_now             timestamptz DEFAULT varde.tx_now(),
-    p_retention_days  int DEFAULT 7
+    p_min_retention   int DEFAULT 7
 ) RETURNS TABLE(
-    parent_rel    text,
-    partition_rel text
+    parent_rel     text,
+    partition_rel  text,
+    detach_pending boolean
 )
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 #variable_conflict use_column
 DECLARE
-    v_cutoff    date := ((p_now AT TIME ZONE 'UTC')::date - (p_retention_days + 1));
+    v_retention int;
+    v_cutoff    date;
     v_rec       record;
     v_part_day  date;
     v_day_start timestamptz;
     v_day_end   timestamptz;
     v_in_use    boolean;
 BEGIN
+    SELECT GREATEST(p_min_retention, COALESCE(max(succeeded_retention_days), p_min_retention))
+    INTO v_retention
+    FROM varde.topic;
+
+    v_cutoff := ((p_now AT TIME ZONE 'UTC')::date - (v_retention + 1));
+
     FOR v_rec IN
-        SELECT c.relname
+        SELECT c.relname, i.inhdetachpending
         FROM pg_inherits i
         JOIN pg_class c ON c.oid = i.inhrelid
         JOIN pg_class p ON p.oid = i.inhparent
@@ -310,13 +331,13 @@ BEGIN
         ORDER BY c.relname
     LOOP
         v_part_day := to_date(substring(v_rec.relname FROM 14 FOR 8), 'YYYYMMDD');
-        IF v_part_day < v_cutoff THEN
-            RETURN QUERY SELECT 'task_outcome'::text, v_rec.relname::text;
+        IF v_rec.inhdetachpending OR v_part_day < v_cutoff THEN
+            RETURN QUERY SELECT 'task_outcome'::text, v_rec.relname::text, v_rec.inhdetachpending;
         END IF;
     END LOOP;
 
     FOR v_rec IN
-        SELECT c.relname
+        SELECT c.relname, i.inhdetachpending
         FROM pg_inherits i
         JOIN pg_class c ON c.oid = i.inhrelid
         JOIN pg_class p ON p.oid = i.inhparent
@@ -327,7 +348,9 @@ BEGIN
         ORDER BY c.relname
     LOOP
         v_part_day := to_date(substring(v_rec.relname FROM 11 FOR 8), 'YYYYMMDD');
-        IF v_part_day < v_cutoff THEN
+        IF v_rec.inhdetachpending THEN
+            RETURN QUERY SELECT 'task_body'::text, v_rec.relname::text, true;
+        ELSIF v_part_day < v_cutoff THEN
             v_day_start := (v_part_day::timestamp AT TIME ZONE 'UTC');
             v_day_end   := ((v_part_day + 1)::timestamp AT TIME ZONE 'UTC');
             SELECT EXISTS(
@@ -335,13 +358,14 @@ BEGIN
                 WHERE created_at >= v_day_start AND created_at < v_day_end
             ) INTO v_in_use;
             IF NOT v_in_use THEN
-                RETURN QUERY SELECT 'task_body'::text, v_rec.relname::text;
+                RETURN QUERY SELECT 'task_body'::text, v_rec.relname::text, false;
             END IF;
         END IF;
     END LOOP;
 END;
 $$;
 
+-- Offline-only convenience drop helper (takes ACCESS EXCLUSIVE on parent; runtime uses DETACH CONCURRENTLY).
 CREATE OR REPLACE FUNCTION varde.drop_expired_partitions(
     p_now             timestamptz DEFAULT varde.tx_now(),
     p_retention_days  int DEFAULT 7

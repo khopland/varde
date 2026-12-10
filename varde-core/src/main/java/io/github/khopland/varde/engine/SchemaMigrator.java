@@ -26,21 +26,29 @@ public final class SchemaMigrator {
         try (Connection conn = dataSource.getConnection()) {
             boolean previousAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
+            boolean completed = false;
             try (Statement stmt = conn.createStatement()) {
                 // Serialize concurrent node startups migrating the same DB
                 stmt.execute("SELECT pg_advisory_xact_lock(1003, 0)");
                 stmt.execute(schemaSql);
                 stmt.execute(functionsSql);
                 conn.commit();
-            } catch (SQLException e) {
+                completed = true;
+            } catch (Throwable t) {
                 try {
                     conn.rollback();
                 } catch (SQLException suppressed) {
-                    e.addSuppressed(suppressed);
+                    t.addSuppressed(suppressed);
                 }
-                throw e;
+                throw t;
             } finally {
-                conn.setAutoCommit(previousAutoCommit);
+                if (completed || !conn.isClosed()) {
+                    try {
+                        conn.setAutoCommit(previousAutoCommit);
+                    } catch (SQLException ignored) {
+                        // Connection may already be broken
+                    }
+                }
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to migrate Varde schema", e);

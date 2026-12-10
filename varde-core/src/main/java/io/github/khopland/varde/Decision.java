@@ -8,12 +8,17 @@ import org.jspecify.annotations.Nullable;
 /**
  * Handler outcome for a task.
  */
-public sealed interface Decision permits Decision.Success, Decision.Retry, Decision.DeadLetter, Decision.Later {
+public sealed interface Decision permits Decision.Success, Decision.Retry, Decision.DeadLetter, Decision.Later, Decision.Cancelled {
 
     Success SUCCESS = new Success();
+    Cancelled CANCELLED = new Cancelled();
 
     static Decision success() {
         return SUCCESS;
+    }
+
+    static Decision cancelled() {
+        return CANCELLED;
     }
 
     static Decision retry(Throwable cause) {
@@ -63,11 +68,14 @@ public sealed interface Decision permits Decision.Success, Decision.Retry, Decis
             case Success _ -> 0;
             case Later _ -> 1;
             case Retry _ -> 2;
-            case DeadLetter _ -> 3;
+            case Cancelled _ -> 3;
+            case DeadLetter _ -> 4;
         };
     }
 
     record Success() implements Decision {}
+
+    record Cancelled() implements Decision {}
 
     record Retry(Throwable cause, @Nullable Duration retryAfter, boolean counted) implements Decision {
         public Retry {

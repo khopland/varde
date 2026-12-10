@@ -24,10 +24,12 @@ public final class VardeHealthIndicator extends AbstractHealthIndicator {
     @Override
     protected void doHealthCheck(Health.Builder builder) {
         VardeHealth h = varde.health();
+        // M11: Use standard UP/DOWN statuses so SimpleStatusAggregator never lets an unknown
+        // custom status code outrank DOWN; surface degraded state explicitly in details.
         switch (h.status()) {
-            case UP -> builder.up();
-            case DEGRADED -> builder.status("DEGRADED");
-            case DOWN -> builder.down();
+            case UP -> builder.up().withDetail("degraded", false);
+            case DEGRADED -> builder.up().withDetail("degraded", true);
+            case DOWN -> builder.down().withDetail("degraded", false);
         }
         builder.withDetail("nodeId", h.nodeId());
         builder.withDetail("running", h.running());

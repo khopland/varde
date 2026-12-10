@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.engine.VardeEngine;
 
 import org.springframework.context.SmartLifecycle;
 
@@ -34,6 +35,10 @@ public final class VardeLifecycle implements SmartLifecycle {
 
     @Override
     public boolean isRunning() {
+        // L7: Stay true even if fenced so Spring always invokes stop() and closes executors
+        if (varde instanceof VardeEngine engine) {
+            return engine.isLifecycleActive();
+        }
         return varde.isRunning();
     }
 

@@ -125,7 +125,8 @@ class VardeSpringBootTest {
         }
         try {
             var health = healthIndicator.health();
-            assertThat(health.getStatus().getCode()).isEqualTo("DEGRADED");
+            assertThat(health.getStatus()).isEqualTo(Status.UP);
+            assertThat(health.getDetails()).containsEntry("degraded", true);
             assertThat(health.getDetails()).containsKey("topicConfigDrifts");
         } finally {
             try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {

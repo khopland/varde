@@ -151,17 +151,19 @@ class VardeResilienceAndLongRunningTest {
     }
 
     @Test
-    void retryClearsStaleCancelRequestedAt() throws Exception {
+    void failOnCancelRequestedTaskHonorsCancellationInsteadOfRetrying() throws Exception {
         PushResult res = ext.varde().push(TaskDraft.of(RETRY_CANCEL, "rc-1", "x"));
         assertThat(retryFirstStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
-        // Mark cancel_requested_at on the active task, then let attempt 1 fail into immediate retry
+        // Mark cancel_requested_at on the active task, then let attempt 1 fail -> M4 honors cancellation!
         assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
         proceedRetry.countDown();
 
         ext.awaitIdle(RETRY_CANCEL, Duration.ofSeconds(5));
-        assertThat(retryAttempts.get()).isEqualTo(2);
-        assertThat(secondAttemptSawCancel.get()).isFalse();
+        assertThat(retryAttempts.get()).isEqualTo(1);
+        var outcomes = ext.varde().admin().recentOutcomes(RETRY_CANCEL, 5);
+        assertThat(outcomes).hasSize(1);
+        assertThat(outcomes.getFirst().outcome()).isEqualTo(io.github.khopland.varde.VardeAdmin.Outcome.CANCELLED);
     }
 
     @Test

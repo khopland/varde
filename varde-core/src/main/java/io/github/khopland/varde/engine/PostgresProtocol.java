@@ -85,6 +85,17 @@ final class PostgresProtocol {
         }
     }
 
+    short getOrCreateTopic(Connection conn, String name) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._get_or_create_topic(?)")) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getShort(1);
+            }
+        }
+    }
+
     long registerNode(Connection conn, String name, Duration lease) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node(?, ?)")) {
@@ -123,7 +134,8 @@ final class PostgresProtocol {
             msgs[i] = p.message();
         }
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT alive, server_now, cancel_requested_ids FROM varde._node_tick(?, ?, ?, ?, ?, ?)")) {
+            "SELECT alive, server_now, cancel_requested_ids, active_task_ids, active_claims "
+                + "FROM varde._node_tick(?, ?, ?, ?, ?, ?)")) {
             ps.setLong(1, nodeId);
             ps.setLong(2, lease.toMillis());
             ps.setArray(3, conn.createArrayOf("bigint", ids));
@@ -134,21 +146,36 @@ final class PostgresProtocol {
                 rs.next();
                 boolean alive = rs.getBoolean(1);
                 Instant serverNow = rs.getTimestamp(2).toInstant();
-                Array cancelArr = rs.getArray(3);
-                Set<Long> cancelled = Set.of();
-                if (cancelArr != null) {
-                    Long[] raw = (Long[]) cancelArr.getArray();
-                    if (raw != null && raw.length > 0) {
-                        Set<Long> set = new HashSet<>(raw.length * 2);
-                        for (Long id : raw) {
-                            if (id != null) {
-                                set.add(id);
-                            }
-                        }
-                        cancelled = set;
-                    }
-                }
-                return new TickResult(alive, serverNow, cancelled);
+                Set<Long> cancelled = readLongSet(rs.getArray(3));
+                long[] activeIds = readLongArray(rs.getArray(4));
+                int[] activeClaims = readIntArray(rs.getArray(5));
+                return new TickResult(alive, serverNow, cancelled, activeIds, activeClaims);
+            }
+        }
+    }
+
+    int requeueOrphans(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._requeue_orphans(?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setArray(2, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", boxInts(claims)));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    int cancelActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._cancel_active_batch(?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setArray(2, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", boxInts(claims)));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
             }
         }
     }
@@ -325,15 +352,15 @@ final class PostgresProtocol {
         }
     }
 
-    List<ExpiredPartition> findExpiredPartitions(Connection conn, int retentionDays) throws SQLException {
+    List<ExpiredPartition> findExpiredPartitions(Connection conn, int minRetentionDays) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT parent_rel, partition_rel FROM varde.find_expired_partitions(varde.tx_now(), ?)")) {
-            ps.setInt(1, retentionDays);
+            "SELECT parent_rel, partition_rel, detach_pending FROM varde.find_expired_partitions(varde.tx_now(), ?)")) {
+            ps.setInt(1, minRetentionDays);
             List<ExpiredPartition> result = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    result.add(new ExpiredPartition(rs.getString(1), rs.getString(2)));
+                    result.add(new ExpiredPartition(rs.getString(1), rs.getString(2), rs.getBoolean(3)));
                 }
             }
             return result;
@@ -341,27 +368,43 @@ final class PostgresProtocol {
     }
 
     /**
-     * Detaches and drops an expired partition concurrently outside a transaction block,
-     * avoiding an {@code ACCESS EXCLUSIVE} lock on the parent partitioned table.
+     * Detaches (or finalizes a pending detach) and drops an expired partition concurrently
+     * outside a transaction block, serialized across nodes with a session advisory try-lock (M6).
      */
-    void detachAndDropPartitionConcurrently(Connection autoCommitConn, ExpiredPartition part) throws SQLException {
+    boolean detachAndDropPartitionConcurrently(Connection autoCommitConn, ExpiredPartition part) throws SQLException {
         if (!autoCommitConn.getAutoCommit()) {
             throw new IllegalStateException("DETACH PARTITION CONCURRENTLY requires autoCommit=true");
         }
         if (!isSafePartitionIdent(part.parentRel()) || !isSafePartitionIdent(part.partitionRel())) {
             throw new IllegalArgumentException("Unexpected partition identifier: " + part);
         }
+        boolean locked = false;
+        try (PreparedStatement lockPs = autoCommitConn.prepareStatement("SELECT pg_try_advisory_lock(1003, 2)");
+             ResultSet rs = lockPs.executeQuery()) {
+            rs.next();
+            locked = rs.getBoolean(1);
+        }
+        if (!locked) {
+            return false;
+        }
         try (var st = autoCommitConn.createStatement()) {
+            String mode = part.detachPending() ? "FINALIZE" : "CONCURRENTLY";
             try {
                 st.execute("ALTER TABLE varde." + part.parentRel()
-                    + " DETACH PARTITION varde." + part.partitionRel() + " CONCURRENTLY");
+                    + " DETACH PARTITION varde." + part.partitionRel() + " " + mode);
             } catch (SQLException e) {
-                // Concurrent node may already have detached/dropped it (undefined_table / invalid_object_definition)
                 if (!"42P01".equals(e.getSQLState()) && !"42P17".equals(e.getSQLState())) {
                     throw e;
                 }
             }
             st.execute("DROP TABLE IF EXISTS varde." + part.partitionRel());
+            return true;
+        } finally {
+            try (PreparedStatement unlockPs = autoCommitConn.prepareStatement("SELECT pg_advisory_unlock(1003, 2)")) {
+                unlockPs.execute();
+            } catch (SQLException ignored) {
+                // Lock will release when connection closes
+            }
         }
     }
 
@@ -584,6 +627,53 @@ final class PostgresProtocol {
         return rows;
     }
 
+    private static Set<Long> readLongSet(@Nullable Array arr) throws SQLException {
+        if (arr == null) {
+            return Set.of();
+        }
+        Long[] raw = (Long[]) arr.getArray();
+        if (raw == null || raw.length == 0) {
+            return Set.of();
+        }
+        Set<Long> set = new HashSet<>(raw.length * 2);
+        for (Long id : raw) {
+            if (id != null) {
+                set.add(id);
+            }
+        }
+        return set;
+    }
+
+    private static long[] readLongArray(@Nullable Array arr) throws SQLException {
+        if (arr == null) {
+            return new long[0];
+        }
+        Long[] raw = (Long[]) arr.getArray();
+        if (raw == null || raw.length == 0) {
+            return new long[0];
+        }
+        long[] out = new long[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            out[i] = raw[i] != null ? raw[i] : 0L;
+        }
+        return out;
+    }
+
+    private static int[] readIntArray(@Nullable Array arr) throws SQLException {
+        if (arr == null) {
+            return new int[0];
+        }
+        Integer[] raw = (Integer[]) arr.getArray();
+        if (raw == null || raw.length == 0) {
+            return new int[0];
+        }
+        int[] out = new int[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            out[i] = raw[i] != null ? raw[i] : 0;
+        }
+        return out;
+    }
+
     private static Long[] boxLongs(long[] values) {
         Long[] out = new Long[values.length];
         for (int i = 0; i < values.length; i++) {
@@ -639,9 +729,16 @@ final class PostgresProtocol {
 
     record ProgressUpdate(long taskId, int claimToken, int percent, @Nullable String message) {}
 
-    record TickResult(boolean alive, Instant serverNow, Set<Long> cancelRequestedIds) {}
+    @SuppressWarnings("ArrayRecordComponent")
+    record TickResult(
+        boolean alive,
+        Instant serverNow,
+        Set<Long> cancelRequestedIds,
+        long[] activeTaskIds,
+        int[] activeClaims
+    ) {}
 
     record HousekeepResult(int promoted, int expiredTtl, int requeued, @Nullable Instant nextWakeAt) {}
 
-    record ExpiredPartition(String parentRel, String partitionRel) {}
+    record ExpiredPartition(String parentRel, String partitionRel, boolean detachPending) {}
 }

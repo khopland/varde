@@ -46,6 +46,7 @@ final class HeadersJson {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             switch (c) {
+                case '\0' -> throw new IllegalArgumentException("Header keys and values must not contain NUL characters");
                 case '"' -> sb.append("\\\"");
                 case '\\' -> sb.append("\\\\");
                 case '\b' -> sb.append("\\b");
@@ -110,6 +111,9 @@ final class HeadersJson {
             if (c == '"') {
                 return parseString();
             }
+            if (c == '[' || c == '{') {
+                return parseNestedJson();
+            }
             int start = pos;
             while (pos < s.length()) {
                 char cur = s.charAt(pos);
@@ -120,6 +124,37 @@ final class HeadersJson {
             }
             String raw = s.substring(start, pos);
             return "null".equals(raw) ? null : raw;
+        }
+
+        private String parseNestedJson() {
+            int start = pos;
+            int depth = 0;
+            boolean inString = false;
+            boolean escaped = false;
+            while (pos < s.length()) {
+                char c = s.charAt(pos++);
+                if (inString) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (c == '\\') {
+                        escaped = true;
+                    } else if (c == '"') {
+                        inString = false;
+                    }
+                } else {
+                    if (c == '"') {
+                        inString = true;
+                    } else if (c == '[' || c == '{') {
+                        depth++;
+                    } else if (c == ']' || c == '}') {
+                        depth--;
+                        if (depth == 0) {
+                            return s.substring(start, pos);
+                        }
+                    }
+                }
+            }
+            throw new IllegalArgumentException("Unterminated nested JSON value at " + start);
         }
 
         private String parseString() {
@@ -143,6 +178,9 @@ final class HeadersJson {
                         case 'r' -> sb.append('\r');
                         case 't' -> sb.append('\t');
                         case 'u' -> {
+                            if (pos + 4 > s.length()) {
+                                throw new IllegalArgumentException("Truncated \\u escape in JSON headers at " + pos);
+                            }
                             String hex = s.substring(pos, pos + 4);
                             pos += 4;
                             sb.append((char) Integer.parseInt(hex, 16));

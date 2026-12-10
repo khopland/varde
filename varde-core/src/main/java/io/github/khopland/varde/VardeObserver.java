@@ -79,8 +79,21 @@ public interface VardeObserver {
             @Override
             public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
                 Scope[] scopes = new Scope[copy.size()];
-                for (int i = 0; i < copy.size(); i++) {
-                    scopes[i] = copy.get(i).openExecutionScope(task, systemMeta);
+                int opened = 0;
+                try {
+                    for (int i = 0; i < copy.size(); i++) {
+                        scopes[i] = copy.get(i).openExecutionScope(task, systemMeta);
+                        opened++;
+                    }
+                } catch (Throwable t) {
+                    for (int j = opened - 1; j >= 0; j--) {
+                        try {
+                            scopes[j].close();
+                        } catch (Throwable suppressed) {
+                            t.addSuppressed(suppressed);
+                        }
+                    }
+                    throw t;
                 }
                 return () -> {
                     for (int i = scopes.length - 1; i >= 0; i--) {

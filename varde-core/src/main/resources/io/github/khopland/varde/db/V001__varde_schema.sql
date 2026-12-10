@@ -180,6 +180,10 @@ CREATE INDEX IF NOT EXISTS run_queue_active_group_idx
     ON varde.run_queue (topic_id, group_key)
     WHERE state = 1 AND group_key IS NOT NULL;
 
+-- Admin keyset paging (queuedTasks, activeTasks) and topic/state counts
+CREATE INDEX IF NOT EXISTS run_queue_topic_state_id_idx
+    ON varde.run_queue (topic_id, state, task_id ASC);
+
 -- Never-claimed COALESCE upsert (D7: retrying tasks have claims > 0 and never collide)
 CREATE UNIQUE INDEX IF NOT EXISTS run_queue_coalesce_uq
     ON varde.run_queue (topic_id, identifier)

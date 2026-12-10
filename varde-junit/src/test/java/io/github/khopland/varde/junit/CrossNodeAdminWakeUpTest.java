@@ -178,6 +178,66 @@ class CrossNodeAdminWakeUpTest {
     }
 
     @Test
+    void ttlExpiryOfWaitingRetryWakesWorkerNodeToUnblockSingularLane() throws Exception {
+        // Queue a task that fails with a long retry backoff and a short TTL, followed by a second task on the same key
+        TopicRef<String> ttlSingular = TopicRef.of("xnode-ttl-singular", String.class);
+        List<String> ttlHandled = new CopyOnWriteArrayList<>();
+        try (EmbeddedVardePostgres.TestDatabase localDb = EmbeddedVardePostgres.createDatabase()) {
+            Varde localWorker = Varde.builder(localDb.dataSource())
+                .migrateSchema(false)
+                .managePartitions(false)
+                .nodeName("ttl-worker")
+                .topic(ttlSingular, TopicOptions.builder()
+                    .concurrency(1)
+                    .batchSize(1)
+                    .pollInterval(SLOW_POLL)
+                    .ordering(Ordering.SINGULAR)
+                    .retryPolicy(new RetryPolicy(Duration.ofHours(1), 1.0, Duration.ofHours(1), 0.0, 5, null))
+                    .build(), task -> {
+                    if ("expiring".equals(task.payload())) {
+                        return Decision.retry(new IllegalStateException("retry later"));
+                    }
+                    ttlHandled.add(task.payload());
+                    return Decision.success();
+                })
+                .build();
+            localWorker.start();
+            Varde localAdmin = Varde.builder(localDb.dataSource())
+                .migrateSchema(false)
+                .managePartitions(false)
+                .nodeName("ttl-admin")
+                .processingEnabled(false)
+                .build();
+            localAdmin.start();
+            try {
+                PushResult first = localAdmin.push(TaskDraft.builder(ttlSingular, "lane-ttl")
+                    .payload("expiring")
+                    .ttl(Duration.ofHours(1))
+                    .build());
+                localAdmin.push(TaskDraft.of(ttlSingular, "lane-ttl", "unblocked-after-ttl"));
+
+                // Wait until the first task is in SCHEDULED (waiting retry), blocking the second task
+                awaitTrue(() -> localWorker.admin().queuedTasks(ttlSingular, VardeAdmin.QueueState.SCHEDULED, 0, 5)
+                    .stream().anyMatch(t -> t.taskId() == first.taskId()));
+                sleep(300);
+                assertThat(ttlHandled).isEmpty();
+
+                // Force the waiting retry's TTL into the past and run housekeeping on the admin node
+                try (var conn = localDb.dataSource().getConnection(); var st = conn.createStatement()) {
+                    st.execute("UPDATE varde.run_queue SET expires_at = now() - interval '1 second' WHERE task_id = " + first.taskId());
+                }
+                assertThat(((io.github.khopland.varde.engine.VardeEngine) localAdmin).runHousekeepingOnce()).isEqualTo(1);
+
+                // The expired topic_id must be announced via NOTIFY so the 30s-polling worker wakes immediately
+                awaitTrue(() -> ttlHandled.contains("unblocked-after-ttl"));
+            } finally {
+                localAdmin.close();
+                localWorker.close();
+            }
+        }
+    }
+
+    @Test
     void announceReadyResolvesTopicsTheNodeHasNeverSeen() {
         sleep(300); // see resumeOnAdminNodeWakesWorkerNode
         assertThat(adminNode.admin().pause(PAUSABLE.name())).isTrue();

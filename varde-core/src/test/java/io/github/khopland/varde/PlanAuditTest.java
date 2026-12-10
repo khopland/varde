@@ -164,6 +164,32 @@ class PlanAuditTest {
                 """, singularTopic, singularTopic, singularTopic);
             assertThat(singularPlan).contains("run_queue_shard_ready_idx");
             assertThat(singularPlan).doesNotContain("Seq Scan on run_queue");
+
+            // Admin queuedTasks keyset paging: both filtered and unfiltered stay O(limit) on run_queue_topic_state_id_idx
+            String queuedFilteredPlan = explain(conn, """
+                SELECT q.task_id
+                FROM varde.run_queue q
+                WHERE q.topic_id = ? AND q.state = 0 AND q.task_id > 0
+                ORDER BY q.task_id ASC
+                LIMIT 25
+                """, fifoTopic);
+            assertThat(queuedFilteredPlan).contains("run_queue_topic_state_id_idx");
+            assertThat(queuedFilteredPlan).doesNotContain("Seq Scan on run_queue");
+
+            String queuedAllStatesPlan = explain(conn, """
+                SELECT q.task_id
+                FROM (
+                    (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 0 AND task_id > 0 ORDER BY task_id ASC LIMIT 25)
+                    UNION ALL
+                    (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 1 AND task_id > 0 ORDER BY task_id ASC LIMIT 25)
+                    UNION ALL
+                    (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 2 AND task_id > 0 ORDER BY task_id ASC LIMIT 25)
+                ) q
+                ORDER BY q.task_id ASC
+                LIMIT 25
+                """, fifoTopic, fifoTopic, fifoTopic);
+            assertThat(queuedAllStatesPlan).contains("run_queue_topic_state_id_idx");
+            assertThat(queuedAllStatesPlan).doesNotContain("Seq Scan on run_queue");
         }
     }
 

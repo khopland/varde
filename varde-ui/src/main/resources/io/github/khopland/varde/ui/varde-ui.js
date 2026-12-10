@@ -7,6 +7,8 @@ let selectedTopic = null;
 // Queued tasks are paged by task id; a refresh reloads as many rows as are currently shown.
 let queueRows = [];
 let queueHasMore = false;
+let topicReqSeq = 0;
+let refreshInFlight = false;
 
 function getToken() {
   return sessionStorage.getItem('varde_bearer_token') || '';
@@ -93,7 +95,11 @@ async function postAction(url, label) {
   }
 }
 
-async function refresh() {
+async function refresh(fromTimer) {
+  if (fromTimer && refreshInFlight) {
+    return;
+  }
+  refreshInFlight = true;
   try {
     const h = await apiFetch('/api/health');
     const pill = document.getElementById('healthPill');
@@ -110,6 +116,8 @@ async function refresh() {
     }
   } catch (err) {
     setError('API request failed: ' + err.message);
+  } finally {
+    refreshInFlight = false;
   }
 }
 
@@ -181,27 +189,35 @@ function queueUrl(name, after, limit) {
 }
 
 async function loadTopic(name, appendPage) {
+  const seq = ++topicReqSeq;
+  const stateFilter = document.getElementById('queueStateSelect').value;
   document.getElementById('detailCard').style.display = 'block';
   document.getElementById('detailTitle').textContent = 'Topic: ' + name;
   const enc = encodeURIComponent(name);
 
+  let requested;
   let queueRequest;
   if (appendPage) {
     const after = queueRows.length ? queueRows[queueRows.length - 1].taskId : 0;
+    requested = PAGE_SIZE;
     queueRequest = apiFetch(queueUrl(name, after, PAGE_SIZE));
   } else {
-    queueRequest = apiFetch(queueUrl(name, 0, Math.min(MAX_ROWS, Math.max(PAGE_SIZE, queueRows.length))));
+    requested = Math.min(MAX_ROWS, Math.max(PAGE_SIZE, queueRows.length));
+    queueRequest = apiFetch(queueUrl(name, 0, requested));
   }
   const [page, dls, outs] = await Promise.all([
     queueRequest,
     apiFetch('/api/topics/' + enc + '/dead-letters?limit=25'),
     apiFetch('/api/topics/' + enc + '/outcomes?limit=25')
   ]);
+  // Discard stale responses if the user switched topics, changed the filter, or started a newer load
+  if (seq !== topicReqSeq || name !== selectedTopic || stateFilter !== document.getElementById('queueStateSelect').value) {
+    return;
+  }
   if (appendPage) {
     queueRows = queueRows.concat(page);
     queueHasMore = page.length === PAGE_SIZE && queueRows.length < MAX_ROWS;
   } else {
-    const requested = Math.min(MAX_ROWS, Math.max(PAGE_SIZE, queueRows.length));
     queueRows = page;
     queueHasMore = page.length === requested && queueRows.length < MAX_ROWS;
   }
@@ -338,5 +354,5 @@ document.getElementById('searchForm').addEventListener('submit', (event) => {
   if (identifier) search(identifier);
 });
 
-refresh();
-setInterval(refresh, 5000);
+refresh(false);
+setInterval(() => refresh(true), 5000);

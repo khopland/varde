@@ -49,10 +49,11 @@ takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
-Idle workers poll every `pollInterval` (250 ms) only while the node's `LISTEN` connection is down. While it is up,
-pushes, completions, admin actions, and housekeeping on any node wake workers directly, so an idle worker re-polls
-only every `listeningPollInterval` (2 s, never shorter than `pollInterval`) as a safety net. Topics fed mainly by SQL
-pushes or CDC triggers, which do not notify, should set `listeningPollInterval` to their `pollInterval`.
+Idle workers elect a single poller per topic (rather than polling from every concurrency slot) and poll every
+`pollInterval` (250 ms) only while the node's `LISTEN` connection is down. While it is up, pushes, completions, admin
+actions, and housekeeping on any node wake workers directly, so an idle topic re-polls only once every
+`listeningPollInterval` (2 s, never shorter than `pollInterval`) as a safety net. Topics fed mainly by SQL pushes or
+CDC triggers, which do not notify, should set `listeningPollInterval` to their `pollInterval`.
 
 A handler can enqueue follow-up work with `task.push(...)` / `task.pushAll(...)` / `task.coalesce(...)`. The drafts
 are staged in memory and inserted inside the task's completion transaction only when it returns
@@ -196,7 +197,7 @@ node. These functions are not covered by 1.0 compatibility and may change in a m
 | Join | `varde.register_node(name, lease_ms)` returns a node id |
 | Stay alive | `varde.heartbeat(node_id, lease_ms)` well within the lease; stop working if `alive` is false, and honour `cancel_requested_ids` |
 | Take work | `varde.claim(topic, node_id, limit)` returns tasks with their `claims` token |
-| Finish | `varde.complete(node_id, task_id, claims)` or `varde.fail(node_id, task_id, claims, error, dead_letter, retry_in_ms)`; both return false when the claim was fenced (the task was requeued to someone else) |
+| Finish | `varde.complete(node_id, task_id, claims)` returns `false` when the claim was fenced; `varde.fail(node_id, task_id, claims, error, dead_letter, retry_in_ms)` returns `(applied, dead, next_run)` where `applied` is `false` when fenced |
 | Housekeep | `varde.housekeep(limit)` promotes due delayed/retrying tasks, expires TTLs, and requeues dead nodes' tasks; sleep until `next_wake_at` (compare with the returned `server_now`) and call it again. Only needed when no JVM node is running, but safe alongside them |
 | Leave | `varde.unregister_node(node_id)` requeues anything still active |
 

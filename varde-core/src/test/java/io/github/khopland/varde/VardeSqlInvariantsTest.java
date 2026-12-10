@@ -104,7 +104,7 @@ class VardeSqlInvariantsTest {
 
             // Seed enough rows that sequential scan would never be preferred over the partial index
             try (Statement st = conn.createStatement()) {
-                for (int i = 0; i < 50; i++) {
+                for (int i = 0; i < 200; i++) {
                     st.execute("SELECT varde.push('plan-audit', 'k-' || " + i + ", '\\x616263'::bytea)");
                 }
                 st.execute("ANALYZE varde.run_queue");
@@ -127,7 +127,7 @@ class VardeSqlInvariantsTest {
                 EXPLAIN (COSTS OFF)
                 SELECT q.task_id
                 FROM varde.run_queue q
-                WHERE q.topic_id = ? AND q.state = 0 AND q.cancel_requested_at IS NULL
+                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL AND q.cancel_requested_at IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
                 FOR UPDATE SKIP LOCKED
@@ -278,5 +278,108 @@ class VardeSqlInvariantsTest {
         Decision merged2 = Decision.merge(Decision.later(Duration.ofSeconds(5)), Decision.retry(retryCause));
         assertThat(merged2).isInstanceOf(Decision.Retry.class);
         assertThat(((Decision.Retry) merged2).cause()).isSameAs(retryCause);
+    }
+
+    @Test
+    void laneShardIsNullForFifoPopulatedForSingularAndBackfilledOnOrderingSwitch() throws SQLException {
+        try (Connection conn = ds.getConnection()) {
+            short fifoTopic;
+            short singularTopic;
+            long nodeId;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT varde._ensure_topic('shard-fifo', 0::smallint)")) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    fifoTopic = rs.getShort(1);
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT varde._ensure_topic('shard-singular', 1::smallint)")) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    singularTopic = rs.getShort(1);
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT varde._register_node('shard-node', 30000)")) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    nodeId = rs.getLong(1);
+                }
+            }
+
+            long fifoTaskId;
+            long singularTaskId;
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT varde.push('shard-fifo', 'f-1', '\\x31'::bytea)")) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    fifoTaskId = rs.getLong(1);
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT varde.push('shard-singular', 's-1', '\\x32'::bytea)")) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    singularTaskId = rs.getLong(1);
+                }
+            }
+
+            // FIFO row has NULL lane_shard; SINGULAR row has non-null 0..63 lane_shard
+            assertThat(laneShardOf(conn, fifoTaskId)).isNull();
+            assertThat(laneShardOf(conn, singularTaskId)).isNotNull().isBetween((short) 0, (short) 63);
+
+            // Switching shard-fifo from FIFO -> SINGULAR via settingsVersion bump backfills lane_shard
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT varde._ensure_topic('shard-fifo', 1::smallint, false, 0, 1000, 2.0, 300000, 0.2, 5, NULL, 7, 1)")) {
+                ps.executeQuery().close();
+            }
+            assertThat(laneShardOf(conn, fifoTaskId)).isNotNull().isBetween((short) 0, (short) 63);
+
+            // Claiming on the now-SINGULAR topic finds the backfilled row
+            try (PreparedStatement ps = conn.prepareStatement("SELECT task_id FROM varde._claim(?, ?, 5, 0)")) {
+                ps.setShort(1, fifoTopic);
+                ps.setLong(2, nodeId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getLong(1)).isEqualTo(fifoTaskId);
+                }
+            }
+
+            // Switching shard-singular from SINGULAR -> FIFO clears lane_shard to NULL and remains claimable
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT varde._ensure_topic('shard-singular', 0::smallint, false, 0, 1000, 2.0, 300000, 0.2, 5, NULL, 7, 1)")) {
+                ps.executeQuery().close();
+            }
+            assertThat(laneShardOf(conn, singularTaskId)).isNull();
+
+            // Simulate a concurrent push racing an ordering switch by manually misaligning lane_shard
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.run_queue SET lane_shard = 7 WHERE task_id = ?")) {
+                ps.setLong(1, singularTaskId);
+                ps.executeUpdate();
+            }
+            try (Statement st = conn.createStatement()) {
+                st.executeQuery("SELECT * FROM varde._promote_and_expire(100)").close();
+            }
+            assertThat(laneShardOf(conn, singularTaskId)).isNull();
+
+            try (PreparedStatement ps = conn.prepareStatement("SELECT task_id FROM varde._claim(?, ?, 5, 0)")) {
+                ps.setShort(1, singularTopic);
+                ps.setLong(2, nodeId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getLong(1)).isEqualTo(singularTaskId);
+                }
+            }
+        }
+    }
+
+    private static Short laneShardOf(Connection conn, long taskId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT lane_shard FROM varde.run_queue WHERE task_id = ?")) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                Object val = rs.getObject(1);
+                return val == null ? null : ((Number) val).shortValue();
+            }
+        }
     }
 }

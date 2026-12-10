@@ -103,6 +103,19 @@ BEGIN
             succeeded_retention_days  = p_succeeded_retention_days,
             settings_version          = p_settings_version
         WHERE id = v_row.id;
+
+        IF v_row.ordering IS DISTINCT FROM p_ordering THEN
+            IF p_ordering = 1 THEN
+                UPDATE varde.run_queue
+                SET lane_shard = (hashtext(identifier) & 63)::smallint
+                WHERE topic_id = v_row.id AND lane_shard IS NULL;
+            ELSE
+                UPDATE varde.run_queue
+                SET lane_shard = NULL
+                WHERE topic_id = v_row.id AND lane_shard IS NOT NULL;
+            END IF;
+        END IF;
+
         RETURN v_row.id;
     END IF;
 
@@ -337,6 +350,7 @@ DECLARE
     v_run_at       timestamptz;
     v_state        smallint;
     v_shard        smallint;
+    v_is_singular  boolean;
     v_all_simple   boolean := true;
     v_parent_id    bigint;
     v_root_id      bigint;
@@ -344,6 +358,9 @@ BEGIN
     IF v_len = 0 THEN
         RETURN;
     END IF;
+
+    SELECT (t.ordering = 1) INTO v_is_singular FROM varde.topic t WHERE t.id = p_topic_id;
+    v_is_singular := COALESCE(v_is_singular, false);
 
     FOR v_i IN 1..v_len LOOP
         IF COALESCE(p_coalescable[v_i], false) OR p_dedup_keys[v_i] IS NOT NULL THEN
@@ -360,7 +377,7 @@ BEGIN
                 nextval('varde.task_id_seq')                  AS id,
                 v_now                                         AS created_at,
                 u.ident                                       AS identifier,
-                (hashtext(u.ident) & 63)::smallint            AS lane_shard,
+                CASE WHEN v_is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL END AS lane_shard,
                 COALESCE(u.ctype, 'bin')                      AS content_type,
                 u.payload                                     AS payload,
                 COALESCE(u.hdrs, '{}'::jsonb)                 AS headers,
@@ -408,7 +425,7 @@ BEGIN
     FOR v_i IN 1..v_len LOOP
         v_run_at    := COALESCE(p_run_ats[v_i], v_now);
         v_state     := CASE WHEN v_run_at <= v_now THEN 0 ELSE 2 END;
-        v_shard     := (hashtext(p_identifiers[v_i]) & 63)::smallint;
+        v_shard     := CASE WHEN v_is_singular THEN (hashtext(p_identifiers[v_i]) & 63)::smallint ELSE NULL END;
         v_parent_id := CASE WHEN p_parent_ids IS NOT NULL THEN p_parent_ids[v_i] ELSE NULL END;
         v_root_id   := CASE WHEN p_root_ids IS NOT NULL THEN p_root_ids[v_i] ELSE NULL END;
 
@@ -540,7 +557,7 @@ BEGIN
       AND q.state = 0
       AND NOT EXISTS (
           SELECT 1 FROM varde.run_queue a
-          WHERE a.topic_id = p_topic_id AND a.identifier = q.identifier AND a.state = 1
+          WHERE a.topic_id = p_topic_id AND a.identifier = q.identifier AND a.state = 1 AND a.lane_shard IS NOT NULL
       )
       AND NOT EXISTS (
           SELECT 1 FROM varde.run_queue r
@@ -548,6 +565,7 @@ BEGIN
             AND r.identifier = q.identifier
             AND r.state = 2
             AND r.claims > 0
+            AND r.lane_shard IS NOT NULL
             AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
       )
       AND (
@@ -656,6 +674,7 @@ BEGIN
             FROM varde.run_queue q
             WHERE q.topic_id = p_topic_id
               AND q.state = 0
+              AND q.lane_shard IS NULL
               AND q.cancel_requested_at IS NULL
             ORDER BY q.priority DESC, q.task_id ASC
             LIMIT p_limit
@@ -689,6 +708,7 @@ BEGIN
             FROM varde.run_queue q
             WHERE q.topic_id = p_topic_id
               AND q.state = 0
+              AND q.lane_shard IS NULL
               AND (
                   q.group_key IS NULL
                   OR v_max_group = 0
@@ -737,7 +757,7 @@ BEGIN
         -- SINGULAR: 64-way sharded claim try-locks (lock-free push, M9 bitwise shard mask).
         -- Idle topic: nothing ready anywhere, so skip the 64-shard walk entirely.
         IF NOT EXISTS (
-            SELECT 1 FROM varde.run_queue q WHERE q.topic_id = p_topic_id AND q.state = 0
+            SELECT 1 FROM varde.run_queue q WHERE q.topic_id = p_topic_id AND q.state = 0 AND q.lane_shard IS NOT NULL
         ) THEN
             RETURN;
         END IF;
@@ -1223,8 +1243,9 @@ DECLARE
     v_expired_topics  smallint[] := '{}';
     v_requeued_topics smallint[] := '{}';
     v_crash_topics    smallint[] := '{}';
+    v_repaired_topics smallint[] := '{}';
 BEGIN
-    -- 1) Promote due scheduled tasks
+    -- 1) Promote due scheduled tasks (also normalizes lane_shard in case topic ordering changed)
     WITH due AS (
         SELECT q.task_id
         FROM varde.run_queue q
@@ -1235,9 +1256,11 @@ BEGIN
     ),
     upd AS (
         UPDATE varde.run_queue q
-        SET state = 0
-        FROM due
+        SET state      = 0,
+            lane_shard = CASE WHEN t.ordering = 1 THEN (hashtext(q.identifier) & 63)::smallint ELSE NULL END
+        FROM due, varde.topic t
         WHERE q.task_id = due.task_id
+          AND t.id = q.topic_id
         RETURNING q.topic_id AS tid
     )
     SELECT count(*)::int, COALESCE(array_agg(DISTINCT upd.tid), '{}')
@@ -1346,6 +1369,45 @@ BEGIN
           SELECT 1 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = 1
       );
 
+    -- Reconcile any ready row whose lane_shard drifted from its topic's ordering (e.g. a push racing an ordering switch)
+    WITH misaligned_singular AS (
+        SELECT q.task_id
+        FROM varde.topic t
+        JOIN varde.run_queue q ON q.topic_id = t.id AND q.state = 0 AND q.lane_shard IS NULL
+        WHERE t.ordering = 1
+        LIMIT p_limit
+        FOR UPDATE OF q SKIP LOCKED
+    ),
+    misaligned_fifo AS (
+        SELECT q.task_id
+        FROM varde.topic t
+        JOIN varde.run_queue q ON q.topic_id = t.id AND q.state = 0 AND q.lane_shard IS NOT NULL
+        WHERE t.ordering = 0
+        LIMIT p_limit
+        FOR UPDATE OF q SKIP LOCKED
+    ),
+    repaired_singular AS (
+        UPDATE varde.run_queue q
+        SET lane_shard = (hashtext(q.identifier) & 63)::smallint
+        FROM misaligned_singular m
+        WHERE q.task_id = m.task_id
+        RETURNING q.topic_id AS tid
+    ),
+    repaired_fifo AS (
+        UPDATE varde.run_queue q
+        SET lane_shard = NULL
+        FROM misaligned_fifo m
+        WHERE q.task_id = m.task_id
+        RETURNING q.topic_id AS tid
+    )
+    SELECT COALESCE(array_agg(DISTINCT u.tid), '{}')
+    INTO v_repaired_topics
+    FROM (
+        SELECT tid FROM repaired_singular
+        UNION ALL
+        SELECT tid FROM repaired_fifo
+    ) u;
+
     -- 4) Compute next wake-up timestamp (H5: only future node expirations)
     SELECT min(q.run_at) INTO v_next_sched FROM varde.run_queue q WHERE q.state = 2;
     SELECT min(q.expires_at) INTO v_next_ttl FROM varde.run_queue q WHERE q.state IN (0, 2) AND q.expires_at IS NOT NULL;
@@ -1355,7 +1417,7 @@ BEGIN
         varde.clock_now(),
         ARRAY(
             SELECT DISTINCT t
-            FROM unnest(v_promoted_topics || v_expired_topics || v_requeued_topics || v_crash_topics) AS t
+            FROM unnest(v_promoted_topics || v_expired_topics || v_requeued_topics || v_crash_topics || v_repaired_topics) AS t
             ORDER BY t
         );
 END;
@@ -1429,7 +1491,10 @@ BEGIN
             WHERE d.task_id = ANY(p_task_ids)
             RETURNING *
         )
-        SELECT * FROM del ORDER BY task_id ASC
+        SELECT del.*, COALESCE(t.ordering, 0::smallint) AS ordering
+        FROM del
+        LEFT JOIN varde.topic t ON t.id = del.topic_id
+        ORDER BY del.task_id ASC
     LOOP
         v_new_id := nextval('varde.task_id_seq');
         INSERT INTO varde.task_body (
@@ -1446,7 +1511,8 @@ BEGIN
             task_id, created_at, topic_id, lane_shard, identifier, group_key,
             dedup_key, coalescable, state, priority, run_at
         ) VALUES (
-            v_new_id, v_now, v_rec.topic_id, (hashtext(v_rec.identifier) & 63)::smallint,
+            v_new_id, v_now, v_rec.topic_id,
+            CASE WHEN v_rec.ordering = 1 THEN (hashtext(v_rec.identifier) & 63)::smallint ELSE NULL END,
             v_rec.identifier, v_rec.group_key, NULL, false, 0, 1, v_now
         );
         v_idx := array_position(v_topics, v_rec.topic_id);
@@ -1533,6 +1599,7 @@ DECLARE
     v_now    timestamptz := varde.tx_now();
     v_rec    record;
     v_new_id bigint;
+    v_shard  smallint;
 BEGIN
     DELETE FROM varde.dead_letter d
     WHERE d.task_id = p_task_id
@@ -1542,6 +1609,11 @@ BEGIN
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
+
+    SELECT CASE WHEN t.ordering = 1 THEN (hashtext(v_rec.identifier) & 63)::smallint ELSE NULL END
+    INTO v_shard
+    FROM varde.topic t
+    WHERE t.id = v_rec.topic_id;
 
     v_new_id := nextval('varde.task_id_seq');
     INSERT INTO varde.task_body (
@@ -1557,7 +1629,7 @@ BEGIN
         task_id, created_at, topic_id, lane_shard, identifier, group_key,
         dedup_key, coalescable, state, priority, run_at
     ) VALUES (
-        v_new_id, v_now, v_rec.topic_id, (hashtext(v_rec.identifier) & 63)::smallint,
+        v_new_id, v_now, v_rec.topic_id, v_shard,
         v_rec.identifier, v_rec.group_key, NULL, false, 0, 1, v_now
     );
 
@@ -1615,10 +1687,12 @@ DECLARE
     v_rec    record;
     v_new_id bigint;
 BEGIN
-    SELECT o.topic_id, o.identifier, b.content_type, b.payload, b.headers, b.system_meta, b.root_id
+    SELECT o.topic_id, o.identifier, b.content_type, b.payload, b.headers, b.system_meta, b.root_id,
+           COALESCE(t.ordering, 0::smallint) AS ordering
     INTO v_rec
     FROM varde.task_outcome o
     JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
+    LEFT JOIN varde.topic t ON t.id = o.topic_id
     WHERE o.completed_at = p_completed_at AND o.task_id = p_task_id;
 
     IF NOT FOUND THEN
@@ -1639,7 +1713,8 @@ BEGIN
         task_id, created_at, topic_id, lane_shard, identifier,
         dedup_key, coalescable, state, priority, run_at
     ) VALUES (
-        v_new_id, v_now, v_rec.topic_id, (hashtext(v_rec.identifier) & 63)::smallint,
+        v_new_id, v_now, v_rec.topic_id,
+        CASE WHEN v_rec.ordering = 1 THEN (hashtext(v_rec.identifier) & 63)::smallint ELSE NULL END,
         v_rec.identifier, NULL, false, 0, 0, v_now
     );
 

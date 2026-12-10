@@ -73,7 +73,7 @@ class PlanAuditTest {
                     """.formatted(fifoTopic));
                 st.execute("""
                     INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, (abs(hashtext(identifier)) %% 64)::smallint, identifier, 0, created_at
+                    SELECT id, created_at, topic_id, NULL, identifier, 0, created_at
                     FROM varde.task_body WHERE topic_id = %d
                     """.formatted(fifoTopic));
 
@@ -84,7 +84,7 @@ class PlanAuditTest {
                     """.formatted(singularTopic));
                 st.execute("""
                     INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, (abs(hashtext(identifier)) %% 64)::smallint, identifier, 0, created_at
+                    SELECT id, created_at, topic_id, (hashtext(identifier) & 63)::smallint, identifier, 0, created_at
                     FROM varde.task_body WHERE topic_id = %d
                     """.formatted(singularTopic));
 
@@ -137,12 +137,23 @@ class PlanAuditTest {
                 SELECT q.task_id, b.payload
                 FROM varde.run_queue q
                 JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
-                WHERE q.topic_id = ? AND q.state = 0 AND q.cancel_requested_at IS NULL
+                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL AND q.cancel_requested_at IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
                 """, fifoTopic);
             assertThat(fifoPlan).contains("run_queue_fifo_ready_idx");
             assertThat(fifoPlan).doesNotContain("Seq Scan on run_queue");
+
+            // SINGULAR per-shard probe from varde._claim: must seek run_queue_shard_ready_idx, never fifo_ready_idx
+            String shardProbePlan = explain(conn, """
+                SELECT 1
+                FROM varde.run_queue q
+                WHERE q.topic_id = ? AND q.lane_shard = ? AND q.state = 0
+                LIMIT 1
+                """, singularTopic, (short) 3);
+            assertThat(shardProbePlan).contains("run_queue_shard_ready_idx");
+            assertThat(shardProbePlan).doesNotContain("run_queue_fifo_ready_idx");
+            assertThat(shardProbePlan).doesNotContain("Seq Scan on run_queue");
 
             // Same shape as varde._singular_candidates
             String singularPlan = explain(conn, """
@@ -151,12 +162,12 @@ class PlanAuditTest {
                 WHERE q.topic_id = ? AND q.lane_shard = 3 AND q.state = 0
                   AND NOT EXISTS (
                       SELECT 1 FROM varde.run_queue a
-                      WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1
+                      WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1 AND a.lane_shard IS NOT NULL
                   )
                   AND NOT EXISTS (
                       SELECT 1 FROM varde.run_queue r
                       WHERE r.topic_id = ? AND r.identifier = q.identifier
-                        AND r.state = 2 AND r.claims > 0
+                        AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL
                         AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
                   )
                 ORDER BY q.priority DESC, q.task_id ASC

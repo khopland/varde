@@ -61,7 +61,9 @@ public interface VardeAdmin {
         SUCCEEDED,
         CANCELLED,
         EXPIRED,
-        DISCARDED;
+        DISCARDED,
+        /** {@link Decision#filtered}: finished without doing its work; the reason is in {@code lastError}. */
+        FILTERED;
 
         public static Outcome fromCode(short code) {
             return switch (code) {
@@ -69,6 +71,7 @@ public interface VardeAdmin {
                 case 2 -> CANCELLED;
                 case 3 -> EXPIRED;
                 case 4 -> DISCARDED;
+                case 5 -> FILTERED;
                 default -> throw new IllegalArgumentException("Unknown outcome code: " + code);
             };
         }

@@ -8,7 +8,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Handler outcome for a task.
  */
-public sealed interface Decision permits Decision.Success, Decision.Retry, Decision.DeadLetter, Decision.Later, Decision.Cancelled {
+public sealed interface Decision permits Decision.Success, Decision.Filtered, Decision.Retry, Decision.DeadLetter, Decision.Later, Decision.Cancelled {
 
     Success SUCCESS = new Success();
     Cancelled CANCELLED = new Cancelled();
@@ -19,6 +19,16 @@ public sealed interface Decision permits Decision.Success, Decision.Retry, Decis
 
     static Decision cancelled() {
         return CANCELLED;
+    }
+
+    /**
+     * Finishes the task without doing its work, because it turned out not to apply (skatt-task's
+     * {@code FILTER}). It is recorded as outcome {@code FILTERED} with the reason, is never retried,
+     * and its {@link Task#onCommit commit hooks} do not run. The reason is stored as plain text in
+     * the outcome log, also under varde-crypto, so keep personal data out of it.
+     */
+    static Decision filtered(String reason) {
+        return new Filtered(Objects.requireNonNull(reason, "reason"));
     }
 
     static Decision retry(Throwable cause) {
@@ -54,7 +64,8 @@ public sealed interface Decision permits Decision.Success, Decision.Retry, Decis
     }
 
     /**
-     * Merges two decisions by severity ({@code DeadLetter > Retry > Later > Success}),
+     * Merges two decisions by severity
+     * ({@code DeadLetter > Cancelled > Retry > Later > Filtered > Success}),
      * always preserving the winning decision's {@code cause}.
      */
     static Decision merge(Decision left, Decision right) {
@@ -66,16 +77,23 @@ public sealed interface Decision permits Decision.Success, Decision.Retry, Decis
     private static int severity(Decision d) {
         return switch (d) {
             case Success _ -> 0;
-            case Later _ -> 1;
-            case Retry _ -> 2;
-            case Cancelled _ -> 3;
-            case DeadLetter _ -> 4;
+            case Filtered _ -> 1;
+            case Later _ -> 2;
+            case Retry _ -> 3;
+            case Cancelled _ -> 4;
+            case DeadLetter _ -> 5;
         };
     }
 
     record Success() implements Decision {}
 
     record Cancelled() implements Decision {}
+
+    record Filtered(String reason) implements Decision {
+        public Filtered {
+            Objects.requireNonNull(reason, "reason");
+        }
+    }
 
     record Retry(Throwable cause, @Nullable Duration retryAfter, boolean counted) implements Decision {
         public Retry {

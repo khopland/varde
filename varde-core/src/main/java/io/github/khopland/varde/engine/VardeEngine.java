@@ -1224,6 +1224,7 @@ public final class VardeEngine implements Varde {
                         case Decision.DeadLetter _ -> safeObserve(() -> observer.onDeadLetter(topicRef.name(), dur));
                         case Decision.Later _ -> safeObserve(() -> observer.onLater(topicRef.name(), dur));
                         case Decision.Cancelled _ -> safeObserve(() -> observer.onComplete(topicRef.name(), dur));
+                        case Decision.Filtered _ -> safeObserve(() -> observer.onFiltered(topicRef.name(), dur));
                     }
                 }
 
@@ -1313,6 +1314,7 @@ public final class VardeEngine implements Varde {
         ) {
             List<PostgresProtocol.ClaimedRow> succeeded = new ArrayList<>();
             List<PostgresProtocol.ClaimedRow> cancelled = new ArrayList<>();
+            List<FilteredItem> filtered = new ArrayList<>();
             List<CommitHook> hooks = new ArrayList<>();
             List<FailedItem> failed = new ArrayList<>();
             List<LaterItem> later = new ArrayList<>();
@@ -1334,6 +1336,7 @@ public final class VardeEngine implements Varde {
                         }
                     }
                     case Decision.Cancelled _ -> cancelled.add(row);
+                    case Decision.Filtered f -> filtered.add(new FilteredItem(row.taskId(), row.claimToken(), formatReason(f.reason())));
                     case Decision.Retry r -> failed.add(new FailedItem(
                         row.taskId(),
                         row.claimToken(),
@@ -1407,6 +1410,20 @@ public final class VardeEngine implements Varde {
                         claims[i] = cancelled.get(i).claimToken();
                     }
                     protocol.cancelActiveBatch(conn, nodeId.get(), ids, claims);
+                }
+
+                if (!filtered.isEmpty()) {
+                    int n = filtered.size();
+                    long[] ids = new long[n];
+                    int[] claims = new int[n];
+                    String[] reasons = new String[n];
+                    for (int i = 0; i < n; i++) {
+                        FilteredItem f = filtered.get(i);
+                        ids[i] = f.taskId();
+                        claims[i] = f.claimToken();
+                        reasons[i] = f.reason();
+                    }
+                    protocol.filterBatch(conn, nodeId.get(), ids, claims, reasons);
                 }
 
                 if (!failed.isEmpty()) {
@@ -1493,6 +1510,11 @@ public final class VardeEngine implements Varde {
         return base.length() > 2000 ? base.substring(0, 2000) : base;
     }
 
+    private static String formatReason(String reason) {
+        String r = reason.indexOf('\0') >= 0 ? reason.replace("\0", "") : reason;
+        return r.length() > 2000 ? r.substring(0, 2000) : r;
+    }
+
     private static void sleepQuietly(long ms) {
         try {
             Thread.sleep(ms);
@@ -1504,6 +1526,8 @@ public final class VardeEngine implements Varde {
     private record FailedItem(long taskId, int claimToken, short kind, String error, @Nullable Long retryInMs) {}
 
     private record LaterItem(long taskId, int claimToken, Duration delay) {}
+
+    private record FilteredItem(long taskId, int claimToken, String reason) {}
 
     // -----------------------------------------------------------------------
     // Active task handle

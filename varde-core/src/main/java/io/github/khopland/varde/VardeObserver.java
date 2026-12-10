@@ -40,6 +40,14 @@ public interface VardeObserver {
 
     default void onLater(String topic, Duration handlerDuration) {}
 
+    /**
+     * A handler decided {@link Decision#filtered}. Counts as a completion unless overridden, so
+     * observers written before filtering existed keep their totals.
+     */
+    default void onFiltered(String topic, Duration handlerDuration) {
+        onComplete(topic, handlerDuration);
+    }
+
     default void onHeartbeat(boolean alive, Duration duration) {}
 
     default void onHousekeep(int promoted, int expiredTtl, int requeued) {}
@@ -141,6 +149,13 @@ public interface VardeObserver {
             public void onLater(String topic, Duration handlerDuration) {
                 for (VardeObserver obs : copy) {
                     obs.onLater(topic, handlerDuration);
+                }
+            }
+
+            @Override
+            public void onFiltered(String topic, Duration handlerDuration) {
+                for (VardeObserver obs : copy) {
+                    obs.onFiltered(topic, handlerDuration);
                 }
             }
 

@@ -49,6 +49,59 @@ takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
+## Batch Steps
+
+A `Pipeline` splits a batch handler into sub-steps that share state for the batch, the way skatt-task's
+`CompositeTaskHandlerFactory` and `TaskSupplement` do. It builds into a plain `BatchHandler`:
+
+```java
+static final BatchStep<OrderPlaced> FETCH_CUSTOMERS = (tasks, s) -> {
+    var byId = customers.fetchAll(tasks.stream().map(Task::identifier).toList());   // one fetch per batch
+    tasks.forEach(t -> s.register(Customer.class, t, byId.get(t.identifier())));
+    return Map.of();                                                                 // every task goes on
+};
+static final EachStep<OrderPlaced> VALIDATE = (task, s) ->
+    s.require(Customer.class, task).active() ? Decision.success() : Decision.filtered("customer inactive");
+
+builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
+    .withBatch(FETCH_CUSTOMERS)
+    .withEach(VALIDATE)                             // a task stopped here skips the steps after it
+    .parallel(p -> p.withEach(SCORE).withEach(ENRICH))
+    .build());
+```
+
+- Steps run in order. Each one gets the tasks that every step before it let through with `Decision.success()`;
+  any other decision stops the task and becomes its outcome. `parallel(...)` branches get the same tasks at the
+  same time, and a task's decisions from them merge with `Decision.merge` (the most severe wins).
+- `withEach` runs once per task, on a virtual thread each (`Mode.SEQUENTIAL` for one after another). `withBatch`
+  runs once with all active tasks and returns decisions only for the tasks that should not go on.
+- An exception retries the tasks it belongs to: one task for `withEach`, every task in the step for `withBatch`.
+- The `Supplement` lives for one batch only: nothing is checkpointed, so a retried task runs every step again.
+- `withPipeline(other)` reuses another pipeline's steps, to share them between topics.
+- `Decision.filtered(reason)` finishes a task without doing its work, like skatt-task's `FILTER`: outcome
+  `FILTERED`, the reason in `lastError`, no retry, and its `onCommit` hooks don't run.
+
+Test a pipeline, or a single step, without a database using `TestTask` from `varde-junit`:
+
+```java
+var tasks = List.of(TestTask.of("o1", order1), TestTask.of("o2", order2));
+var result = pipeline.run(tasks);
+assertThat(result.decision(tasks.get(1))).isEqualTo(Decision.filtered("customer inactive"));
+
+var s = new Supplement();
+s.register(Customer.class, tasks.get(0), inactiveCustomer);
+assertThat(VALIDATE.apply(tasks.get(0), s)).isEqualTo(Decision.filtered("customer inactive"));
+```
+
+| skatt-task | Varde |
+|---|---|
+| `CompositeTaskHandlerFactory` | `Pipeline.builder()`, registered with `topicBatch(...)` |
+| `withEach*` / `with*` with dependencies | `withEach` / `withBatch` in order, `parallel(...)` for steps that don't depend on each other |
+| `Mode.PARALLEL` / `SEQUENTIAL` | `Mode.PARALLEL` / `SEQUENTIAL` |
+| `TaskSupplement` (`register`, `require`, `probe`, `suggest`, `Token`) | `Supplement`, same methods, `TypeRef` for generic types |
+| `SUCCESS` / `FILTER` / `SUSPENSION` / `FAILURE` | `success()` / `filtered(reason)` / `later(delay)` / `retry(cause)` or `deadLetter(cause)` |
+| `TaskContext` contributing to the commit | `task.onCommit(conn -> ...)` per task |
+
 ## Spring Boot Configuration (`varde.*`)
 
 | Property | Default | Description |
@@ -74,9 +127,9 @@ after you call `afterCommit()` on the returned pusher; otherwise they wait for t
 ## Modules
 
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
-- `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
+- `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, batch-step `Pipeline`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui` auto-wiring, and `SmartLifecycle`.
-- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`).
+- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`), plus `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, and GDPR crypto-shredding.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks, dead-letter revive, outcome replay).

@@ -180,6 +180,20 @@ final class PostgresProtocol {
         }
     }
 
+    int filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, String[] reasons) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._filter_batch(?, ?, ?, ?)")) {
+            ps.setLong(1, nodeId);
+            ps.setArray(2, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", boxInts(claims)));
+            ps.setArray(4, conn.createArrayOf("text", reasons));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
     List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
         applyClockOffset(conn);
         int n = items.size();

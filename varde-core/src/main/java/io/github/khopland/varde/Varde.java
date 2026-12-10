@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.engine.VardeEngine;
+import io.github.khopland.varde.extension.TopicExtension;
 
 import org.jspecify.annotations.Nullable;
 
@@ -96,6 +97,7 @@ public interface Varde extends AutoCloseable {
         private TransactionBinding transactionBinding = TransactionBinding.NONE;
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
         private final List<VardeObserver> observers = new ArrayList<>();
+        private final List<TopicExtension> extensions = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
         private final Map<String, TopicRegistration<?>> topics = new LinkedHashMap<>();
 
@@ -246,6 +248,21 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /**
+         * Registers a topic-scoped JVM extension (pre-claim gate, task/batch interceptor, lifecycle).
+         * Extensions execute in registration order (first registered = outermost interceptor and first
+         * claim gate) and close in reverse order.
+         */
+        public Builder extension(TopicExtension extension) {
+            Objects.requireNonNull(extension, "extension");
+            String name = extension.name();
+            if (name == null || name.isBlank()) {
+                throw new IllegalArgumentException("TopicExtension name must not be blank");
+            }
+            this.extensions.add(extension);
+            return this;
+        }
+
         public <T> Builder topic(TopicRef<T> ref, TaskHandler<T> handler) {
             return topic(ref, TopicOptions.defaults(), handler);
         }
@@ -363,6 +380,7 @@ public interface Varde extends AutoCloseable {
                 transactionBinding,
                 clockOffsetSupplier,
                 VardeObserver.composite(observers),
+                List.copyOf(extensions),
                 PayloadCodecs.chain(allCodecs),
                 List.copyOf(resolved.values())
             );

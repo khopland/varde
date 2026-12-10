@@ -9,7 +9,9 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -602,14 +604,26 @@ final class PostgresProtocol {
         }
     }
 
-    int reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
+    TopicEffect reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
+        return perTopicEffect(conn, "SELECT topic_id, affected FROM varde._revive_dead_letters(?)", taskIds);
+    }
+
+    /** Rows changed by an admin mutation and the topics they belong to (for cross-node wake-ups). */
+    record TopicEffect(int affected, Set<Short> topicIds) {}
+
+    private TopicEffect perTopicEffect(Connection conn, String sql, long[] taskIds) throws SQLException {
         applyClockOffset(conn);
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._revive_dead_letters(?)")) {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setArray(1, conn.createArrayOf("bigint", boxLongs(taskIds)));
+            int total = 0;
+            Set<Short> topics = new LinkedHashSet<>();
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
+                while (rs.next()) {
+                    topics.add(rs.getShort(1));
+                    total += rs.getInt(2);
+                }
             }
+            return new TopicEffect(total, Collections.unmodifiableSet(topics));
         }
     }
 
@@ -639,26 +653,12 @@ final class PostgresProtocol {
         }
     }
 
-    int discardDeadLetters(Connection conn, long[] taskIds) throws SQLException {
-        applyClockOffset(conn);
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._discard_dead_letters(?)")) {
-            ps.setArray(1, conn.createArrayOf("bigint", boxLongs(taskIds)));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        }
+    TopicEffect discardDeadLetters(Connection conn, long[] taskIds) throws SQLException {
+        return perTopicEffect(conn, "SELECT topic_id, affected FROM varde._discard_dead_letters(?)", taskIds);
     }
 
-    int runNow(Connection conn, long[] taskIds) throws SQLException {
-        applyClockOffset(conn);
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._run_now(?)")) {
-            ps.setArray(1, conn.createArrayOf("bigint", boxLongs(taskIds)));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        }
+    TopicEffect runNow(Connection conn, long[] taskIds) throws SQLException {
+        return perTopicEffect(conn, "SELECT topic_id, affected FROM varde._run_now(?)", taskIds);
     }
 
     boolean pauseTopic(Connection conn, short topicId) throws SQLException {
@@ -841,26 +841,76 @@ final class PostgresProtocol {
         return out;
     }
 
-    int cancelTasks(Connection conn, long[] taskIds) throws SQLException {
-        applyClockOffset(conn);
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._cancel_tasks(?)")) {
-            ps.setArray(1, conn.createArrayOf("bigint", boxLongs(taskIds)));
+    List<VardeAdmin.QueuedTask> queuedTasks(
+        Connection conn,
+        short topicId,
+        String topicName,
+        VardeAdmin.@Nullable QueueState state,
+        long afterTaskId,
+        int limit
+    ) throws SQLException {
+        // Keyset paging on the run_queue primary key keeps every page O(limit), however deep the backlog
+        String sql = """
+            SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures, q.group_key,
+                   q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
+            FROM varde.run_queue q
+            LEFT JOIN varde.node n ON n.id = q.node_id
+            WHERE q.topic_id = ? AND q.task_id > ?
+            """ + (state != null ? "  AND q.state = ?\n" : "") + """
+            ORDER BY q.task_id ASC
+            LIMIT ?
+            """;
+        List<VardeAdmin.QueuedTask> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int i = 1;
+            ps.setShort(i++, topicId);
+            ps.setLong(i++, afterTaskId);
+            if (state != null) {
+                ps.setShort(i++, state.code());
+            }
+            ps.setInt(i, limit);
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
+                while (rs.next()) {
+                    Timestamp expiresTs = rs.getTimestamp(10);
+                    short rawProg = rs.getShort(12);
+                    Integer progress = rs.wasNull() ? null : (int) rawProg;
+                    Timestamp cancelTs = rs.getTimestamp(13);
+                    out.add(new VardeAdmin.QueuedTask(
+                        rs.getLong(1),
+                        topicName,
+                        rs.getString(2),
+                        VardeAdmin.QueueState.fromCode(rs.getShort(3)),
+                        rs.getShort(4),
+                        rs.getInt(5),
+                        rs.getInt(6),
+                        rs.getString(7),
+                        rs.getTimestamp(8).toInstant(),
+                        rs.getTimestamp(9).toInstant(),
+                        expiresTs != null ? expiresTs.toInstant() : null,
+                        rs.getString(11),
+                        progress,
+                        cancelTs != null ? cancelTs.toInstant() : null
+                    ));
+                }
             }
         }
+        return out;
     }
 
-    Optional<Long> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
+    TopicEffect cancelTasks(Connection conn, long[] taskIds) throws SQLException {
+        return perTopicEffect(conn, "SELECT topic_id, affected FROM varde._cancel_tasks(?)", taskIds);
+    }
+
+    /** A task created by an admin action (replay or revive) and the topic it was queued on. */
+    record NewTask(long taskId, short topicId) {}
+
+    Optional<NewTask> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
         applyClockOffset(conn);
-        try (PreparedStatement ps = conn.prepareStatement("SELECT varde._replay_outcome(?, ?)")) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT task_id, topic_id FROM varde._replay_outcome(?, ?)")) {
             ps.setLong(1, taskId);
             ps.setTimestamp(2, Timestamp.from(completedAt));
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                long id = rs.getLong(1);
-                return rs.wasNull() ? Optional.empty() : Optional.of(id);
+                return rs.next() ? Optional.of(new NewTask(rs.getLong(1), rs.getShort(2))) : Optional.empty();
             }
         }
     }

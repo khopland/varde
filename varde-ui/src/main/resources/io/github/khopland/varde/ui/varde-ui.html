@@ -21,13 +21,17 @@
   header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
   h1 { margin: 0; font-size: 20px; }
   .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  input[type="password"] { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 12px; width: 170px; }
+  input[type="password"], input[type="search"], select { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 12px; }
+  input[type="password"] { width: 170px; }
+  input[type="search"] { width: 260px; max-width: 100%; }
   .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); }
   .pill.UP { color: var(--ok); border-color: var(--ok); }
   .pill.DEGRADED { color: var(--warn); border-color: var(--warn); }
   .pill.DOWN { color: var(--bad); border-color: var(--bad); }
   .banner { display: none; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--bad); color: var(--bad); background: rgba(248, 113, 113, 0.08); font-size: 13px; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; overflow-x: auto; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .card-head h2, .card-head h3 { margin: 0; }
   h2 { margin: 0 0 12px 0; font-size: 15px; }
   h3 { font-size: 13px; margin: 14px 0 6px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -35,11 +39,19 @@
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
   tr.clickable { cursor: pointer; }
   tr.clickable:hover { background: rgba(59, 130, 246, 0.08); }
+  tr.selected { background: rgba(59, 130, 246, 0.12); }
+  td.actions { white-space: nowrap; }
+  td.actions button + button { margin-left: 6px; }
   button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
   button:hover { opacity: 0.9; }
+  button.secondary { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+  button.danger { background: var(--bad); }
+  .more { margin-top: 10px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .muted { color: var(--muted); }
   .bad { color: var(--bad); }
+  .ok { color: var(--ok); }
+  .warn { color: var(--warn); }
 </style>
 </head>
 <body>
@@ -59,13 +71,27 @@
   <div class="card">
     <h2>Topics</h2>
     <table>
-      <thead><tr><th>Topic</th><th>Ordering</th><th>Ready</th><th>Active</th><th>Scheduled</th><th>Dead Letter</th></tr></thead>
-      <tbody id="topicsBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      <thead><tr><th>Topic</th><th>Ordering</th><th>Ready</th><th>Active</th><th>Scheduled</th><th>Dead Letter</th><th>Claiming</th></tr></thead>
+      <tbody id="topicsBody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
     </table>
   </div>
 
   <div class="card" id="detailCard" style="display:none">
     <h2 id="detailTitle">Topic Details</h2>
+    <div class="card-head">
+      <h3>Queued Tasks</h3>
+      <select id="queueStateSelect" aria-label="Filter queued tasks by state">
+        <option value="">All states</option>
+        <option value="READY">Ready</option>
+        <option value="ACTIVE">Active</option>
+        <option value="SCHEDULED">Scheduled</option>
+      </select>
+    </div>
+    <table>
+      <thead><tr><th>ID</th><th>Identifier</th><th>State</th><th>Priority</th><th>Failures</th><th>Run At</th><th>Node</th><th>Progress</th><th>Action</th></tr></thead>
+      <tbody id="queueBody"></tbody>
+    </table>
+    <button id="queueMoreBtn" class="secondary more" type="button" style="display:none">Load more</button>
     <h3>Dead Letters</h3>
     <table>
       <thead><tr><th>ID</th><th>Identifier</th><th>Failures</th><th>Error</th><th>Action</th></tr></thead>
@@ -75,6 +101,28 @@
     <table>
       <thead><tr><th>ID</th><th>Identifier</th><th>Outcome</th><th>Completed</th><th>Action</th></tr></thead>
       <tbody id="outBody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Find Tasks</h2>
+      <form id="searchForm" class="controls">
+        <input id="searchInput" type="search" placeholder="Exact identifier" autocomplete="off" />
+        <button type="submit">Search</button>
+      </form>
+    </div>
+    <table>
+      <thead><tr><th>ID</th><th>Topic</th><th>Identifier</th><th>State</th><th>Claims</th><th>Failures</th><th>Created</th></tr></thead>
+      <tbody id="searchBody"><tr><td colspan="7" class="muted">Search by identifier across queued, dead-lettered and finished tasks</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Nodes</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Name</th><th>Status</th><th>Started</th><th>Last Heartbeat</th></tr></thead>
+      <tbody id="nodesBody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
     </table>
   </div>
 </div>

@@ -28,7 +28,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -146,7 +145,8 @@ public final class VardeUiServer implements AutoCloseable {
 
     private void handleRequest(HttpExchange ex) throws IOException {
         boolean acquired = false;
-        try (ex) {
+        // Not try-with-resources: that would close the exchange before the catch blocks could send 400/500
+        try {
             // H-D: Validate Host & Origin headers on every request to block DNS rebinding & cross-site requests
             if (!isAllowedHost(ex.getRequestHeaders().getFirst("Host"))
                 || !isAllowedOrigin(ex.getRequestHeaders().getFirst("Origin"))) {
@@ -233,7 +233,21 @@ public final class VardeUiServer implements AutoCloseable {
             if ("GET".equals(method) && outcomeTopic != null) {
                 String topic = decodePathSegment(outcomeTopic);
                 int limit = parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-                sendJson(ex, 200, encodeOutcomes(varde.admin().recentOutcomes(TopicRef.of(topic, byte[].class), limit)));
+                sendJson(ex, 200, encodeOutcomes(varde.admin().recentOutcomes(topic, limit)));
+                return;
+            }
+            String tasksTopic = extractMiddle(path, "/api/topics/", "/tasks");
+            if ("GET".equals(method) && tasksTopic != null) {
+                String topic = decodePathSegment(tasksTopic);
+                String query = ex.getRequestURI().getRawQuery();
+                String stateParam = parseQueryParam(query, "state");
+                VardeAdmin.QueueState state = stateParam == null || stateParam.isBlank()
+                    ? null
+                    : VardeAdmin.QueueState.valueOf(stateParam.toUpperCase(Locale.ROOT));
+                String afterParam = parseQueryParam(query, "after");
+                long after = afterParam == null || afterParam.isBlank() ? 0L : Long.parseLong(afterParam);
+                int limit = parseQueryInt(query, "limit", 50);
+                sendJson(ex, 200, encodeQueuedTasks(varde.admin().queuedTasks(topic, state, after, limit)));
                 return;
             }
 
@@ -304,6 +318,7 @@ public final class VardeUiServer implements AutoCloseable {
             if (acquired) {
                 inFlightRequests.release();
             }
+            ex.close();
         }
     }
 
@@ -316,7 +331,8 @@ public final class VardeUiServer implements AutoCloseable {
                    COALESCE(rq.ready, 0) AS ready,
                    COALESCE(rq.active, 0) AS active,
                    COALESCE(rq.scheduled, 0) AS scheduled,
-                   COALESCE(dl.dead_letter, 0) AS dead_letter
+                   COALESCE(dl.dead_letter, 0) AS dead_letter,
+                   t.paused_at IS NOT NULL AS paused
             FROM varde.topic t
             LEFT JOIN (
                 SELECT topic_id,
@@ -345,7 +361,8 @@ public final class VardeUiServer implements AutoCloseable {
                     rs.getLong(3),
                     rs.getLong(4),
                     rs.getLong(5),
-                    rs.getLong(6)
+                    rs.getLong(6),
+                    rs.getBoolean(7)
                 ));
             }
             return rows;
@@ -481,6 +498,7 @@ public final class VardeUiServer implements AutoCloseable {
                 .append(",\"active\":").append(r.active())
                 .append(",\"scheduled\":").append(r.scheduled())
                 .append(",\"deadLetter\":").append(r.deadLetter())
+                .append(",\"paused\":").append(r.paused())
                 .append('}');
         }
         return sb.append(']').toString();
@@ -533,6 +551,28 @@ public final class VardeUiServer implements AutoCloseable {
                 .append(",\"heartbeatAt\":").append(q(n.heartbeatAt().toString()))
                 .append(",\"expiresAt\":").append(q(n.expiresAt().toString()))
                 .append(",\"stoppedAt\":").append(n.stoppedAt() != null ? q(n.stoppedAt().toString()) : "null")
+                .append('}');
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String encodeQueuedTasks(List<VardeAdmin.QueuedTask> list) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            VardeAdmin.QueuedTask t = list.get(i);
+            sb.append("{\"taskId\":").append(t.taskId())
+                .append(",\"identifier\":").append(q(t.identifier()))
+                .append(",\"state\":").append(q(t.state().name()))
+                .append(",\"priority\":").append(t.priority())
+                .append(",\"claims\":").append(t.claims())
+                .append(",\"failures\":").append(t.failures())
+                .append(",\"runAt\":").append(q(t.runAt().toString()))
+                .append(",\"node\":").append(t.nodeName() != null ? q(t.nodeName()) : "null")
+                .append(",\"progress\":").append(t.progress() != null ? t.progress().toString() : "null")
+                .append(",\"cancelRequested\":").append(t.cancelRequestedAt() != null)
                 .append('}');
         }
         return sb.append(']').toString();
@@ -641,7 +681,7 @@ public final class VardeUiServer implements AutoCloseable {
         }
     }
 
-    private record TopicRow(String name, String ordering, long ready, long active, long scheduled, long deadLetter) {}
+    private record TopicRow(String name, String ordering, long ready, long active, long scheduled, long deadLetter, boolean paused) {}
 
     public static final class Builder {
         private final Varde varde;

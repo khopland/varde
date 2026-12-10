@@ -1,6 +1,12 @@
 'use strict';
 
+const PAGE_SIZE = 25;
+const MAX_ROWS = 500;
+
 let selectedTopic = null;
+// Queued tasks are paged by task id; a refresh reloads as many rows as are currently shown.
+let queueRows = [];
+let queueHasMore = false;
 
 function getToken() {
   return sessionStorage.getItem('varde_bearer_token') || '';
@@ -59,6 +65,34 @@ function emptyRow(colspan, message) {
   return tr;
 }
 
+function actionButton(label, onClick, variant) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = label;
+  if (variant) btn.className = variant;
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    onClick();
+  });
+  return btn;
+}
+
+function actionsCell(buttons) {
+  const td = document.createElement('td');
+  td.className = 'actions';
+  for (const b of buttons) td.appendChild(b);
+  return td;
+}
+
+async function postAction(url, label) {
+  try {
+    await apiFetch(url, { method: 'POST' });
+    await refresh();
+  } catch (err) {
+    setError(label + ' failed: ' + err.message);
+  }
+}
+
 async function refresh() {
   try {
     const h = await apiFetch('/api/health');
@@ -66,108 +100,217 @@ async function refresh() {
     pill.textContent = h.status + ' (node ' + h.nodeId + ')';
     pill.className = 'pill ' + h.status;
 
-    const topics = await apiFetch('/api/topics');
-    const tb = document.getElementById('topicsBody');
-    tb.replaceChildren();
-    if (!topics.length) {
-      tb.appendChild(emptyRow(6, 'No topics yet'));
-    } else {
-      for (const t of topics) {
-        const tr = document.createElement('tr');
-        tr.className = 'clickable';
-        tr.dataset.topic = t.name;
-        tr.addEventListener('click', () => {
-          selectedTopic = tr.dataset.topic;
-          loadTopic(selectedTopic).catch(err => setError(err.message));
-        });
-        tr.appendChild(tdText(t.name, 'mono'));
-        tr.appendChild(tdText(t.ordering));
-        tr.appendChild(tdText(String(t.ready)));
-        tr.appendChild(tdText(String(t.active)));
-        tr.appendChild(tdText(String(t.scheduled)));
-        tr.appendChild(tdText(String(t.deadLetter), t.deadLetter > 0 ? 'bad' : ''));
-        tb.appendChild(tr);
-      }
-    }
+    const [topics, nodes] = await Promise.all([apiFetch('/api/topics'), apiFetch('/api/nodes')]);
+    renderTopics(topics);
+    renderNodes(nodes);
 
     setError('');
     if (selectedTopic) {
-      await loadTopic(selectedTopic);
+      await loadTopic(selectedTopic, false);
     }
   } catch (err) {
     setError('API request failed: ' + err.message);
   }
 }
 
-async function loadTopic(name) {
+function renderTopics(topics) {
+  const tb = document.getElementById('topicsBody');
+  tb.replaceChildren();
+  if (!topics.length) {
+    tb.appendChild(emptyRow(7, 'No topics yet'));
+    return;
+  }
+  for (const t of topics) {
+    const tr = document.createElement('tr');
+    tr.className = 'clickable' + (t.name === selectedTopic ? ' selected' : '');
+    tr.dataset.topic = t.name;
+    tr.addEventListener('click', () => {
+      if (selectedTopic !== tr.dataset.topic) {
+        selectedTopic = tr.dataset.topic;
+        queueRows = [];
+      }
+      refresh();
+    });
+    tr.appendChild(tdText(t.name, 'mono'));
+    tr.appendChild(tdText(t.ordering));
+    tr.appendChild(tdText(String(t.ready)));
+    tr.appendChild(tdText(String(t.active)));
+    tr.appendChild(tdText(String(t.scheduled)));
+    tr.appendChild(tdText(String(t.deadLetter), t.deadLetter > 0 ? 'bad' : ''));
+    const enc = encodeURIComponent(t.name);
+    const claiming = actionsCell([
+      t.paused
+        ? actionButton('Resume', () => postAction('/api/topics/' + enc + '/resume', 'Resume'))
+        : actionButton('Pause', () => postAction('/api/topics/' + enc + '/pause', 'Pause'), 'secondary')
+    ]);
+    if (t.paused) {
+      const label = document.createElement('span');
+      label.className = 'warn';
+      label.textContent = 'Paused ';
+      claiming.prepend(label);
+    }
+    tr.appendChild(claiming);
+    tb.appendChild(tr);
+  }
+}
+
+function renderNodes(nodes) {
+  const tb = document.getElementById('nodesBody');
+  tb.replaceChildren();
+  if (!nodes.length) {
+    tb.appendChild(emptyRow(5, 'No nodes registered'));
+    return;
+  }
+  for (const n of nodes) {
+    const tr = document.createElement('tr');
+    tr.appendChild(tdText(String(n.id), 'mono'));
+    tr.appendChild(tdText(n.name, 'mono'));
+    const status = n.alive ? 'alive' : (n.stoppedAt ? 'stopped' : 'lease expired');
+    tr.appendChild(tdText(status, n.alive ? 'ok' : 'muted'));
+    tr.appendChild(tdText(n.startedAt, 'mono'));
+    tr.appendChild(tdText(n.heartbeatAt, 'mono'));
+    tb.appendChild(tr);
+  }
+}
+
+function queueUrl(name, after, limit) {
+  const state = document.getElementById('queueStateSelect').value;
+  let url = '/api/topics/' + encodeURIComponent(name) + '/tasks?after=' + after + '&limit=' + limit;
+  if (state) url += '&state=' + state;
+  return url;
+}
+
+async function loadTopic(name, appendPage) {
   document.getElementById('detailCard').style.display = 'block';
   document.getElementById('detailTitle').textContent = 'Topic: ' + name;
   const enc = encodeURIComponent(name);
-  const [dls, outs] = await Promise.all([
+
+  let queueRequest;
+  if (appendPage) {
+    const after = queueRows.length ? queueRows[queueRows.length - 1].taskId : 0;
+    queueRequest = apiFetch(queueUrl(name, after, PAGE_SIZE));
+  } else {
+    queueRequest = apiFetch(queueUrl(name, 0, Math.min(MAX_ROWS, Math.max(PAGE_SIZE, queueRows.length))));
+  }
+  const [page, dls, outs] = await Promise.all([
+    queueRequest,
     apiFetch('/api/topics/' + enc + '/dead-letters?limit=25'),
     apiFetch('/api/topics/' + enc + '/outcomes?limit=25')
   ]);
+  if (appendPage) {
+    queueRows = queueRows.concat(page);
+    queueHasMore = page.length === PAGE_SIZE && queueRows.length < MAX_ROWS;
+  } else {
+    const requested = Math.min(MAX_ROWS, Math.max(PAGE_SIZE, queueRows.length));
+    queueRows = page;
+    queueHasMore = page.length === requested && queueRows.length < MAX_ROWS;
+  }
+  renderQueue();
+  renderDeadLetters(dls);
+  renderOutcomes(outs);
+}
 
+function renderQueue() {
+  const body = document.getElementById('queueBody');
+  body.replaceChildren();
+  if (!queueRows.length) {
+    body.appendChild(emptyRow(9, 'None'));
+  }
+  for (const t of queueRows) {
+    const tr = document.createElement('tr');
+    tr.appendChild(tdText(String(t.taskId), 'mono'));
+    tr.appendChild(tdText(t.identifier, 'mono'));
+    tr.appendChild(tdText(t.cancelRequested ? t.state + ' (cancelling)' : t.state));
+    tr.appendChild(tdText(String(t.priority)));
+    tr.appendChild(tdText(String(t.failures), t.failures > 0 ? 'bad' : ''));
+    tr.appendChild(tdText(t.runAt, 'mono'));
+    tr.appendChild(tdText(t.node || '', 'mono'));
+    tr.appendChild(tdText(t.progress === null ? '' : t.progress + '%'));
+    const buttons = [];
+    if (t.state === 'SCHEDULED') {
+      buttons.push(actionButton('Run now', () => postAction('/api/tasks/' + t.taskId + '/run-now', 'Run now')));
+    }
+    if (!t.cancelRequested) {
+      buttons.push(actionButton('Cancel', () => {
+        if (confirm('Cancel task ' + t.taskId + '?')) {
+          postAction('/api/tasks/' + t.taskId + '/cancel', 'Cancel');
+        }
+      }, 'secondary'));
+    }
+    tr.appendChild(actionsCell(buttons));
+    body.appendChild(tr);
+  }
+  document.getElementById('queueMoreBtn').style.display = queueHasMore ? 'inline-block' : 'none';
+}
+
+function renderDeadLetters(dls) {
   const dlBody = document.getElementById('dlBody');
   dlBody.replaceChildren();
   if (!dls.length) {
     dlBody.appendChild(emptyRow(5, 'None'));
-  } else {
-    for (const d of dls) {
-      const tr = document.createElement('tr');
-      tr.appendChild(tdText(String(d.taskId), 'mono'));
-      tr.appendChild(tdText(d.identifier, 'mono'));
-      tr.appendChild(tdText(String(d.failures)));
-      tr.appendChild(tdText(d.lastError || '', 'mono'));
-      const actionTd = document.createElement('td');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = 'Revive';
-      btn.addEventListener('click', () => revive(d.taskId));
-      actionTd.appendChild(btn);
-      tr.appendChild(actionTd);
-      dlBody.appendChild(tr);
-    }
+    return;
   }
+  for (const d of dls) {
+    const tr = document.createElement('tr');
+    tr.appendChild(tdText(String(d.taskId), 'mono'));
+    tr.appendChild(tdText(d.identifier, 'mono'));
+    tr.appendChild(tdText(String(d.failures)));
+    tr.appendChild(tdText(d.lastError || '', 'mono'));
+    tr.appendChild(actionsCell([
+      actionButton('Revive', () => postAction('/api/dead-letters/' + d.taskId + '/revive', 'Revive')),
+      actionButton('Discard', () => {
+        if (confirm('Discard dead letter ' + d.taskId + '? Its payload copy is deleted.')) {
+          postAction('/api/dead-letters/' + d.taskId + '/discard', 'Discard');
+        }
+      }, 'danger')
+    ]));
+    dlBody.appendChild(tr);
+  }
+}
 
+function renderOutcomes(outs) {
   const outBody = document.getElementById('outBody');
   outBody.replaceChildren();
   if (!outs.length) {
     outBody.appendChild(emptyRow(5, 'None'));
-  } else {
-    for (const o of outs) {
-      const tr = document.createElement('tr');
-      tr.appendChild(tdText(String(o.taskId), 'mono'));
-      tr.appendChild(tdText(o.identifier, 'mono'));
-      tr.appendChild(tdText(o.outcome));
-      tr.appendChild(tdText(o.completedAt, 'mono'));
-      const actionTd = document.createElement('td');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = 'Replay';
-      btn.addEventListener('click', () => replay(o.taskId, o.completedAt));
-      actionTd.appendChild(btn);
-      tr.appendChild(actionTd);
-      outBody.appendChild(tr);
+    return;
+  }
+  for (const o of outs) {
+    const tr = document.createElement('tr');
+    tr.appendChild(tdText(String(o.taskId), 'mono'));
+    tr.appendChild(tdText(o.identifier, 'mono'));
+    tr.appendChild(tdText(o.outcome));
+    tr.appendChild(tdText(o.completedAt, 'mono'));
+    tr.appendChild(actionsCell([
+      actionButton('Replay', () => postAction(
+        '/api/outcomes/' + o.taskId + '/replay?completedAt=' + encodeURIComponent(o.completedAt), 'Replay'))
+    ]));
+    outBody.appendChild(tr);
+  }
+}
+
+async function search(identifier) {
+  const body = document.getElementById('searchBody');
+  try {
+    const rows = await apiFetch('/api/tasks/search?limit=50&identifier=' + encodeURIComponent(identifier));
+    body.replaceChildren();
+    if (!rows.length) {
+      body.appendChild(emptyRow(7, 'No tasks with identifier ' + identifier));
+      return;
     }
-  }
-}
-
-async function revive(id) {
-  try {
-    await apiFetch('/api/dead-letters/' + id + '/revive', { method: 'POST' });
-    await refresh();
+    for (const t of rows) {
+      const tr = document.createElement('tr');
+      tr.appendChild(tdText(String(t.taskId), 'mono'));
+      tr.appendChild(tdText(t.topic, 'mono'));
+      tr.appendChild(tdText(t.identifier, 'mono'));
+      tr.appendChild(tdText(t.state, t.state === 'dead_letter' ? 'bad' : ''));
+      tr.appendChild(tdText(String(t.claims)));
+      tr.appendChild(tdText(String(t.failures)));
+      tr.appendChild(tdText(t.createdAt, 'mono'));
+      body.appendChild(tr);
+    }
   } catch (err) {
-    setError('Revive failed: ' + err.message);
-  }
-}
-
-async function replay(id, completedAt) {
-  try {
-    await apiFetch('/api/outcomes/' + id + '/replay?completedAt=' + encodeURIComponent(completedAt), { method: 'POST' });
-    await refresh();
-  } catch (err) {
-    setError('Replay failed: ' + err.message);
+    setError('Search failed: ' + err.message);
   }
 }
 
@@ -182,6 +325,18 @@ document.getElementById('saveTokenBtn').addEventListener('click', () => {
   refresh();
 });
 document.getElementById('refreshBtn').addEventListener('click', () => refresh());
+document.getElementById('queueStateSelect').addEventListener('change', () => {
+  queueRows = [];
+  if (selectedTopic) loadTopic(selectedTopic, false).catch(err => setError(err.message));
+});
+document.getElementById('queueMoreBtn').addEventListener('click', () => {
+  if (selectedTopic) loadTopic(selectedTopic, true).catch(err => setError(err.message));
+});
+document.getElementById('searchForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const identifier = document.getElementById('searchInput').value.trim();
+  if (identifier) search(identifier);
+});
 
 refresh();
 setInterval(refresh, 5000);

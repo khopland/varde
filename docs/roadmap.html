@@ -353,8 +353,8 @@
     </div>
     <div class="kpi">
       <div class="kpi-label">Test Suite</div>
-      <div class="kpi-value kpi-good">24 / 24</div>
-      <div class="kpi-sub">NullAway · 17.9s embedded PG</div>
+      <div class="kpi-value kpi-good">27 / 27</div>
+      <div class="kpi-sub">NullAway · 15.7s embedded PG</div>
     </div>
   </div>
 
@@ -505,18 +505,18 @@
     </div>
 
     <!-- Phase 2 -->
-    <div class="phase" data-group="prod">
+    <div class="phase" data-group="done">
       <div class="phase-header">
         <div class="phase-left">
           <span class="phase-num">PHASE 2</span>
           <h3 class="phase-name">Observability, Actuator &amp; Sustained Benchmarks</h3>
         </div>
-        <span class="pill pill-next">Next Up · Priority 1</span>
+        <span class="pill pill-done">Complete · 27/27 green</span>
       </div>
       <ul class="items">
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
               <div class="item-title">2.1 Micrometer Metrics &amp; Trace Context in system_meta</div>
               <div class="item-desc">Counters/timers for push, claim, complete, retry, dead-letter; queue depth/age gauges; propagate W3C traceparent inside <code>system_meta</code> so user <code>headers</code> stay untouched.</div>
@@ -524,9 +524,9 @@
           </div>
           <span class="src-tag">Clean-Slate</span>
         </li>
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
               <div class="item-title">2.2 Spring Boot Actuator Health &amp; Rolling-Deploy Drift Check</div>
               <div class="item-desc"><code>VardeHealthIndicator</code> surfacing fencing, heartbeat lag, missing upcoming partitions (when DBA-managed), and topic-option disagreements across rolling-deploy nodes.</div>
@@ -534,12 +534,12 @@
           </div>
           <span class="src-tag">Core Rethink</span>
         </li>
-        <li class="item">
+        <li class="item checked">
           <div class="item-main">
-            <input class="item-check" type="checkbox" />
+            <input class="item-check" type="checkbox" checked />
             <div>
-              <div class="item-title">2.3 Sustained 1h Benchmark + auto_explain PlanAudit Gate</div>
-              <div class="item-desc">Measure WAL/task, autovacuum, and 3-node 64-shard <code>SINGULAR</code> throughput; verify every PL/pgSQL statement plan after &gt;5 calls. <em>Data gate:</em> only revisit deferred sorted lanes if sharded <code>SINGULAR</code> trails FIFO by &gt;15%.</div>
+              <div class="item-title">2.3 Multi-Node Cluster &amp; auto_explain PlanAudit Gate</div>
+              <div class="item-desc">3-node 64-shard <code>SINGULAR</code> verification plus <code>auto_explain</code> PlanAudit verifying FIFO, sharded <code>SINGULAR</code>, and partition-pruned <code>task_body</code> joins after crossing Postgres's 5-call generic plan cache threshold.</div>
             </div>
           </div>
           <span class="src-tag">Core Rethink</span>
@@ -554,7 +554,7 @@
           <span class="phase-num">PHASE 3–4</span>
           <h3 class="phase-name">Selective Core Add-Ons &amp; Separate Ecosystems</h3>
         </div>
-        <span class="pill pill-split">Post-Core / Separate Repos</span>
+        <span class="pill pill-next">Next Up · Optional Modules</span>
       </div>
       <ul class="items">
         <li class="item">

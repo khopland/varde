@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -35,6 +36,7 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TransactionBinding;
@@ -42,6 +44,8 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -66,6 +70,7 @@ public final class VardeEngine implements Varde {
     private final Duration shutdownDrainTimeout;
     private final Semaphore dbInFlight;
     private final TransactionBinding transactionBinding;
+    private final VardeObserver observer;
     private final PayloadCodecs codecs;
     private final PostgresProtocol protocol;
     private final List<TopicRegistration<?>> registrations;
@@ -79,6 +84,7 @@ public final class VardeEngine implements Varde {
     private final AtomicBoolean stopping = new AtomicBoolean();
     private final AtomicBoolean fenced = new AtomicBoolean();
     private final AtomicBoolean lastHeartbeatOk = new AtomicBoolean();
+    private final AtomicReference<@Nullable Instant> lastHeartbeatAt = new AtomicReference<>();
     private final AtomicLong nodeId = new AtomicLong(-1);
 
     private final ReentrantLock housekeepLock = new ReentrantLock();
@@ -103,6 +109,7 @@ public final class VardeEngine implements Varde {
         int maxDbInFlight,
         TransactionBinding transactionBinding,
         Supplier<Duration> clockOffsetSupplier,
+        VardeObserver observer,
         PayloadCodecs codecs,
         List<TopicRegistration<?>> registrations
     ) {
@@ -117,6 +124,7 @@ public final class VardeEngine implements Varde {
         this.shutdownDrainTimeout = shutdownDrainTimeout;
         this.dbInFlight = new Semaphore(maxDbInFlight);
         this.transactionBinding = transactionBinding;
+        this.observer = observer;
         this.codecs = codecs;
         this.protocol = new PostgresProtocol(clockOffsetSupplier);
         this.registrations = registrations;
@@ -147,6 +155,7 @@ public final class VardeEngine implements Varde {
         });
         nodeId.set(id);
         lastHeartbeatOk.set(true);
+        lastHeartbeatAt.set(Instant.now());
 
         this.systemScheduler = Executors.newScheduledThreadPool(2, r -> {
             Thread t = Thread.ofPlatform().daemon(true).name("varde-sys-" + id).unstarted(r);
@@ -169,7 +178,7 @@ public final class VardeEngine implements Varde {
 
         // Start virtual-thread topic workers
         for (TopicRegistration<?> reg : registrations) {
-            if (reg.handler() != null) {
+            if (reg.hasWorker()) {
                 short tid = Objects.requireNonNull(topicIds.get(reg.ref().name()));
                 startTopicWorker(tid, reg);
             }
@@ -177,9 +186,8 @@ public final class VardeEngine implements Varde {
     }
 
     private <T> void startTopicWorker(short topicId, TopicRegistration<T> reg) {
-        BatchHandler<T> handler = Objects.requireNonNull(reg.handler());
         PayloadCodec<T> codec = resolveCodec(reg.ref().payloadType());
-        TopicWorker<T> worker = new TopicWorker<>(topicId, reg.ref(), reg.options(), handler, codec);
+        TopicWorker<T> worker = new TopicWorker<>(topicId, reg.ref(), reg.options(), reg.singleHandler(), reg.batchHandler(), codec);
         workersByTopicId.put(topicId, worker);
         worker.start();
     }
@@ -192,6 +200,39 @@ public final class VardeEngine implements Varde {
     @Override
     public boolean isHealthy() {
         return isRunning() && lastHeartbeatOk.get();
+    }
+
+    @Override
+    public VardeHealth health() {
+        boolean running = isRunning();
+        boolean isFenced = fenced.get();
+        boolean hbOk = lastHeartbeatOk.get();
+        Instant hbAt = lastHeartbeatAt.get();
+        long id = nodeId.get();
+        if (!running || isFenced || !hbOk) {
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFenced, hbOk, hbAt, List.of(), List.of());
+        }
+        try {
+            return inTransaction(dataSource, conn -> {
+                List<String> missing = protocol.findMissingUpcomingPartitions(conn, 2);
+                List<String> drifts = protocol.findTopicConfigDrifts(conn, registrations);
+                VardeHealth.Status status = (missing.isEmpty() && drifts.isEmpty())
+                    ? VardeHealth.Status.UP
+                    : VardeHealth.Status.DEGRADED;
+                return new VardeHealth(status, id, true, false, true, hbAt, missing, drifts);
+            });
+        } catch (RuntimeException e) {
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFenced, false, hbAt, List.of(), List.of());
+        }
+    }
+
+    /** Returns the names of topics registered on this node (useful for gauge registration). */
+    public List<String> registeredTopicNames() {
+        List<String> names = new ArrayList<>(registrations.size());
+        for (TopicRegistration<?> reg : registrations) {
+            names.add(reg.ref().name());
+        }
+        return List.copyOf(names);
     }
 
     @Override
@@ -346,11 +387,13 @@ public final class VardeEngine implements Varde {
                     hasScheduled = true;
                 }
                 byte[] bytes = draft.payload() != null ? codec.encode(draft.payload()) : null;
+                Map<String, String> capturedMeta = observer.captureSystemMeta(topic.name());
                 encoded.add(new PostgresProtocol.EncodedPush(
                     draft.identifier(),
                     codec.contentType(),
                     bytes,
                     HeadersJson.encode(draft.headers()),
+                    HeadersJson.encode(capturedMeta),
                     draft.insertion() == Insertion.COALESCE,
                     draft.priority(),
                     draft.groupKey(),
@@ -361,6 +404,9 @@ public final class VardeEngine implements Varde {
             }
 
             List<PushResult> results = protocol.pushBatch(conn, topicId, encoded);
+            for (PushResult r : results) {
+                observer.onPush(topic.name(), r.status());
+            }
             return new PushOutcome(topicId, results, hasReady, hasScheduled);
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topic.name(), e);
@@ -410,11 +456,14 @@ public final class VardeEngine implements Varde {
             return;
         }
         List<PostgresProtocol.ProgressUpdate> batch = drainProgressUpdates();
+        long startNanos = System.nanoTime();
         try {
             PostgresProtocol.TickResult tick = inTransactionDirect(
                 heartbeatDataSource,
                 conn -> protocol.nodeTick(conn, id, nodeLease, batch)
             );
+            Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);
+            observer.onHeartbeat(tick.alive(), elapsed);
             if (!tick.alive()) {
                 fenced.set(true);
                 lastHeartbeatOk.set(false);
@@ -423,6 +472,7 @@ public final class VardeEngine implements Varde {
                 return;
             }
             lastHeartbeatOk.set(true);
+            lastHeartbeatAt.set(Instant.now());
             for (Long cancelledId : tick.cancelRequestedIds()) {
                 ActiveTaskHandle<?> handle = activeTasks.get(cancelledId);
                 if (handle != null) {
@@ -431,6 +481,7 @@ public final class VardeEngine implements Varde {
             }
         } catch (RuntimeException e) {
             lastHeartbeatOk.set(false);
+            observer.onHeartbeat(false, Duration.ofNanos(System.nanoTime() - startNanos));
             log.warn("Varde heartbeat tick failed for node {}: {}", id, e.getMessage());
         }
     }
@@ -460,6 +511,9 @@ public final class VardeEngine implements Varde {
                     dataSource,
                     conn -> protocol.promoteAndExpire(conn, 500)
                 );
+                if (res.promoted() > 0 || res.expiredTtl() > 0 || res.requeued() > 0) {
+                    observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued());
+                }
                 if (res.promoted() > 0 || res.requeued() > 0) {
                     wakeAllTopics();
                 }
@@ -651,7 +705,8 @@ public final class VardeEngine implements Varde {
         private final short topicId;
         private final TopicRef<T> topicRef;
         private final TopicOptions options;
-        private final BatchHandler<T> handler;
+        private final @Nullable TaskHandler<T> singleHandler;
+        private final @Nullable BatchHandler<T> batchHandler;
         private final PayloadCodec<T> codec;
         private final AtomicInteger shardCursor = new AtomicInteger();
         private final ReentrantLock wakeLock = new ReentrantLock();
@@ -661,13 +716,15 @@ public final class VardeEngine implements Varde {
             short topicId,
             TopicRef<T> topicRef,
             TopicOptions options,
-            BatchHandler<T> handler,
+            @Nullable TaskHandler<T> singleHandler,
+            @Nullable BatchHandler<T> batchHandler,
             PayloadCodec<T> codec
         ) {
             this.topicId = topicId;
             this.topicRef = topicRef;
             this.options = options;
-            this.handler = handler;
+            this.singleHandler = singleHandler;
+            this.batchHandler = batchHandler;
             this.codec = codec;
         }
 
@@ -723,6 +780,7 @@ public final class VardeEngine implements Varde {
         }
 
         private List<PostgresProtocol.ClaimedRow> executeAndFinish(List<PostgresProtocol.ClaimedRow> rows) {
+            observer.onClaim(topicRef.name(), rows.size());
             List<ActiveTaskHandle<T>> handles = new ArrayList<>(rows.size());
             List<Task<T>> publicTasks = new ArrayList<>(rows.size());
             Map<Long, Decision> decodeFailures = new LinkedHashMap<>();
@@ -740,16 +798,42 @@ public final class VardeEngine implements Varde {
             }
 
             Map<Long, Decision> decisions = new LinkedHashMap<>(decodeFailures);
+            Map<Long, Duration> durations = new LinkedHashMap<>(rows.size());
             if (!publicTasks.isEmpty()) {
                 try {
-                    Map<Long, Decision> returned = handler.handle(Collections.unmodifiableList(publicTasks));
-                    for (ActiveTaskHandle<T> h : handles) {
-                        Decision d = returned.get(h.id());
-                        decisions.put(h.id(), d != null ? d : Decision.success());
-                    }
-                } catch (Exception e) {
-                    for (ActiveTaskHandle<T> h : handles) {
-                        decisions.putIfAbsent(h.id(), Decision.retry(e));
+                    if (singleHandler != null) {
+                        for (ActiveTaskHandle<T> handle : handles) {
+                            long t0 = System.nanoTime();
+                            try (VardeObserver.Scope _ = observer.openExecutionScope(handle, handle.systemMeta())) {
+                                Decision d = Objects.requireNonNull(singleHandler.handle(handle), "handler returned null Decision");
+                                decisions.put(handle.id(), d);
+                            } catch (Exception e) {
+                                decisions.put(handle.id(), Decision.retry(e));
+                            } finally {
+                                durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
+                            }
+                        }
+                    } else if (batchHandler != null) {
+                        long t0 = System.nanoTime();
+                        VardeObserver.Scope scope = handles.size() == 1
+                            ? observer.openExecutionScope(handles.getFirst(), handles.getFirst().systemMeta())
+                            : VardeObserver.Scope.NOOP;
+                        try (scope) {
+                            Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
+                            for (ActiveTaskHandle<T> h : handles) {
+                                Decision d = returned.get(h.id());
+                                decisions.put(h.id(), d != null ? d : Decision.success());
+                            }
+                        } catch (Exception e) {
+                            for (ActiveTaskHandle<T> h : handles) {
+                                decisions.putIfAbsent(h.id(), Decision.retry(e));
+                            }
+                        } finally {
+                            Duration batchDur = Duration.ofNanos(System.nanoTime() - t0);
+                            for (ActiveTaskHandle<T> h : handles) {
+                                durations.put(h.id(), batchDur);
+                            }
+                        }
                     }
                 } finally {
                     for (ActiveTaskHandle<T> h : handles) {
@@ -761,6 +845,17 @@ public final class VardeEngine implements Varde {
             // If fenced while executing, drop immediately — do NOT hammer an unreachable DB
             if (fenced.get()) {
                 return List.of();
+            }
+
+            for (PostgresProtocol.ClaimedRow row : rows) {
+                Decision d = decisions.getOrDefault(row.taskId(), Decision.success());
+                Duration dur = durations.getOrDefault(row.taskId(), Duration.ZERO);
+                switch (d) {
+                    case Decision.Success _ -> observer.onComplete(topicRef.name(), dur);
+                    case Decision.Retry _ -> observer.onRetry(topicRef.name(), dur);
+                    case Decision.DeadLetter _ -> observer.onDeadLetter(topicRef.name(), dur);
+                    case Decision.Later _ -> observer.onLater(topicRef.name(), dur);
+                }
             }
 
             return commitDecisions(rows, handles, decisions);
@@ -956,6 +1051,10 @@ public final class VardeEngine implements Varde {
 
         List<CommitHook> commitHooks() {
             return hooks;
+        }
+
+        Map<String, String> systemMeta() {
+            return row.systemMeta();
         }
 
         @Override

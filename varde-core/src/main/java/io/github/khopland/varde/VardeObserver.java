@@ -1,0 +1,149 @@
+package io.github.khopland.varde;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Observability hook for metrics, structured logging, and distributed trace propagation via
+ * {@code system_meta} (never mutating user {@link Task#headers()}).
+ */
+public interface VardeObserver {
+
+    VardeObserver NOOP = new VardeObserver() {};
+
+    /**
+     * Captures engine-level context (e.g. W3C {@code traceparent}) at push time to persist in
+     * {@code task_body.system_meta}.
+     */
+    default Map<String, String> captureSystemMeta(String topic) {
+        return Map.of();
+    }
+
+    /**
+     * Opens a scoped execution context (e.g. trace span / MDC) on the virtual thread running a task.
+     */
+    default Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
+        return Scope.NOOP;
+    }
+
+    default void onPush(String topic, PushResult.Status status) {}
+
+    default void onClaim(String topic, int count) {}
+
+    default void onComplete(String topic, Duration handlerDuration) {}
+
+    default void onRetry(String topic, Duration handlerDuration) {}
+
+    default void onDeadLetter(String topic, Duration handlerDuration) {}
+
+    default void onLater(String topic, Duration handlerDuration) {}
+
+    default void onHeartbeat(boolean alive, Duration duration) {}
+
+    default void onHousekeep(int promoted, int expiredTtl, int requeued) {}
+
+    @FunctionalInterface
+    interface Scope extends AutoCloseable {
+        Scope NOOP = () -> {};
+
+        @Override
+        void close();
+    }
+
+    static VardeObserver composite(List<VardeObserver> observers) {
+        List<VardeObserver> copy = List.copyOf(observers);
+        if (copy.isEmpty()) {
+            return NOOP;
+        }
+        if (copy.size() == 1) {
+            return copy.getFirst();
+        }
+        return new VardeObserver() {
+            @Override
+            public Map<String, String> captureSystemMeta(String topic) {
+                Map<String, String> merged = null;
+                for (VardeObserver obs : copy) {
+                    Map<String, String> m = obs.captureSystemMeta(topic);
+                    if (!m.isEmpty()) {
+                        if (merged == null) {
+                            merged = new LinkedHashMap<>();
+                        }
+                        merged.putAll(m);
+                    }
+                }
+                return merged != null ? merged : Map.of();
+            }
+
+            @Override
+            public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
+                Scope[] scopes = new Scope[copy.size()];
+                for (int i = 0; i < copy.size(); i++) {
+                    scopes[i] = copy.get(i).openExecutionScope(task, systemMeta);
+                }
+                return () -> {
+                    for (int i = scopes.length - 1; i >= 0; i--) {
+                        scopes[i].close();
+                    }
+                };
+            }
+
+            @Override
+            public void onPush(String topic, PushResult.Status status) {
+                for (VardeObserver obs : copy) {
+                    obs.onPush(topic, status);
+                }
+            }
+
+            @Override
+            public void onClaim(String topic, int count) {
+                for (VardeObserver obs : copy) {
+                    obs.onClaim(topic, count);
+                }
+            }
+
+            @Override
+            public void onComplete(String topic, Duration handlerDuration) {
+                for (VardeObserver obs : copy) {
+                    obs.onComplete(topic, handlerDuration);
+                }
+            }
+
+            @Override
+            public void onRetry(String topic, Duration handlerDuration) {
+                for (VardeObserver obs : copy) {
+                    obs.onRetry(topic, handlerDuration);
+                }
+            }
+
+            @Override
+            public void onDeadLetter(String topic, Duration handlerDuration) {
+                for (VardeObserver obs : copy) {
+                    obs.onDeadLetter(topic, handlerDuration);
+                }
+            }
+
+            @Override
+            public void onLater(String topic, Duration handlerDuration) {
+                for (VardeObserver obs : copy) {
+                    obs.onLater(topic, handlerDuration);
+                }
+            }
+
+            @Override
+            public void onHeartbeat(boolean alive, Duration duration) {
+                for (VardeObserver obs : copy) {
+                    obs.onHeartbeat(alive, duration);
+                }
+            }
+
+            @Override
+            public void onHousekeep(int promoted, int expiredTtl, int requeued) {
+                for (VardeObserver obs : copy) {
+                    obs.onHousekeep(promoted, expiredTtl, requeued);
+                }
+            }
+        };
+    }
+}

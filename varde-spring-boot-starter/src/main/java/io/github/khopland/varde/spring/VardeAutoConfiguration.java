@@ -4,6 +4,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -38,6 +39,7 @@ public class VardeAutoConfiguration {
         DataSource dataSource,
         VardeProperties properties,
         ObjectProvider<PayloadCodecs> codecProviders,
+        ObjectProvider<VardeObserver> observerProviders,
         ObjectProvider<VardeConfigurer> configurers
     ) {
         Varde.Builder builder = Varde.builder(dataSource)
@@ -54,8 +56,9 @@ public class VardeAutoConfiguration {
             builder.nodeName(properties.getNodeName());
         }
 
-        // Register ALL PayloadCodecs beans in order (never silently drop multiple codecs!)
+        // Register ALL PayloadCodecs and VardeObserver beans in order
         codecProviders.orderedStream().forEach(builder::codecs);
+        observerProviders.orderedStream().forEach(builder::observer);
         configurers.orderedStream().forEach(c -> c.configure(builder));
 
         return builder.build();

@@ -1,1 +1,3 @@
+io.github.khopland.varde.spring.VardeMicrometerAutoConfiguration
 io.github.khopland.varde.spring.VardeAutoConfiguration
+io.github.khopland.varde.spring.VardeHealthAutoConfiguration

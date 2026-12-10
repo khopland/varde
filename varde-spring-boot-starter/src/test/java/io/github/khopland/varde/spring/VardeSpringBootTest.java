@@ -1,22 +1,30 @@
 package io.github.khopland.varde.spring;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -46,16 +54,28 @@ class VardeSpringBootTest {
 
     static final List<TaxFiling> PROCESSED = new CopyOnWriteArrayList<>();
     static final List<CustomPayload> PROCESSED_CUSTOM = new CopyOnWriteArrayList<>();
+    static final List<String> CAPTURED_TRACEPARENTS = new CopyOnWriteArrayList<>();
+    static final List<Map<String, String>> HANDLER_HEADERS = new CopyOnWriteArrayList<>();
 
     @Autowired
     Varde varde;
 
     @Autowired
+    DataSource dataSource;
+
+    @Autowired
+    MeterRegistry meterRegistry;
+
+    @Autowired
+    VardeHealthIndicator healthIndicator;
+
+    @Autowired
     FilingService filingService;
 
     @Test
-    void transactionalPushRollsBackOnExceptionAndCommitsOnSuccess() throws Exception {
+    void transactionalPushRollsBackOnExceptionAndCommitsOnSuccessWithMetricsAndTracing() throws Exception {
         assertThat(varde.isHealthy()).isTrue();
+        assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
 
         assertThatThrownBy(() -> filingService.submitAndFail("12345678901", 2026))
             .isInstanceOf(IllegalStateException.class);
@@ -71,6 +91,18 @@ class VardeSpringBootTest {
             Thread.sleep(20);
         }
         assertThat(PROCESSED).containsExactly(new TaxFiling("12345678901", 2026));
+
+        // Trace context propagated through system_meta while user headers stayed pure
+        assertThat(CAPTURED_TRACEPARENTS).contains("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        assertThat(HANDLER_HEADERS).allSatisfy(h -> assertThat(h).doesNotContainKey("traceparent"));
+
+        // Micrometer counters & timers populated automatically
+        assertThat(meterRegistry.get("varde.tasks.pushed").tag("topic", "tax-filings").counter().count())
+            .isGreaterThanOrEqualTo(1.0);
+        assertThat(meterRegistry.get("varde.tasks.handled").tag("topic", "tax-filings").tag("outcome", "succeeded").counter().count())
+            .isGreaterThanOrEqualTo(1.0);
+        assertThat(meterRegistry.get("varde.task.duration").tag("topic", "tax-filings").tag("outcome", "succeeded").timer().count())
+            .isGreaterThanOrEqualTo(1L);
     }
 
     @Test
@@ -81,6 +113,26 @@ class VardeSpringBootTest {
             Thread.sleep(20);
         }
         assertThat(PROCESSED_CUSTOM).containsExactly(new CustomPayload("hello"));
+    }
+
+    @Test
+    void healthIndicatorReportsDegradedOnTopicConfigDrift() throws Exception {
+        assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
+
+        // Simulate a rolling deploy where another node changed tax-filings ordering in DB
+        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("UPDATE varde.topic SET ordering = 1 WHERE name = 'tax-filings'");
+        }
+        try {
+            var health = healthIndicator.health();
+            assertThat(health.getStatus().getCode()).isEqualTo("DEGRADED");
+            assertThat(health.getDetails()).containsKey("topicConfigDrifts");
+        } finally {
+            try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+                st.execute("UPDATE varde.topic SET ordering = 0 WHERE name = 'tax-filings'");
+            }
+        }
+        assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
     }
 
     @SpringBootApplication
@@ -94,6 +146,30 @@ class VardeSpringBootTest {
         @Bean
         DataSource dataSource(EmbeddedVardePostgres.TestDatabase testDatabase) {
             return testDatabase.dataSource();
+        }
+
+        @Bean
+        MeterRegistry meterRegistry() {
+            return new SimpleMeterRegistry();
+        }
+
+        @Bean
+        VardeObserver tracePropagator() {
+            return new VardeObserver() {
+                @Override
+                public Map<String, String> captureSystemMeta(String topic) {
+                    return Map.of("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+                }
+
+                @Override
+                public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
+                    String tp = systemMeta.get("traceparent");
+                    if (tp != null) {
+                        CAPTURED_TRACEPARENTS.add(tp);
+                    }
+                    return Scope.NOOP;
+                }
+            };
         }
 
         @Bean
@@ -120,6 +196,7 @@ class VardeSpringBootTest {
         VardeConfigurer topics() {
             return builder -> builder
                 .topic(FILINGS, TopicOptions.builder().pollInterval(Duration.ofMillis(30)).build(), task -> {
+                    HANDLER_HEADERS.add(task.headers());
                     PROCESSED.add(task.payload());
                     return Decision.success();
                 })

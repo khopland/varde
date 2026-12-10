@@ -174,7 +174,7 @@ final class PostgresProtocol {
             contentTypes[i] = e.contentType();
             payloads[i] = e.payload();
             headers[i] = e.headersJson();
-            systemMetas[i] = "{}";
+            systemMetas[i] = e.systemMetaJson();
             coalescable[i] = e.coalescable();
             priorities[i] = e.priority();
             groupKeys[i] = e.groupKey();
@@ -210,7 +210,7 @@ final class PostgresProtocol {
     List<ClaimedRow> claim(Connection conn, short topicId, long nodeId, int limit, int startShard) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers "
+            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers, system_meta "
                 + "FROM varde._claim(?, ?, ?, ?)")) {
             ps.setShort(1, topicId);
             ps.setLong(2, nodeId);
@@ -244,7 +244,7 @@ final class PostgresProtocol {
     ) throws SQLException {
         applyClockOffset(conn);
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers "
+            "SELECT task_id, created_at, identifier, group_key, claims, failures, content_type, payload, headers, system_meta "
                 + "FROM varde._complete_and_claim(?, ?, ?, ?, ?, ?)")) {
             ps.setLong(1, nodeId);
             ps.setArray(2, conn.createArrayOf("bigint", boxLongs(doneTaskIds)));
@@ -499,6 +499,70 @@ final class PostgresProtocol {
         }
     }
 
+    List<String> findMissingUpcomingPartitions(Connection conn, int daysAhead) throws SQLException {
+        applyClockOffset(conn);
+        try (PreparedStatement ps = conn.prepareStatement("""
+            SELECT rel FROM (
+                SELECT 'task_body_' || to_char(d, 'YYYYMMDD') AS rel
+                FROM generate_series(
+                    (varde.tx_now() AT TIME ZONE 'UTC')::date,
+                    (varde.tx_now() AT TIME ZONE 'UTC')::date + ?,
+                    interval '1 day'
+                ) AS d
+                UNION ALL
+                SELECT 'task_outcome_' || to_char(d, 'YYYYMMDD') AS rel
+                FROM generate_series(
+                    (varde.tx_now() AT TIME ZONE 'UTC')::date,
+                    (varde.tx_now() AT TIME ZONE 'UTC')::date + ?,
+                    interval '1 day'
+                ) AS d
+            ) expected
+            WHERE to_regclass('varde.' || expected.rel) IS NULL
+            ORDER BY expected.rel
+            """)) {
+            ps.setInt(1, daysAhead);
+            ps.setInt(2, daysAhead);
+            List<String> missing = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    missing.add(rs.getString(1));
+                }
+            }
+            return missing;
+        }
+    }
+
+    List<String> findTopicConfigDrifts(Connection conn, List<io.github.khopland.varde.Varde.TopicRegistration<?>> regs) throws SQLException {
+        List<String> drifts = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT ordering, block_lane_on_dead_letter, max_active_per_group, retry_max_attempts "
+                + "FROM varde.topic WHERE name = ?")) {
+            for (var reg : regs) {
+                ps.setString(1, reg.ref().name());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        drifts.add(reg.ref().name() + ": missing from varde.topic");
+                        continue;
+                    }
+                    TopicOptions opts = reg.options();
+                    if (rs.getShort(1) != opts.ordering().code()) {
+                        drifts.add(reg.ref().name() + ": ordering differs in DB");
+                    }
+                    if (rs.getBoolean(2) != opts.blockLaneOnDeadLetter()) {
+                        drifts.add(reg.ref().name() + ": block_lane_on_dead_letter differs in DB");
+                    }
+                    if (rs.getInt(3) != opts.maxActivePerGroup()) {
+                        drifts.add(reg.ref().name() + ": max_active_per_group differs in DB");
+                    }
+                    if (rs.getInt(4) != opts.retryPolicy().maxAttempts()) {
+                        drifts.add(reg.ref().name() + ": retry_max_attempts differs in DB");
+                    }
+                }
+            }
+        }
+        return drifts;
+    }
+
     private static List<ClaimedRow> readClaimedRows(PreparedStatement ps) throws SQLException {
         List<ClaimedRow> rows = new ArrayList<>();
         try (ResultSet rs = ps.executeQuery()) {
@@ -512,7 +576,8 @@ final class PostgresProtocol {
                     rs.getInt(6),
                     rs.getString(7),
                     rs.getBytes(8),
-                    HeadersJson.decode(rs.getString(9))
+                    HeadersJson.decode(rs.getString(9)),
+                    HeadersJson.decode(rs.getString(10))
                 ));
             }
         }
@@ -549,6 +614,7 @@ final class PostgresProtocol {
         String contentType,
         byte @Nullable [] payload,
         String headersJson,
+        String systemMetaJson,
         boolean coalescable,
         short priority,
         @Nullable String groupKey,
@@ -567,7 +633,8 @@ final class PostgresProtocol {
         int failures,
         String contentType,
         byte @Nullable [] payload,
-        Map<String, String> headers
+        Map<String, String> headers,
+        Map<String, String> systemMeta
     ) {}
 
     record ProgressUpdate(long taskId, int claimToken, int percent, @Nullable String message) {}

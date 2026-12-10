@@ -28,6 +28,9 @@ public interface Varde extends AutoCloseable {
     /** True if the engine is running, not fenced, and the last heartbeat succeeded. */
     boolean isHealthy();
 
+    /** Detailed health snapshot including upcoming partition readiness and topic config drift. */
+    VardeHealth health();
+
     /** Enqueues a single task, joining the active {@link TransactionBinding} if one exists. */
     <T> PushResult push(TaskDraft<T> draft);
 
@@ -68,6 +71,7 @@ public interface Varde extends AutoCloseable {
         private int maxDbInFlight = 16;
         private TransactionBinding transactionBinding = TransactionBinding.NONE;
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
+        private final List<VardeObserver> observers = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
         private final Map<String, TopicRegistration<?>> topics = new LinkedHashMap<>();
 
@@ -150,6 +154,11 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        public Builder observer(VardeObserver observer) {
+            this.observers.add(Objects.requireNonNull(observer, "observer"));
+            return this;
+        }
+
         public <T> Builder topic(TopicRef<T> ref, TaskHandler<T> handler) {
             return topic(ref, TopicOptions.defaults(), handler);
         }
@@ -158,18 +167,11 @@ public interface Varde extends AutoCloseable {
             Objects.requireNonNull(ref, "ref");
             Objects.requireNonNull(options, "options");
             Objects.requireNonNull(handler, "handler");
-            BatchHandler<T> adapted = batch -> {
-                Map<Long, Decision> results = new LinkedHashMap<>(batch.size());
-                for (Task<T> task : batch) {
-                    try {
-                        results.put(task.id(), Objects.requireNonNull(handler.handle(task), "handler returned null Decision"));
-                    } catch (Exception e) {
-                        results.put(task.id(), Decision.retry(e));
-                    }
-                }
-                return results;
-            };
-            return topicBatch(ref, options, adapted);
+            if (topics.containsKey(ref.name())) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
+            }
+            topics.put(ref.name(), new TopicRegistration<>(ref, options, handler, null));
+            return this;
         }
 
         public <T> Builder topicBatch(TopicRef<T> ref, TopicOptions options, BatchHandler<T> handler) {
@@ -179,7 +181,7 @@ public interface Varde extends AutoCloseable {
             if (topics.containsKey(ref.name())) {
                 throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
             }
-            topics.put(ref.name(), new TopicRegistration<>(ref, options, handler));
+            topics.put(ref.name(), new TopicRegistration<>(ref, options, null, handler));
             return this;
         }
 
@@ -190,7 +192,7 @@ public interface Varde extends AutoCloseable {
             if (topics.containsKey(ref.name())) {
                 throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
             }
-            topics.put(ref.name(), new TopicRegistration<>(ref, options, null));
+            topics.put(ref.name(), new TopicRegistration<>(ref, options, null, null));
             return this;
         }
 
@@ -213,6 +215,7 @@ public interface Varde extends AutoCloseable {
                 maxDbInFlight,
                 transactionBinding,
                 clockOffsetSupplier,
+                VardeObserver.composite(observers),
                 PayloadCodecs.chain(allCodecs),
                 List.copyOf(topics.values())
             );
@@ -227,6 +230,11 @@ public interface Varde extends AutoCloseable {
     record TopicRegistration<T>(
         TopicRef<T> ref,
         TopicOptions options,
-        @Nullable BatchHandler<T> handler
-    ) {}
+        @Nullable TaskHandler<T> singleHandler,
+        @Nullable BatchHandler<T> batchHandler
+    ) {
+        public boolean hasWorker() {
+            return singleHandler != null || batchHandler != null;
+        }
+    }
 }

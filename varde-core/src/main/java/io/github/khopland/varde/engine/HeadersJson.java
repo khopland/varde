@@ -88,8 +88,10 @@ final class HeadersJson {
                 skipWs();
                 expect(':');
                 skipWs();
-                String value = parseString();
-                result.put(key, value);
+                String value = parseScalarValue();
+                if (value != null) {
+                    result.put(key, value);
+                }
                 skipWs();
                 char next = peek();
                 if (next == ',') {
@@ -101,6 +103,23 @@ final class HeadersJson {
                     throw new IllegalArgumentException("Unexpected character in JSON headers at " + pos);
                 }
             }
+        }
+
+        private @Nullable String parseScalarValue() {
+            char c = peek();
+            if (c == '"') {
+                return parseString();
+            }
+            int start = pos;
+            while (pos < s.length()) {
+                char cur = s.charAt(pos);
+                if (cur == ',' || cur == '}' || Character.isWhitespace(cur)) {
+                    break;
+                }
+                pos++;
+            }
+            String raw = s.substring(start, pos);
+            return "null".equals(raw) ? null : raw;
         }
 
         private String parseString() {

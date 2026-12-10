@@ -1,0 +1,98 @@
+package io.github.khopland.varde.junit;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Varde;
+
+import com.zaxxer.hikari.HikariDataSource;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Multi-node (3-node cluster) verification of 64-shard SINGULAR non-overlap and cross-node wake-ups.
+ */
+class VardeMultiNodeTest {
+
+    private static final TopicRef<String> CLUSTER_SINGULAR = TopicRef.of("cluster-singular", String.class);
+
+    @Test
+    void threeNodesProcessShardedSingularTopicWithoutPerKeyOverlap() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+             HikariDataSource pool1 = db.newPool(8);
+             HikariDataSource pool2 = db.newPool(8);
+             HikariDataSource pool3 = db.newPool(8)) {
+
+            Set<String> activeKeys = ConcurrentHashMap.newKeySet();
+            AtomicInteger overlaps = new AtomicInteger();
+            AtomicInteger processed = new AtomicInteger();
+            Set<String> nodesThatProcessed = ConcurrentHashMap.newKeySet();
+
+            List<Varde> nodes = new ArrayList<>();
+            HikariDataSource[] pools = {pool1, pool2, pool3};
+            for (int i = 0; i < 3; i++) {
+                String nodeName = "cluster-node-" + (i + 1);
+                Varde node = Varde.builder(pools[i])
+                    .nodeName(nodeName)
+                    .migrateSchema(false)
+                    .managePartitions(false)
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(3))
+                    .topic(CLUSTER_SINGULAR, TopicOptions.builder()
+                        .ordering(Ordering.SINGULAR)
+                        .concurrency(4)
+                        .batchSize(10)
+                        .pollInterval(Duration.ofMillis(30))
+                        .build(), task -> {
+                        if (!activeKeys.add(task.identifier())) {
+                            overlaps.incrementAndGet();
+                        }
+                        try {
+                            nodesThatProcessed.add(nodeName);
+                            Thread.sleep(2);
+                            processed.incrementAndGet();
+                        } finally {
+                            activeKeys.remove(task.identifier());
+                        }
+                        return Decision.success();
+                    })
+                    .build();
+                node.start();
+                nodes.add(node);
+            }
+
+            try {
+                // Push 240 tasks across 40 distinct identifiers via node 1
+                List<TaskDraft<String>> batch = new ArrayList<>(240);
+                for (int i = 0; i < 240; i++) {
+                    batch.add(TaskDraft.of(CLUSTER_SINGULAR, "fnr-" + (i % 40), "payload-" + i));
+                }
+                nodes.getFirst().pushAll(batch);
+
+                long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (System.nanoTime() < deadline && processed.get() < 240) {
+                    Thread.sleep(25);
+                }
+
+                assertThat(processed.get()).isEqualTo(240);
+                assertThat(overlaps.get()).isZero();
+                // Multiple nodes shared the workload via post-commit NOTIFY + 64-shard claiming
+                assertThat(nodesThatProcessed.size()).isGreaterThanOrEqualTo(2);
+            } finally {
+                for (Varde n : nodes) {
+                    n.close();
+                }
+            }
+        }
+    }
+}

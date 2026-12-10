@@ -208,6 +208,20 @@ public final class VardeUiServer implements AutoCloseable {
                 sendJson(ex, 200, encodeTopics(listTopicSummaries()));
                 return;
             }
+            if ("GET".equals(method) && "/api/nodes".equals(path)) {
+                sendJson(ex, 200, encodeNodes(varde.admin().nodes()));
+                return;
+            }
+            if ("GET".equals(method) && "/api/tasks/search".equals(path)) {
+                String ident = parseQueryParam(ex.getRequestURI().getRawQuery(), "identifier");
+                if (ident == null || ident.isBlank()) {
+                    sendJson(ex, 400, "{\"error\":\"missing identifier\"}");
+                    return;
+                }
+                int limit = parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
+                sendJson(ex, 200, encodeTaskSummaries(varde.admin().searchByIdentifier(ident, limit)));
+                return;
+            }
             String deadLetterTopic = extractMiddle(path, "/api/topics/", "/dead-letters");
             if ("GET".equals(method) && deadLetterTopic != null) {
                 String topic = decodePathSegment(deadLetterTopic);
@@ -231,6 +245,13 @@ public final class VardeUiServer implements AutoCloseable {
                     sendJson(ex, 200, "{\"revived\":" + revived + "}");
                     return;
                 }
+                String discardIdStr = extractMiddle(path, "/api/dead-letters/", "/discard");
+                if (discardIdStr != null) {
+                    long id = Long.parseLong(discardIdStr);
+                    int discarded = varde.admin().discardDeadLetters(id);
+                    sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
+                    return;
+                }
                 String replayIdStr = extractMiddle(path, "/api/outcomes/", "/replay");
                 if (replayIdStr != null) {
                     long id = Long.parseLong(replayIdStr);
@@ -249,6 +270,25 @@ public final class VardeUiServer implements AutoCloseable {
                     long id = Long.parseLong(cancelIdStr);
                     int cancelled = varde.admin().cancel(id);
                     sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
+                    return;
+                }
+                String runNowIdStr = extractMiddle(path, "/api/tasks/", "/run-now");
+                if (runNowIdStr != null) {
+                    long id = Long.parseLong(runNowIdStr);
+                    int promoted = varde.admin().runNow(id);
+                    sendJson(ex, 200, "{\"promoted\":" + promoted + "}");
+                    return;
+                }
+                String pauseTopic = extractMiddle(path, "/api/topics/", "/pause");
+                if (pauseTopic != null) {
+                    boolean paused = varde.admin().pause(decodePathSegment(pauseTopic));
+                    sendJson(ex, 200, "{\"paused\":" + paused + "}");
+                    return;
+                }
+                String resumeTopic = extractMiddle(path, "/api/topics/", "/resume");
+                if (resumeTopic != null) {
+                    boolean resumed = varde.admin().resume(decodePathSegment(resumeTopic));
+                    sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
                     return;
                 }
             }
@@ -474,6 +514,45 @@ public final class VardeUiServer implements AutoCloseable {
                 .append(",\"identifier\":").append(q(o.identifier()))
                 .append(",\"outcome\":").append(q(o.outcome().name()))
                 .append(",\"completedAt\":").append(q(o.completedAt().toString()))
+                .append('}');
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String encodeNodes(List<VardeAdmin.NodeInfo> list) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            VardeAdmin.NodeInfo n = list.get(i);
+            sb.append("{\"id\":").append(n.id())
+                .append(",\"name\":").append(q(n.name()))
+                .append(",\"alive\":").append(n.alive())
+                .append(",\"startedAt\":").append(q(n.startedAt().toString()))
+                .append(",\"heartbeatAt\":").append(q(n.heartbeatAt().toString()))
+                .append(",\"expiresAt\":").append(q(n.expiresAt().toString()))
+                .append(",\"stoppedAt\":").append(n.stoppedAt() != null ? q(n.stoppedAt().toString()) : "null")
+                .append('}');
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String encodeTaskSummaries(List<VardeAdmin.TaskSummary> list) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            VardeAdmin.TaskSummary t = list.get(i);
+            sb.append("{\"taskId\":").append(t.taskId())
+                .append(",\"topic\":").append(q(t.topic()))
+                .append(",\"identifier\":").append(q(t.identifier()))
+                .append(",\"state\":").append(q(t.state()))
+                .append(",\"claims\":").append(t.claims())
+                .append(",\"failures\":").append(t.failures())
+                .append(",\"createdAt\":").append(q(t.createdAt().toString()))
+                .append(",\"completedAt\":").append(t.completedAt() != null ? q(t.completedAt().toString()) : "null")
                 .append('}');
         }
         return sb.append(']').toString();

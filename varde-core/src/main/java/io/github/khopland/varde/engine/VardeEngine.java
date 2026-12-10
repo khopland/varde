@@ -1988,11 +1988,95 @@ public final class VardeEngine implements Varde {
         }
 
         @Override
+        public <T> Optional<Long> reviveWithPayload(TopicRef<T> topic, long taskId, @Nullable T newPayload) {
+            Objects.requireNonNull(topic, "topic");
+            PayloadCodec<T> codec = resolveCodec(topic.payloadType());
+            byte[] encoded = newPayload != null ? codec.encode(newPayload) : null;
+            if (maxPayloadBytes > 0 && encoded != null && encoded.length > maxPayloadBytes) {
+                throw new IllegalArgumentException(
+                    "Encoded payload for topic '" + topic.name() + "' is " + encoded.length
+                        + " bytes, exceeding maxPayloadBytes=" + maxPayloadBytes);
+            }
+            if (encoded != null) {
+                // Round-trip decode check before mutating Postgres
+                codec.decode(encoded);
+            }
+            Optional<Long> revived = inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic.name());
+                if (tid == null) {
+                    return Optional.empty();
+                }
+                return protocol.reviveDeadLetterWithPayload(conn, tid, taskId, codec.contentType(), encoded);
+            });
+            if (revived.isPresent()) {
+                announceReady(topic.name());
+            }
+            return revived;
+        }
+
+        @Override
+        public int discardDeadLetters(long... taskIds) {
+            if (taskIds.length == 0) {
+                return 0;
+            }
+            int discarded = inTransaction(dataSource, conn -> protocol.discardDeadLetters(conn, taskIds));
+            if (discarded > 0) {
+                // Discarding a dead letter may unblock a SINGULAR lane with blockLaneOnDeadLetter=true
+                wakeAllTopics();
+            }
+            return discarded;
+        }
+
+        @Override
+        public int runNow(long... taskIds) {
+            if (taskIds.length == 0) {
+                return 0;
+            }
+            int promoted = inTransaction(dataSource, conn -> protocol.runNow(conn, taskIds));
+            if (promoted > 0) {
+                wakeAllTopics();
+            }
+            return promoted;
+        }
+
+        @Override
         public int cancel(long... taskIds) {
             if (taskIds.length == 0) {
                 return 0;
             }
             return inTransaction(dataSource, conn -> protocol.cancelTasks(conn, taskIds));
+        }
+
+        @Override
+        public boolean pause(TopicRef<?> topic) {
+            return pause(Objects.requireNonNull(topic, "topic").name());
+        }
+
+        @Override
+        public boolean pause(String topic) {
+            Objects.requireNonNull(topic, "topic");
+            return inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic);
+                return tid != null && protocol.pauseTopic(conn, tid);
+            });
+        }
+
+        @Override
+        public boolean resume(TopicRef<?> topic) {
+            return resume(Objects.requireNonNull(topic, "topic").name());
+        }
+
+        @Override
+        public boolean resume(String topic) {
+            Objects.requireNonNull(topic, "topic");
+            boolean resumed = inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic);
+                return tid != null && protocol.resumeTopic(conn, tid);
+            });
+            if (resumed) {
+                announceReady(topic);
+            }
+            return resumed;
         }
 
         @Override
@@ -2012,6 +2096,50 @@ public final class VardeEngine implements Varde {
                     return List.of();
                 }
                 return protocol.recentOutcomes(conn, tid, topic.name(), limit);
+            });
+        }
+
+        @Override
+        public Optional<TaskSummary> find(long taskId) {
+            return inTransaction(dataSource, conn -> protocol.findTask(conn, taskId));
+        }
+
+        @Override
+        public List<TaskSummary> searchByIdentifier(String identifier, int limit) {
+            Objects.requireNonNull(identifier, "identifier");
+            if (limit < 1) {
+                throw new IllegalArgumentException("limit must be >= 1");
+            }
+            return inTransaction(dataSource, conn -> protocol.searchByIdentifier(conn, identifier, limit));
+        }
+
+        @Override
+        public List<TopicInfo> topics() {
+            return inTransaction(dataSource, conn -> protocol.listTopics(conn, enabledWorkerTopics));
+        }
+
+        @Override
+        public List<NodeInfo> nodes() {
+            return inTransaction(dataSource, protocol::listNodes);
+        }
+
+        @Override
+        public List<ActiveTaskInfo> activeTasks(TopicRef<?> topic, int limit) {
+            return activeTasks(Objects.requireNonNull(topic, "topic").name(), limit);
+        }
+
+        @Override
+        public List<ActiveTaskInfo> activeTasks(String topic, int limit) {
+            Objects.requireNonNull(topic, "topic");
+            if (limit < 1) {
+                throw new IllegalArgumentException("limit must be >= 1");
+            }
+            return inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic);
+                if (tid == null) {
+                    return List.of();
+                }
+                return protocol.activeTasks(conn, tid, topic, limit);
             });
         }
 

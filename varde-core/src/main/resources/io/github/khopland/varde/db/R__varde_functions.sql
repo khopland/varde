@@ -597,6 +597,7 @@ DECLARE
     v_ordering      smallint;
     v_block_dl      boolean;
     v_max_group     int;
+    v_paused_at     timestamptz;
     v_picked_ids    bigint[] := '{}';
     v_cand          record;
     v_locked        record;
@@ -617,12 +618,12 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT t.ordering, t.block_lane_on_dead_letter, t.max_active_per_group
-    INTO v_ordering, v_block_dl, v_max_group
+    SELECT t.ordering, t.block_lane_on_dead_letter, t.max_active_per_group, t.paused_at
+    INTO v_ordering, v_block_dl, v_max_group, v_paused_at
     FROM varde.topic t
     WHERE t.id = p_topic_id;
 
-    IF NOT FOUND THEN
+    IF NOT FOUND OR v_paused_at IS NOT NULL THEN
         RETURN;
     END IF;
 
@@ -1402,6 +1403,135 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION varde._discard_dead_letters(
+    p_task_ids bigint[]
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_now timestamptz := varde.tx_now();
+    v_cnt int := 0;
+BEGIN
+    WITH del AS (
+        DELETE FROM varde.dead_letter d
+        WHERE d.task_id = ANY(p_task_ids)
+        RETURNING d.task_id, d.created_at, d.topic_id, d.identifier, d.claims, d.failures, d.last_error
+    ),
+    ins AS (
+        INSERT INTO varde.task_outcome (
+            task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
+        )
+        SELECT task_id, created_at, v_now, topic_id, identifier, 4, claims, failures, last_error
+        FROM del
+        RETURNING task_id
+    )
+    SELECT count(*)::int INTO v_cnt FROM ins;
+
+    RETURN v_cnt;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde._run_now(
+    p_task_ids bigint[]
+) RETURNS int
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_now timestamptz := varde.tx_now();
+    v_cnt int := 0;
+BEGIN
+    UPDATE varde.run_queue
+    SET state  = 0,
+        run_at = v_now
+    WHERE task_id = ANY(p_task_ids)
+      AND state = 2;
+
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    RETURN v_cnt;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde._revive_dead_letter_with_payload(
+    p_topic_id     smallint,
+    p_task_id      bigint,
+    p_content_type text,
+    p_payload      bytea
+) RETURNS bigint
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_now    timestamptz := varde.tx_now();
+    v_rec    record;
+    v_new_id bigint;
+BEGIN
+    DELETE FROM varde.dead_letter d
+    WHERE d.task_id = p_task_id
+      AND d.topic_id = p_topic_id
+    RETURNING * INTO v_rec;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    v_new_id := nextval('varde.task_id_seq');
+    INSERT INTO varde.task_body (
+        id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+        parent_id, root_id
+    ) VALUES (
+        v_new_id, v_now, v_rec.topic_id, v_rec.identifier,
+        COALESCE(p_content_type, v_rec.content_type), p_payload, v_rec.headers,
+        v_rec.system_meta || jsonb_build_object('revived_from', v_rec.task_id, 'payload_edited', true),
+        v_rec.parent_id, v_rec.root_id
+    );
+    INSERT INTO varde.run_queue (
+        task_id, created_at, topic_id, lane_shard, identifier, group_key,
+        dedup_key, coalescable, state, priority, run_at
+    ) VALUES (
+        v_new_id, v_now, v_rec.topic_id, (hashtext(v_rec.identifier) & 63)::smallint,
+        v_rec.identifier, v_rec.group_key, NULL, false, 0, 1, v_now
+    );
+
+    RETURN v_new_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde._pause_topic(
+    p_topic_id smallint
+) RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_cnt int := 0;
+BEGIN
+    UPDATE varde.topic
+    SET paused_at = varde.tx_now()
+    WHERE id = p_topic_id AND paused_at IS NULL;
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    RETURN v_cnt > 0;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde._resume_topic(
+    p_topic_id smallint
+) RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_cnt int := 0;
+BEGIN
+    UPDATE varde.topic
+    SET paused_at = NULL
+    WHERE id = p_topic_id AND paused_at IS NOT NULL;
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    RETURN v_cnt > 0;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION varde._replay_outcome(
     p_task_id      bigint,
     p_completed_at timestamptz
@@ -1751,3 +1881,254 @@ BEGIN
     RETURN varde._unregister_node(p_node_id);
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION varde.heartbeat(
+    p_node_id  bigint,
+    p_lease_ms bigint DEFAULT 30000
+) RETURNS TABLE(
+    alive                boolean,
+    server_now           timestamptz,
+    cancel_requested_ids bigint[]
+)
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+BEGIN
+    RETURN QUERY
+    SELECT t.alive, t.server_now, t.cancel_requested_ids
+    FROM varde._node_tick(p_node_id, p_lease_ms, '{}'::bigint[], '{}'::int[], '{}'::smallint[], '{}'::text[]) t;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Human-friendly unified inspection view across run_queue, dead_letter, and task_outcome
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE VIEW varde.task_view AS
+SELECT tp.name AS topic,
+       q.task_id AS id,
+       q.identifier,
+       CASE q.state
+           WHEN 0 THEN 'ready'
+           WHEN 1 THEN 'active'
+           WHEN 2 THEN 'scheduled'
+           ELSE 'unknown'
+       END AS state,
+       q.claims,
+       q.failures,
+       q.priority,
+       q.group_key,
+       q.run_at,
+       q.expires_at,
+       n.name AS node,
+       b.parent_id,
+       b.root_id,
+       q.created_at,
+       NULL::timestamptz AS completed_at,
+       b.content_type,
+       b.headers,
+       NULL::text AS last_error,
+       CASE WHEN q.state = 1 THEN q.progress END AS progress,
+       CASE WHEN q.state = 1 THEN q.progress_message END AS progress_message,
+       CASE WHEN q.state = 1 THEN q.progress_at END AS progress_at,
+       q.cancel_requested_at
+FROM varde.run_queue q
+JOIN varde.topic tp ON tp.id = q.topic_id
+JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
+LEFT JOIN varde.node n ON n.id = q.node_id
+UNION ALL
+SELECT tp.name AS topic,
+       d.task_id AS id,
+       d.identifier,
+       'dead_letter' AS state,
+       d.claims,
+       d.failures,
+       NULL::smallint AS priority,
+       d.group_key,
+       NULL::timestamptz AS run_at,
+       NULL::timestamptz AS expires_at,
+       NULL::text AS node,
+       d.parent_id,
+       d.root_id,
+       d.created_at,
+       d.dead_at AS completed_at,
+       d.content_type,
+       d.headers,
+       d.last_error,
+       NULL::smallint AS progress,
+       NULL::text AS progress_message,
+       NULL::timestamptz AS progress_at,
+       NULL::timestamptz AS cancel_requested_at
+FROM varde.dead_letter d
+JOIN varde.topic tp ON tp.id = d.topic_id
+UNION ALL
+SELECT tp.name AS topic,
+       o.task_id AS id,
+       o.identifier,
+       CASE o.outcome
+           WHEN 1 THEN 'succeeded'
+           WHEN 2 THEN 'cancelled'
+           WHEN 3 THEN 'expired'
+           WHEN 4 THEN 'discarded'
+           WHEN 5 THEN 'filtered'
+           ELSE 'unknown'
+       END AS state,
+       o.claims,
+       o.failures,
+       NULL::smallint AS priority,
+       NULL::text AS group_key,
+       NULL::timestamptz AS run_at,
+       NULL::timestamptz AS expires_at,
+       NULL::text AS node,
+       NULL::bigint AS parent_id,
+       NULL::bigint AS root_id,
+       o.created_at,
+       o.completed_at,
+       NULL::text AS content_type,
+       '{}'::jsonb AS headers,
+       o.last_error,
+       NULL::smallint AS progress,
+       NULL::text AS progress_message,
+       NULL::timestamptz AS progress_at,
+       NULL::timestamptz AS cancel_requested_at
+FROM varde.task_outcome o
+JOIN varde.topic tp ON tp.id = o.topic_id;
+
+-- ---------------------------------------------------------------------------
+-- Transactional table-to-task CDC triggers (append or coalesce, JSON UTF-8 bytea)
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION varde.trigger_name(p_topic text)
+RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_name text := 'varde_' || p_topic;
+BEGIN
+    IF octet_length(v_name) <= 63 THEN
+        RETURN v_name;
+    END IF;
+    v_name := left(v_name, 50);
+    WHILE octet_length(v_name) > 50 LOOP
+        v_name := left(v_name, -1);
+    END LOOP;
+    RETURN v_name || '_' || left(md5(p_topic), 12);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde.push_row()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_row        jsonb;
+    v_identifier text;
+    v_coalesce   boolean;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        v_row := to_jsonb(OLD);
+    ELSE
+        v_row := to_jsonb(NEW);
+    END IF;
+    v_identifier := v_row ->> TG_ARGV[1];
+    IF v_identifier IS NULL THEN
+        RAISE EXCEPTION 'varde trigger % on %.%: column % is null, and a task needs an identifier',
+            TG_NAME, TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_ARGV[1]
+            USING ERRCODE = 'null_value_not_allowed';
+    END IF;
+    v_coalesce := (TG_ARGV[2] = 'coalesce');
+    PERFORM varde.push(
+        p_topic        => TG_ARGV[0],
+        p_identifier   => v_identifier,
+        p_payload      => convert_to(v_row::text, 'UTF8'),
+        p_content_type => 'json',
+        p_headers      => jsonb_build_object(
+            'varde-table', format('%I.%I', TG_TABLE_SCHEMA, TG_TABLE_NAME),
+            'varde-operation', TG_OP
+        ),
+        p_coalesce     => v_coalesce
+    );
+    RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde.create_trigger(
+    p_table_name regclass,
+    p_topic      text,
+    p_identifier text DEFAULT NULL,
+    p_events     text[] DEFAULT ARRAY['INSERT'],
+    p_insertion  text DEFAULT 'append',
+    p_condition  text DEFAULT NULL
+) RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_identifier text := p_identifier;
+    v_events     text[];
+    v_name       text;
+BEGIN
+    IF p_table_name IS NULL OR p_topic IS NULL OR length(p_topic) NOT BETWEEN 1 AND 200 THEN
+        RAISE EXCEPTION 'varde.create_trigger takes a table and a topic of 1 to 200 characters'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF p_insertion IS NULL OR lower(p_insertion) <> ALL (ARRAY['append', 'coalesce']) THEN
+        RAISE EXCEPTION 'insertion must be append or coalesce, not %', COALESCE(p_insertion, 'NULL')
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    SELECT array_agg(DISTINCT upper(e) ORDER BY upper(e)) INTO v_events FROM unnest(p_events) AS e;
+    IF v_events IS NULL OR NOT v_events <@ ARRAY['DELETE', 'INSERT', 'UPDATE'] THEN
+        RAISE EXCEPTION 'events must be one or more of INSERT, UPDATE, DELETE, not %', p_events
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    IF v_identifier IS NULL THEN
+        SELECT CASE WHEN count(*) = 1 THEN min(a.attname) END INTO v_identifier
+        FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+        WHERE i.indrelid = p_table_name AND i.indisprimary;
+        IF v_identifier IS NULL THEN
+            RAISE EXCEPTION '% has no single-column primary key; specify p_identifier', p_table_name
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    ELSIF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = p_table_name AND a.attname = v_identifier
+          AND a.attnum > 0 AND NOT a.attisdropped
+    ) THEN
+        RAISE EXCEPTION '% has no column %', p_table_name, v_identifier USING ERRCODE = 'undefined_column';
+    END IF;
+
+    PERFORM varde._get_or_create_topic(p_topic);
+    v_name := varde.trigger_name(p_topic);
+    EXECUTE format(
+        'CREATE OR REPLACE TRIGGER %I AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION varde.push_row(%L, %L, %L)',
+        v_name,
+        array_to_string(v_events, ' OR '),
+        p_table_name,
+        CASE WHEN p_condition IS NULL THEN '' ELSE 'WHEN (' || p_condition || ')' END,
+        p_topic,
+        v_identifier,
+        lower(p_insertion)
+    );
+    RETURN v_name;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION varde.drop_trigger(
+    p_table_name regclass,
+    p_topic      text
+) RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', varde.trigger_name(p_topic), p_table_name);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION varde.create_trigger(regclass, text, text, text[], text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION varde.drop_trigger(regclass, text) FROM PUBLIC;

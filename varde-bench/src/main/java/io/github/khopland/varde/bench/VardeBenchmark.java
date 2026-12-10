@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -530,7 +531,7 @@ public final class VardeBenchmark {
         return sb.append("\n]\n").toString();
     }
 
-    private static Config parseArgs(String[] args) {
+    static Config parseArgs(String[] args) {
         int tasks = 5_000;
         int latencySamples = 60;
         int nodes = 1;
@@ -559,7 +560,7 @@ public final class VardeBenchmark {
             } else if (arg.startsWith("--duration=")) {
                 duration = parseDuration(arg.substring("--duration=".length()));
             } else if (arg.startsWith("--rate=")) {
-                rate = Integer.parseInt(arg.substring("--rate=".length()));
+                rate = parseRate(arg.substring("--rate=".length()));
             } else {
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
@@ -567,22 +568,51 @@ public final class VardeBenchmark {
         return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate);
     }
 
-    /** {@code 90s}, {@code 10m}, {@code 1h}, {@code 500ms}, or ISO-8601 ({@code PT1H}). */
+    /**
+     * {@code 90s}, {@code 10m}, {@code 1h}, {@code 500ms}, or ISO-8601 ({@code PT1H}).
+     *
+     * @throws IllegalArgumentException if the text is blank, malformed, or not a positive duration
+     */
     static Duration parseDuration(String text) {
         String t = text.trim().toLowerCase(Locale.ROOT);
-        if (t.startsWith("pt")) {
-            return Duration.parse(text.trim());
+        if (t.isEmpty()) {
+            throw new IllegalArgumentException("--duration must not be empty (e.g. 90s, 10m, 1h, 500ms or PT1H)");
         }
-        if (t.endsWith("ms")) {
-            return Duration.ofMillis(Long.parseLong(t.substring(0, t.length() - 2)));
+        Duration duration;
+        try {
+            if (t.startsWith("pt")) {
+                duration = Duration.parse(t);
+            } else if (t.endsWith("ms")) {
+                duration = Duration.ofMillis(Long.parseLong(t.substring(0, t.length() - 2)));
+            } else {
+                long value = Long.parseLong(t.substring(0, t.length() - 1));
+                duration = switch (t.charAt(t.length() - 1)) {
+                    case 's' -> Duration.ofSeconds(value);
+                    case 'm' -> Duration.ofMinutes(value);
+                    case 'h' -> Duration.ofHours(value);
+                    default -> throw new IllegalArgumentException("Unsupported duration: " + text);
+                };
+            }
+        } catch (NumberFormatException | DateTimeParseException | ArithmeticException e) {
+            throw new IllegalArgumentException("Unsupported duration: " + text, e);
         }
-        long value = Long.parseLong(t.substring(0, t.length() - 1));
-        return switch (t.charAt(t.length() - 1)) {
-            case 's' -> Duration.ofSeconds(value);
-            case 'm' -> Duration.ofMinutes(value);
-            case 'h' -> Duration.ofHours(value);
-            default -> throw new IllegalArgumentException("Unsupported duration: " + text);
-        };
+        if (duration.isNegative() || duration.isZero()) {
+            throw new IllegalArgumentException("--duration must be positive: " + text);
+        }
+        return duration;
+    }
+
+    static int parseRate(String text) {
+        int rate;
+        try {
+            rate = Integer.parseInt(text.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("--rate must be a whole number of tasks per second: " + text, e);
+        }
+        if (rate <= 0) {
+            throw new IllegalArgumentException("--rate must be positive: " + text);
+        }
+        return rate;
     }
 
     static BenchDb openDb(Config cfg) throws SQLException, IOException {

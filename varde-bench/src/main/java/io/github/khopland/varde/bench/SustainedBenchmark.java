@@ -65,6 +65,15 @@ final class SustainedBenchmark {
         double retryShare,
         int payloadBytes
     ) {
+        Options {
+            if (duration.isNegative() || duration.isZero()) {
+                throw new IllegalArgumentException("duration must be positive: " + duration);
+            }
+            if (rate <= 0) {
+                throw new IllegalArgumentException("rate must be positive: " + rate);
+            }
+        }
+
         static Options of(Duration duration, int rate, int nodes) {
             return new Options(duration, rate, Math.max(1, nodes), 0.3, 1_000, 0.02, 256);
         }
@@ -175,6 +184,7 @@ final class SustainedBenchmark {
                 .build();
 
             ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
+            boolean nodesClosed = false;
             try {
                 for (Varde worker : workers) {
                     worker.start();
@@ -221,10 +231,9 @@ final class SustainedBenchmark {
                 if (!sampler.awaitTermination(30, TimeUnit.SECONDS)) {
                     notes.add("Sampler did not stop within 30 s.");
                 }
-                producer.close();
-                for (Varde worker : workers) {
-                    worker.close();
-                }
+                // Stop every node before the final snapshot so their last commits are counted
+                nodesClosed = true;
+                closeNodes(producer, workers);
                 // Closing the pool's idle connections ends their backends, which flushes their statistics
                 if (ds instanceof HikariDataSource hikari && hikari.getHikariPoolMXBean() != null) {
                     hikari.getHikariPoolMXBean().softEvictConnections();
@@ -270,11 +279,17 @@ final class SustainedBenchmark {
                     List.copyOf(samples));
             } finally {
                 sampler.shutdownNow();
-                producer.close();
-                for (Varde worker : workers) {
-                    worker.close();
+                if (!nodesClosed) {
+                    closeNodes(producer, workers);
                 }
             }
+        }
+    }
+
+    private static void closeNodes(Varde producer, List<Varde> workers) {
+        producer.close();
+        for (Varde worker : workers) {
+            worker.close();
         }
     }
 

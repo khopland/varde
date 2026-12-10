@@ -125,6 +125,8 @@ public final class VardeEngine implements Varde {
     private final AtomicLong lastHeartbeatSuccessNanos = new AtomicLong();
     private final AtomicLong nodeId = new AtomicLong(-1);
 
+    private final ReentrantLock heartbeatLock = new ReentrantLock();
+    private final ReentrantLock housekeepExecLock = new ReentrantLock();
     private final ReentrantLock housekeepLock = new ReentrantLock();
     private final Condition housekeepWake = housekeepLock.newCondition();
     private final AtomicLong housekeepEpoch = new AtomicLong();
@@ -772,9 +774,45 @@ public final class VardeEngine implements Varde {
 
     /** Executes one immediate promote/expire pass synchronously (useful in tests). */
     public int runHousekeepingOnce() {
-        PostgresProtocol.HousekeepResult res = inTransaction(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
-        announceTopics(res.topicIds());
-        return res.promoted() + res.expiredTtl() + res.requeued();
+        housekeepExecLock.lock();
+        try {
+            PostgresProtocol.HousekeepResult res = inTransaction(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
+            announceTopics(res.topicIds());
+            return res.promoted() + res.expiredTtl() + res.requeued();
+        } finally {
+            housekeepExecLock.unlock();
+        }
+    }
+
+    /**
+     * Test hook: atomically advances a simulated DB clock offset and shifts this node's lease while
+     * holding the heartbeat lock so concurrent heartbeat ticks cannot overwrite {@code expires_at}
+     * with the old clock and accidentally fence the node.
+     */
+    public void advanceSimulatedClock(Duration delta, Runnable advanceClockOffset) {
+        Objects.requireNonNull(delta, "delta");
+        Objects.requireNonNull(advanceClockOffset, "advanceClockOffset");
+        heartbeatLock.lock();
+        try {
+            long id = nodeId.get();
+            if (id > 0 && !closed.get() && !isFenced()) {
+                inTransactionDirect(heartbeatDataSource, conn -> {
+                    try (var ps = conn.prepareStatement(
+                        "UPDATE varde.node SET expires_at = expires_at + (? * interval '1 millisecond') "
+                            + "WHERE id = ? AND stopped_at IS NULL")) {
+                        ps.setLong(1, delta.toMillis());
+                        ps.setLong(2, id);
+                        return ps.executeUpdate();
+                    }
+                });
+                lastHeartbeatSuccessNanos.set(System.nanoTime());
+            }
+            advanceClockOffset.run();
+        } finally {
+            heartbeatLock.unlock();
+        }
+        runHousekeepingOnce();
+        wakeHousekeeper();
     }
 
     /** Returns the registered node id, or -1 if not started. */
@@ -825,6 +863,16 @@ public final class VardeEngine implements Varde {
             }
         }
         return false;
+    }
+
+    /** Test hook: true while a topic worker for {@code topicName} on this node is executing or committing a batch. */
+    public boolean hasInFlightWorkers(String topicName) {
+        Short tid = topicIds.get(topicName);
+        if (tid == null) {
+            return false;
+        }
+        TopicWorker<?> worker = workersByTopicId.get(tid);
+        return worker != null && worker.inFlightCount() > 0;
     }
 
     /** Test hook: true while any topic worker other than {@code allowedTopic} is executing or committing a batch. */
@@ -1084,6 +1132,15 @@ public final class VardeEngine implements Varde {
     // Heartbeat, local self-fencing & live-node orphan reconciliation (H1, H4, H8)
     // -----------------------------------------------------------------------
     private void runHeartbeatTick() {
+        heartbeatLock.lock();
+        try {
+            runHeartbeatTickLocked();
+        } finally {
+            heartbeatLock.unlock();
+        }
+    }
+
+    private void runHeartbeatTickLocked() {
         if (closed.get() || isFenced()) {
             return;
         }
@@ -1207,15 +1264,21 @@ public final class VardeEngine implements Varde {
             long seen = housekeepEpoch.get();
             long sleepMs = 30_000L;
             try {
-                PostgresProtocol.HousekeepResult res = inTransaction(
-                    dataSource,
-                    conn -> protocol.promoteAndExpire(conn, 500)
-                );
-                if (res.promoted() > 0 || res.expiredTtl() > 0 || res.requeued() > 0) {
-                    safeObserve(() -> observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued()));
+                PostgresProtocol.HousekeepResult res;
+                housekeepExecLock.lock();
+                try {
+                    res = inTransaction(
+                        dataSource,
+                        conn -> protocol.promoteAndExpire(conn, 500)
+                    );
+                    if (res.promoted() > 0 || res.expiredTtl() > 0 || res.requeued() > 0) {
+                        safeObserve(() -> observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued()));
+                    }
+                    // Promoted or requeued tasks may belong to topics processed on other nodes
+                    announceTopics(res.topicIds());
+                } finally {
+                    housekeepExecLock.unlock();
                 }
-                // Promoted or requeued tasks may belong to topics processed on other nodes
-                announceTopics(res.topicIds());
                 if (res.promoted() >= 500 || res.expiredTtl() >= 500 || res.requeued() >= 500) {
                     continue;
                 }

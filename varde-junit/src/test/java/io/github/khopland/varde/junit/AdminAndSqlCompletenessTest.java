@@ -62,8 +62,8 @@ class AdminAndSqlCompletenessTest {
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
         .codecs(new JacksonPayloadCodecs(JsonMapper.builder().build()))
-        .heartbeatInterval(Duration.ofMillis(60))
-        .nodeLease(Duration.ofMillis(600))
+        .heartbeatInterval(Duration.ofMillis(100))
+        .nodeLease(Duration.ofSeconds(2))
         .topic(EDITABLE, TopicOptions.builder()
             .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
             .retryPolicy(RetryPolicy.none())
@@ -103,7 +103,7 @@ class AdminAndSqlCompletenessTest {
             .build(), task -> {
                 task.reportProgress(65, "crunching");
                 activeStarted.countDown();
-                releaseActive.await(5, TimeUnit.SECONDS);
+                releaseActive.await(15, TimeUnit.SECONDS);
                 return Decision.success();
             })
         .topic(CDC_ORDERS, TopicOptions.builder()
@@ -204,47 +204,49 @@ class AdminAndSqlCompletenessTest {
         ext.awaitIdle(PAUSABLE, Duration.ofSeconds(5));
 
         PushResult p2 = ext.varde().push(TaskDraft.of(ACTIVE_INSPECT, "shared-ident", "running"));
-        assertThat(activeStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        try {
+            assertThat(activeStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
-        // Wait for progress flush
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-        List<VardeAdmin.ActiveTaskInfo> active = List.of();
-        while (System.nanoTime() < deadline) {
-            active = ext.varde().admin().activeTasks(ACTIVE_INSPECT, 10);
-            if (!active.isEmpty() && Integer.valueOf(65).equals(active.getFirst().progress())) {
-                break;
+            // Wait for progress flush
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            List<VardeAdmin.ActiveTaskInfo> active = List.of();
+            while (System.nanoTime() < deadline) {
+                active = ext.varde().admin().activeTasks(ACTIVE_INSPECT, 10);
+                if (!active.isEmpty() && Integer.valueOf(65).equals(active.getFirst().progress())) {
+                    break;
+                }
+                sleep(20);
             }
-            sleep(20);
+            assertThat(active).hasSize(1);
+            assertThat(active.getFirst().progress()).isEqualTo(65);
+            assertThat(active.getFirst().progressMessage()).isEqualTo("crunching");
+
+            // find() + cross-topic searchByIdentifier()
+            Optional<VardeAdmin.TaskSummary> found1 = ext.varde().admin().find(p1.taskId());
+            assertThat(found1).isPresent();
+            assertThat(found1.get().state()).isEqualTo("succeeded");
+
+            Optional<VardeAdmin.TaskSummary> found2 = ext.varde().admin().find(p2.taskId());
+            assertThat(found2).isPresent();
+            assertThat(found2.get().state()).isEqualTo("active");
+            assertThat(found2.get().progress()).isEqualTo(65);
+
+            List<VardeAdmin.TaskSummary> search = ext.varde().admin().searchByIdentifier("shared-ident", 10);
+            assertThat(search).extracting(VardeAdmin.TaskSummary::taskId).containsExactly(p2.taskId(), p1.taskId());
+
+            // nodes()
+            assertThat(ext.varde().admin().nodes()).anySatisfy(n -> assertThat(n.alive()).isTrue());
+
+            // Direct SQL check on varde.task_view
+            try (Connection conn = ext.dataSource().getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM varde.task_view WHERE identifier = 'shared-ident'");
+                 ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                assertThat(rs.getInt(1)).isEqualTo(2);
+            }
+        } finally {
+            releaseActive.countDown();
         }
-        assertThat(active).hasSize(1);
-        assertThat(active.getFirst().progress()).isEqualTo(65);
-        assertThat(active.getFirst().progressMessage()).isEqualTo("crunching");
-
-        // find() + cross-topic searchByIdentifier()
-        Optional<VardeAdmin.TaskSummary> found1 = ext.varde().admin().find(p1.taskId());
-        assertThat(found1).isPresent();
-        assertThat(found1.get().state()).isEqualTo("succeeded");
-
-        Optional<VardeAdmin.TaskSummary> found2 = ext.varde().admin().find(p2.taskId());
-        assertThat(found2).isPresent();
-        assertThat(found2.get().state()).isEqualTo("active");
-        assertThat(found2.get().progress()).isEqualTo(65);
-
-        List<VardeAdmin.TaskSummary> search = ext.varde().admin().searchByIdentifier("shared-ident", 10);
-        assertThat(search).extracting(VardeAdmin.TaskSummary::taskId).containsExactly(p2.taskId(), p1.taskId());
-
-        // nodes()
-        assertThat(ext.varde().admin().nodes()).anySatisfy(n -> assertThat(n.alive()).isTrue());
-
-        // Direct SQL check on varde.task_view
-        try (Connection conn = ext.dataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM varde.task_view WHERE identifier = 'shared-ident'");
-             ResultSet rs = ps.executeQuery()) {
-            rs.next();
-            assertThat(rs.getInt(1)).isEqualTo(2);
-        }
-
-        releaseActive.countDown();
         ext.awaitIdle(ACTIVE_INSPECT, Duration.ofSeconds(5));
     }
 

@@ -167,6 +167,32 @@ class CrossNodeAdminWakeUpTest {
     }
 
     @Test
+    void bulkReviveOnAdminNodeWakesWorkerNode() {
+        adminNode.push(TaskDraft.of(REVIVABLE, "r-bulk", "bulk"));
+        awaitTrue(() -> !worker.admin().deadLetters(REVIVABLE, 5).isEmpty());
+        sleep(300);
+
+        VardeAdmin.Selector sel = VardeAdmin.Selector.builder(REVIVABLE).identifier("r-bulk").limit(10).build();
+        assertThat(adminNode.admin().reviveDeadLetters(sel)).isEqualTo(1);
+        awaitTrue(() -> revivableHandled.contains("bulk"));
+    }
+
+    @Test
+    void bulkRunNowAndRescheduleOnAdminNodeWakeWorkerNode() {
+        adminNode.push(TaskDraft.builder(DELAYED, "d-bulk").payload("bulk-now").delay(Duration.ofHours(1)).build());
+        PushResult moved = adminNode.push(TaskDraft.builder(DELAYED, "d-moved").payload("moved").delay(Duration.ofHours(1)).build());
+        sleep(300);
+        assertThat(delayedHandled).isEmpty();
+
+        assertThat(adminNode.admin().runNow(VardeAdmin.Selector.builder(DELAYED).identifier("d-bulk").limit(10).build()))
+            .isEqualTo(1);
+        awaitTrue(() -> delayedHandled.contains("bulk-now"));
+
+        assertThat(adminNode.admin().reschedule(java.time.Instant.EPOCH, moved.taskId())).isEqualTo(1);
+        awaitTrue(() -> delayedHandled.contains("moved"));
+    }
+
+    @Test
     void resumeOnAdminNodeWakesWorkerNode() {
         // A claim already in flight when the pause commits can still pick up a task pushed right after it,
         // so let the worker's startup polls finish first

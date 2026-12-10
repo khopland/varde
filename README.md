@@ -160,8 +160,9 @@ authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on eve
 
 ## SQL API
 
-Everything in `varde._*` is internal and may change between minor versions. The functions below are the supported
-public SQL surface; each is a thin wrapper over the same `varde._*` rules the JVM engine uses.
+Everything in `varde._*` is internal and may change between minor versions. `varde.push`, the CDC triggers, and
+`varde.task_view` are the supported public SQL surface; the non-JVM worker protocol is experimental. Each function is
+a thin wrapper over the same `varde._*` rules the JVM engine uses.
 
 **Producing from SQL** (migrations, ad-hoc fixes, triggers):
 
@@ -182,7 +183,8 @@ them up on their next poll. `varde.create_trigger` / `drop_trigger` run DDL and 
 (`state` is `ready`, `active`, `scheduled`, `dead_letter`, `succeeded`, `cancelled`, `expired`, `discarded`, or
 `filtered`).
 
-**Non-JVM workers:** a worker in any language can process a topic with the same guarantees as a JVM node:
+**Non-JVM workers (experimental):** a worker in any language can process a topic with the same guarantees as a JVM
+node. These functions are not covered by 1.0 compatibility and may change in a minor release:
 
 | Step | Function |
 |---|---|

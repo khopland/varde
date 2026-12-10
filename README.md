@@ -120,6 +120,29 @@ assertThat(VALIDATE.apply(tasks.get(0), TaskSupplement.of(CUSTOMER, inactiveCust
     .isEqualTo(Decision.filtered("customer inactive"));
 ```
 
+## Operations (`VardeAdmin` and `varde-ui`)
+
+`varde.admin()` covers day-one operator work. Every action that makes work runnable announces the affected
+topics through `NOTIFY`, so workers on other nodes wake immediately, even when the action runs on a node that
+does not process the topic (a separate admin service or UI pod).
+
+| Need | `VardeAdmin` |
+|---|---|
+| Inspect a topic | `stats`, `queuedTasks` (ready / scheduled / active, keyset-paged by task id), `activeTasks`, `deadLetters`, `recentOutcomes` |
+| Find a task anywhere | `find(taskId)`, `searchByIdentifier` (queue, dead letters and outcomes, via `varde.task_view`) |
+| Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task) |
+| Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
+| Stop a topic | `pause` / `resume` (cluster-wide; queued tasks keep their place) |
+| Cluster state | `topics`, `nodes`, `queueSnapshots` |
+
+`discardDeadLetters` records outcome `DISCARDED` with the last error and unblocks a `SINGULAR` key held by
+`blockLaneOnDeadLetter(true)` without re-running the poison task. It deletes the dead letter's own payload copy,
+so a discarded task can be replayed only while its original `task_body` partition is still retained.
+
+The `varde-ui` dashboard exposes the same actions: per-topic queued tasks with run-now and cancel, dead letters
+with revive and discard, outcome replay, pause/resume, identifier search, and node liveness. Every `POST` needs an
+authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on every request.
+
 ## Spring Boot Configuration (`varde.*`)
 
 | Property | Default | Description |
@@ -157,7 +180,7 @@ assertThat(VALIDATE.apply(tasks.get(0), TaskSupplement.of(CUSTOMER, inactiveCust
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`), plus `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, and GDPR crypto-shredding.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
-- `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks, dead-letter revive, outcome replay).
+- `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency).
 - `examples/quickstart` — Standalone Spring Boot 4 quickstart app importing `varde-bom`.
 

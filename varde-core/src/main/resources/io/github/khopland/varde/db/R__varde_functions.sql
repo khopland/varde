@@ -1327,49 +1327,64 @@ $$;
 -- ---------------------------------------------------------------------------
 -- Admin operations: cancel, revive dead letter, replay completed outcome
 -- ---------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS varde._cancel_tasks(bigint[]);
+
+-- Ready/scheduled tasks finish as CANCELLED (which can free a SINGULAR key); active tasks get a
+-- cancel request their node picks up on its next heartbeat. One (topic_id, affected) row per topic.
 CREATE OR REPLACE FUNCTION varde._cancel_tasks(
     p_task_ids bigint[]
-) RETURNS int
+) RETURNS TABLE(topic_id smallint, affected int)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
+#variable_conflict use_column
 DECLARE
-    v_now      timestamptz := varde.tx_now();
-    v_deleted  int := 0;
-    v_marked   int := 0;
+    v_now timestamptz := varde.tx_now();
 BEGIN
+    RETURN QUERY
     WITH del AS (
         DELETE FROM varde.run_queue q
         WHERE q.task_id = ANY(p_task_ids) AND q.state IN (0, 2)
         RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+    ),
+    ins AS (
+        INSERT INTO varde.task_outcome (
+            task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+        )
+        SELECT d.task_id, d.created_at, v_now, d.topic_id, d.identifier, 2, d.claims, d.failures
+        FROM del d
+        RETURNING task_outcome.topic_id AS tid
+    ),
+    marked AS (
+        UPDATE varde.run_queue q
+        SET cancel_requested_at = COALESCE(q.cancel_requested_at, v_now)
+        WHERE q.task_id = ANY(p_task_ids) AND q.state = 1
+        RETURNING q.topic_id AS tid
     )
-    INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
-    )
-    SELECT d.task_id, d.created_at, v_now, d.topic_id, d.identifier, 2, d.claims, d.failures
-    FROM del d;
-    GET DIAGNOSTICS v_deleted = ROW_COUNT;
-
-    UPDATE varde.run_queue q
-    SET cancel_requested_at = COALESCE(q.cancel_requested_at, v_now)
-    WHERE q.task_id = ANY(p_task_ids) AND q.state = 1;
-    GET DIAGNOSTICS v_marked = ROW_COUNT;
-
-    RETURN v_deleted + v_marked;
+    SELECT u.tid, count(*)::int
+    FROM (SELECT ins.tid FROM ins UNION ALL SELECT marked.tid FROM marked) u
+    GROUP BY u.tid;
 END;
 $$;
 
+-- Admin mutations return one (topic_id, affected) row per touched topic so the caller can wake
+-- workers on every node through NOTIFY, not just its own.
+DROP FUNCTION IF EXISTS varde._revive_dead_letters(bigint[]);
+
 CREATE OR REPLACE FUNCTION varde._revive_dead_letters(
     p_task_ids bigint[]
-) RETURNS int
+) RETURNS TABLE(topic_id smallint, affected int)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
+#variable_conflict use_column
 DECLARE
     v_now    timestamptz := varde.tx_now();
     v_rec    record;
-    v_cnt    int := 0;
     v_new_id bigint;
+    v_topics smallint[] := '{}';
+    v_counts int[] := '{}';
+    v_idx    int;
 BEGIN
     FOR v_rec IN
         WITH del AS (
@@ -1397,22 +1412,34 @@ BEGIN
             v_new_id, v_now, v_rec.topic_id, (hashtext(v_rec.identifier) & 63)::smallint,
             v_rec.identifier, v_rec.group_key, NULL, false, 0, 1, v_now
         );
-        v_cnt := v_cnt + 1;
+        v_idx := array_position(v_topics, v_rec.topic_id);
+        IF v_idx IS NULL THEN
+            v_topics := v_topics || v_rec.topic_id;
+            v_counts := v_counts || 1;
+        ELSE
+            v_counts[v_idx] := v_counts[v_idx] + 1;
+        END IF;
     END LOOP;
-    RETURN v_cnt;
+    RETURN QUERY SELECT t.tid, t.cnt FROM unnest(v_topics, v_counts) AS t(tid, cnt);
 END;
 $$;
 
+-- A discard deletes the dead letter's self-contained payload copy and keeps only an outcome row.
+-- Replaying that outcome needs the original task_body partition, which may already have been
+-- dropped by retention, so a discarded task is not guaranteed to be replayable.
+DROP FUNCTION IF EXISTS varde._discard_dead_letters(bigint[]);
+
 CREATE OR REPLACE FUNCTION varde._discard_dead_letters(
     p_task_ids bigint[]
-) RETURNS int
+) RETURNS TABLE(topic_id smallint, affected int)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
+#variable_conflict use_column
 DECLARE
     v_now timestamptz := varde.tx_now();
-    v_cnt int := 0;
 BEGIN
+    RETURN QUERY
     WITH del AS (
         DELETE FROM varde.dead_letter d
         WHERE d.task_id = ANY(p_task_ids)
@@ -1422,34 +1449,37 @@ BEGIN
         INSERT INTO varde.task_outcome (
             task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
         )
-        SELECT task_id, created_at, v_now, topic_id, identifier, 4, claims, failures, last_error
+        SELECT del.task_id, del.created_at, v_now, del.topic_id, del.identifier, 4,
+               del.claims, del.failures, del.last_error
         FROM del
-        RETURNING task_id
+        RETURNING task_outcome.topic_id AS tid
     )
-    SELECT count(*)::int INTO v_cnt FROM ins;
-
-    RETURN v_cnt;
+    SELECT ins.tid, count(*)::int FROM ins GROUP BY ins.tid;
 END;
 $$;
 
+DROP FUNCTION IF EXISTS varde._run_now(bigint[]);
+
 CREATE OR REPLACE FUNCTION varde._run_now(
     p_task_ids bigint[]
-) RETURNS int
+) RETURNS TABLE(topic_id smallint, affected int)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
+#variable_conflict use_column
 DECLARE
     v_now timestamptz := varde.tx_now();
-    v_cnt int := 0;
 BEGIN
-    UPDATE varde.run_queue
-    SET state  = 0,
-        run_at = v_now
-    WHERE task_id = ANY(p_task_ids)
-      AND state = 2;
-
-    GET DIAGNOSTICS v_cnt = ROW_COUNT;
-    RETURN v_cnt;
+    RETURN QUERY
+    WITH upd AS (
+        UPDATE varde.run_queue q
+        SET state  = 0,
+            run_at = v_now
+        WHERE q.task_id = ANY(p_task_ids)
+          AND q.state = 2
+        RETURNING q.topic_id AS tid
+    )
+    SELECT upd.tid, count(*)::int FROM upd GROUP BY upd.tid;
 END;
 $$;
 
@@ -1532,13 +1562,17 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS varde._replay_outcome(bigint, timestamptz);
+
+-- Returns the new task id and its topic (no row when the outcome or its task_body is gone).
 CREATE OR REPLACE FUNCTION varde._replay_outcome(
     p_task_id      bigint,
     p_completed_at timestamptz
-) RETURNS bigint
+) RETURNS TABLE(task_id bigint, topic_id smallint)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
+#variable_conflict use_column
 DECLARE
     v_now    timestamptz := varde.tx_now();
     v_rec    record;
@@ -1551,7 +1585,7 @@ BEGIN
     WHERE o.completed_at = p_completed_at AND o.task_id = p_task_id;
 
     IF NOT FOUND THEN
-        RETURN NULL;
+        RETURN;
     END IF;
 
     v_new_id := nextval('varde.task_id_seq');
@@ -1572,7 +1606,7 @@ BEGIN
         v_rec.identifier, NULL, false, 0, 0, v_now
     );
 
-    RETURN v_new_id;
+    RETURN QUERY SELECT v_new_id, v_rec.topic_id;
 END;
 $$;
 

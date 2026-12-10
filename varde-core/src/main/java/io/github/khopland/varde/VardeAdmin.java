@@ -20,6 +20,10 @@ public interface VardeAdmin {
 
     List<DeadLetterTask> deadLetters(String topic, int limit);
 
+    /**
+     * Moves dead letters back to the ready queue with fresh retry attempts and wakes the topic's
+     * workers on every node. Returns the number revived.
+     */
     int reviveDeadLetters(long... taskIds);
 
     /**
@@ -30,10 +34,16 @@ public interface VardeAdmin {
      */
     <T> Optional<Long> reviveWithPayload(TopicRef<T> topic, long taskId, @Nullable T newPayload);
 
-    /** Discards dead letters cleanly into {@code varde.task_outcome} with outcome {@link Outcome#DISCARDED}. */
+    /**
+     * Discards dead letters into {@code varde.task_outcome} with outcome {@link Outcome#DISCARDED}, keeping
+     * the last error. This unblocks a {@link Ordering#SINGULAR} key held by
+     * {@link TopicOptions.Builder#blockLaneOnDeadLetter(boolean)} on every node without re-running the task.
+     * The dead letter's payload copy is deleted, so a discarded task can only be {@linkplain #replay replayed}
+     * while its original {@code task_body} partition is still retained.
+     */
     int discardDeadLetters(long... taskIds);
 
-    /** Promotes scheduled or retrying tasks immediately to ready state. */
+    /** Promotes scheduled or retrying tasks immediately to ready state and wakes workers on every node. */
     int runNow(long... taskIds);
 
     int cancel(long... taskIds);
@@ -52,6 +62,8 @@ public interface VardeAdmin {
 
     List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit);
 
+    List<CompletedTask> recentOutcomes(String topic, int limit);
+
     /** Looks up a task by id across active/ready/scheduled queue, dead letters, and outcomes. */
     Optional<TaskSummary> find(long taskId);
 
@@ -68,6 +80,15 @@ public interface VardeAdmin {
     List<ActiveTaskInfo> activeTasks(TopicRef<?> topic, int limit);
 
     List<ActiveTaskInfo> activeTasks(String topic, int limit);
+
+    /**
+     * Lists one page of a topic's queued tasks (ready, scheduled and active) in ascending task-id order.
+     * Pass {@code 0} as {@code afterTaskId} for the first page, then the last returned
+     * {@link QueuedTask#taskId()} for the next. A {@code null} state lists every state.
+     */
+    List<QueuedTask> queuedTasks(TopicRef<?> topic, @Nullable QueueState state, long afterTaskId, int limit);
+
+    List<QueuedTask> queuedTasks(String topic, @Nullable QueueState state, long afterTaskId, int limit);
 
     /** Single-query queue depth and oldest-task age snapshot for every topic in the store. */
     List<TopicQueueSnapshot> queueSnapshots();
@@ -143,6 +164,49 @@ public interface VardeAdmin {
         @Nullable Integer progress,
         @Nullable String progressMessage,
         @Nullable Instant progressAt,
+        @Nullable Instant cancelRequestedAt
+    ) {}
+
+    /** State of a task that is still in {@code varde.run_queue}. */
+    enum QueueState {
+        READY,
+        ACTIVE,
+        /** Delayed, retrying after a failure, or postponed with {@link Decision#later}. */
+        SCHEDULED;
+
+        public short code() {
+            return switch (this) {
+                case READY -> 0;
+                case ACTIVE -> 1;
+                case SCHEDULED -> 2;
+            };
+        }
+
+        public static QueueState fromCode(short code) {
+            return switch (code) {
+                case 0 -> READY;
+                case 1 -> ACTIVE;
+                case 2 -> SCHEDULED;
+                default -> throw new IllegalArgumentException("Unknown queue state code: " + code);
+            };
+        }
+    }
+
+    /** A ready, scheduled or active task in {@code varde.run_queue}. */
+    record QueuedTask(
+        long taskId,
+        String topic,
+        String identifier,
+        QueueState state,
+        int priority,
+        int claims,
+        int failures,
+        @Nullable String groupKey,
+        Instant createdAt,
+        Instant runAt,
+        @Nullable Instant expiresAt,
+        @Nullable String nodeName,
+        @Nullable Integer progress,
         @Nullable Instant cancelRequestedAt
     ) {}
 

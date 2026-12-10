@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -440,18 +441,37 @@ public final class VardeEngine implements Varde {
         return new AdminImpl();
     }
 
-    /** Wakes local workers and schedules cross-node wake-up for a topic with newly ready work. */
+    /**
+     * Wakes local workers and schedules a cross-node wake-up for a topic with newly ready work. Topics
+     * this node has never seen are looked up in Postgres, so a node that does not consume the topic
+     * (an admin or scheduler node) still reaches the nodes that do.
+     */
     public void announceReady(String topicName) {
         Objects.requireNonNull(topicName, "topicName");
         Short topicId = topicIds.get(topicName);
-        if (topicId != null) {
-            if (wakeUpBus != null) {
-                wakeUpBus.announceReady(topicId);
-            } else {
-                wakeTopic(topicId);
+        if (topicId == null) {
+            Optional<Short> stored = inTransaction(dataSource, conn -> Optional.ofNullable(protocol.findTopicId(conn, topicName)));
+            if (stored.isEmpty()) {
+                return; // no such topic, so nothing can be queued on it
             }
+            topicId = stored.get();
+            topicIds.putIfAbsent(topicName, topicId);
+        }
+        announceTopic(topicId);
+    }
+
+    private void announceTopic(short topicId) {
+        WakeUpBus bus = wakeUpBus;
+        if (bus != null) {
+            bus.announceReady(topicId);
         } else {
-            wakeAllTopics();
+            wakeTopic(topicId);
+        }
+    }
+
+    private void announceTopics(Collection<Short> topicIdsToWake) {
+        for (short topicId : topicIdsToWake) {
+            announceTopic(topicId);
         }
     }
 
@@ -2148,11 +2168,9 @@ public final class VardeEngine implements Varde {
             if (taskIds.length == 0) {
                 return 0;
             }
-            int revived = inTransaction(dataSource, conn -> protocol.reviveDeadLetters(conn, taskIds));
-            if (revived > 0) {
-                wakeAllTopics();
-            }
-            return revived;
+            PostgresProtocol.TopicEffect revived = inTransaction(dataSource, conn -> protocol.reviveDeadLetters(conn, taskIds));
+            announceTopics(revived.topicIds());
+            return revived.affected();
         }
 
         @Override
@@ -2169,17 +2187,16 @@ public final class VardeEngine implements Varde {
                 // Round-trip decode check before mutating Postgres
                 codec.decode(encoded);
             }
-            Optional<Long> revived = inTransaction(dataSource, conn -> {
+            Optional<PostgresProtocol.NewTask> revived = inTransaction(dataSource, conn -> {
                 Short tid = protocol.findTopicId(conn, topic.name());
                 if (tid == null) {
                     return Optional.empty();
                 }
-                return protocol.reviveDeadLetterWithPayload(conn, tid, taskId, codec.contentType(), encoded);
+                return protocol.reviveDeadLetterWithPayload(conn, tid, taskId, codec.contentType(), encoded)
+                    .map(newId -> new PostgresProtocol.NewTask(newId, tid));
             });
-            if (revived.isPresent()) {
-                announceReady(topic.name());
-            }
-            return revived;
+            revived.ifPresent(r -> announceTopic(r.topicId()));
+            return revived.map(PostgresProtocol.NewTask::taskId);
         }
 
         @Override
@@ -2187,12 +2204,10 @@ public final class VardeEngine implements Varde {
             if (taskIds.length == 0) {
                 return 0;
             }
-            int discarded = inTransaction(dataSource, conn -> protocol.discardDeadLetters(conn, taskIds));
-            if (discarded > 0) {
-                // Discarding a dead letter may unblock a SINGULAR lane with blockLaneOnDeadLetter=true
-                wakeAllTopics();
-            }
-            return discarded;
+            PostgresProtocol.TopicEffect discarded = inTransaction(dataSource, conn -> protocol.discardDeadLetters(conn, taskIds));
+            // Discarding a dead letter may unblock a SINGULAR lane with blockLaneOnDeadLetter=true on any node
+            announceTopics(discarded.topicIds());
+            return discarded.affected();
         }
 
         @Override
@@ -2200,11 +2215,9 @@ public final class VardeEngine implements Varde {
             if (taskIds.length == 0) {
                 return 0;
             }
-            int promoted = inTransaction(dataSource, conn -> protocol.runNow(conn, taskIds));
-            if (promoted > 0) {
-                wakeAllTopics();
-            }
-            return promoted;
+            PostgresProtocol.TopicEffect promoted = inTransaction(dataSource, conn -> protocol.runNow(conn, taskIds));
+            announceTopics(promoted.topicIds());
+            return promoted.affected();
         }
 
         @Override
@@ -2212,7 +2225,10 @@ public final class VardeEngine implements Varde {
             if (taskIds.length == 0) {
                 return 0;
             }
-            return inTransaction(dataSource, conn -> protocol.cancelTasks(conn, taskIds));
+            PostgresProtocol.TopicEffect cancelled = inTransaction(dataSource, conn -> protocol.cancelTasks(conn, taskIds));
+            // A cancelled queued task can free its SINGULAR key for the next task on any node
+            announceTopics(cancelled.topicIds());
+            return cancelled.affected();
         }
 
         @Override
@@ -2237,33 +2253,37 @@ public final class VardeEngine implements Varde {
         @Override
         public boolean resume(String topic) {
             Objects.requireNonNull(topic, "topic");
-            boolean resumed = inTransaction(dataSource, conn -> {
+            Optional<Short> resumed = inTransaction(dataSource, conn -> {
                 Short tid = protocol.findTopicId(conn, topic);
-                return tid != null && protocol.resumeTopic(conn, tid);
+                return tid != null && protocol.resumeTopic(conn, tid) ? Optional.of(tid) : Optional.<Short>empty();
             });
-            if (resumed) {
-                announceReady(topic);
-            }
-            return resumed;
+            resumed.ifPresent(VardeEngine.this::announceTopic);
+            return resumed.isPresent();
         }
 
         @Override
         public Optional<Long> replay(long taskId, Instant completedAt) {
-            Optional<Long> replayed = inTransaction(dataSource, conn -> protocol.replayOutcome(conn, taskId, completedAt));
-            if (replayed.isPresent()) {
-                wakeAllTopics();
-            }
-            return replayed;
+            Objects.requireNonNull(completedAt, "completedAt");
+            Optional<PostgresProtocol.NewTask> replayed =
+                inTransaction(dataSource, conn -> protocol.replayOutcome(conn, taskId, completedAt));
+            replayed.ifPresent(r -> announceTopic(r.topicId()));
+            return replayed.map(PostgresProtocol.NewTask::taskId);
         }
 
         @Override
         public List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit) {
+            return recentOutcomes(Objects.requireNonNull(topic, "topic").name(), limit);
+        }
+
+        @Override
+        public List<CompletedTask> recentOutcomes(String topic, int limit) {
+            Objects.requireNonNull(topic, "topic");
             return inTransaction(dataSource, conn -> {
-                Short tid = protocol.findTopicId(conn, topic.name());
+                Short tid = protocol.findTopicId(conn, topic);
                 if (tid == null) {
                     return List.of();
                 }
-                return protocol.recentOutcomes(conn, tid, topic.name(), limit);
+                return protocol.recentOutcomes(conn, tid, topic, limit);
             });
         }
 
@@ -2308,6 +2328,26 @@ public final class VardeEngine implements Varde {
                     return List.of();
                 }
                 return protocol.activeTasks(conn, tid, topic, limit);
+            });
+        }
+
+        @Override
+        public List<QueuedTask> queuedTasks(TopicRef<?> topic, @Nullable QueueState state, long afterTaskId, int limit) {
+            return queuedTasks(Objects.requireNonNull(topic, "topic").name(), state, afterTaskId, limit);
+        }
+
+        @Override
+        public List<QueuedTask> queuedTasks(String topic, @Nullable QueueState state, long afterTaskId, int limit) {
+            Objects.requireNonNull(topic, "topic");
+            if (limit < 1) {
+                throw new IllegalArgumentException("limit must be >= 1");
+            }
+            return inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic);
+                if (tid == null) {
+                    return List.of();
+                }
+                return protocol.queuedTasks(conn, tid, topic, state, afterTaskId, limit);
             });
         }
 

@@ -191,4 +191,86 @@ class VardeUiTest {
             assertThat(handled).containsExactly("payload-1", "payload-1");
         }
     }
+
+    @Test
+    void exposesQueuedTasksSearchNodesAndOperatorActions() throws Exception {
+        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0)
+            .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
+            .build()) {
+            ui.start();
+            String base = "http://127.0.0.1:" + ui.port();
+            HttpClient client = HttpClient.newHttpClient();
+
+            // The dashboard script wires every operator action through the CSRF-protected API
+            String js = get(client, base + "/app.js").body();
+            assertThat(js).contains("/discard", "/run-now", "/cancel", "/pause", "/resume", "/api/tasks/search", "/api/nodes", "/tasks?after=")
+                .doesNotContain("innerHTML");
+
+            // Dead letter -> discard over HTTP records a DISCARDED outcome
+            PushResult poisoned = ext.varde().push(TaskDraft.of(UI_TOPIC, "dl-1", "poison"));
+            awaitTrue(() -> !ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty());
+            HttpResponse<String> discarded = post(client, base + "/api/dead-letters/" + poisoned.taskId() + "/discard");
+            assertThat(discarded.statusCode()).isEqualTo(200);
+            assertThat(discarded.body()).contains("\"discarded\":1");
+            HttpResponse<String> outcomes = get(client, base + "/api/topics/ui+orders/outcomes?limit=10");
+            assertThat(outcomes.body()).contains("\"outcome\":\"DISCARDED\"");
+
+            // Pause, then queue one delayed and two ready tasks; nothing is claimed while paused
+            assertThat(post(client, base + "/api/topics/ui+orders/pause").body()).contains("\"paused\":true");
+            assertThat(get(client, base + "/api/topics").body()).contains("\"paused\":true");
+            PushResult delayed = ext.varde().push(TaskDraft.builder(UI_TOPIC, "later-1").payload("later").delay(Duration.ofHours(1)).build());
+            PushResult ready1 = ext.varde().push(TaskDraft.of(UI_TOPIC, "ready-1", "r1"));
+            PushResult ready2 = ext.varde().push(TaskDraft.of(UI_TOPIC, "ready-2", "r2"));
+
+            // Keyset paging over queued tasks, with and without a state filter
+            String page1 = get(client, base + "/api/topics/ui+orders/tasks?after=0&limit=2").body();
+            assertThat(page1).contains("\"taskId\":" + delayed.taskId(), "\"taskId\":" + ready1.taskId())
+                .doesNotContain("\"taskId\":" + ready2.taskId());
+            String page2 = get(client, base + "/api/topics/ui+orders/tasks?after=" + ready1.taskId() + "&limit=2").body();
+            assertThat(page2).contains("\"taskId\":" + ready2.taskId()).doesNotContain("\"taskId\":" + ready1.taskId());
+            String scheduledOnly = get(client, base + "/api/topics/ui+orders/tasks?state=scheduled").body();
+            assertThat(scheduledOnly).contains("\"state\":\"SCHEDULED\"").doesNotContain("\"state\":\"READY\"");
+            assertThat(get(client, base + "/api/topics/ui+orders/tasks?state=bogus").statusCode()).isEqualTo(400);
+
+            // Cancel one ready task, run the delayed one now, then resume: the rest drains
+            assertThat(post(client, base + "/api/tasks/" + ready2.taskId() + "/cancel").body()).contains("\"cancelled\":1");
+            assertThat(post(client, base + "/api/tasks/" + delayed.taskId() + "/run-now").body()).contains("\"promoted\":1");
+            assertThat(post(client, base + "/api/topics/ui+orders/resume").body()).contains("\"resumed\":true");
+            ext.awaitIdle(UI_TOPIC, Duration.ofSeconds(5));
+            assertThat(handled).containsExactlyInAnyOrder("later", "r1");
+
+            // Search by identifier across queue, dead letters and outcomes; list nodes
+            String found = get(client, base + "/api/tasks/search?identifier=dl-1").body();
+            assertThat(found).contains("\"taskId\":" + poisoned.taskId(), "\"state\":\"discarded\"");
+            assertThat(get(client, base + "/api/tasks/search").statusCode()).isEqualTo(400);
+            assertThat(get(client, base + "/api/nodes").body()).contains("\"alive\":true");
+        }
+    }
+
+    private static HttpResponse<String> get(HttpClient client, String url) throws Exception {
+        return client.send(
+            HttpRequest.newBuilder(URI.create(url)).header("Authorization", "Bearer secret").GET().build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+    }
+
+    private static HttpResponse<String> post(HttpClient client, String url) throws Exception {
+        return client.send(
+            HttpRequest.newBuilder(URI.create(url))
+                .header("Authorization", "Bearer secret")
+                .header("X-Varde-Csrf", "1")
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+    }
+
+    private static void awaitTrue(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline && !condition.getAsBoolean()) {
+            Thread.sleep(20);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
+    }
 }

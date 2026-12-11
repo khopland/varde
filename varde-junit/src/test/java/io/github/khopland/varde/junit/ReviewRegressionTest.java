@@ -221,7 +221,8 @@ class ReviewRegressionTest {
             Thread closer = Thread.ofVirtual().start(engine::close);
             Thread.sleep(100);
             allowFinish.countDown();
-            closer.join(5_000);
+            closer.join(15_000);
+            assertThat(closer.isAlive()).isFalse();
 
             // Verify task committed SUCCEEDED during drain (NOT discarded & requeued!)
             try (Connection conn = db.dataSource().getConnection();
@@ -237,9 +238,10 @@ class ReviewRegressionTest {
     @Test
     void h5H6H8SqlInvariantsExpiredNodeStoppedBackoffNoOverflowAndDeadNodeCannotClaim() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-        try (Connection conn = ext.dataSource().getConnection()) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+             Connection conn = db.dataSource().getConnection()) {
             // H5 + H8: Register a node, force expire it, verify claim returns nothing and promoteAndExpire marks it stopped
-            long deadNode = protocol.registerNode(conn, "crashed", Duration.ofMillis(100));
+            long deadNode = protocol.registerNode(conn, "crashed", Duration.ofSeconds(60));
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.node SET expires_at = now() - interval '1 minute' WHERE id = ?")) {
                 ps.setLong(1, deadNode);
@@ -268,7 +270,7 @@ class ReviewRegressionTest {
             }
 
             // H6: High failure count (failures = 60, max_attempts = 100) never overflows long
-            long liveNode = ((VardeEngine) ext.varde()).nodeId();
+            long liveNode = protocol.registerNode(conn, "h6-live", Duration.ofSeconds(60));
             short highRetryTopic = protocol.ensureTopic(conn, "h6-high-retry", TopicOptions.builder()
                 .retryPolicy(RetryPolicy.standard().attempts(100))
                 .build());
@@ -335,8 +337,9 @@ class ReviewRegressionTest {
     @Test
     void m12HighClaimsFromNormalRetriesOrLaterDoesNotTriggerFalseCrashLoopDeadLetterOnSingleNodeDeath() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-        try (Connection conn = ext.dataSource().getConnection()) {
-            long deadNode = protocol.registerNode(conn, "m12-dead", Duration.ofMillis(100));
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+             Connection conn = db.dataSource().getConnection()) {
+            long deadNode = protocol.registerNode(conn, "m12-dead", Duration.ofSeconds(60));
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.node SET expires_at = now() - interval '1 minute' WHERE id = ?")) {
                 ps.setLong(1, deadNode);

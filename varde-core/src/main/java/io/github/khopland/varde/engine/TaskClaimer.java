@@ -133,6 +133,7 @@ final class TaskClaimer {
                   AND q.state = 0
                   AND q.lane_shard IS NULL
                   AND q.cancel_requested_at IS NULL
+                  AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.id = ? AND t.paused_at IS NULL)
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
@@ -160,8 +161,9 @@ final class TaskClaimer {
             ps.setInt(2, limit);
             ps.setTimestamp(3, Timestamp.from(now));
             ps.setShort(4, topicId);
-            ps.setInt(5, limit);
-            ps.setLong(6, nodeId);
+            ps.setShort(5, topicId);
+            ps.setInt(6, limit);
+            ps.setLong(7, nodeId);
             return PostgresProtocol.readClaimedRows(ps);
         }
     }
@@ -206,7 +208,7 @@ final class TaskClaimer {
                 }
 
                 // 1 RTT: lock head with FOR UPDATE SKIP LOCKED and activate immediately unless cancel was requested
-                LockedHead head = lockAndActivateHead(conn, cand.taskId(), nodeId);
+                LockedHead head = lockAndActivateHead(conn, topicId, cand.taskId(), nodeId);
                 if (head == null) {
                     continue;
                 }
@@ -319,13 +321,15 @@ final class TaskClaimer {
     }
 
     /** Locks the head row with {@code FOR UPDATE SKIP LOCKED} and activates it in 1 RTT unless cancel was requested. */
-    private static @Nullable LockedHead lockAndActivateHead(Connection conn, long taskId, long nodeId)
+    private static @Nullable LockedHead lockAndActivateHead(Connection conn, short topicId, long taskId, long nodeId)
             throws SQLException {
         String sql = """
             WITH head AS (
                 SELECT task_id, created_at, claims, failures, (cancel_requested_at IS NOT NULL) AS cancel_req
                 FROM varde.run_queue
-                WHERE task_id = ? AND state = 0
+                WHERE task_id = ?
+                  AND state = 0
+                  AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.id = ? AND t.paused_at IS NULL)
                 FOR UPDATE SKIP LOCKED
             ),
             upd AS (
@@ -345,7 +349,8 @@ final class TaskClaimer {
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, taskId);
-            ps.setLong(2, nodeId);
+            ps.setShort(2, topicId);
+            ps.setLong(3, nodeId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;

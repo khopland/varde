@@ -125,6 +125,8 @@ public final class VardeEngine implements Varde {
     private final AtomicLong lastHeartbeatSuccessNanos = new AtomicLong();
     private final AtomicLong nodeId = new AtomicLong(-1);
 
+    private final ReentrantLock heartbeatLock = new ReentrantLock();
+    private final ReentrantLock housekeepExecLock = new ReentrantLock();
     private final ReentrantLock housekeepLock = new ReentrantLock();
     private final Condition housekeepWake = housekeepLock.newCondition();
     private final AtomicLong housekeepEpoch = new AtomicLong();
@@ -772,9 +774,45 @@ public final class VardeEngine implements Varde {
 
     /** Executes one immediate promote/expire pass synchronously (useful in tests). */
     public int runHousekeepingOnce() {
-        PostgresProtocol.HousekeepResult res = inTransaction(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
-        announceTopics(res.topicIds());
-        return res.promoted() + res.expiredTtl() + res.requeued();
+        housekeepExecLock.lock();
+        try {
+            PostgresProtocol.HousekeepResult res = inTransaction(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
+            announceTopics(res.topicIds());
+            return res.promoted() + res.expiredTtl() + res.requeued();
+        } finally {
+            housekeepExecLock.unlock();
+        }
+    }
+
+    /**
+     * Test hook: atomically advances a simulated DB clock offset and shifts this node's lease while
+     * holding the heartbeat lock so concurrent heartbeat ticks cannot overwrite {@code expires_at}
+     * with the old clock and accidentally fence the node.
+     */
+    public void advanceSimulatedClock(Duration delta, Runnable advanceClockOffset) {
+        Objects.requireNonNull(delta, "delta");
+        Objects.requireNonNull(advanceClockOffset, "advanceClockOffset");
+        heartbeatLock.lock();
+        try {
+            long id = nodeId.get();
+            if (id > 0 && !closed.get() && !isFenced()) {
+                inTransactionDirect(heartbeatDataSource, conn -> {
+                    try (var ps = conn.prepareStatement(
+                        "UPDATE varde.node SET expires_at = expires_at + (? * interval '1 millisecond') "
+                            + "WHERE id = ? AND stopped_at IS NULL")) {
+                        ps.setLong(1, delta.toMillis());
+                        ps.setLong(2, id);
+                        return ps.executeUpdate();
+                    }
+                });
+                lastHeartbeatSuccessNanos.set(System.nanoTime());
+            }
+            advanceClockOffset.run();
+        } finally {
+            heartbeatLock.unlock();
+        }
+        runHousekeepingOnce();
+        wakeHousekeeper();
     }
 
     /** Returns the registered node id, or -1 if not started. */
@@ -825,6 +863,16 @@ public final class VardeEngine implements Varde {
             }
         }
         return false;
+    }
+
+    /** Test hook: true while a topic worker for {@code topicName} on this node is executing or committing a batch. */
+    public boolean hasInFlightWorkers(String topicName) {
+        Short tid = topicIds.get(topicName);
+        if (tid == null) {
+            return false;
+        }
+        TopicWorker<?> worker = workersByTopicId.get(tid);
+        return worker != null && worker.inFlightCount() > 0;
     }
 
     /** Test hook: true while any topic worker other than {@code allowedTopic} is executing or committing a batch. */
@@ -1084,6 +1132,15 @@ public final class VardeEngine implements Varde {
     // Heartbeat, local self-fencing & live-node orphan reconciliation (H1, H4, H8)
     // -----------------------------------------------------------------------
     private void runHeartbeatTick() {
+        heartbeatLock.lock();
+        try {
+            runHeartbeatTickLocked();
+        } finally {
+            heartbeatLock.unlock();
+        }
+    }
+
+    private void runHeartbeatTickLocked() {
         if (closed.get() || isFenced()) {
             return;
         }
@@ -1207,15 +1264,21 @@ public final class VardeEngine implements Varde {
             long seen = housekeepEpoch.get();
             long sleepMs = 30_000L;
             try {
-                PostgresProtocol.HousekeepResult res = inTransaction(
-                    dataSource,
-                    conn -> protocol.promoteAndExpire(conn, 500)
-                );
-                if (res.promoted() > 0 || res.expiredTtl() > 0 || res.requeued() > 0) {
-                    safeObserve(() -> observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued()));
+                PostgresProtocol.HousekeepResult res;
+                housekeepExecLock.lock();
+                try {
+                    res = inTransaction(
+                        dataSource,
+                        conn -> protocol.promoteAndExpire(conn, 500)
+                    );
+                    if (res.promoted() > 0 || res.expiredTtl() > 0 || res.requeued() > 0) {
+                        safeObserve(() -> observer.onHousekeep(res.promoted(), res.expiredTtl(), res.requeued()));
+                    }
+                    // Promoted or requeued tasks may belong to topics processed on other nodes
+                    announceTopics(res.topicIds());
+                } finally {
+                    housekeepExecLock.unlock();
                 }
-                // Promoted or requeued tasks may belong to topics processed on other nodes
-                announceTopics(res.topicIds());
                 if (res.promoted() >= 500 || res.expiredTtl() >= 500 || res.requeued() >= 500) {
                     continue;
                 }
@@ -2792,6 +2855,152 @@ public final class VardeEngine implements Varde {
         }
 
         @Override
+        public List<DeadLetterTask> deadLetters(TopicRef<?> topic, long afterTaskId, int limit) {
+            return deadLetters(Objects.requireNonNull(topic, "topic").name(), afterTaskId, limit);
+        }
+
+        @Override
+        public List<DeadLetterTask> deadLetters(String topic, long afterTaskId, int limit) {
+            Objects.requireNonNull(topic, "topic");
+            if (limit < 1) {
+                throw new IllegalArgumentException("limit must be >= 1");
+            }
+            return inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic);
+                if (tid == null) {
+                    return List.of();
+                }
+                return protocol.deadLetters(conn, tid, topic, afterTaskId, limit);
+            });
+        }
+
+        /** Runs a bulk mutation on the selector's topic (validated first); an unknown topic affects nothing. */
+        private PostgresProtocol.TopicEffect bulk(
+            Selector selector, AdminTarget.Kind kind, TargetWork work
+        ) {
+            Objects.requireNonNull(selector, "selector");
+            AdminTarget.validate(selector, kind);
+            return inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, selector.topic());
+                if (tid == null) {
+                    return new PostgresProtocol.TopicEffect(0, Set.of());
+                }
+                return work.apply(conn, AdminTarget.selector(tid, selector));
+            });
+        }
+
+        @Override
+        public int reviveDeadLetters(Selector selector) {
+            PostgresProtocol.TopicEffect revived = bulk(selector, AdminTarget.Kind.DEAD_LETTER, protocol::reviveDeadLetters);
+            announceTopics(revived.topicIds());
+            return revived.affected();
+        }
+
+        @Override
+        public int discardDeadLetters(Selector selector) {
+            PostgresProtocol.TopicEffect discarded =
+                bulk(selector, AdminTarget.Kind.DEAD_LETTER, protocol::discardDeadLetters);
+            announceTopics(discarded.topicIds());
+            return discarded.affected();
+        }
+
+        @Override
+        public int runNow(Selector selector) {
+            PostgresProtocol.TopicEffect promoted = bulk(selector, AdminTarget.Kind.QUEUE, protocol::runNow);
+            announceTopics(promoted.topicIds());
+            return promoted.affected();
+        }
+
+        @Override
+        public int cancel(Selector selector) {
+            PostgresProtocol.TopicEffect cancelled = bulk(selector, AdminTarget.Kind.QUEUE, protocol::cancelTasks);
+            announceTopics(cancelled.topicIds());
+            return cancelled.affected();
+        }
+
+        @Override
+        public int reschedule(Instant runAt, long... taskIds) {
+            Objects.requireNonNull(runAt, "runAt");
+            if (taskIds.length == 0) {
+                return 0;
+            }
+            return afterReschedule(inTransaction(dataSource,
+                conn -> protocol.reschedule(conn, AdminTarget.ids(taskIds), runAt)));
+        }
+
+        @Override
+        public int reschedule(Selector selector, Instant runAt) {
+            Objects.requireNonNull(runAt, "runAt");
+            return afterReschedule(bulk(selector, AdminTarget.Kind.QUEUE,
+                (conn, target) -> protocol.reschedule(conn, target, runAt)));
+        }
+
+        private int afterReschedule(PostgresProtocol.TopicEffect moved) {
+            if (moved.affected() > 0) {
+                // Tasks moved to now (or earlier) are ready: wake workers everywhere. Tasks moved to a time before
+                // the housekeeper's next planned wake-up need it to recompute next_wake_at.
+                announceTopics(moved.topicIds());
+                wakeHousekeeper();
+            }
+            return moved.affected();
+        }
+
+        @Override
+        public int reprioritize(int priority, long... taskIds) {
+            short p = checkPriority(priority);
+            if (taskIds.length == 0) {
+                return 0;
+            }
+            return inTransaction(dataSource, conn -> protocol.reprioritize(conn, AdminTarget.ids(taskIds), p))
+                .affected();
+        }
+
+        @Override
+        public int reprioritize(Selector selector, int priority) {
+            short p = checkPriority(priority);
+            Objects.requireNonNull(selector, "selector");
+            AdminTarget.validate(selector, AdminTarget.Kind.QUEUE);
+            Optional<Integer> changed = inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, selector.topic());
+                if (tid == null) {
+                    return Optional.of(0);
+                }
+                if (protocol.topicOrdering(conn, tid).orElse((short) 0) == 1) {
+                    return Optional.<Integer>empty();
+                }
+                return Optional.of(protocol.reprioritize(conn, AdminTarget.selector(tid, selector), p).affected());
+            });
+            return changed.orElseThrow(() -> new IllegalArgumentException(
+                "reprioritize is not supported on SINGULAR topic '" + selector.topic()
+                    + "': per-key order is (priority, task id) and must not change once pushed"));
+        }
+
+        private static short checkPriority(int priority) {
+            if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
+                throw new IllegalArgumentException("priority out of smallint range: " + priority);
+            }
+            return (short) priority;
+        }
+
+        @Override
+        public ReplayResult replay(Selector selector) {
+            Objects.requireNonNull(selector, "selector");
+            AdminTarget.validate(selector, AdminTarget.Kind.OUTCOME);
+            List<PostgresProtocol.Replayed> replayed = inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, selector.topic());
+                if (tid == null) {
+                    return List.<PostgresProtocol.Replayed>of();
+                }
+                return protocol.replayOutcomes(conn, AdminTarget.selector(tid, selector));
+            });
+            if (replayed.isEmpty()) {
+                return new ReplayResult(0, selector.afterTaskId());
+            }
+            announceTopic(replayed.getFirst().topicId());
+            return new ReplayResult(replayed.size(), replayed.getLast().originalTaskId());
+        }
+
+        @Override
         public int reviveDeadLetters(long... taskIds) {
             if (taskIds.length == 0) {
                 return 0;
@@ -3015,5 +3224,10 @@ public final class VardeEngine implements Varde {
         public List<TopicQueueSnapshot> queueSnapshots() {
             return inTransaction(dataSource, protocol::queueSnapshots);
         }
+    }
+
+    @FunctionalInterface
+    private interface TargetWork {
+        PostgresProtocol.TopicEffect apply(Connection conn, AdminTarget target) throws SQLException;
     }
 }

@@ -18,6 +18,7 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.PostgresProtocol.NewTask;
 import io.github.khopland.varde.engine.PostgresProtocol.NextScheduled;
+import io.github.khopland.varde.engine.PostgresProtocol.Replayed;
 import io.github.khopland.varde.engine.PostgresProtocol.TopicEffect;
 
 import org.jspecify.annotations.Nullable;
@@ -33,15 +34,19 @@ final class AdminStore {
         this.clock = clock;
     }
 
-    TopicEffect cancelTasks(Connection conn, long[] taskIds) throws SQLException {
-        if (taskIds.length == 0) {
+    TopicEffect cancelTasks(Connection conn, AdminTarget target) throws SQLException {
+        if (target.isEmpty()) {
             return new TopicEffect(0, Set.of());
         }
-        Instant now = clock.txNow(conn);
+        Timestamp ts = Timestamp.from(clock.txNow(conn));
+        List<Object> params = new ArrayList<>();
+        // An active task that already has a cancel request is not re-selected, so a bulk loop terminates
+        String targetSql = target.queueSql(conn, "NOT (q.state = 1 AND q.cancel_requested_at IS NOT NULL)", List.of(), params);
         String sql = """
-            WITH del AS (
+            WITH target AS (%s),
+            del AS (
                 DELETE FROM varde.run_queue q
-                WHERE q.task_id = ANY(?) AND q.state IN (0, 2)
+                WHERE q.task_id IN (SELECT task_id FROM target) AND q.state IN (0, 2)
                 RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
             ),
             ins AS (
@@ -55,22 +60,16 @@ final class AdminStore {
             marked AS (
                 UPDATE varde.run_queue q
                 SET cancel_requested_at = COALESCE(q.cancel_requested_at, ?)
-                WHERE q.task_id = ANY(?) AND q.state = 1
+                WHERE q.task_id IN (SELECT task_id FROM target) AND q.state = 1
                 RETURNING q.topic_id AS tid
             )
             SELECT u.tid, count(*)::int
             FROM (SELECT tid FROM ins UNION ALL SELECT tid FROM marked) u
             GROUP BY u.tid
-            """;
-        Timestamp ts = Timestamp.from(now);
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            java.sql.Array idArr = conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds));
-            ps.setArray(1, idArr);
-            ps.setTimestamp(2, ts);
-            ps.setTimestamp(3, ts);
-            ps.setArray(4, idArr);
-            return readTopicEffect(ps);
-        }
+            """.formatted(targetSql);
+        params.add(ts);
+        params.add(ts);
+        return executeTopicEffect(conn, sql, params);
     }
 
     /**
@@ -107,40 +106,58 @@ final class AdminStore {
         }
     }
 
-    TopicEffect reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
-        if (taskIds.length == 0) {
+    /**
+     * Revives dead letters as fresh ready tasks in one statement: each gets a new task id (assigned in ascending
+     * original task-id order), a new {@code task_body} with {@code revived_from}, and elevated priority 1 so it runs
+     * ahead of tasks queued behind it.
+     */
+    TopicEffect reviveDeadLetters(Connection conn, AdminTarget target) throws SQLException {
+        if (target.isEmpty()) {
             return new TopicEffect(0, Set.of());
         }
-        Instant now = clock.txNow(conn);
-        String deleteSql = """
-            WITH del AS (
+        Timestamp ts = Timestamp.from(clock.txNow(conn));
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.deadLetterSql(conn, params);
+        String sql = """
+            WITH target AS (%s),
+            del AS (
                 DELETE FROM varde.dead_letter d
-                WHERE d.task_id = ANY(?)
-                RETURNING task_id, topic_id, identifier, content_type, payload, headers, system_meta, parent_id, root_id
+                WHERE d.task_id IN (SELECT task_id FROM target)
+                RETURNING d.task_id, d.topic_id, d.identifier, d.content_type, d.payload, d.headers, d.system_meta,
+                          d.parent_id, d.root_id
+            ),
+            src AS MATERIALIZED (
+                SELECT s.*, nextval('varde.task_id_seq') AS new_id
+                FROM (SELECT * FROM del ORDER BY task_id ASC) s
+            ),
+            body AS (
+                INSERT INTO varde.task_body (
+                    id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+                    parent_id, root_id
+                )
+                SELECT s.new_id, ?, s.topic_id, s.identifier, s.content_type, s.payload,
+                       COALESCE(s.headers, '{}'::jsonb),
+                       COALESCE(s.system_meta, '{}'::jsonb) || jsonb_build_object('revived_from', s.task_id),
+                       s.parent_id, s.root_id
+                FROM src s
+            ),
+            rq AS (
+                INSERT INTO varde.run_queue (
+                    task_id, created_at, topic_id, lane_shard, identifier,
+                    dedup_key, coalescable, state, priority, run_at
+                )
+                SELECT s.new_id, ?, s.topic_id,
+                       CASE WHEN COALESCE(t.ordering, 0) = 1 THEN (hashtext(s.identifier) & 63)::smallint END,
+                       s.identifier, NULL, false, 0, 1, ?
+                FROM src s
+                LEFT JOIN varde.topic t ON t.id = s.topic_id
             )
-            SELECT task_id, topic_id, identifier, content_type, payload, headers, system_meta, parent_id, root_id
-            FROM del
-            ORDER BY task_id ASC
-            """;
-        List<RevivedRow> rows = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(deleteSql)) {
-            ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(readRevivedRow(rs));
-                }
-            }
-        }
-        if (rows.isEmpty()) {
-            return new TopicEffect(0, Set.of());
-        }
-
-        Set<Short> topics = new LinkedHashSet<>();
-        for (RevivedRow row : rows) {
-            insertRevivedTask(conn, row, row.contentType(), row.payload(), false, now);
-            topics.add(row.topicId());
-        }
-        return new TopicEffect(rows.size(), Collections.unmodifiableSet(topics));
+            SELECT s.topic_id, count(*)::int FROM src s GROUP BY s.topic_id
+            """.formatted(targetSql);
+        params.add(ts);
+        params.add(ts);
+        params.add(ts);
+        return executeTopicEffect(conn, sql, params);
     }
 
     Optional<Long> reviveDeadLetterWithPayload(
@@ -168,16 +185,15 @@ final class AdminStore {
             }
         }
         String effectiveContentType = contentType != null ? contentType : row.contentType();
-        long newId = insertRevivedTask(conn, row, effectiveContentType, payload, true, now);
+        long newId = insertEditedRevivedTask(conn, row, effectiveContentType, payload, now);
         return Optional.of(newId);
     }
 
-    private static long insertRevivedTask(
+    private static long insertEditedRevivedTask(
         Connection conn,
         RevivedRow row,
         String contentType,
         byte @Nullable [] payload,
-        boolean payloadEdited,
         Instant now
     ) throws SQLException {
         long newId;
@@ -187,27 +203,16 @@ final class AdminStore {
             newId = rs.getLong(1);
         }
 
-        String insertBody = payloadEdited
-            ? """
-              INSERT INTO varde.task_body (
-                  id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-                  parent_id, root_id
-              ) VALUES (
-                  ?, ?, ?, ?, ?, ?, CAST(? AS jsonb),
-                  CAST(? AS jsonb) || jsonb_build_object('revived_from', ?::bigint, 'payload_edited', true),
-                  ?, ?
-              )
-              """
-            : """
-              INSERT INTO varde.task_body (
-                  id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-                  parent_id, root_id
-              ) VALUES (
-                  ?, ?, ?, ?, ?, ?, CAST(? AS jsonb),
-                  CAST(? AS jsonb) || jsonb_build_object('revived_from', ?::bigint),
-                  ?, ?
-              )
-              """;
+        String insertBody = """
+            INSERT INTO varde.task_body (
+                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+                parent_id, root_id
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, CAST(? AS jsonb),
+                CAST(? AS jsonb) || jsonb_build_object('revived_from', ?::bigint, 'payload_edited', true),
+                ?, ?
+            )
+            """;
         Timestamp ts = Timestamp.from(now);
         try (PreparedStatement ps = conn.prepareStatement(insertBody)) {
             ps.setLong(1, newId);
@@ -253,15 +258,18 @@ final class AdminStore {
         return newId;
     }
 
-    TopicEffect discardDeadLetters(Connection conn, long[] taskIds) throws SQLException {
-        if (taskIds.length == 0) {
+    TopicEffect discardDeadLetters(Connection conn, AdminTarget target) throws SQLException {
+        if (target.isEmpty()) {
             return new TopicEffect(0, Set.of());
         }
-        Instant now = clock.txNow(conn);
+        Timestamp ts = Timestamp.from(clock.txNow(conn));
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.deadLetterSql(conn, params);
         String sql = """
-            WITH del AS (
+            WITH target AS (%s),
+            del AS (
                 DELETE FROM varde.dead_letter d
-                WHERE d.task_id = ANY(?)
+                WHERE d.task_id IN (SELECT task_id FROM target)
                 RETURNING d.task_id, d.created_at, d.topic_id, d.identifier, d.claims, d.failures, d.last_error
             ),
             ins AS (
@@ -274,35 +282,96 @@ final class AdminStore {
                 RETURNING topic_id AS tid
             )
             SELECT ins.tid, count(*)::int FROM ins GROUP BY ins.tid
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
-            ps.setTimestamp(2, Timestamp.from(now));
-            return readTopicEffect(ps);
-        }
+            """.formatted(targetSql);
+        params.add(ts);
+        return executeTopicEffect(conn, sql, params);
     }
 
-    TopicEffect runNow(Connection conn, long[] taskIds) throws SQLException {
-        if (taskIds.length == 0) {
+    TopicEffect runNow(Connection conn, AdminTarget target) throws SQLException {
+        if (target.isEmpty()) {
             return new TopicEffect(0, Set.of());
         }
-        Instant now = clock.txNow(conn);
+        Timestamp ts = Timestamp.from(clock.txNow(conn));
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.queueSql(conn, "q.state = 2", List.of(), params);
         String sql = """
-            WITH upd AS (
+            WITH target AS (%s),
+            upd AS (
                 UPDATE varde.run_queue q
                 SET state  = 0,
                     run_at = ?
-                WHERE q.task_id = ANY(?)
+                WHERE q.task_id IN (SELECT task_id FROM target)
                   AND q.state = 2
                 RETURNING q.topic_id AS tid
             )
             SELECT upd.tid, count(*)::int FROM upd GROUP BY upd.tid
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setTimestamp(1, Timestamp.from(now));
-            ps.setArray(2, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
-            return readTopicEffect(ps);
+            """.formatted(targetSql);
+        params.add(ts);
+        return executeTopicEffect(conn, sql, params);
+    }
+
+    /**
+     * Moves ready/scheduled tasks to run at {@code runAt} when it is in the future (they become scheduled). A
+     * {@code runAt} at or before now is exactly {@link #runNow}: scheduled tasks become ready at now, ready tasks are
+     * left as they are. Active tasks are never touched and {@code claims} (the fencing token) is kept, so a
+     * concurrent claim either wins (the row is active and skipped here) or sees the new run time.
+     */
+    TopicEffect reschedule(Connection conn, AdminTarget target, Instant runAt) throws SQLException {
+        if (target.isEmpty()) {
+            return new TopicEffect(0, Set.of());
         }
+        if (!runAt.isAfter(clock.txNow(conn))) {
+            return runNow(conn, target);
+        }
+        Timestamp runTs = Timestamp.from(runAt);
+        // Rows already scheduled at the target time are not re-selected, so a bulk loop terminates
+        String eligible = "q.state IN (0, 2) AND (q.run_at <> ? OR q.state <> 2)";
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.queueSql(conn, eligible, List.of(runTs), params);
+        String sql = """
+            WITH target AS (%s),
+            upd AS (
+                UPDATE varde.run_queue q
+                SET state  = 2,
+                    run_at = ?
+                WHERE q.task_id IN (SELECT task_id FROM target)
+                  AND %s
+                RETURNING q.topic_id AS tid
+            )
+            SELECT upd.tid, count(*)::int FROM upd GROUP BY upd.tid
+            """.formatted(targetSql, eligible);
+        params.add(runTs);
+        params.add(runTs);
+        return executeTopicEffect(conn, sql, params);
+    }
+
+    /**
+     * Changes the priority of ready/scheduled tasks on FIFO topics. SINGULAR tasks are skipped: their per-key
+     * claim order is {@code (priority DESC, task_id ASC)}, which the claim protocol (and {@code model/Shards.tla})
+     * treats as fixed once pushed.
+     */
+    TopicEffect reprioritize(Connection conn, AdminTarget target, short priority) throws SQLException {
+        if (target.isEmpty()) {
+            return new TopicEffect(0, Set.of());
+        }
+        String eligible = """
+            q.state IN (0, 2) AND q.priority <> ?             AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.id = q.topic_id AND t.ordering = 0)""";
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.queueSql(conn, eligible, List.of(priority), params);
+        String sql = """
+            WITH target AS (%s),
+            upd AS (
+                UPDATE varde.run_queue q
+                SET priority = ?
+                WHERE q.task_id IN (SELECT task_id FROM target)
+                  AND %s
+                RETURNING q.topic_id AS tid
+            )
+            SELECT upd.tid, count(*)::int FROM upd GROUP BY upd.tid
+            """.formatted(targetSql, eligible);
+        params.add(priority);
+        params.add(priority);
+        return executeTopicEffect(conn, sql, params);
     }
 
     boolean pauseTopic(Connection conn, short topicId) throws SQLException {
@@ -448,97 +517,90 @@ final class AdminStore {
     record DroppedTopic(short topicId, long deadLetters) {}
 
     Optional<NewTask> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
-        Instant now = clock.txNow(conn);
-        String selectSql = """
-            SELECT o.topic_id, o.identifier, b.content_type, b.payload, b.headers, b.system_meta, b.root_id
-            FROM varde.task_outcome o
-            JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
-            WHERE o.completed_at = ? AND o.task_id = ?
-            """;
-        short topicId;
-        String identifier;
-        String contentType;
-        byte @Nullable [] payload;
-        String headersJson;
-        String systemMetaJson;
-        @Nullable Long existingRootId;
-        try (PreparedStatement ps = conn.prepareStatement(selectSql)) {
-            ps.setTimestamp(1, Timestamp.from(completedAt));
-            ps.setLong(2, taskId);
+        List<Object> params = new ArrayList<>();
+        params.add(taskId);
+        params.add(Timestamp.from(completedAt));
+        List<Replayed> replayed = replay(conn,
+            "SELECT CAST(? AS bigint) AS task_id, CAST(? AS timestamptz) AS completed_at", params);
+        return replayed.isEmpty()
+            ? Optional.empty()
+            : Optional.of(new NewTask(replayed.getFirst().newTaskId(), replayed.getFirst().topicId()));
+    }
+
+    List<Replayed> replayOutcomes(Connection conn, AdminTarget target) throws SQLException {
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.outcomeSql(params);
+        return replay(conn, targetSql, params);
+    }
+
+    /**
+     * Re-pushes finished tasks from their retained {@code task_body} in one statement: each gets a new task id (in
+     * ascending original task-id order) with {@code parent_id} = the original, {@code root_id} kept or set to the
+     * original, and {@code replayed_from} in its system metadata.
+     */
+    private List<Replayed> replay(Connection conn, String targetSql, List<Object> params) throws SQLException {
+        Timestamp ts = Timestamp.from(clock.txNow(conn));
+        String sql = """
+            WITH target AS (%s),
+            src AS MATERIALIZED (
+                SELECT s.*, nextval('varde.task_id_seq') AS new_id
+                FROM (
+                    SELECT o.task_id, o.topic_id, o.identifier, b.content_type, b.payload, b.headers,
+                           b.system_meta, b.root_id
+                    FROM target tg
+                    JOIN varde.task_outcome o ON o.completed_at = tg.completed_at AND o.task_id = tg.task_id
+                    JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
+                    ORDER BY o.task_id ASC
+                ) s
+            ),
+            body AS (
+                INSERT INTO varde.task_body (
+                    id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
+                    parent_id, root_id
+                )
+                SELECT s.new_id, ?, s.topic_id, s.identifier, s.content_type, s.payload,
+                       COALESCE(s.headers, '{}'::jsonb),
+                       COALESCE(s.system_meta, '{}'::jsonb) || jsonb_build_object('replayed_from', s.task_id),
+                       s.task_id, COALESCE(s.root_id, s.task_id)
+                FROM src s
+            ),
+            rq AS (
+                INSERT INTO varde.run_queue (
+                    task_id, created_at, topic_id, lane_shard, identifier,
+                    dedup_key, coalescable, state, priority, run_at
+                )
+                SELECT s.new_id, ?, s.topic_id,
+                       CASE WHEN COALESCE(t.ordering, 0) = 1 THEN (hashtext(s.identifier) & 63)::smallint END,
+                       s.identifier, NULL, false, 0, 0, ?
+                FROM src s
+                LEFT JOIN varde.topic t ON t.id = s.topic_id
+            )
+            SELECT s.task_id, s.new_id, s.topic_id FROM src s ORDER BY s.task_id ASC
+            """.formatted(targetSql);
+        List<Object> all = new ArrayList<>(params);
+        all.add(ts);
+        all.add(ts);
+        all.add(ts);
+        List<Replayed> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            AdminTarget.bind(ps, all);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    return Optional.empty();
+                while (rs.next()) {
+                    out.add(new Replayed(rs.getLong(1), rs.getLong(2), rs.getShort(3)));
                 }
-                topicId = rs.getShort(1);
-                identifier = rs.getString(2);
-                contentType = rs.getString(3);
-                payload = rs.getBytes(4);
-                headersJson = rs.getString(5);
-                systemMetaJson = rs.getString(6);
-                long rawRoot = rs.getLong(7);
-                existingRootId = rs.wasNull() ? null : rawRoot;
             }
         }
+        return out;
+    }
 
-        long newId;
-        try (PreparedStatement ps = conn.prepareStatement("SELECT nextval('varde.task_id_seq')");
-             ResultSet rs = ps.executeQuery()) {
-            rs.next();
-            newId = rs.getLong(1);
-        }
-
-        Timestamp ts = Timestamp.from(now);
-        String insertBody = """
-            INSERT INTO varde.task_body (
-                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-                parent_id, root_id
-            ) VALUES (
-                ?, ?, ?, ?, ?, ?, CAST(? AS jsonb),
-                CAST(? AS jsonb) || jsonb_build_object('replayed_from', ?::bigint),
-                ?, ?
-            )
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(insertBody)) {
-            ps.setLong(1, newId);
-            ps.setTimestamp(2, ts);
-            ps.setShort(3, topicId);
-            ps.setString(4, identifier);
-            ps.setString(5, contentType);
-            if (payload != null) {
-                ps.setBytes(6, payload);
-            } else {
-                ps.setNull(6, Types.BINARY);
+    /** Ordering code of a topic (0 = FIFO, 1 = SINGULAR), or empty if unknown. */
+    Optional<Short> topicOrdering(Connection conn, short topicId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT ordering FROM varde.topic WHERE id = ?")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(rs.getShort(1)) : Optional.empty();
             }
-            ps.setString(7, headersJson != null ? headersJson : "{}");
-            ps.setString(8, systemMetaJson != null ? systemMetaJson : "{}");
-            ps.setLong(9, taskId);
-            ps.setLong(10, taskId);
-            ps.setLong(11, existingRootId != null ? existingRootId : taskId);
-            ps.executeUpdate();
         }
-
-        String insertQueue = """
-            INSERT INTO varde.run_queue (
-                task_id, created_at, topic_id, lane_shard, identifier,
-                dedup_key, coalescable, state, priority, run_at
-            )
-            SELECT ?, ?, ?,
-                   CASE WHEN COALESCE((SELECT ordering FROM varde.topic WHERE id = ?), 0) = 1
-                        THEN (hashtext(?) & 63)::smallint
-                        ELSE NULL::smallint END,
-                   ?, NULL, false, 0, 0, ?
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
-            ps.setLong(1, newId);
-            ps.setTimestamp(2, ts);
-            ps.setShort(3, topicId);
-            ps.setShort(4, topicId);
-            ps.setString(5, identifier);
-            ps.setString(6, identifier);
-            ps.setTimestamp(7, ts);
-            ps.executeUpdate();
-        }
-        return Optional.of(new NewTask(newId, topicId));
     }
 
     VardeAdmin.TopicStats topicStats(Connection conn, short topicId) throws SQLException {
@@ -656,26 +718,50 @@ final class AdminStore {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setShort(1, topicId);
             ps.setInt(2, limit);
-            List<VardeAdmin.DeadLetterTask> result = new ArrayList<>();
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    result.add(new VardeAdmin.DeadLetterTask(
-                        rs.getLong(1),
-                        topicName,
-                        rs.getString(2),
-                        rs.getInt(3),
-                        rs.getInt(4),
-                        rs.getTimestamp(5).toInstant(),
-                        rs.getTimestamp(6).toInstant(),
-                        rs.getString(7),
-                        rs.getBytes(8),
-                        HeadersJson.decode(rs.getString(9)),
-                        rs.getString(10)
-                    ));
-                }
-            }
-            return result;
+            return readDeadLetters(ps, topicName);
         }
+    }
+
+    List<VardeAdmin.DeadLetterTask> deadLetters(
+        Connection conn, short topicId, String topicName, long afterTaskId, int limit
+    ) throws SQLException {
+        String sql = """
+            SELECT task_id, identifier, claims, failures, created_at, dead_at,
+                   content_type, payload, headers, last_error
+            FROM varde.dead_letter
+            WHERE topic_id = ? AND task_id > ?
+            ORDER BY task_id ASC
+            LIMIT ?
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setLong(2, afterTaskId);
+            ps.setInt(3, limit);
+            return readDeadLetters(ps, topicName);
+        }
+    }
+
+    private static List<VardeAdmin.DeadLetterTask> readDeadLetters(PreparedStatement ps, String topicName)
+            throws SQLException {
+        List<VardeAdmin.DeadLetterTask> result = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                result.add(new VardeAdmin.DeadLetterTask(
+                    rs.getLong(1),
+                    topicName,
+                    rs.getString(2),
+                    rs.getInt(3),
+                    rs.getInt(4),
+                    rs.getTimestamp(5).toInstant(),
+                    rs.getTimestamp(6).toInstant(),
+                    rs.getString(7),
+                    rs.getBytes(8),
+                    HeadersJson.decode(rs.getString(9)),
+                    rs.getString(10)
+                ));
+            }
+        }
+        return result;
     }
 
     Optional<VardeAdmin.TaskSummary> findTask(Connection conn, long taskId) throws SQLException {
@@ -944,6 +1030,13 @@ final class AdminStore {
             progress,
             rs.getString(13)
         );
+    }
+
+    private static TopicEffect executeTopicEffect(Connection conn, String sql, List<Object> params) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            AdminTarget.bind(ps, params);
+            return readTopicEffect(ps);
+        }
     }
 
     private static TopicEffect readTopicEffect(PreparedStatement ps) throws SQLException {

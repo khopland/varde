@@ -219,8 +219,18 @@ public final class PostgresProtocol {
         return adminStore.deadLetters(conn, topicId, topicName, limit);
     }
 
+    List<VardeAdmin.DeadLetterTask> deadLetters(
+        Connection conn, short topicId, String topicName, long afterTaskId, int limit
+    ) throws SQLException {
+        return adminStore.deadLetters(conn, topicId, topicName, afterTaskId, limit);
+    }
+
     public TopicEffect reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
-        return adminStore.reviveDeadLetters(conn, taskIds);
+        return adminStore.reviveDeadLetters(conn, AdminTarget.ids(taskIds));
+    }
+
+    public TopicEffect reviveDeadLetters(Connection conn, AdminTarget target) throws SQLException {
+        return adminStore.reviveDeadLetters(conn, target);
     }
 
     public Optional<Long> reviveDeadLetterWithPayload(
@@ -234,11 +244,38 @@ public final class PostgresProtocol {
     }
 
     public TopicEffect discardDeadLetters(Connection conn, long[] taskIds) throws SQLException {
-        return adminStore.discardDeadLetters(conn, taskIds);
+        return adminStore.discardDeadLetters(conn, AdminTarget.ids(taskIds));
+    }
+
+    public TopicEffect discardDeadLetters(Connection conn, AdminTarget target) throws SQLException {
+        return adminStore.discardDeadLetters(conn, target);
     }
 
     public TopicEffect runNow(Connection conn, long[] taskIds) throws SQLException {
-        return adminStore.runNow(conn, taskIds);
+        return adminStore.runNow(conn, AdminTarget.ids(taskIds));
+    }
+
+    public TopicEffect runNow(Connection conn, AdminTarget target) throws SQLException {
+        return adminStore.runNow(conn, target);
+    }
+
+    /** Moves ready/scheduled tasks to run at {@code runAt} (scheduled if it is in the future, ready otherwise). */
+    public TopicEffect reschedule(Connection conn, AdminTarget target, Instant runAt) throws SQLException {
+        return adminStore.reschedule(conn, target, runAt);
+    }
+
+    /** Sets the priority of ready/scheduled tasks on FIFO topics; SINGULAR tasks are skipped. */
+    public TopicEffect reprioritize(Connection conn, AdminTarget target, short priority) throws SQLException {
+        return adminStore.reprioritize(conn, target, priority);
+    }
+
+    /** Replays the finished tasks a selector target matches, lowest original task id first. */
+    public List<Replayed> replayOutcomes(Connection conn, AdminTarget target) throws SQLException {
+        return adminStore.replayOutcomes(conn, target);
+    }
+
+    Optional<Short> topicOrdering(Connection conn, short topicId) throws SQLException {
+        return adminStore.topicOrdering(conn, topicId);
     }
 
     public boolean pauseTopic(Connection conn, short topicId) throws SQLException {
@@ -290,7 +327,11 @@ public final class PostgresProtocol {
     }
 
     public TopicEffect cancelTasks(Connection conn, long[] taskIds) throws SQLException {
-        return adminStore.cancelTasks(conn, taskIds);
+        return adminStore.cancelTasks(conn, AdminTarget.ids(taskIds));
+    }
+
+    public TopicEffect cancelTasks(Connection conn, AdminTarget target) throws SQLException {
+        return adminStore.cancelTasks(conn, target);
     }
 
     public int cancelPending(Connection conn, short topicId, String identifier) throws SQLException {
@@ -404,6 +445,9 @@ public final class PostgresProtocol {
     public record TopicEffect(int affected, Set<Short> topicIds) {}
 
     public record NewTask(long taskId, short topicId) {}
+
+    /** One replayed task: the original task id, the new task id, and its topic. */
+    public record Replayed(long originalTaskId, long newTaskId, short topicId) {}
 
     public record ExpiredPartition(String parentRel, String partitionRel, boolean detachPending) {}
 

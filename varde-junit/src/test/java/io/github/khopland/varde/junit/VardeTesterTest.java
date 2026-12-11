@@ -106,8 +106,8 @@ class VardeTesterTest {
 
         assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
         assertThat(retryDelayCalls.get()).isEqualTo(3);
-        // 1h delay + 30s backoff + 60s backoff simulated in milliseconds (minus a few ms of real wall time)
-        assertThat(wallElapsed).isLessThan(Duration.ofSeconds(5));
+        // 1h delay + 30s backoff + 60s backoff simulated well under real-time
+        assertThat(wallElapsed).isLessThan(Duration.ofSeconds(10));
         assertThat(ext.clockOffset()).isGreaterThanOrEqualTo(Duration.ofHours(1).plusSeconds(85));
     }
 

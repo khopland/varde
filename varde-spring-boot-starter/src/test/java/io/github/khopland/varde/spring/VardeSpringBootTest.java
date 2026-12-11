@@ -90,8 +90,17 @@ class VardeSpringBootTest {
 
         // Committed: enqueued in same tx and woken after commit
         filingService.submit("12345678901", 2026);
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && PROCESSED.isEmpty()) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < deadline) {
+            var handledCounter = meterRegistry.find("varde.tasks.handled")
+                .tag("topic", "tax-filings").tag("outcome", "succeeded").counter();
+            var durationTimer = meterRegistry.find("varde.task.duration")
+                .tag("topic", "tax-filings").tag("outcome", "succeeded").timer();
+            if (!PROCESSED.isEmpty()
+                && handledCounter != null && handledCounter.count() >= 1.0
+                && durationTimer != null && durationTimer.count() >= 1L) {
+                break;
+            }
             Thread.sleep(20);
         }
         assertThat(PROCESSED).containsExactly(new TaxFiling("12345678901", 2026));

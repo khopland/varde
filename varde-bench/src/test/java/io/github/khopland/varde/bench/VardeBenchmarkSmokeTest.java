@@ -58,6 +58,8 @@ class VardeBenchmarkSmokeTest {
         assertThat(VardeBenchmark.parseArgs(new String[] {"--duration=2m", "--rate=50"}))
             .extracting(VardeBenchmark.Config::duration, VardeBenchmark.Config::rate)
             .containsExactly(Duration.ofMinutes(2), 50);
+        assertThat(VardeBenchmark.parseArgs(new String[] {"--prepare-threshold=1"}).prepareThreshold()).isEqualTo(1);
+        assertThat(VardeBenchmark.parseArgs(new String[0]).prepareThreshold()).isNull();
     }
 
     @ParameterizedTest

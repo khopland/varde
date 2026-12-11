@@ -334,6 +334,26 @@ These are deliberate choices, not omissions:
 | `varde.crypto.migrate-schema` | inherits `varde.migrate-schema` | Auto-create the `varde.crypto_key` table |
 | `varde.crypto.enabled` | `true` | Set `false` to skip the crypto auto-configuration |
 
+## Partitions & JDBC Settings
+
+`varde.task_body` and `varde.task_outcome` are range-partitioned by UTC day. With `manage-partitions=true`, Varde
+keeps partitions for yesterday through today + 3 days: on startup, then every 6 hours from housekeeping. When all of
+them already exist this check is one read-only catalog query, with no lock and no DDL. The window ahead is short on
+purpose. Postgres plans every attached partition for the statements that join `task_body` (claims, replay, dead
+letters), so each empty future partition adds planning work to the hot path. If housekeeping stops, the partitions
+already created last at least 72 hours past its last successful run, and `VardeHealth` turns `DEGRADED` as soon as a partition for today through today + 2 is missing.
+With `manage-partitions=false`, whatever creates partitions for you (a DBA job, `pg_partman`) must keep at least
+today through today + 2 covered.
+
+Varde runs a small, fixed set of statements, so pgjdbc's server-side prepared statements suit it. Keep them on: leave
+`prepareThreshold` at its default of `5` (or anything above `0`) and leave `preparedStatementCacheQueries` at `256` or
+more. Lowering `prepareThreshold` to `1` made no measurable difference in our runs. Postgres still builds five custom
+plans for each prepared statement before it considers a generic one, so the planning count per connection barely
+changes. Behind PgBouncer in transaction mode, server-side prepared statements need PgBouncer 1.21+ with
+`max_prepared_statements` set. On older versions set `prepareThreshold=0`.
+
+`varde-bench` takes `--prepare-threshold=<n>` to compare settings.
+
 ## Modules
 
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.

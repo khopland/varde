@@ -167,8 +167,21 @@ public final class PostgresProtocol {
         return housekeepingStore.promoteAndExpire(conn, limit);
     }
 
+    /**
+     * Daily partitions kept ahead of today (UTC). Every attached partition is planned (and, for generic plans,
+     * initialized) by statements that join {@code task_body} or insert into {@code task_outcome}, so the horizon
+     * is kept short: housekeeping re-runs {@link #ensurePartitions(Connection)} every 6 hours, and if it stops, the
+     * partitions it already created last at least 72 hours past its last successful run. {@code VardeHealth} turns DEGRADED as soon as any partition for
+     * today through today + 2 is missing.
+     */
+    public static final int PARTITION_DAYS_AHEAD = 3;
+
+    /** Daily partitions kept behind today (UTC), for rows whose {@code created_at} is slightly in the past. */
+    public static final int PARTITION_DAYS_BACK = 1;
+
+    /** Ensures the default partition window; a single catalog query when every partition already exists. */
     public int ensurePartitions(Connection conn) throws SQLException {
-        return partitionManager.ensurePartitions(conn, 1, 14);
+        return partitionManager.ensurePartitions(conn, PARTITION_DAYS_BACK, PARTITION_DAYS_AHEAD);
     }
 
     public int ensurePartitions(Connection conn, Instant center, int daysBack, int daysAhead) throws SQLException {

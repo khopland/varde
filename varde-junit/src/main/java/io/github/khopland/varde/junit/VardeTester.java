@@ -262,6 +262,18 @@ public final class VardeTester {
             for (VardeEngine engine : engines) {
                 engine.setTopicHold(previous.get(engine));
             }
+            // A slot that passed its hold check while `allowed` was released may still be about to claim.
+            // Wait for it before returning, so nothing claims `allowed` after the hold is back in place
+            // (e.g. a retry that a later advanceClock makes due).
+            if (isHeldEverywhere(allowed)) {
+                long releaseDeadline = System.nanoTime() + timeout.toNanos();
+                while (anyBusy(allowed)) {
+                    if (System.nanoTime() > releaseDeadline) {
+                        throw new AssertionError("Timed out re-holding topic " + allowed + " after " + timeout);
+                    }
+                    sleepQuietly(1);
+                }
+            }
         });
         try {
             // First hold every topic until any in-flight work on other topics finishes, then release allowed
@@ -584,6 +596,15 @@ public final class VardeTester {
     private boolean anyInFlight() {
         for (VardeEngine engine : engines) {
             if (engine.hasInFlightWorkers()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean anyBusy(String topicName) {
+        for (VardeEngine engine : engines) {
+            if (engine.hasBusyWorkers(topicName)) {
                 return true;
             }
         }

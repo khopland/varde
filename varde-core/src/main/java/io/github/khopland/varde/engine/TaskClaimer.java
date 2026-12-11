@@ -14,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Claims ready tasks for a live worker node in either {@code FIFO} or 64-way sharded {@code SINGULAR} mode.
  *
@@ -437,6 +439,32 @@ final class TaskClaimer {
         return claimFifoWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros);
     }
 
+    /** True when the (non-authoritative) ordering hint says the topic is FIFO, i.e. a claim is one statement. */
+    boolean isFifoHint(short topicId) {
+        return orderingHint(topicId) == 0;
+    }
+
+    /**
+     * Single-statement FIFO claim, safe to run with {@code autoCommit = true}: the whole claim (liveness
+     * and topic checks, cancel drain, lock and activate) is one atomic statement.
+     *
+     * @return the claimed rows, or {@code null} when the topic turned out to be {@code SINGULAR}; the
+     *     statement then made no changes, the ordering hint is updated, and the caller must claim again
+     *     inside an explicit transaction (SINGULAR claims hold transaction-scoped shard locks across statements)
+     */
+    @Nullable List<ClaimedRow> claimFifoSingleStatement(Connection conn, short topicId, long nodeId, int limit)
+            throws SQLException {
+        if (limit <= 0) {
+            return List.of();
+        }
+        FifoClaim res = runFifoWithContext(conn, topicId, nodeId, limit, clock.offsetMicros());
+        if (res.redirectTxNow() != null) {
+            recordOrderingHint(topicId, (short) 1);
+            return null;
+        }
+        return res.rows();
+    }
+
     private List<ClaimedRow> claimFifoWithContext(
         Connection conn,
         short topicId,
@@ -445,8 +473,24 @@ final class TaskClaimer {
         int startShard,
         long offsetMicros
     ) throws SQLException {
+        FifoClaim res = runFifoWithContext(conn, topicId, nodeId, limit, offsetMicros);
+        Instant redirectTxNow = res.redirectTxNow();
+        if (redirectTxNow != null) {
+            recordOrderingHint(topicId, (short) 1);
+            return claimSingular(conn, topicId, res.redirectBlockDl(), nodeId, limit, startShard, redirectTxNow);
+        }
+        return res.rows();
+    }
+
+    private static FifoClaim runFifoWithContext(
+        Connection conn,
+        short topicId,
+        long nodeId,
+        int limit,
+        long offsetMicros
+    ) throws SQLException {
         List<ClaimedRow> rows = new ArrayList<>();
-        Boolean redirectBlockDl = null;
+        boolean redirectBlockDl = false;
         Instant redirectTxNow = null;
 
         try (PreparedStatement ps = conn.prepareStatement(SQL_CLAIM_FIFO_WITH_CONTEXT)) {
@@ -471,14 +515,11 @@ final class TaskClaimer {
                 }
             }
         }
-
-        if (redirectBlockDl != null && redirectTxNow != null) {
-            recordOrderingHint(topicId, (short) 1);
-            return claimSingular(conn, topicId, redirectBlockDl, nodeId, limit, startShard, redirectTxNow);
-        }
         rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-        return rows;
+        return new FifoClaim(rows, redirectBlockDl, redirectTxNow);
     }
+
+    private record FifoClaim(List<ClaimedRow> rows, boolean redirectBlockDl, @Nullable Instant redirectTxNow) {}
 
     List<ClaimedRow> claimFifoBody(
         Connection conn,

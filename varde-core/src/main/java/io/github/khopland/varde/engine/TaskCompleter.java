@@ -117,10 +117,16 @@ final class TaskCompleter {
     }
 
     /**
-     * Single-RTT E1 {@code completeAndClaim} for FIFO topics: completes {@code doneTaskIds} (fenced on
-     * {@code task_id, claims, node_id, state = 1}), checks node liveness + topic unpaused/ordering, and
-     * only if all {@code expected} unique tasks were completed and the topic is unpaused FIFO, drains
-     * cancel-requested rows and claims the next batch in the same statement.
+     * Single-RTT E1 {@code completeAndClaim} for FIFO topics, atomic on its own so it is safe under
+     * {@code autoCommit = true}.
+     *
+     * <p>{@code locked} first locks every still-owned {@code (task_id, claims)} row ({@code node_id} and
+     * {@code state = 1} fenced) with {@code FOR UPDATE}. Every write — the completion {@code DELETE}, the
+     * {@code task_outcome} inserts, the cancel drain and the next-batch claim — is gated on {@code gate.ok}:
+     * all {@code expected} unique tasks are still owned. A fenced batch therefore makes zero changes and
+     * reports {@code done_count = 0}, which the caller turns into {@code SQLSTATE_FENCED}. Rows locked by
+     * {@code locked} cannot change before the {@code DELETE}, so a passed gate always deletes all of them.
+     * The claim additionally requires a live node and an unpaused FIFO topic.
      */
     static final String SQL_COMPLETE_AND_CLAIM_FIFO = """
         WITH ts AS (
@@ -143,10 +149,22 @@ final class TaskCompleter {
             SELECT DISTINCT u.id, u.claims
             FROM unnest(?, ?) AS u(id, claims)
         ),
+        locked AS MATERIALIZED (
+            SELECT q.task_id
+            FROM uniq u
+            JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
+            WHERE q.node_id = ?
+              AND q.state   = 1
+            FOR UPDATE OF q
+        ),
+        gate AS (
+            SELECT ((SELECT count(*) FROM locked) = ?) AS ok
+        ),
         del AS (
             DELETE FROM varde.run_queue q
             USING uniq u
-            WHERE q.task_id = u.id
+            WHERE (SELECT g.ok FROM gate g)
+              AND q.task_id = u.id
               AND q.claims  = u.claims
               AND q.node_id = ?
               AND q.state   = 1
@@ -160,7 +178,7 @@ final class TaskCompleter {
             WHERE q.task_id IN (
                 SELECT q2.task_id
                 FROM varde.run_queue q2
-                WHERE (SELECT ds.done_count = ? FROM del_stats ds)
+                WHERE (SELECT g.ok FROM gate g)
                   AND (SELECT c.can_claim AND c.ordering = 0 FROM ctx c)
                   AND q2.topic_id = ?
                   AND q2.state = 0
@@ -186,7 +204,7 @@ final class TaskCompleter {
         picked AS (
             SELECT q.ctid AS tid, q.task_id
             FROM varde.run_queue q
-            WHERE (SELECT ds.done_count = ? FROM del_stats ds)
+            WHERE (SELECT g.ok FROM gate g)
               AND (SELECT c.can_claim AND c.ordering = 0 FROM ctx c)
               AND q.topic_id = ?
               AND q.state = 0
@@ -317,11 +335,7 @@ final class TaskCompleter {
         int claimLimit,
         int startShard
     ) throws SQLException {
-        Set<Long> uniqueIds = new HashSet<>();
-        for (long id : doneTaskIds) {
-            uniqueIds.add(id);
-        }
-        int expected = uniqueIds.size();
+        int expected = countUnique(doneTaskIds);
         if (expected == 0) {
             return claimer.claim(conn, topicId, nodeId, claimLimit, startShard);
         }
@@ -354,6 +368,66 @@ final class TaskCompleter {
         int startShard,
         long offsetMicros
     ) throws SQLException {
+        FifoCompleteAndClaim res = runCompleteAndClaimFifo(
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, offsetMicros
+        );
+        Instant txNow = res.txNow();
+        if (res.redirectToSingular() && txNow != null) {
+            claimer.recordOrderingHint(topicId, (short) 1);
+            return claimer.claimSingular(conn, topicId, res.blockDl(), nodeId, claimLimit, startShard, txNow);
+        }
+        return res.rows();
+    }
+
+    /**
+     * Single-statement FIFO E1 {@code completeAndClaim}, safe to run with {@code autoCommit = true}
+     * (see {@link #SQL_COMPLETE_AND_CLAIM_FIFO}). A fenced batch throws {@code SQLSTATE_FENCED} after the
+     * statement made zero changes.
+     *
+     * @return the next claimed batch, or {@code null} when the batch was completed but the topic turned
+     *     out to be {@code SINGULAR}: the ordering hint is updated and the caller must claim separately
+     *     inside an explicit transaction
+     */
+    @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        short topicId,
+        int claimLimit
+    ) throws SQLException {
+        int expected = countUnique(doneTaskIds);
+        if (expected == 0 || claimLimit <= 0) {
+            throw new IllegalArgumentException("single-statement completeAndClaim needs tasks and a claim limit");
+        }
+        FifoCompleteAndClaim res = runCompleteAndClaimFifo(
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, clock.offsetMicros()
+        );
+        if (res.redirectToSingular()) {
+            claimer.recordOrderingHint(topicId, (short) 1);
+            return null;
+        }
+        return res.rows();
+    }
+
+    private static int countUnique(long[] ids) {
+        Set<Long> uniqueIds = new HashSet<>();
+        for (long id : ids) {
+            uniqueIds.add(id);
+        }
+        return uniqueIds.size();
+    }
+
+    private static FifoCompleteAndClaim runCompleteAndClaimFifo(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        int expected,
+        short topicId,
+        int claimLimit,
+        long offsetMicros
+    ) throws SQLException {
         int doneCount = 0;
         Short ordering = null;
         boolean blockDl = false;
@@ -369,10 +443,10 @@ final class TaskCompleter {
             ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
             ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
             ps.setLong(7, nodeId);
-            ps.setInt(8, expected);
-            ps.setShort(9, topicId);
-            ps.setInt(10, claimLimit);
-            ps.setInt(11, expected);
+            ps.setLong(8, expected);
+            ps.setLong(9, nodeId);
+            ps.setShort(10, topicId);
+            ps.setInt(11, claimLimit);
             ps.setShort(12, topicId);
             ps.setInt(13, claimLimit);
             ps.setLong(14, nodeId);
@@ -394,18 +468,25 @@ final class TaskCompleter {
         }
 
         if (doneCount < expected) {
+            // The gate failed: the statement deleted, inserted and claimed nothing
             throw fencedException(expected, doneCount);
         }
         if (ordering == null || !canClaim || txNow == null) {
-            return List.of();
+            return new FifoCompleteAndClaim(List.of(), false, false, txNow);
         }
         if (ordering == 1) {
-            claimer.recordOrderingHint(topicId, (short) 1);
-            return claimer.claimSingular(conn, topicId, blockDl, nodeId, claimLimit, startShard, txNow);
+            return new FifoCompleteAndClaim(List.of(), true, blockDl, txNow);
         }
         rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-        return rows;
+        return new FifoCompleteAndClaim(rows, false, blockDl, txNow);
     }
+
+    private record FifoCompleteAndClaim(
+        List<ClaimedRow> rows,
+        boolean redirectToSingular,
+        boolean blockDl,
+        @Nullable Instant txNow
+    ) {}
 
     private List<ClaimedRow> completeAndClaimSingular(
         Connection conn,
@@ -877,24 +958,29 @@ final class TaskCompleter {
         }
     }
 
-    int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, Instant[] runAts) throws SQLException {
+    /**
+     * Reschedules owned active tasks ({@code Decision.later}) in one statement, computing each
+     * {@code run_at} server-side as {@code now() + clock offset + delayMicros[i]} so no separate
+     * {@code SELECT now()} round trip is needed.
+     */
+    int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros)
+            throws SQLException {
         if (taskIds.length == 0) {
             return 0;
         }
-        Timestamp[] ts = new Timestamp[runAts.length];
-        for (int i = 0; i < runAts.length; i++) {
-            ts[i] = Timestamp.from(runAts[i]);
-        }
         String sql = """
+            WITH ctx AS (
+                SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now
+            )
             UPDATE varde.run_queue q
-            SET state               = CASE WHEN u.run_at <= (now() + (?::bigint * interval '1 microsecond')) THEN 0 ELSE 2 END,
+            SET state               = CASE WHEN u.delay_us <= 0 THEN 0 ELSE 2 END,
                 node_id             = NULL,
-                run_at              = u.run_at,
+                run_at              = ctx.ts_now + (GREATEST(u.delay_us, 0) * interval '1 microsecond'),
                 cancel_requested_at = NULL,
                 progress            = NULL,
                 progress_message    = NULL,
                 progress_at         = NULL
-            FROM unnest(?, ?, ?) AS u(id, claims, run_at)
+            FROM ctx, unnest(?, ?, ?) AS u(id, claims, delay_us)
             WHERE q.task_id = u.id
               AND q.claims  = u.claims
               AND q.node_id = ?
@@ -904,7 +990,7 @@ final class TaskCompleter {
             ps.setLong(1, clock.offsetMicros());
             ps.setArray(2, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(3, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
-            ps.setArray(4, conn.createArrayOf("timestamptz", ts));
+            ps.setArray(4, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(delayMicros)));
             ps.setLong(5, nodeId);
             return ps.executeUpdate();
         }

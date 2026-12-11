@@ -359,6 +359,32 @@ final class TaskPusher {
         this.clock = clock;
     }
 
+    /**
+     * True when {@link #pushBatch} writes {@code items} with exactly one data-modifying statement (all
+     * items are of one kind: plain appends, {@code dedupKey} pushes or {@code COALESCE} pushes), so the
+     * push is atomic on its own and may run with {@code autoCommit = true}. The rare dedup race lookup that
+     * may follow is read-only.
+     */
+    static boolean isSingleStatement(List<EncodedPush> items) {
+        if (items.isEmpty()) {
+            return false;
+        }
+        int kind = kindOf(items.getFirst());
+        for (int i = 1; i < items.size(); i++) {
+            if (kindOf(items.get(i)) != kind) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int kindOf(EncodedPush item) {
+        if (item.dedupKey() != null) {
+            return KIND_DEDUP;
+        }
+        return item.coalescable() ? KIND_COALESCE : KIND_APPEND;
+    }
+
     List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
         if (items.isEmpty()) {
             return List.of();

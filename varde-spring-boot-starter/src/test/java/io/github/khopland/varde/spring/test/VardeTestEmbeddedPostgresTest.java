@@ -164,21 +164,29 @@ class VardeTestEmbeddedPostgresTest {
     @Test
     @Order(5)
     void drainOnlyAndClaimOnlyIsolateOnePipelineStage() {
-        varde.push(TaskDraft.of(WORK, "stage", "push-next"));
-        tester.drainOnly(WORK);
-        assertThat(NEXT_HANDLED).isEmpty();
-        assertThat(varde.admin().stats(NEXT).ready()).isEqualTo(1);
-        tester.assertPushed(NEXT, 1);
-        assertThat(tester.pushedPayloads(NEXT)).containsExactly("from:stage");
+        // Manual processing keeps every topic held once drainOnly/claimOnly return, so the queued
+        // downstream task can be asserted without racing NEXT's background workers.
+        tester.setManualProcessing(true);
+        try {
+            varde.push(TaskDraft.of(WORK, "stage", "push-next"));
+            tester.drainOnly(WORK);
+            assertThat(NEXT_HANDLED).isEmpty();
+            assertThat(varde.admin().stats(NEXT).ready()).isEqualTo(1);
+            tester.assertPushed(NEXT, 1);
+            assertThat(tester.pushedPayloads(NEXT)).containsExactly("from:stage");
 
-        try (VardeTester.Hold _ = tester.claimOnly(WORK)) {
-            varde.push(TaskDraft.of(WORK, "stage-2", "push-next"));
-            tester.drain(WORK);
-            assertThat(NEXT_HANDLED).doesNotContain("from:stage-2");
-            assertThat(tester.pushedPayloads(NEXT)).containsExactly("from:stage", "from:stage-2");
+            try (VardeTester.Hold _ = tester.claimOnly(WORK)) {
+                varde.push(TaskDraft.of(WORK, "stage-2", "push-next"));
+                tester.drain(WORK);
+                assertThat(NEXT_HANDLED).doesNotContain("from:stage-2");
+                assertThat(tester.pushedPayloads(NEXT)).containsExactly("from:stage", "from:stage-2");
+            }
+            assertThat(varde.admin().stats(NEXT).ready()).isEqualTo(2);
+            tester.drain(NEXT);
+            assertThat(NEXT_HANDLED).containsExactlyInAnyOrder("from:stage", "from:stage-2");
+        } finally {
+            tester.setManualProcessing(false);
         }
-        tester.drain(NEXT);
-        assertThat(NEXT_HANDLED).containsExactlyInAnyOrder("from:stage", "from:stage-2");
     }
 
     @Test

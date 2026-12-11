@@ -248,6 +248,48 @@ class PlanAuditTest {
             assertThat(failLockPlan).contains("run_queue_active_node_idx");
             assertThat(failLockPlan).doesNotContain("Seq Scan on run_queue");
 
+            // FIFO E1 completeAndClaim gate: locks the expected owned rows (FOR UPDATE) before any write is allowed
+            String e1GatePlan = explain(conn, """
+                WITH uniq AS (
+                    SELECT DISTINCT u.id, u.claims FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
+                ),
+                locked AS MATERIALIZED (
+                    SELECT q.task_id
+                    FROM uniq u
+                    JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
+                    WHERE q.node_id = ? AND q.state = 1
+                    FOR UPDATE OF q
+                )
+                SELECT (SELECT count(*) FROM locked) = ?
+                """,
+                conn.createArrayOf("bigint", new Long[] { lastFifoId }),
+                conn.createArrayOf("int4", new Integer[] { lastFifoClaim }),
+                nodeId,
+                1L);
+            assertThat(e1GatePlan).contains("LockRows");
+            assertThat(e1GatePlan).containsAnyOf("run_queue_active_node_idx", "run_queue_pkey");
+            assertThat(e1GatePlan).doesNotContain("Seq Scan on run_queue");
+
+            // Decision.later: 1-RTT reschedule computing run_at = now() + offset + delay inside the UPDATE
+            String laterPlan = explain(conn, """
+                WITH ctx AS (
+                    SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now
+                )
+                UPDATE varde.run_queue q
+                SET state  = CASE WHEN u.delay_us <= 0 THEN 0 ELSE 2 END,
+                    node_id = NULL,
+                    run_at = ctx.ts_now + (GREATEST(u.delay_us, 0) * interval '1 microsecond')
+                FROM ctx, unnest(?::bigint[], ?::int4[], ?::bigint[]) AS u(id, claims, delay_us)
+                WHERE q.task_id = u.id AND q.claims = u.claims AND q.node_id = ? AND q.state = 1
+                """,
+                0L,
+                conn.createArrayOf("bigint", new Long[] { lastFifoId }),
+                conn.createArrayOf("int4", new Integer[] { lastFifoClaim }),
+                conn.createArrayOf("bigint", new Long[] { 60_000_000L }),
+                nodeId);
+            assertThat(laterPlan).containsAnyOf("run_queue_active_node_idx", "run_queue_pkey");
+            assertThat(laterPlan).doesNotContain("Seq Scan on run_queue");
+
             // Fused 1-RTT heartbeat: renew + (optional) progress flush + active/cancel read, gated on the renewal
             String tickPlan = explain(conn, FusedBackgroundSql.NODE_TICK, 0L, 30_000L, nodeId);
             assertThat(tickPlan).contains("run_queue_active_node_idx");

@@ -935,6 +935,19 @@ public final class VardeEngine implements Varde {
     }
 
     /**
+     * Test hook: true while any slot of {@code topicName}'s workers is claiming (past its hold check) or executing.
+     * Once this is false after a hold was installed, no slot can claim that topic until the hold lifts.
+     */
+    public boolean hasBusyWorkers(String topicName) {
+        for (TopicWorker<?> worker : workersByTopicId.values()) {
+            if (worker.topicName().equals(topicName) && worker.busyCount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Test hook: true while any topic worker other than {@code allowedTopic} is executing or committing a batch,
      * or is between its topic-hold check and starting a batch (so it may still claim despite a newly set hold).
      */

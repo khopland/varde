@@ -81,8 +81,10 @@ class WakeUpBusThrottleTest {
             assertThat(all).doesNotHaveDuplicates().hasSize(100);
             assertThat(new HashSet<>(all)).isEqualTo(range(100));
             if (notifies.size() == 2) {
-                long gap = notifies.get(1).atNanos() - notifies.get(0).atNanos();
-                assertThat(gap).as("trailing flush waits for the window").isGreaterThanOrEqualTo(window.toNanos() - 5_000_000L);
+                // The window opens when the leading flush *starts* (at or after `start`), not when its NOTIFY is
+                // recorded, which also includes the connection checkout (slow on a cold JVM). Measure from `start`.
+                long sinceBurst = notifies.get(1).atNanos() - start;
+                assertThat(sinceBurst).as("trailing flush waits for the window").isGreaterThanOrEqualTo(window.toNanos());
             }
         }
     }

@@ -48,6 +48,48 @@ public final class Steps {
         };
     }
 
+    // -- batch filters --------------------------------------------------------------------------
+
+    /**
+     * Keeps only the newest task (highest {@link Task#id()}) for each {@link Task#identifier()} in the batch and
+     * stops every older duplicate with {@code onDuplicate}, typically {@link Decision#filtered(String)}.
+     *
+     * <p>Useful on {@link io.github.khopland.varde.Ordering#FIFO} topics pushed with
+     * {@link io.github.khopland.varde.Insertion#APPEND}, where one batch can hold several versions of the same
+     * identifier and only the latest needs processing. Tasks keep their batch order.
+     */
+    public static <T> BatchStep<T> latestPerIdentifier(Decision onDuplicate) {
+        Objects.requireNonNull(onDuplicate, "onDuplicate");
+        return latestPerIdentifier((_, _) -> onDuplicate);
+    }
+
+    /**
+     * Keeps only the newest task (highest {@link Task#id()}) for each {@link Task#identifier()} in the batch and
+     * stops every older duplicate with the decision {@code onDuplicate} computes from the older task and the
+     * task that supersedes it.
+     */
+    public static <T> BatchStep<T> latestPerIdentifier(DuplicateFn<T> onDuplicate) {
+        Objects.requireNonNull(onDuplicate, "onDuplicate");
+        return (tasks, _) -> {
+            Map<String, Task<T>> latest = new LinkedHashMap<>();
+            for (Task<T> task : tasks) {
+                latest.merge(task.identifier(), task, (a, b) -> a.id() >= b.id() ? a : b);
+            }
+            if (latest.size() == tasks.size()) {
+                return Map.of();
+            }
+            Map<Long, Decision> decisions = new LinkedHashMap<>();
+            for (Task<T> task : tasks) {
+                Task<T> newest = latest.get(task.identifier());
+                if (newest != null && newest.id() != task.id()) {
+                    decisions.put(task.id(), Objects.requireNonNull(
+                        onDuplicate.apply(task, newest), "onDuplicate returned null decision"));
+                }
+            }
+            return decisions;
+        };
+    }
+
     // -- batch providers (total: missing tasks stop with onMissing) -----------------------------
 
     /** Provides a single batch-wide {@link BatchKey} value for the active batch. */
@@ -342,6 +384,11 @@ public final class Steps {
     @FunctionalInterface
     public interface BatchAction<T> {
         void apply(List<Task<T>> tasks, BatchSupplement supplement) throws Exception;
+    }
+
+    @FunctionalInterface
+    public interface DuplicateFn<T> {
+        Decision apply(Task<T> duplicate, Task<T> latest);
     }
 
     @FunctionalInterface

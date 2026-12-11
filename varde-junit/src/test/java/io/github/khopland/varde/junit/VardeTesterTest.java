@@ -99,9 +99,10 @@ class VardeTesterTest {
         VardeAdmin admin = ext.varde().admin();
         ext.varde().push(TaskDraft.of(ALWAYS_DEAD, "d-1", "boom"));
         tester.drain(ALWAYS_DEAD);
+        // Pause before draining: drainOnly releases its hold on STEP_2 when it returns
+        admin.pause(STEP_2);
         ext.varde().push(TaskDraft.of(STEP_1, "s-1", "one"));
         tester.drainOnly(STEP_1);
-        admin.pause(STEP_2);
         ext.varde().push(TaskDraft.builder(RETRY_DELAY, "later").payload("x").delay(Duration.ofDays(2)).build());
         tester.deliverTwice(STEP_1);
         assertThat(admin.stats(ALWAYS_DEAD).deadLetter()).isEqualTo(1);

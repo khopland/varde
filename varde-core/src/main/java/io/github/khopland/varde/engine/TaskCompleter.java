@@ -478,8 +478,157 @@ final class TaskCompleter {
     }
 
     /**
-     * Fails a batch of active tasks (fenced by {@code task_id, claims, node_id, state = 1}),
-     * locking in ascending {@code task_id} order to prevent cross-transaction deadlocks.
+     * RTT 1 of batched {@code failBatch}: locks all matching active tasks in strictly ascending
+     * {@code task_id} order ({@code FOR UPDATE OF q}, deadlock-free) and joins {@code varde.topic}
+     * retry policies + DB transaction timestamp in one shot.
+     */
+    static final String SQL_FAIL_LOCK_AND_LOAD_POLICY = """
+        WITH ts AS (
+            SELECT (now() + (?::bigint * interval '1 microsecond')) AS tx_now
+        )
+        SELECT
+            q.task_id,
+            q.failures,
+            q.first_failed_at,
+            (q.cancel_requested_at IS NOT NULL) AS cancel_requested,
+            t.retry_initial_ms,
+            t.retry_multiplier,
+            t.retry_max_ms,
+            t.retry_jitter,
+            t.retry_max_attempts,
+            t.retry_budget_ms,
+            ts.tx_now
+        FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
+        JOIN varde.run_queue q
+          ON q.task_id = u.id
+         AND q.claims  = u.claims
+         AND q.node_id = ?
+         AND q.state   = 1
+        JOIN varde.topic t ON t.id = q.topic_id
+        CROSS JOIN ts
+        ORDER BY q.task_id ASC
+        FOR UPDATE OF q
+        """;
+
+    /** RTT 2 fast path for retry-only fail batches. */
+    static final String SQL_FAIL_APPLY_RETRIES = """
+        UPDATE varde.run_queue q
+        SET state               = r.next_state,
+            node_id             = NULL,
+            failures            = r.new_failures,
+            first_failed_at     = r.first_failed_at,
+            run_at              = r.next_run,
+            cancel_requested_at = NULL,
+            progress            = NULL,
+            progress_message    = NULL,
+            progress_at         = NULL
+        FROM unnest(?::bigint[], ?::int2[], ?::int4[], ?::timestamptz[], ?::timestamptz[])
+             AS r(id, next_state, new_failures, first_failed_at, next_run)
+        WHERE q.task_id = r.id
+        """;
+
+    /** RTT 2 fast path for dead-letter-only fail batches. */
+    static final String SQL_FAIL_APPLY_DEAD_LETTERS = """
+        WITH dead_in AS (
+            SELECT u.id, u.new_failures, u.err
+            FROM unnest(?::bigint[], ?::int4[], ?::text[]) AS u(id, new_failures, err)
+        ),
+        del_dead AS (
+            DELETE FROM varde.run_queue q
+            USING dead_in d
+            WHERE q.task_id = d.id
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err
+        )
+        INSERT INTO varde.dead_letter (
+            task_id, topic_id, identifier, claims, failures,
+            created_at, dead_at, content_type, payload, headers, system_meta, last_error,
+            parent_id, root_id
+        )
+        SELECT d.task_id, d.topic_id, d.identifier, d.claims, d.new_failures,
+               d.created_at, ?, b.content_type, b.payload, b.headers, b.system_meta, d.err,
+               b.parent_id, b.root_id
+        FROM del_dead d
+        JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
+        """;
+
+    /** RTT 2 fast path for cancel-honored-only fail batches. */
+    static final String SQL_FAIL_APPLY_CANCELS = """
+        WITH cancel_in AS (
+            SELECT u.id, u.err
+            FROM unnest(?::bigint[], ?::text[]) AS u(id, err)
+        ),
+        del_cancel AS (
+            DELETE FROM varde.run_queue q
+            USING cancel_in c
+            WHERE q.task_id = c.id
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err
+        )
+        INSERT INTO varde.task_outcome (
+            task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
+        )
+        SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 2, d.claims, d.failures, d.err
+        FROM del_cancel d
+        """;
+
+    /** RTT 2 combined CTE for mixed fail batches (retries + dead letters + cancel-honored in 1 RTT). */
+    static final String SQL_FAIL_APPLY_MIXED = """
+        WITH cancel_in AS (
+            SELECT u.id, u.err
+            FROM unnest(?::bigint[], ?::text[]) AS u(id, err)
+        ),
+        del_cancel AS (
+            DELETE FROM varde.run_queue q
+            USING cancel_in c
+            WHERE q.task_id = c.id
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err
+        ),
+        ins_cancel AS (
+            INSERT INTO varde.task_outcome (
+                task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
+            )
+            SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 2, d.claims, d.failures, d.err
+            FROM del_cancel d
+        ),
+        dead_in AS (
+            SELECT u.id, u.new_failures, u.err
+            FROM unnest(?::bigint[], ?::int4[], ?::text[]) AS u(id, new_failures, err)
+        ),
+        del_dead AS (
+            DELETE FROM varde.run_queue q
+            USING dead_in d
+            WHERE q.task_id = d.id
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err
+        ),
+        ins_dead AS (
+            INSERT INTO varde.dead_letter (
+                task_id, topic_id, identifier, claims, failures,
+                created_at, dead_at, content_type, payload, headers, system_meta, last_error,
+                parent_id, root_id
+            )
+            SELECT d.task_id, d.topic_id, d.identifier, d.claims, d.new_failures,
+                   d.created_at, ?, b.content_type, b.payload, b.headers, b.system_meta, d.err,
+                   b.parent_id, b.root_id
+            FROM del_dead d
+            JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
+        )
+        UPDATE varde.run_queue q
+        SET state               = r.next_state,
+            node_id             = NULL,
+            failures            = r.new_failures,
+            first_failed_at     = r.first_failed_at,
+            run_at              = r.next_run,
+            cancel_requested_at = NULL,
+            progress            = NULL,
+            progress_message    = NULL,
+            progress_at         = NULL
+        FROM unnest(?::bigint[], ?::int2[], ?::int4[], ?::timestamptz[], ?::timestamptz[])
+             AS r(id, next_state, new_failures, first_failed_at, next_run)
+        WHERE q.task_id = r.id
+        """;
+
+    /**
+     * Fails a batch of active tasks (fenced by {@code task_id, claims, node_id, state = 1}) in 2 RTTs total
+     * (1 RTT if all tasks are fenced), locking in ascending {@code task_id} order to prevent deadlocks.
      *
      * <p>{@code kinds}: {@code 0} = counted retry, {@code 1} = uncounted retry, {@code 2} = dead-letter immediately.
      */
@@ -495,37 +644,80 @@ final class TaskCompleter {
         if (taskIds.length == 0) {
             return List.of();
         }
-        Instant now = clock.txNow(conn);
 
-        List<FailItem> items = new ArrayList<>(taskIds.length);
+        // Deduplicate by first occurrence of taskId (matches sequential stable-sort behavior)
+        Map<Long, FailItem> byTaskId = new HashMap<>(taskIds.length * 2);
+        List<FailItem> uniqueItems = new ArrayList<>(taskIds.length);
         for (int i = 0; i < taskIds.length; i++) {
-            items.add(new FailItem(taskIds[i], claims[i], kinds[i], errors[i], retryInMs[i]));
-        }
-        items.sort(Comparator.comparingLong(FailItem::taskId));
-
-        Map<Short, TopicRetryRow> topicCache = new HashMap<>();
-        List<FailOutcome> outcomes = new ArrayList<>(items.size());
-
-        for (FailItem item : items) {
-            ActiveQueueRow q = lockActiveTask(conn, item.taskId(), item.claimToken(), nodeId);
-            if (q == null) {
-                continue;
+            FailItem item = new FailItem(taskIds[i], claims[i], kinds[i], errors[i], retryInMs[i]);
+            if (byTaskId.putIfAbsent(taskIds[i], item) == null) {
+                uniqueItems.add(item);
             }
+        }
+        uniqueItems.sort(Comparator.comparingLong(FailItem::taskId));
+
+        int n = uniqueItems.size();
+        Long[] idArr = new Long[n];
+        Integer[] claimArr = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            FailItem item = uniqueItems.get(i);
+            idArr[i] = item.taskId();
+            claimArr[i] = item.claimToken();
+        }
+
+        // RTT 1: Lock matching active rows in ascending task_id order + load topic retry policies + txNow
+        List<LockedFailRow> locked = new ArrayList<>(n);
+        Instant now = null;
+        try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_LOCK_AND_LOAD_POLICY)) {
+            ps.setLong(1, clock.offsetMicros());
+            ps.setArray(2, conn.createArrayOf("bigint", idArr));
+            ps.setArray(3, conn.createArrayOf("int4", claimArr));
+            ps.setLong(4, nodeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp firstFailTs = rs.getTimestamp(3);
+                    TopicRetryRow policy = new TopicRetryRow(
+                        rs.getLong(5),
+                        rs.getDouble(6),
+                        rs.getLong(7),
+                        rs.getDouble(8),
+                        rs.getInt(9),
+                        rs.getObject(10, Long.class)
+                    );
+                    if (now == null) {
+                        now = rs.getTimestamp(11).toInstant();
+                    }
+                    locked.add(new LockedFailRow(
+                        rs.getLong(1),
+                        rs.getInt(2),
+                        firstFailTs != null ? firstFailTs.toInstant() : null,
+                        rs.getBoolean(4),
+                        policy
+                    ));
+                }
+            }
+        }
+
+        if (locked.isEmpty() || now == null) {
+            return List.of();
+        }
+
+        List<FailOutcome> outcomes = new ArrayList<>(locked.size());
+        List<CancelApply> cancels = new ArrayList<>();
+        List<DeadApply> deads = new ArrayList<>();
+        List<RetryApply> retries = new ArrayList<>();
+
+        for (LockedFailRow q : locked) {
+            FailItem item = java.util.Objects.requireNonNull(byTaskId.get(q.taskId()));
 
             // If cancel was requested while running and handler failed (not explicit dead-letter), honor cancellation
             if (q.cancelRequested() && item.kind() != 2) {
-                deleteFromQueue(conn, q.taskId());
-                insertCancelledOutcome(conn, q, now, item.error());
+                cancels.add(new CancelApply(q.taskId(), item.error()));
                 outcomes.add(new FailOutcome(q.taskId(), false, null));
                 continue;
             }
 
-            TopicRetryRow policy = topicCache.get(q.topicId());
-            if (policy == null) {
-                policy = loadTopicRetry(conn, q.topicId());
-                topicCache.put(q.topicId(), policy);
-            }
-
+            TopicRetryRow policy = q.policy();
             int newFailures = (item.kind() == 1) ? q.failures() : q.failures() + 1;
             Instant firstFailedAt = (item.kind() == 1)
                 ? q.firstFailedAt()
@@ -538,18 +730,151 @@ final class TaskCompleter {
             boolean isDead = (item.kind() == 2) || (item.kind() == 0 && (exhaustedAttempts || exhaustedBudget));
 
             if (isDead) {
-                moveToDeadLetter(conn, q, newFailures, now, item.error());
-                deleteFromQueue(conn, q.taskId());
+                deads.add(new DeadApply(q.taskId(), newFailures, item.error()));
                 outcomes.add(new FailOutcome(q.taskId(), true, null));
             } else {
                 long delayMs = computeBackoffMs(item.kind(), item.retryInMs(), newFailures, policy);
                 Instant nextRun = now.plusMillis(delayMs);
                 short nextState = delayMs == 0 ? (short) 0 : (short) 2;
-                scheduleRetry(conn, q.taskId(), nextState, newFailures, firstFailedAt, nextRun);
+                retries.add(new RetryApply(q.taskId(), nextState, newFailures, firstFailedAt, nextRun));
                 outcomes.add(new FailOutcome(q.taskId(), false, nextRun));
             }
         }
+
+        // RTT 2: Apply all transitions in 1 single statement
+        int nonEmptyBuckets = (cancels.isEmpty() ? 0 : 1) + (deads.isEmpty() ? 0 : 1) + (retries.isEmpty() ? 0 : 1);
+        if (nonEmptyBuckets == 1) {
+            if (!retries.isEmpty()) {
+                applyRetryBatch(conn, retries);
+            } else if (!deads.isEmpty()) {
+                applyDeadLetterBatch(conn, deads, now);
+            } else {
+                applyCancelBatch(conn, cancels, now);
+            }
+        } else {
+            applyMixedFailBatch(conn, cancels, deads, retries, now);
+        }
+
         return outcomes;
+    }
+
+    private static void applyRetryBatch(Connection conn, List<RetryApply> retries) throws SQLException {
+        int n = retries.size();
+        Long[] ids = new Long[n];
+        Short[] states = new Short[n];
+        Integer[] failures = new Integer[n];
+        @Nullable Timestamp[] firstFailed = new @Nullable Timestamp[n];
+        Timestamp[] nextRuns = new Timestamp[n];
+        for (int i = 0; i < n; i++) {
+            RetryApply r = retries.get(i);
+            ids[i] = r.taskId();
+            states[i] = r.nextState();
+            failures[i] = r.newFailures();
+            firstFailed[i] = DbClock.toTimestamp(r.firstFailedAt());
+            nextRuns[i] = Timestamp.from(r.nextRun());
+        }
+        try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_APPLY_RETRIES)) {
+            ps.setArray(1, conn.createArrayOf("bigint", ids));
+            ps.setArray(2, conn.createArrayOf("int2", states));
+            ps.setArray(3, conn.createArrayOf("int4", failures));
+            ps.setArray(4, conn.createArrayOf("timestamptz", firstFailed));
+            ps.setArray(5, conn.createArrayOf("timestamptz", nextRuns));
+            ps.executeUpdate();
+        }
+    }
+
+    private static void applyDeadLetterBatch(Connection conn, List<DeadApply> deads, Instant now) throws SQLException {
+        int n = deads.size();
+        Long[] ids = new Long[n];
+        Integer[] failures = new Integer[n];
+        @Nullable String[] errors = new @Nullable String[n];
+        for (int i = 0; i < n; i++) {
+            DeadApply d = deads.get(i);
+            ids[i] = d.taskId();
+            failures[i] = d.newFailures();
+            errors[i] = d.error();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_APPLY_DEAD_LETTERS)) {
+            ps.setArray(1, conn.createArrayOf("bigint", ids));
+            ps.setArray(2, conn.createArrayOf("int4", failures));
+            ps.setArray(3, conn.createArrayOf("text", errors));
+            ps.setTimestamp(4, Timestamp.from(now));
+            ps.executeUpdate();
+        }
+    }
+
+    private static void applyCancelBatch(Connection conn, List<CancelApply> cancels, Instant now) throws SQLException {
+        int n = cancels.size();
+        Long[] ids = new Long[n];
+        @Nullable String[] errors = new @Nullable String[n];
+        for (int i = 0; i < n; i++) {
+            CancelApply c = cancels.get(i);
+            ids[i] = c.taskId();
+            errors[i] = c.error();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_APPLY_CANCELS)) {
+            ps.setArray(1, conn.createArrayOf("bigint", ids));
+            ps.setArray(2, conn.createArrayOf("text", errors));
+            ps.setTimestamp(3, Timestamp.from(now));
+            ps.executeUpdate();
+        }
+    }
+
+    private static void applyMixedFailBatch(
+        Connection conn,
+        List<CancelApply> cancels,
+        List<DeadApply> deads,
+        List<RetryApply> retries,
+        Instant now
+    ) throws SQLException {
+        Long[] cIds = new Long[cancels.size()];
+        @Nullable String[] cErrs = new @Nullable String[cancels.size()];
+        for (int i = 0; i < cancels.size(); i++) {
+            CancelApply c = cancels.get(i);
+            cIds[i] = c.taskId();
+            cErrs[i] = c.error();
+        }
+
+        Long[] dIds = new Long[deads.size()];
+        Integer[] dFails = new Integer[deads.size()];
+        @Nullable String[] dErrs = new @Nullable String[deads.size()];
+        for (int i = 0; i < deads.size(); i++) {
+            DeadApply d = deads.get(i);
+            dIds[i] = d.taskId();
+            dFails[i] = d.newFailures();
+            dErrs[i] = d.error();
+        }
+
+        Long[] rIds = new Long[retries.size()];
+        Short[] rStates = new Short[retries.size()];
+        Integer[] rFails = new Integer[retries.size()];
+        @Nullable Timestamp[] rFirstFailed = new @Nullable Timestamp[retries.size()];
+        Timestamp[] rNextRuns = new Timestamp[retries.size()];
+        for (int i = 0; i < retries.size(); i++) {
+            RetryApply r = retries.get(i);
+            rIds[i] = r.taskId();
+            rStates[i] = r.nextState();
+            rFails[i] = r.newFailures();
+            rFirstFailed[i] = DbClock.toTimestamp(r.firstFailedAt());
+            rNextRuns[i] = Timestamp.from(r.nextRun());
+        }
+
+        Timestamp tsNow = Timestamp.from(now);
+        try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_APPLY_MIXED)) {
+            ps.setArray(1, conn.createArrayOf("bigint", cIds));
+            ps.setArray(2, conn.createArrayOf("text", cErrs));
+            ps.setTimestamp(3, tsNow);
+            ps.setArray(4, conn.createArrayOf("bigint", dIds));
+            ps.setArray(5, conn.createArrayOf("int4", dFails));
+            ps.setArray(6, conn.createArrayOf("text", dErrs));
+            ps.setTimestamp(7, tsNow);
+            ps.setArray(8, conn.createArrayOf("bigint", rIds));
+            ps.setArray(9, conn.createArrayOf("int2", rStates));
+            ps.setArray(10, conn.createArrayOf("int4", rFails));
+            ps.setArray(11, conn.createArrayOf("timestamptz", rFirstFailed));
+            ps.setArray(12, conn.createArrayOf("timestamptz", rNextRuns));
+            ps.executeUpdate();
+        }
     }
 
     int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, Instant[] runAts) throws SQLException {
@@ -616,169 +941,26 @@ final class TaskCompleter {
         return Math.max(0L, Math.min(policy.retryMaxMs(), (long) raw));
     }
 
-    private static @Nullable ActiveQueueRow lockActiveTask(Connection conn, long taskId, int claimToken, long nodeId)
-            throws SQLException {
-        String sql = """
-            SELECT task_id, created_at, topic_id, identifier, claims, failures, first_failed_at,
-                   cancel_requested_at IS NOT NULL
-            FROM varde.run_queue
-            WHERE task_id = ? AND claims = ? AND node_id = ? AND state = 1
-            FOR UPDATE
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, taskId);
-            ps.setInt(2, claimToken);
-            ps.setLong(3, nodeId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    return null;
-                }
-                Timestamp firstFailTs = rs.getTimestamp(7);
-                return new ActiveQueueRow(
-                    rs.getLong(1),
-                    rs.getTimestamp(2).toInstant(),
-                    rs.getShort(3),
-                    rs.getString(4),
-                    rs.getInt(5),
-                    rs.getInt(6),
-                    firstFailTs != null ? firstFailTs.toInstant() : null,
-                    rs.getBoolean(8)
-                );
-            }
-        }
-    }
+    private record FailItem(long taskId, int claimToken, short kind, @Nullable String error, @Nullable Long retryInMs) {}
 
-    private static TopicRetryRow loadTopicRetry(Connection conn, short topicId) throws SQLException {
-        String sql = """
-            SELECT retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-                   retry_max_attempts, retry_budget_ms
-            FROM varde.topic
-            WHERE id = ?
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, topicId);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return new TopicRetryRow(
-                    rs.getLong(1),
-                    rs.getDouble(2),
-                    rs.getLong(3),
-                    rs.getDouble(4),
-                    rs.getInt(5),
-                    rs.getObject(6, Long.class)
-                );
-            }
-        }
-    }
+    private record LockedFailRow(
+        long taskId,
+        int failures,
+        @Nullable Instant firstFailedAt,
+        boolean cancelRequested,
+        TopicRetryRow policy
+    ) {}
 
-    private static void deleteFromQueue(Connection conn, long taskId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.run_queue WHERE task_id = ?")) {
-            ps.setLong(1, taskId);
-            ps.executeUpdate();
-        }
-    }
+    private record CancelApply(long taskId, @Nullable String error) {}
 
-    private static void insertCancelledOutcome(
-        Connection conn,
-        ActiveQueueRow q,
-        Instant now,
-        @Nullable String error
-    ) throws SQLException {
-        String sql = """
-            INSERT INTO varde.task_outcome (
-                task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
-            ) VALUES (?, ?, ?, ?, ?, 2, ?, ?, ?)
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, q.taskId());
-            ps.setTimestamp(2, Timestamp.from(q.createdAt()));
-            ps.setTimestamp(3, Timestamp.from(now));
-            ps.setShort(4, q.topicId());
-            ps.setString(5, q.identifier());
-            ps.setInt(6, q.claims());
-            ps.setInt(7, q.failures());
-            ps.setString(8, error);
-            ps.executeUpdate();
-        }
-    }
+    private record DeadApply(long taskId, int newFailures, @Nullable String error) {}
 
-    private static void moveToDeadLetter(
-        Connection conn,
-        ActiveQueueRow q,
-        int newFailures,
-        Instant now,
-        @Nullable String error
-    ) throws SQLException {
-        String sql = """
-            INSERT INTO varde.dead_letter (
-                task_id, topic_id, identifier, claims, failures,
-                created_at, dead_at, content_type, payload, headers, system_meta, last_error,
-                parent_id, root_id
-            )
-            SELECT
-                ?, ?, ?, ?, ?,
-                ?, ?, b.content_type, b.payload, b.headers, b.system_meta, ?,
-                b.parent_id, b.root_id
-            FROM varde.task_body b
-            WHERE b.created_at = ? AND b.id = ?
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, q.taskId());
-            ps.setShort(2, q.topicId());
-            ps.setString(3, q.identifier());
-            ps.setInt(4, q.claims());
-            ps.setInt(5, newFailures);
-            ps.setTimestamp(6, Timestamp.from(q.createdAt()));
-            ps.setTimestamp(7, Timestamp.from(now));
-            ps.setString(8, error);
-            ps.setTimestamp(9, Timestamp.from(q.createdAt()));
-            ps.setLong(10, q.taskId());
-            ps.executeUpdate();
-        }
-    }
-
-    private static void scheduleRetry(
-        Connection conn,
+    private record RetryApply(
         long taskId,
         short nextState,
         int newFailures,
         @Nullable Instant firstFailedAt,
         Instant nextRun
-    ) throws SQLException {
-        String sql = """
-            UPDATE varde.run_queue
-            SET state               = ?,
-                node_id             = NULL,
-                failures            = ?,
-                first_failed_at     = ?,
-                run_at              = ?,
-                cancel_requested_at = NULL,
-                progress            = NULL,
-                progress_message    = NULL,
-                progress_at         = NULL
-            WHERE task_id = ?
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, nextState);
-            ps.setInt(2, newFailures);
-            ps.setTimestamp(3, DbClock.toTimestamp(firstFailedAt));
-            ps.setTimestamp(4, Timestamp.from(nextRun));
-            ps.setLong(5, taskId);
-            ps.executeUpdate();
-        }
-    }
-
-    private record FailItem(long taskId, int claimToken, short kind, @Nullable String error, @Nullable Long retryInMs) {}
-
-    private record ActiveQueueRow(
-        long taskId,
-        Instant createdAt,
-        short topicId,
-        String identifier,
-        int claims,
-        int failures,
-        @Nullable Instant firstFailedAt,
-        boolean cancelRequested
     ) {}
 
     record TopicRetryRow(

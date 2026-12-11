@@ -308,7 +308,8 @@ SELECT tp.name AS topic,
 FROM varde.task_outcome o
 JOIN varde.topic tp ON tp.id = o.topic_id;
 
--- Bootstrap initial daily partitions (-1 to +14 days UTC) on fresh install; ongoing partitions are managed in Java.
+-- Bootstrap initial daily partitions (-1 to +3 days UTC) on fresh install; ongoing partitions are managed in Java
+-- (PostgresProtocol.PARTITION_DAYS_BACK/AHEAD). Kept short: every attached partition is planned by task_body joins.
 DO $$
 DECLARE
     v_day    date;
@@ -319,7 +320,7 @@ BEGIN
     FOR v_day IN
         SELECT generate_series(
             (now() AT TIME ZONE 'UTC')::date - 1,
-            (now() AT TIME ZONE 'UTC')::date + 14,
+            (now() AT TIME ZONE 'UTC')::date + 3,
             interval '1 day'
         )::date
     LOOP

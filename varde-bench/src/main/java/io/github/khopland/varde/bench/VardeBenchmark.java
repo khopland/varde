@@ -53,6 +53,7 @@ import org.jspecify.annotations.Nullable;
  * <pre>
  *   mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--duration=1h --rate=1000 --nodes=2"
  * </pre>
+ * {@code --prepare-threshold=<n>} sets pgjdbc's {@code prepareThreshold} on the benchmark pool (default: pgjdbc's 5).
  */
 public final class VardeBenchmark {
 
@@ -67,8 +68,23 @@ public final class VardeBenchmark {
         @Nullable String password,
         @Nullable Path jsonOut,
         @Nullable Duration duration,
-        int rate
+        int rate,
+        @Nullable Integer prepareThreshold
     ) {
+        public Config(
+            int tasks,
+            int latencySamples,
+            int nodes,
+            @Nullable String jdbcUrl,
+            @Nullable String user,
+            @Nullable String password,
+            @Nullable Path jsonOut,
+            @Nullable Duration duration,
+            int rate
+        ) {
+            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, null);
+        }
+
         public Config(
             int tasks,
             int latencySamples,
@@ -541,6 +557,7 @@ public final class VardeBenchmark {
         Path jsonOut = null;
         Duration duration = null;
         int rate = 1_000;
+        Integer prepareThreshold = null;
 
         for (String arg : args) {
             if (arg.startsWith("--tasks=")) {
@@ -561,11 +578,13 @@ public final class VardeBenchmark {
                 duration = parseDuration(arg.substring("--duration=".length()));
             } else if (arg.startsWith("--rate=")) {
                 rate = parseRate(arg.substring("--rate=".length()));
+            } else if (arg.startsWith("--prepare-threshold=")) {
+                prepareThreshold = Integer.parseInt(arg.substring("--prepare-threshold=".length()));
             } else {
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }
-        return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate);
+        return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold);
     }
 
     /**
@@ -616,12 +635,30 @@ public final class VardeBenchmark {
     }
 
     static BenchDb openDb(Config cfg) throws SQLException, IOException {
+        Integer prepareThreshold = cfg.prepareThreshold();
         if (cfg.jdbcUrl() == null) {
             EmbeddedVardePostgres.TestDatabase embedded = EmbeddedVardePostgres.createDatabase();
-            return new BenchDb(embedded.dataSource(), embedded::close);
+            if (prepareThreshold == null) {
+                return new BenchDb(embedded.dataSource(), embedded::close);
+            }
+            HikariDataSource base = embedded.dataSource();
+            HikariConfig hc = new HikariConfig();
+            hc.setJdbcUrl(base.getJdbcUrl());
+            hc.setUsername(base.getUsername());
+            hc.setPassword(base.getPassword());
+            hc.setMaximumPoolSize(base.getMaximumPoolSize());
+            hc.addDataSourceProperty("prepareThreshold", prepareThreshold);
+            HikariDataSource ds = new HikariDataSource(hc);
+            return new BenchDb(ds, () -> {
+                ds.close();
+                embedded.close();
+            });
         }
         HikariConfig hc = new HikariConfig();
         hc.setJdbcUrl(cfg.jdbcUrl());
+        if (prepareThreshold != null) {
+            hc.addDataSourceProperty("prepareThreshold", prepareThreshold);
+        }
         if (cfg.user() != null) {
             hc.setUsername(cfg.user());
         }

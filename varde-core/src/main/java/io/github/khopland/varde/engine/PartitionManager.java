@@ -16,6 +16,8 @@ import java.util.regex.Pattern;
 
 import io.github.khopland.varde.engine.PostgresProtocol.ExpiredPartition;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Manages daily UTC range partitions for {@code varde.task_body} and {@code varde.task_outcome}
  * using plain SQL DDL and catalog queries (no PL/pgSQL helper functions).
@@ -31,60 +33,97 @@ final class PartitionManager {
         this.clock = clock;
     }
 
+    /**
+     * Finds the {@code task_body}/{@code task_outcome} daily partitions in {@code [today - daysBack, today + daysAhead]}
+     * that do not exist yet, in one catalog round trip. "Today" is the UTC day of {@code center}, or of the
+     * transaction start time (plus the test clock offset) when {@code center} is null.
+     *
+     * <p>A name counts as present when any relation by that name exists in schema {@code varde} (the same test as
+     * {@code to_regclass}), so a partition whose detach is still pending is never re-created.
+     */
+    private static final String MISSING_PARTITIONS_SQL = """
+        WITH base AS (
+            SELECT (COALESCE(?::timestamptz, now() + ?::bigint * interval '1 microsecond') AT TIME ZONE 'UTC')::date
+                AS today
+        )
+        SELECT par.parent, base.today + k AS day
+        FROM base
+        CROSS JOIN generate_series(-?::int, ?::int) AS k
+        CROSS JOIN (VALUES ('task_body'), ('task_outcome')) AS par(parent)
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'varde'
+              AND c.relname = par.parent || '_' || to_char(base.today + k, 'YYYYMMDD')
+        )
+        ORDER BY par.parent, day
+        """;
+
     int ensurePartitions(Connection conn, int daysBack, int daysAhead) throws SQLException {
-        return ensurePartitions(conn, clock.txNow(conn), daysBack, daysAhead);
+        return ensurePartitions(conn, null, daysBack, daysAhead);
     }
 
-    int ensurePartitions(Connection conn, Instant center, int daysBack, int daysAhead) throws SQLException {
-        LocalDate centerDay = center.atZone(ZoneOffset.UTC).toLocalDate();
-        int created = 0;
-
+    /**
+     * Creates any missing daily partitions in {@code [center - daysBack, center + daysAhead]} (UTC days).
+     *
+     * <p>When every partition already exists (the steady state) this is a single read-only catalog query: no
+     * advisory lock, no {@code lock_timeout}, no DDL. Otherwise it takes the partition-DDL advisory lock,
+     * re-checks (another node may have just created them), and issues all {@code CREATE TABLE ... PARTITION OF}
+     * statements in one multi-statement round trip.
+     */
+    int ensurePartitions(Connection conn, @Nullable Instant center, int daysBack, int daysAhead) throws SQLException {
+        if (daysBack < 0 || daysAhead < 0) {
+            throw new IllegalArgumentException("daysBack and daysAhead must be >= 0");
+        }
+        if (findMissing(conn, center, daysBack, daysAhead).isEmpty()) {
+            return 0;
+        }
         try (Statement st = conn.createStatement()) {
-            st.execute("SET LOCAL lock_timeout = '2s'");
-            st.execute("SELECT pg_advisory_xact_lock(1003, 1)");
+            st.execute("SELECT set_config('lock_timeout', '2s', true), pg_advisory_xact_lock(1003, 1)");
         }
-
-        for (LocalDate day = centerDay.minusDays(daysBack); !day.isAfter(centerDay.plusDays(daysAhead)); day = day.plusDays(1)) {
-            String suffix = SUFFIX_FMT.format(day);
-            Instant start = day.atStartOfDay(ZoneOffset.UTC).toInstant();
-            Instant end = day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-
-            if (createPartitionIfMissing(conn, "task_body", "task_body_" + suffix, start, end)) {
-                created++;
-            }
-            if (createPartitionIfMissing(conn, "task_outcome", "task_outcome_" + suffix, start, end)) {
-                created++;
-            }
+        List<MissingPartition> missing = findMissing(conn, center, daysBack, daysAhead);
+        if (missing.isEmpty()) {
+            return 0;
         }
-        return created;
+        StringBuilder ddl = new StringBuilder();
+        for (MissingPartition m : missing) {
+            String partitionName = m.name();
+            if (!SAFE_PARTITION_IDENT.matcher(partitionName).matches()) {
+                throw new IllegalArgumentException("Unexpected partition name: " + partitionName);
+            }
+            Instant start = m.day().atStartOfDay(ZoneOffset.UTC).toInstant();
+            Instant end = m.day().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+            ddl.append("CREATE TABLE IF NOT EXISTS varde.").append(partitionName)
+                .append(" PARTITION OF varde.").append(m.parent())
+                .append(" FOR VALUES FROM ('").append(start).append("') TO ('").append(end).append("');\n");
+        }
+        try (Statement st = conn.createStatement()) {
+            st.execute(ddl.toString());
+        }
+        return missing.size();
     }
 
-    private static boolean createPartitionIfMissing(
-        Connection conn,
-        String parent,
-        String partitionName,
-        Instant start,
-        Instant end
-    ) throws SQLException {
-        if (!SAFE_PARTITION_IDENT.matcher(partitionName).matches()) {
-            throw new IllegalArgumentException("Unexpected partition name: " + partitionName);
-        }
-        try (PreparedStatement ps = conn.prepareStatement("SELECT to_regclass(?) IS NULL")) {
-            ps.setString(1, "varde." + partitionName);
+    private List<MissingPartition> findMissing(Connection conn, @Nullable Instant center, int daysBack, int daysAhead)
+            throws SQLException {
+        List<MissingPartition> missing = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(MISSING_PARTITIONS_SQL)) {
+            ps.setTimestamp(1, DbClock.toTimestamp(center));
+            ps.setLong(2, clock.offsetMicros());
+            ps.setInt(3, daysBack);
+            ps.setInt(4, daysAhead);
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                if (!rs.getBoolean(1)) {
-                    return false;
+                while (rs.next()) {
+                    String parent = rs.getString(1);
+                    LocalDate day = rs.getObject(2, LocalDate.class);
+                    if (!"task_body".equals(parent) && !"task_outcome".equals(parent)) {
+                        throw new IllegalStateException("Unexpected parent relation: " + parent);
+                    }
+                    missing.add(new MissingPartition(parent, day));
                 }
             }
         }
-        String ddl = "CREATE TABLE IF NOT EXISTS varde." + partitionName
-            + " PARTITION OF varde." + parent
-            + " FOR VALUES FROM ('" + start + "') TO ('" + end + "')";
-        try (Statement st = conn.createStatement()) {
-            st.execute(ddl);
-        }
-        return true;
+        return missing;
     }
 
     /**
@@ -244,32 +283,21 @@ final class PartitionManager {
         }
     }
 
+    /** Names of the partitions for today through {@code today + daysAhead} (UTC) that do not exist, in one query. */
     List<String> findMissingUpcomingPartitions(Connection conn, int daysAhead) throws SQLException {
-        Instant now = clock.txNow(conn);
-        LocalDate today = now.atZone(ZoneOffset.UTC).toLocalDate();
-        List<String> expected = new ArrayList<>((daysAhead + 1) * 2);
-        for (int i = 0; i <= daysAhead; i++) {
-            String suffix = SUFFIX_FMT.format(today.plusDays(i));
-            expected.add("task_body_" + suffix);
-            expected.add("task_outcome_" + suffix);
+        List<String> names = new ArrayList<>();
+        for (MissingPartition m : findMissing(conn, null, 0, daysAhead)) {
+            names.add(m.name());
         }
-        String sql = """
-            SELECT rel
-            FROM unnest(?) AS u(rel)
-            WHERE to_regclass('varde.' || rel) IS NULL
-            ORDER BY rel
-            """;
-        List<String> missing = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setArray(1, conn.createArrayOf("text", expected.toArray(String[]::new)));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    missing.add(rs.getString(1));
-                }
-            }
-        }
-        return missing;
+        names.sort(null);
+        return names;
     }
 
     private record PartitionEntry(String relname, boolean detachPending) {}
+
+    private record MissingPartition(String parent, LocalDate day) {
+        String name() {
+            return parent + "_" + SUFFIX_FMT.format(day);
+        }
+    }
 }

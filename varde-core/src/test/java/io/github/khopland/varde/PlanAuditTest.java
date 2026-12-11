@@ -110,7 +110,7 @@ class PlanAuditTest {
 
             // Force generic plan check with plan_cache_mode = force_generic_plan
             try (Statement st = conn.createStatement()) {
-                st.execute("SET LOCAL plan_cache_mode = 'force_generic_plan'");
+                st.execute("SET plan_cache_mode = 'force_generic_plan'");
             }
 
             String fifoPlan = explain(conn, """

@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,6 +18,7 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -40,7 +42,7 @@ class VardeUiTest {
             .batchSize(1)
             .pollInterval(Duration.ofMillis(20))
             .build(), task -> {
-            if (failOnce.compareAndSet(true, false)) {
+            if ("bulk-poison".equals(task.payload()) || failOnce.compareAndSet(true, false)) {
                 return Decision.deadLetter(new IllegalStateException("ui-boom"));
             }
             handled.add(task.payload());
@@ -204,7 +206,7 @@ class VardeUiTest {
 
             // The dashboard script wires every operator action through the CSRF-protected API
             String js = get(client, base + "/app.js").body();
-            assertThat(js).contains("/discard", "/run-now", "/cancel", "/pause", "/resume", "/api/tasks/search", "/api/nodes", "/tasks?after=")
+            assertThat(js).contains("/discard", "/run-now", "/cancel", "/pause", "/resume", "/api/tasks/search", "/api/nodes", "/tasks?after=", "/outcome-counts?", "&beforeAt=")
                 .doesNotContain("innerHTML");
 
             // Dead letter -> discard over HTTP records a DISCARDED outcome
@@ -215,6 +217,33 @@ class VardeUiTest {
             assertThat(discarded.body()).contains("\"discarded\":1");
             HttpResponse<String> outcomes = get(client, base + "/api/topics/ui+orders/outcomes?limit=10");
             assertThat(outcomes.body()).contains("\"outcome\":\"DISCARDED\"");
+            // Windowed, filtered and keyset-paged outcome history plus per-outcome counts
+            String from = URLEncoder.encode(Instant.now().minusSeconds(3600).toString(), StandardCharsets.UTF_8);
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?outcome=discarded&from=" + from).body())
+                .contains("\"taskId\":" + poisoned.taskId(), "\"lastError\":");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?outcome=SUCCEEDED").body()).isEqualTo("[]");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?beforeAt=1970-01-02T00:00:00Z").body())
+                .isEqualTo("[]");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcome-counts?from=" + from).body())
+                .contains("\"total\":1", "\"DISCARDED\":1", "\"SUCCEEDED\":0");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?from=yesterday").statusCode()).isEqualTo(400);
+
+            // Bulk dead-letter actions by topic, optionally narrowed to one identifier, in bounded batches
+            assertThat(js).contains("/dead-letters/", "dlReviveAllBtn", "dlDiscardAllBtn");
+            for (String ident : List.of("bulk-a", "bulk-a", "bulk-b")) {
+                ext.varde().push(TaskDraft.of(UI_TOPIC, ident, "bulk-poison"));
+            }
+            awaitTrue(() -> ext.varde().admin().stats(UI_TOPIC).deadLetter() == 3);
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a&limit=1").body())
+                .contains("\"discarded\":1");
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a").body())
+                .contains("\"discarded\":1");
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a").body())
+                .contains("\"discarded\":0");
+            assertThat(ext.varde().admin().deadLetters(UI_TOPIC, 0, 10)).extracting(VardeAdmin.DeadLetterTask::identifier)
+                .containsExactly("bulk-b");
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard").body()).contains("\"discarded\":1");
+            assertThat(post(client, base + "/api/topics/no-such/dead-letters/revive").body()).contains("\"revived\":0");
 
             // Pause, then queue one delayed and two ready tasks; nothing is claimed while paused
             assertThat(post(client, base + "/api/topics/ui+orders/pause").body()).contains("\"paused\":true");

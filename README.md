@@ -142,6 +142,10 @@ builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
   the other tasks go on untouched. If the step fails, only the matching tasks are retried. The wrapped step can
   require and cache keys but not provide them, because tasks that don't match would reach later steps without
   the value.
+- **Duplicate identifiers in one batch:** On `FIFO` topics pushed with `APPEND`, a batch can hold the same
+  identifier more than once. Put `.withBatch(Steps.latestPerIdentifier(Decision.filtered("superseded")))` first to
+  keep only the newest task (highest id) per identifier. The other overload receives both the older task and the
+  newer one, so the reason can name the newer task.
 - **No checkpointing:** Everything in the supplement lives in memory for one batch, so a retried
   task runs every step again. `Decision.filtered(reason)` finishes a task as outcome `FILTERED` with
   no retry and without running its `onCommit` hooks.
@@ -213,13 +217,42 @@ does not process the topic (a separate admin service or UI pod).
 
 | Need | `VardeAdmin` |
 |---|---|
-| Inspect a topic | `stats`, `queuedTasks` (ready / scheduled / active, keyset-paged by task id), `activeTasks`, `deadLetters`, `recentOutcomes` |
+| Inspect a topic | `stats`, `queuedTasks` (ready / scheduled / active, keyset-paged by task id), `activeTasks`, `deadLetters` (newest first, or keyset-paged by task id), `recentOutcomes` |
+| Look back in time | `outcomes` (finished tasks in a `[from, to)` window, optional outcome filter, keyset-paged newest first), `outcomeCounts` (per outcome for one topic or every topic) |
 | Find a task anywhere | `find(taskId)`, `searchByIdentifier` (queue, dead letters and outcomes, via `varde.task_view`) |
 | Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task) |
+| Move work | `reschedule(runAt)` (ready/scheduled tasks; never active ones), `reprioritize(priority)` (`FIFO` topics only) |
 | Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
 | Stop a topic | `pause` / `resume` (cluster-wide; queued tasks keep their place) |
 | Retire a topic | `deleteTopic` (removes the topic row, its dead letters, outcomes and their task bodies) |
 | Cluster state | `topics`, `nodes`, `queueSnapshots` |
+
+Every mutation takes explicit task ids or a `VardeAdmin.Selector`: one topic, optional filters (exact identifier,
+created / dead-lettered / completed time ranges, error-text substring, queue state, outcome) and a required `limit`
+of at most 10,000. A selector call is one SQL statement that touches at most `limit` rows, skips rows a concurrent
+claim or admin call has locked (`FOR UPDATE SKIP LOCKED`), and returns how many it changed, so incidents are handled
+in a loop without scripting task ids:
+
+```java
+// A bad deploy dead-lettered 50k tasks with the same error: revive them 1,000 at a time
+Selector failed = Selector.builder(ORDERS).errorContains("NoSuchMethodError").limit(1_000).build();
+while (admin.reviveDeadLetters(failed) > 0) { }
+
+// Downstream outage: push every queued task for the topic out by 30 minutes (compute runAt once)
+Instant runAt = Instant.now().plus(Duration.ofMinutes(30));
+Selector queued = Selector.builder(ORDERS).limit(1_000).build();
+while (admin.reschedule(queued, runAt) > 0) { }
+
+// Cancel one customer's queued work
+while (admin.cancel(Selector.builder(ORDERS).identifier("customer-42").limit(1_000).build()) > 0) { }
+```
+
+An operation rejects filters that do not apply to it (for example `errorContains` on `cancel`), and rows it has
+already changed are not selected again, so these loops end. `replay(selector)` is the exception: outcomes remain
+after a replay, so it pages with `ReplayResult.lastTaskId()` and should be bounded with `completedBetween`.
+`reschedule` to a time at or before now behaves like `runNow`. `reprioritize` is refused on `SINGULAR` topics,
+because a key's tasks run in `(priority, task id)` order and changing that while tasks wait could let a later task
+overtake an earlier one.
 
 `discardDeadLetters` records outcome `DISCARDED` with the last error and unblocks a `SINGULAR` key held by
 `blockLaneOnDeadLetter(true)` without re-running the poison task. It deletes the dead letter's own payload copy,
@@ -234,8 +267,9 @@ outcome or dead letter points to age out with their daily partition. Pushing to 
 creates a new topic. Topic ids are never reused, and `smallint` caps the total ever created at 32,767.
 
 The `varde-ui` dashboard exposes the same actions: per-topic queued tasks with run-now and cancel, dead letters
-with revive and discard, outcome replay, pause/resume, topic delete (offered for topics with no queued tasks),
-identifier search, and node liveness. Every `POST` needs an
+with revive and discard (one at a time, or all of a topic's dead letters at once, optionally for one identifier),
+outcome history with a time window, outcome filter, counts and paging, outcome replay, pause/resume, topic delete
+(offered for topics with no queued tasks), identifier search, and node liveness. Every `POST` needs an
 authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on every request.
 
 ## Inspection View (`varde.task_view`)

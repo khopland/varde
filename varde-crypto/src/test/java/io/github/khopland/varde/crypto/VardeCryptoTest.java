@@ -191,7 +191,8 @@ class VardeCryptoTest {
                 assertThat(taxDls).hasSize(1);
                 assertThat(taxDls.getFirst().lastError()).doesNotContain("ola@secret.no");
 
-                // 3) GDPR crypto-shredding: enqueue delayed task, shred key -> auto-cancelled AND tokenization key destroyed!
+                // 3) GDPR crypto-shredding: pause topic, enqueue task, shred key, resume -> auto-cancelled AND tokenization key destroyed!
+                varde.admin().pause(VardeCrypto.wireTopic(TAX_TOPIC));
                 varde.push(crypto.encryptDraft(
                     TAX_TOPIC,
                     "subj-kari",
@@ -199,9 +200,10 @@ class VardeCryptoTest {
                     new TaxPayload("99887766554", "Kari Nordmann", 500),
                     Map.of("email", "kari@example.no"),
                     io.github.khopland.varde.Insertion.APPEND,
-                    Duration.ofMillis(120)
+                    Duration.ZERO
                 ));
                 keyStore.shred("subj-kari");
+                varde.admin().resume(VardeCrypto.wireTopic(TAX_TOPIC));
 
                 assertThatThrownBy(() -> crypto.tokenizeIdentifier("subj-kari", "99887766554"))
                     .isInstanceOf(SubjectShreddedException.class);

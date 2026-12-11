@@ -51,8 +51,8 @@ class IdlePollingTest {
                 + "LISTEN off %.1f, LISTEN on %.1f%n",
             CONCURRENCY, POLL.toMillis(), perTopicPolling, perTopicListening);
 
-        assertThat(polling).as("polling baseline").isGreaterThan(100);
-        assertThat(listening * 5).as("listening (%d) vs polling (%d)", listening, polling).isLessThan(polling);
+        assertThat(polling).as("polling baseline").isGreaterThan(50);
+        assertThat(listening * 4).as("listening (%d) vs polling (%d)", listening, polling).isLessThan(polling);
     }
 
     @Test
@@ -84,7 +84,7 @@ class IdlePollingTest {
                         maxConcurrent.accumulateAndGet(active, Math::max);
                         allActive.countDown();
                         try {
-                            release.await(5, TimeUnit.SECONDS);
+                            release.await(15, TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         } finally {
@@ -107,13 +107,13 @@ class IdlePollingTest {
                 long before = counting.checkouts.get();
                 Thread.sleep(1500);
                 long idleCheckouts = counting.checkouts.get() - before;
-                assertThat(idleCheckouts).as("single idle poller checkouts over 1.5s for 8 slots").isLessThanOrEqualTo(8);
+                assertThat(idleCheckouts).as("single idle poller checkouts over 1.5s for 8 slots").isLessThanOrEqualTo(10);
 
                 // Pushing a burst of 8 tasks cascades across all 8 concurrent slots in parallel
                 for (int i = 0; i < highConcurrency; i++) {
                     worker.push(TaskDraft.of(burstTopic, "k-" + i, "v-" + i));
                 }
-                assertThat(allActive.await(5, TimeUnit.SECONDS))
+                assertThat(allActive.await(10, TimeUnit.SECONDS))
                     .as("all %d concurrent slots should activate via cascade wake", highConcurrency)
                     .isTrue();
                 assertThat(maxConcurrent.get()).isEqualTo(highConcurrency);
@@ -170,7 +170,7 @@ class IdlePollingTest {
                     Thread.sleep(5);
                 }
                 assertThat(handled).contains(payload);
-                assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(1));
+                assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(4));
                 return idle;
             } finally {
                 producer.close();

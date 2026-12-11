@@ -23,6 +23,8 @@ import java.util.stream.Stream;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.AdminTarget;
 import io.github.khopland.varde.engine.PostgresProtocol;
 
 import org.jspecify.annotations.Nullable;
@@ -33,8 +35,9 @@ import org.junit.jupiter.api.TestFactory;
  * Seeded random-sequence test of the Java + plain-SQL state machine against a small in-memory reference model.
  *
  * <p>Each step runs one operation (push in every insertion mode, claim, complete, fail, later, filter,
- * cancel, cancel-pending, revive, discard, run-now, replay, housekeeping, node loss, pause/resume, and fenced probes with
- * stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
+ * cancel, cancel-pending, revive, discard, run-now, reschedule, reprioritize, replay, the bulk
+ * {@code VardeAdmin.Selector} variants of the admin actions, housekeeping, node loss, pause/resume, and fenced
+ * probes with stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
  * {@code dead_letter}, {@code task_outcome}, and node liveness with the model.
  */
 class SqlStateMachineRandomTest {
@@ -88,6 +91,8 @@ class SqlStateMachineRandomTest {
         "fence.refused", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
         "later", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
+        "reschedule.scheduled", "reschedule.ready", "reprioritize", "reprioritize.singular-skipped",
+        "bulk.cancel", "bulk.cancel-request", "bulk.run-now", "bulk.revive", "bulk.discard",
         "housekeep.promoted", "housekeep.expired", "housekeep.requeued", "housekeep.node-stopped",
         "unregister.requeued", "complete-and-claim.ok", "complete-and-claim.rolled-back");
 
@@ -128,7 +133,7 @@ class SqlStateMachineRandomTest {
     private static List<Long> seeds() {
         String prop = System.getProperty("varde.random.seeds");
         if (prop == null || prop.isBlank()) {
-            return LongStream.rangeClosed(1, 12).boxed().toList();
+            return LongStream.rangeClosed(1, 16).boxed().toList();
         }
         if (prop.startsWith("count:")) {
             int n = Integer.parseInt(prop.substring("count:".length()).trim());
@@ -261,7 +266,7 @@ class SqlStateMachineRandomTest {
         }
 
         private void randomOperation() throws SQLException {
-            int roll = rnd.nextInt(100);
+            int roll = rnd.nextInt(110);
             if (roll < 26) {
                 push();
             } else if (roll < 44) {
@@ -294,9 +299,147 @@ class SqlStateMachineRandomTest {
                 loseNode();
             } else if (roll < 94) {
                 pauseOrResume();
-            } else {
+            } else if (roll < 100) {
                 completeAndClaim();
+            } else if (roll < 103) {
+                reschedule();
+            } else if (roll < 105) {
+                reprioritize();
+            } else if (roll < 107) {
+                bulkQueue();
+            } else {
+                bulkDead();
             }
+        }
+
+        /** Per-id or bulk target over run_queue; returns the model rows the target would select. */
+        private record QueueTarget(AdminTarget target, List<Row> rows, String desc) {}
+
+        private QueueTarget queueTarget(java.util.function.Predicate<Row> eligible) {
+            if (rnd.nextBoolean()) {
+                long id = pickTaskId();
+                Row row = queue.get(id);
+                List<Row> rows = row != null && eligible.test(row) ? List.of(row) : List.of();
+                return new QueueTarget(AdminTarget.ids(id), rows, "ids=" + id);
+            }
+            int t = rnd.nextInt(TOPICS.size());
+            String ident = rnd.nextBoolean() ? pick(IDENTS) : null;
+            VardeAdmin.QueueState state = switch (rnd.nextInt(4)) {
+                case 0 -> VardeAdmin.QueueState.READY;
+                case 1 -> VardeAdmin.QueueState.SCHEDULED;
+                case 2 -> VardeAdmin.QueueState.ACTIVE;
+                default -> null;
+            };
+            int limit = 1 + rnd.nextInt(3);
+            VardeAdmin.Selector sel = VardeAdmin.Selector.builder(TOPICS.get(t).name())
+                .identifier(ident).state(state).limit(limit).build();
+            List<Row> rows = queue.values().stream()
+                .filter(r -> r.topic == t && (ident == null || r.ident.equals(ident))
+                    && (state == null || r.state == state.code()) && eligible.test(r))
+                .limit(limit)
+                .toList();
+            return new QueueTarget(AdminTarget.selector(topicIds[t], sel), rows,
+                "sel(%s ident=%s state=%s limit=%d)".formatted(TOPICS.get(t).name(), ident, state, limit));
+        }
+
+        private void reschedule() throws SQLException {
+            long target = now + pick(List.of(-MINUTE, 0L, 2 * MINUTE, 5 * MINUTE));
+            boolean future = target > now;
+            // In the future: ready/scheduled tasks become scheduled at target; otherwise exactly runNow
+            QueueTarget qt = queueTarget(future
+                ? r -> (r.state == 0 || r.state == 2) && (r.runAt != target || r.state != 2)
+                : r -> r.state == 2);
+            note("reschedule %s runAt=%d".formatted(qt.desc(), target));
+            Instant runAt = baseInstant.plusMillis(target);
+            int got = op(c -> protocol.reschedule(c, qt.target(), runAt).affected());
+            int newState = future ? 2 : 0;
+            for (Row r : qt.rows()) {
+                r.state = newState;
+                r.runAt = future ? target : now;
+                hit(newState == 2 ? "reschedule.scheduled" : "reschedule.ready");
+            }
+            expect("reschedule count", qt.rows().size(), got);
+        }
+
+        private void reprioritize() throws SQLException {
+            int priority = rnd.nextInt(3);
+            for (Row r : queue.values()) {
+                if (TOPICS.get(r.topic).ordering() == Ordering.SINGULAR && (r.state == 0 || r.state == 2)
+                    && r.priority != priority) {
+                    hit("reprioritize.singular-skipped");
+                    break;
+                }
+            }
+            QueueTarget qt = queueTarget(r -> (r.state == 0 || r.state == 2) && r.priority != priority
+                && TOPICS.get(r.topic).ordering() == Ordering.FIFO);
+            note("reprioritize %s priority=%d".formatted(qt.desc(), priority));
+            int got = op(c -> protocol.reprioritize(c, qt.target(), (short) priority).affected());
+            for (Row r : qt.rows()) {
+                r.priority = priority;
+                hit("reprioritize");
+            }
+            expect("reprioritize count", qt.rows().size(), got);
+        }
+
+        private void bulkQueue() throws SQLException {
+            int t = rnd.nextInt(TOPICS.size());
+            String ident = rnd.nextBoolean() ? pick(IDENTS) : null;
+            int limit = 1 + rnd.nextInt(3);
+            boolean cancel = rnd.nextBoolean();
+            VardeAdmin.Selector sel = VardeAdmin.Selector.builder(TOPICS.get(t).name())
+                .identifier(ident).limit(limit).build();
+            note("bulk %s %s ident=%s limit=%d".formatted(cancel ? "cancel" : "runNow", TOPICS.get(t).name(), ident, limit));
+            AdminTarget target = AdminTarget.selector(topicIds[t], sel);
+            int got = op(c -> cancel
+                ? protocol.cancelTasks(c, target).affected()
+                : protocol.runNow(c, target).affected());
+            List<Row> rows = queue.values().stream()
+                .filter(r -> r.topic == t && (ident == null || r.ident.equals(ident)))
+                .filter(r -> cancel ? !(r.state == 1 && r.cancelRequested) : r.state == 2)
+                .limit(limit)
+                .toList();
+            for (Row r : rows) {
+                if (!cancel) {
+                    r.state = 0;
+                    r.runAt = now;
+                    hit("bulk.run-now");
+                } else if (r.state == 1) {
+                    r.cancelRequested = true;
+                    hit("bulk.cancel-request");
+                } else {
+                    finish(r, 2);
+                    hit("bulk.cancel");
+                }
+            }
+            expect(cancel ? "bulk cancel count" : "bulk run-now count", rows.size(), got);
+        }
+
+        private void bulkDead() throws SQLException {
+            int t = rnd.nextInt(TOPICS.size());
+            String ident = rnd.nextBoolean() ? pick(IDENTS) : null;
+            int limit = 1 + rnd.nextInt(3);
+            boolean revive = rnd.nextInt(3) != 0;
+            VardeAdmin.Selector sel = VardeAdmin.Selector.builder(TOPICS.get(t).name())
+                .identifier(ident).limit(limit).build();
+            note("bulk %s %s ident=%s limit=%d".formatted(revive ? "revive" : "discard", TOPICS.get(t).name(), ident, limit));
+            AdminTarget target = AdminTarget.selector(topicIds[t], sel);
+            List<Long> newIds = new ArrayList<>();
+            int got = op(c -> {
+                int n = revive
+                    ? protocol.reviveDeadLetters(c, target).affected()
+                    : protocol.discardDeadLetters(c, target).affected();
+                try (PreparedStatement ps = c.prepareStatement("SELECT task_id FROM varde.run_queue WHERE task_id > ? ORDER BY task_id")) {
+                    ps.setLong(1, maxKnownId);
+                    newIds.addAll(rows(ps, rs -> rs.getLong(1)));
+                }
+                return n;
+            });
+            List<Dead> hit = dead.values().stream()
+                .filter(d -> d.topic() == t && (ident == null || d.ident().equals(ident)))
+                .limit(limit)
+                .toList();
+            expect(revive ? "bulk revived count" : "bulk discarded count", hit.size(), got);
+            applyReviveOrDiscard(revive, hit, newIds, revive ? "bulk.revive" : "bulk.discard");
         }
 
         private void push() throws SQLException {
@@ -581,6 +724,10 @@ class SqlStateMachineRandomTest {
                 }
             }
             expect(revive ? "revived count" : "discarded count", hit.size(), got);
+            applyReviveOrDiscard(revive, hit, newIds, revive ? "revive" : "discard");
+        }
+
+        private void applyReviveOrDiscard(boolean revive, List<Dead> hit, List<Long> newIds, String path) {
             if (revive) {
                 expect("revived task count", hit.size(), newIds.size());
                 for (int i = 0; i < hit.size(); i++) {
@@ -592,14 +739,14 @@ class SqlStateMachineRandomTest {
                     row.priority = 1;
                     row.runAt = now;
                     queue.put(newId, row);
-                    hit("revive");
+                    hit(path);
                 }
             } else {
                 expect("discard creates no tasks", List.of(), newIds);
                 for (Dead d : hit) {
                     dead.remove(d.id());
                     outcomes.put(d.id(), new Outcome(4, d.topic(), d.ident()));
-                    hit("discard");
+                    hit(path);
                 }
             }
         }

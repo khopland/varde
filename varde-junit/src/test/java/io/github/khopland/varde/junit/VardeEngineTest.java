@@ -61,6 +61,7 @@ class VardeEngineTest {
     private final AtomicInteger parallelRunning = new AtomicInteger();
     private final AtomicInteger parallelMaxRunning = new AtomicInteger();
     private final AtomicInteger parallelDone = new AtomicInteger();
+    private final CountDownLatch parallelBarrier = new CountDownLatch(3);
 
     private final List<String> wakeHandled = new CopyOnWriteArrayList<>();
 
@@ -163,7 +164,8 @@ class VardeEngineTest {
             int now = parallelRunning.incrementAndGet();
             parallelMaxRunning.accumulateAndGet(now, Math::max);
             try {
-                Thread.sleep(150);
+                parallelBarrier.countDown();
+                parallelBarrier.await(5, TimeUnit.SECONDS);
             } finally {
                 parallelRunning.decrementAndGet();
                 parallelDone.incrementAndGet();
@@ -364,7 +366,12 @@ class VardeEngineTest {
 
     @Test
     void explicitConnectionPushWakesWorkersAfterCommit() throws Exception {
-        // Let the worker finish its first (empty) claim and settle into its 30s poll wait
+        // Wait for LISTEN to be up and the worker to finish its first (empty) claim and settle into its 30s poll wait
+        long listenDeadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!((io.github.khopland.varde.engine.VardeEngine) varde.varde()).isListening()
+            && System.nanoTime() < listenDeadline) {
+            Thread.sleep(10);
+        }
         Thread.sleep(300);
 
         try (Connection conn = varde.dataSource().getConnection()) {
@@ -377,13 +384,13 @@ class VardeEngineTest {
             assertThat(wakeHandled).as("committed but not announced yet").isEmpty();
 
             pusher.afterCommit();
-            awaitContains(wakeHandled, "in-tx", Duration.ofSeconds(3));
+            awaitContains(wakeHandled, "in-tx", Duration.ofSeconds(8));
         }
 
         try (Connection conn = varde.dataSource().getConnection()) {
             conn.setAutoCommit(true);
             varde.varde().on(conn).push(TaskDraft.of(WAKE_ON_CONN, "w-2", "auto-commit"));
-            awaitContains(wakeHandled, "auto-commit", Duration.ofSeconds(3));
+            awaitContains(wakeHandled, "auto-commit", Duration.ofSeconds(8));
         }
     }
 

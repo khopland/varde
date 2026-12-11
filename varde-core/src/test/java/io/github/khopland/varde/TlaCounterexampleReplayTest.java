@@ -62,7 +62,7 @@ class TlaCounterexampleReplayTest {
     void claimRequeueUnfencedProtectsReclaimedTaskByTaskIdAndClaims() throws SQLException {
         try (Connection conn = ds.getConnection()) {
             short topicId = ensureTopic(conn, "tla-requeue", Ordering.FIFO);
-            long deadNode = registerNode(conn, "dead-node", 100);
+            long deadNode = registerNode(conn, "dead-node", 60_000);
             long liveNode = registerNode(conn, "live-node", 60_000);
 
             long taskId = pushSimple(conn, topicId, "k1", "p1", false);

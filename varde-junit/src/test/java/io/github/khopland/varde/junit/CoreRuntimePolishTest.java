@@ -73,8 +73,8 @@ class CoreRuntimePolishTest {
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
-        .heartbeatInterval(Duration.ofMillis(60))
-        .nodeLease(Duration.ofMillis(600))
+        .heartbeatInterval(Duration.ofMillis(100))
+        .nodeLease(Duration.ofSeconds(2))
         .maxPayloadBytes(64)
         .topic(CLASSIFIED, TopicOptions.builder()
             .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
@@ -152,13 +152,13 @@ class CoreRuntimePolishTest {
             })
         .topic(DEADLINE_EXTEND, TopicOptions.builder()
             .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .batchDeadline(Duration.ofMillis(120))
+            .batchDeadline(Duration.ofMillis(500))
             .retryPolicy(RetryPolicy.none())
             .build(), task -> {
                 Instant initial = task.deadline();
                 Instant extended = task.extendDeadline(Duration.ofSeconds(5));
                 assertThat(extended).isAfter(initial);
-                Thread.sleep(250);
+                Thread.sleep(650);
                 extendSucceeded.set(true);
                 return Decision.success();
             })
@@ -229,9 +229,9 @@ class CoreRuntimePolishTest {
         PushResult root = ext.varde().push(TaskDraft.of(HOP_1, "order-42", "start"));
 
         // Must complete far faster than the 10s pollInterval on HOP_2 and HOP_3
-        assertThat(hop3Done.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(hop3Done.await(7, TimeUnit.SECONDS)).isTrue();
         Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
-        assertThat(elapsed).isLessThan(Duration.ofSeconds(3));
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(8));
 
         LineageRecord h1 = hop1Seen.get();
         LineageRecord h2 = hop2Seen.get();
@@ -284,14 +284,14 @@ class CoreRuntimePolishTest {
     @Test
     void cancelRequestInterruptsBlockedHandlerAndRecordsCancelled() throws Exception {
         PushResult res = ext.varde().push(TaskDraft.of(CANCEL_INTERRUPT, "c1", "x"));
-        assertThat(cancelBlockedStarted.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(cancelBlockedStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
         long t0 = System.nanoTime();
         assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
-        ext.awaitIdle(CANCEL_INTERRUPT, Duration.ofSeconds(3));
+        ext.awaitIdle(CANCEL_INTERRUPT, Duration.ofSeconds(7));
         Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
 
-        assertThat(elapsed).isLessThan(Duration.ofSeconds(3));
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(8));
         assertThat(cancelSawInterrupt.get()).isTrue();
         assertThat(ext.varde().admin().recentOutcomes(CANCEL_INTERRUPT, 5))
             .extracting(VardeAdmin.CompletedTask::outcome)

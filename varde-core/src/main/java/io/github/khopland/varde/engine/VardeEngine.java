@@ -875,10 +875,13 @@ public final class VardeEngine implements Varde {
         return worker != null && worker.inFlightCount() > 0;
     }
 
-    /** Test hook: true while any topic worker other than {@code allowedTopic} is executing or committing a batch. */
+    /**
+     * Test hook: true while any topic worker other than {@code allowedTopic} is executing or committing a batch,
+     * or is between its topic-hold check and starting a batch (so it may still claim despite a newly set hold).
+     */
     public boolean hasInFlightWorkersOtherThan(String allowedTopic) {
         for (TopicWorker<?> worker : workersByTopicId.values()) {
-            if (!worker.topicName().equals(allowedTopic) && worker.inFlightCount() > 0) {
+            if (!worker.topicName().equals(allowedTopic) && worker.busyCount() > 0) {
                 return true;
             }
         }
@@ -1595,6 +1598,10 @@ public final class VardeEngine implements Varde {
         private final java.util.concurrent.ThreadFactory handlerThreads;
         private final AtomicInteger shardCursor = new AtomicInteger();
         private final AtomicInteger inFlight = new AtomicInteger();
+        // Slots between the topic-hold check and the inFlight increment (claiming, gating, releasing prefetch).
+        // Incremented BEFORE the hold check so a test hold installer that sees zero here and in inFlight
+        // knows every slot will observe the hold before its next claim.
+        private final AtomicInteger claimWindow = new AtomicInteger();
         private final AtomicLong totalClaims = new AtomicLong();
         private final ReentrantLock wakeLock = new ReentrantLock();
         private final Condition wakeCond = wakeLock.newCondition();
@@ -1657,6 +1664,16 @@ public final class VardeEngine implements Varde {
 
         int inFlightCount() {
             return inFlight.get();
+        }
+
+        /** Executing/committing batches plus slots that passed (or are about to pass) the topic-hold check. */
+        int busyCount() {
+            return inFlight.get() + claimWindow.get();
+        }
+
+        private boolean leaveClaimWindow() {
+            claimWindow.decrementAndGet();
+            return false;
         }
 
         long totalClaimsCount() {
@@ -1777,17 +1794,21 @@ public final class VardeEngine implements Varde {
             List<PostgresProtocol.ClaimedRow> prefetched = List.of();
             try {
                 while (!draining.get() && !closed.get() && !isFenced()) {
+                    boolean inClaimWindow = false;
                     try {
                         // Read the wake epochs BEFORE claiming: a push or gate wake arriving while
                         // claiming or evaluating gates must still cut the following wait short.
                         long wakeSeen = wakeEpoch.get();
                         long gateWakeSeen = gateWakeEpoch.get();
+                        claimWindow.incrementAndGet();
+                        inClaimWindow = true;
                         if (isTopicHeld(topicRef.name())) {
                             slotDeferredUntil.set(slot, null);
                             if (!prefetched.isEmpty()) {
                                 releasePrefetchedOnDrain(prefetched);
                                 prefetched = List.of();
                             }
+                            inClaimWindow = leaveClaimWindow();
                             awaitWake(wakeSeen, options.pollInterval().toMillis());
                             continue;
                         }
@@ -1836,6 +1857,7 @@ public final class VardeEngine implements Varde {
 
                             if (deferDelay != null) {
                                 unwindGates(granted, acquiredCount, 0);
+                                inClaimWindow = leaveClaimWindow();
                                 if (deferDelay.isZero()) {
                                     slotDeferredUntil.set(slot, null);
                                     awaitGateWakeNanos(gateWakeSeen, TimeUnit.MILLISECONDS.toNanos(1L));
@@ -1866,6 +1888,7 @@ public final class VardeEngine implements Varde {
                         }
 
                         if (rows.isEmpty()) {
+                            inClaimWindow = leaveClaimWindow();
                             awaitIdle(wakeSeen, idlePollMillis());
                             continue;
                         }
@@ -1877,12 +1900,16 @@ public final class VardeEngine implements Varde {
 
                         totalClaims.addAndGet(rows.size());
                         inFlight.incrementAndGet();
+                        inClaimWindow = leaveClaimWindow();
                         try {
                             prefetched = executeAndFinish(rows, claimLimit);
                         } finally {
                             inFlight.decrementAndGet();
                         }
                     } catch (Throwable t) {
+                        if (inClaimWindow) {
+                            inClaimWindow = leaveClaimWindow();
+                        }
                         if (isFatalError(t)) {
                             throw (Error) t;
                         }

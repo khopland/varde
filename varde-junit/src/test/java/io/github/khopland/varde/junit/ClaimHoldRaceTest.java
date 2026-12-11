@@ -1,0 +1,111 @@
+package io.github.khopland.varde.junit;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.TopicExtension;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Regression test for a race in {@link VardeTester#claimOnly}: a worker that had already passed its
+ * topic-hold check but not yet claimed was invisible to the hold installer, so it could claim a
+ * held topic's task after {@code claimOnly} returned.
+ */
+class ClaimHoldRaceTest {
+
+    private static final TopicRef<String> ALLOWED = TopicRef.of("hold-race-allowed", String.class);
+    private static final TopicRef<String> HELD = TopicRef.of("hold-race-held", String.class);
+
+    private final AtomicBoolean gateArmed = new AtomicBoolean(true);
+    private final CountDownLatch workerInClaimWindow = new CountDownLatch(1);
+    private final CountDownLatch releaseGate = new CountDownLatch(1);
+    private final List<String> heldHandled = new CopyOnWriteArrayList<>();
+
+    // Parks the HELD topic's worker inside its claim window: after the hold check, before the claim query.
+    private final TopicExtension parkingGate = new TopicExtension() {
+        @Override
+        public String name() {
+            return "parking-gate";
+        }
+
+        @Override
+        public boolean appliesTo(String topic, TopicOptions options) {
+            return topic.equals(HELD.name());
+        }
+
+        @Override
+        public ClaimGate claimGate(String topic, TopicOptions options) {
+            return maxTasks -> {
+                if (gateArmed.get()) {
+                    workerInClaimWindow.countDown();
+                    try {
+                        releaseGate.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return ClaimGate.ClaimPermit.allow(maxTasks);
+            };
+        }
+    };
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create().configure(b -> b
+        .extension(parkingGate)
+        .topic(ALLOWED, TopicOptions.builder()
+            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+            .build(), _ -> Decision.success())
+        .topic(HELD, TopicOptions.builder()
+            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+            .build(), task -> {
+                heldHandled.add(task.identifier());
+                return Decision.success();
+            })
+    );
+
+    @Test
+    void claimOnlyWaitsForWorkersThatPassedTheHoldCheckBeforeReturning() throws Exception {
+        VardeTester tester = ext.tester();
+        assertThat(workerInClaimWindow.await(10, TimeUnit.SECONDS)).isTrue();
+        ext.varde().push(TaskDraft.of(HELD, "h-1", "x"));
+
+        CompletableFuture<VardeTester.Hold> holdFuture = CompletableFuture.supplyAsync(() -> tester.claimOnly(ALLOWED));
+        try {
+            // The parked worker may still claim, so the hold must not be reported as installed yet
+            Thread.sleep(300);
+            assertThat(holdFuture).isNotDone();
+
+            gateArmed.set(false);
+            releaseGate.countDown();
+            try (VardeTester.Hold _ = holdFuture.get(10, TimeUnit.SECONDS)) {
+                // Whatever the parked worker claimed finished before claimOnly returned
+                assertThat(heldHandled).containsExactly("h-1");
+
+                ext.varde().push(TaskDraft.of(HELD, "h-2", "y"));
+                ext.varde().push(TaskDraft.of(ALLOWED, "a-1", "z"));
+                tester.drain(ALLOWED);
+                assertThat(heldHandled).containsExactly("h-1");
+                assertThat(ext.varde().admin().stats(HELD).ready()).isEqualTo(1);
+            }
+            tester.drain(HELD);
+            assertThat(heldHandled).containsExactly("h-1", "h-2");
+        } finally {
+            gateArmed.set(false);
+            releaseGate.countDown();
+        }
+    }
+}

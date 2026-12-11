@@ -252,6 +252,26 @@ public final class VardeUiServer implements AutoCloseable {
             }
 
             if ("POST".equals(method)) {
+                // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
+                // the request until it returns 0
+                String bulkReviveTopic = extractMiddle(path, "/api/topics/", "/dead-letters/revive");
+                String bulkDiscardTopic = extractMiddle(path, "/api/topics/", "/dead-letters/discard");
+                String bulkTopic = bulkReviveTopic != null ? bulkReviveTopic : bulkDiscardTopic;
+                if (bulkTopic != null) {
+                    boolean revive = bulkReviveTopic != null;
+                    String topic = decodePathSegment(bulkTopic);
+                    String query = ex.getRequestURI().getRawQuery();
+                    String ident = parseQueryParam(query, "identifier");
+                    VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic)
+                        .identifier(ident == null || ident.isBlank() ? null : ident)
+                        .limit(parseQueryInt(query, "limit", 500))
+                        .build();
+                    int n = revive
+                        ? varde.admin().reviveDeadLetters(selector)
+                        : varde.admin().discardDeadLetters(selector);
+                    sendJson(ex, 200, "{\"" + (revive ? "revived" : "discarded") + "\":" + n + "}");
+                    return;
+                }
                 String reviveIdStr = extractMiddle(path, "/api/dead-letters/", "/revive");
                 if (reviveIdStr != null) {
                     long id = Long.parseLong(reviveIdStr);

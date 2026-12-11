@@ -9,6 +9,16 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Administrative and inspection operations with typed {@link TopicRef} overloads.
+ *
+ * <p>Every mutation comes in two forms: by explicit task ids, and by a bounded {@link Selector} (one topic plus
+ * optional filters and a required {@link Selector#limit() limit}). A selector call is one SQL statement that
+ * touches at most {@code limit} rows, so a large incident is handled by calling it in a loop until it returns
+ * {@code 0}:
+ *
+ * <pre>{@code
+ * Selector sel = Selector.builder(ORDERS).errorContains("Connection refused").limit(1_000).build();
+ * while (admin.reviveDeadLetters(sel) > 0) { }
+ * }</pre>
  */
 public interface VardeAdmin {
 
@@ -21,10 +31,26 @@ public interface VardeAdmin {
     List<DeadLetterTask> deadLetters(String topic, int limit);
 
     /**
+     * Lists one page of a topic's dead letters in ascending task-id order. Pass {@code 0} as {@code afterTaskId}
+     * for the first page, then the last returned {@link DeadLetterTask#taskId()} for the next.
+     */
+    List<DeadLetterTask> deadLetters(TopicRef<?> topic, long afterTaskId, int limit);
+
+    List<DeadLetterTask> deadLetters(String topic, long afterTaskId, int limit);
+
+    /**
      * Moves dead letters back to the ready queue with fresh retry attempts and wakes the topic's
      * workers on every node. Returns the number revived.
      */
     int reviveDeadLetters(long... taskIds);
+
+    /**
+     * Revives up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
+     * like {@link #reviveDeadLetters(long...)}. Revived tasks leave the dead-letter table, so call this in a loop
+     * until it returns {@code 0}. Accepts {@link Selector#identifier() identifier}, created, dead and
+     * {@link Selector#errorContains() error} filters.
+     */
+    int reviveDeadLetters(Selector selector);
 
     /**
      * Replaces a dead-lettered task's payload (validated with the topic's {@link PayloadCodec})
@@ -43,10 +69,72 @@ public interface VardeAdmin {
      */
     int discardDeadLetters(long... taskIds);
 
+    /**
+     * Discards up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
+     * like {@link #discardDeadLetters(long...)}. Loop until it returns {@code 0}. Accepts the same filters as
+     * {@link #reviveDeadLetters(Selector)}.
+     */
+    int discardDeadLetters(Selector selector);
+
     /** Promotes scheduled or retrying tasks immediately to ready state and wakes workers on every node. */
     int runNow(long... taskIds);
 
+    /**
+     * Promotes up to {@link Selector#limit()} scheduled tasks matching {@code selector}, exactly like
+     * {@link #runNow(long...)}. Loop until it returns {@code 0}. Accepts identifier, created and state filters.
+     */
+    int runNow(Selector selector);
+
+    /**
+     * Cancels tasks: ready and scheduled tasks finish with outcome {@link Outcome#CANCELLED}; active tasks get a
+     * cancel request (see {@link Task#isCancelRequested()}) and finish when their handler returns.
+     */
     int cancel(long... taskIds);
+
+    /**
+     * Cancels up to {@link Selector#limit()} tasks matching {@code selector}, exactly like {@link #cancel(long...)}.
+     * Active tasks that already have a cancel request are not matched again, so a loop until {@code 0} terminates.
+     * Accepts identifier, created and state filters.
+     */
+    int cancel(Selector selector);
+
+    /**
+     * Moves ready or scheduled tasks to run at {@code runAt} in the future: they become scheduled, and the
+     * housekeeper is woken so it promotes them when due even if that is earlier than it planned to wake. A
+     * {@code runAt} at or before the database's current time is exactly {@link #runNow(long...)} (scheduled tasks
+     * become ready and workers on every node wake; ready tasks are already runnable and are not counted). Active
+     * tasks are never touched, and the claim counter and retry state are kept.
+     *
+     * <p>On a {@link Ordering#SINGULAR} topic a task that has already been claimed (a retry) keeps its key's place in
+     * line while it waits, exactly like a retry backoff. A never-claimed task behaves as if it had been pushed with
+     * a delay: later tasks for the same key may run before it.
+     */
+    int reschedule(Instant runAt, long... taskIds);
+
+    /**
+     * Reschedules up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}, exactly like
+     * {@link #reschedule(Instant, long...)}. Tasks already scheduled at {@code runAt} are not matched again, so a loop
+     * until {@code 0} terminates as long as every call passes the same {@code runAt} (compute it once, outside the
+     * loop). Accepts identifier, created and state filters.
+     */
+    int reschedule(Selector selector, Instant runAt);
+
+    /**
+     * Changes the priority of ready or scheduled tasks on {@link Ordering#FIFO} topics (higher runs first, in the
+     * range of {@link TaskDraft.Builder#priority(int)}). Tasks on {@link Ordering#SINGULAR} topics are left alone
+     * and not counted: their per-key order is {@code (priority, task id)}, and changing it under a running claim
+     * could let a later task for a key overtake an earlier one.
+     */
+    int reprioritize(int priority, long... taskIds);
+
+    /**
+     * Reprioritizes up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}, exactly like
+     * {@link #reprioritize(int, long...)}. Tasks already at {@code priority} are not matched again, so a loop until
+     * {@code 0} terminates.
+     *
+     * @throws IllegalArgumentException if the topic is {@link Ordering#SINGULAR}
+     */
+    int reprioritize(Selector selector, int priority);
 
     /** Pauses claiming for a topic cluster-wide; returns false if already paused or unknown. */
     boolean pause(TopicRef<?> topic);
@@ -90,6 +178,23 @@ public interface VardeAdmin {
     Optional<DeletedTopic> deleteTopic(String topic);
 
     Optional<Long> replay(long taskId, Instant completedAt);
+
+    /**
+     * Replays up to {@link Selector#limit()} finished tasks matching {@code selector} (lowest task id above
+     * {@link Selector#afterTaskId()} first), exactly like {@link #replay(long, Instant)}. Outcomes stay in
+     * {@code varde.task_outcome} after a replay, so page with {@link ReplayResult#lastTaskId()}, and bound the
+     * selection with {@link Selector.Builder#completedBetween(Instant, Instant) completedBetween(from, to)} so the
+     * replayed tasks' own outcomes (which have higher task ids) are not picked up by later pages:
+     *
+     * <pre>{@code
+     * Selector sel = Selector.builder(topic).completedBetween(from, to).limit(1_000).build();
+     * for (ReplayResult r = admin.replay(sel); r.replayed() > 0; r = admin.replay(sel.withAfterTaskId(r.lastTaskId()))) { }
+     * }</pre>
+     *
+     * Accepts identifier, created, completed, {@link Selector#outcome() outcome} and error filters. Outcomes whose
+     * {@code task_body} partition has already been dropped cannot be replayed and are skipped.
+     */
+    ReplayResult replay(Selector selector);
 
     List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit);
 
@@ -136,6 +241,170 @@ public interface VardeAdmin {
 
         public TopicInUseException(String message) {
             super(message);
+        }
+    }
+
+    /**
+     * Result of {@link #replay(Selector)}: how many tasks were replayed, and the highest original task id replayed
+     * (the cursor for the next page, or {@link Selector#afterTaskId()} when nothing matched).
+     */
+    record ReplayResult(int replayed, long lastTaskId) {}
+
+    /**
+     * Bounded selection of one topic's tasks for the bulk {@link VardeAdmin} mutations.
+     *
+     * <p>Lower time bounds ({@code ...After}) are inclusive and upper bounds ({@code ...Before}) exclusive. Each
+     * operation accepts only the filters that apply to the rows it touches and rejects the rest with
+     * {@link IllegalArgumentException}, so a filter is never silently ignored:
+     *
+     * <table>
+     *   <caption>Filters per operation</caption>
+     *   <tr><th>Operation</th><th>Filters</th></tr>
+     *   <tr><td>{@code cancel}, {@code runNow}, {@code reschedule}, {@code reprioritize}</td>
+     *       <td>identifier, created, state</td></tr>
+     *   <tr><td>{@code reviveDeadLetters}, {@code discardDeadLetters}</td>
+     *       <td>identifier, created, dead, errorContains</td></tr>
+     *   <tr><td>{@code replay}</td><td>identifier, created, completed, outcome, errorContains, afterTaskId</td></tr>
+     * </table>
+     *
+     * @param topic           topic name (required)
+     * @param identifier      exact task identifier, or {@code null} for any
+     * @param state           queue state of {@code run_queue} rows, or {@code null} for any the operation touches
+     * @param createdAfter    inclusive lower bound on the task's creation time
+     * @param createdBefore   exclusive upper bound on the task's creation time
+     * @param deadAfter       inclusive lower bound on when the task was dead-lettered
+     * @param deadBefore      exclusive upper bound on when the task was dead-lettered
+     * @param completedAfter  inclusive lower bound on when the task finished
+     * @param completedBefore exclusive upper bound on when the task finished
+     * @param errorContains   case-sensitive substring of the last error
+     * @param outcome         finished-task outcome
+     * @param afterTaskId     only tasks with a larger task id (keyset cursor for {@link #replay(Selector)})
+     * @param limit           maximum rows one call touches, {@code 1..}{@value #MAX_LIMIT}
+     */
+    record Selector(
+        String topic,
+        @Nullable String identifier,
+        @Nullable QueueState state,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
+        @Nullable Instant completedAfter,
+        @Nullable Instant completedBefore,
+        @Nullable String errorContains,
+        @Nullable Outcome outcome,
+        long afterTaskId,
+        int limit
+    ) {
+        /** Upper bound on {@link #limit()}, so every bulk statement stays short. */
+        public static final int MAX_LIMIT = 10_000;
+
+        public Selector {
+            java.util.Objects.requireNonNull(topic, "topic");
+            if (limit < 1 || limit > MAX_LIMIT) {
+                throw new IllegalArgumentException("limit must be between 1 and " + MAX_LIMIT + ": " + limit);
+            }
+            if (errorContains != null && errorContains.isEmpty()) {
+                throw new IllegalArgumentException("errorContains must not be empty");
+            }
+        }
+
+        public static Builder builder(String topic) {
+            return new Builder(java.util.Objects.requireNonNull(topic, "topic"));
+        }
+
+        public static Builder builder(TopicRef<?> topic) {
+            return builder(java.util.Objects.requireNonNull(topic, "topic").name());
+        }
+
+        /** This selector with a new {@link #afterTaskId()} cursor. */
+        public Selector withAfterTaskId(long taskId) {
+            return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
+                completedAfter, completedBefore, errorContains, outcome, taskId, limit);
+        }
+
+        /** Builder for {@link Selector}; {@link #limit(int)} is required. */
+        public static final class Builder {
+            private final String topic;
+            private @Nullable String identifier;
+            private @Nullable QueueState state;
+            private @Nullable Instant createdAfter;
+            private @Nullable Instant createdBefore;
+            private @Nullable Instant deadAfter;
+            private @Nullable Instant deadBefore;
+            private @Nullable Instant completedAfter;
+            private @Nullable Instant completedBefore;
+            private @Nullable String errorContains;
+            private @Nullable Outcome outcome;
+            private long afterTaskId;
+            private int limit;
+
+            private Builder(String topic) {
+                this.topic = topic;
+            }
+
+            public Builder identifier(@Nullable String identifier) {
+                this.identifier = identifier;
+                return this;
+            }
+
+            public Builder state(@Nullable QueueState state) {
+                this.state = state;
+                return this;
+            }
+
+            public Builder createdAfter(@Nullable Instant createdAfter) {
+                this.createdAfter = createdAfter;
+                return this;
+            }
+
+            public Builder createdBefore(@Nullable Instant createdBefore) {
+                this.createdBefore = createdBefore;
+                return this;
+            }
+
+            public Builder deadAfter(@Nullable Instant deadAfter) {
+                this.deadAfter = deadAfter;
+                return this;
+            }
+
+            public Builder deadBefore(@Nullable Instant deadBefore) {
+                this.deadBefore = deadBefore;
+                return this;
+            }
+
+            /** Tasks that finished in {@code [from, to)}; either bound may be {@code null}. */
+            public Builder completedBetween(@Nullable Instant from, @Nullable Instant to) {
+                this.completedAfter = from;
+                this.completedBefore = to;
+                return this;
+            }
+
+            public Builder errorContains(@Nullable String errorContains) {
+                this.errorContains = errorContains;
+                return this;
+            }
+
+            public Builder outcome(@Nullable Outcome outcome) {
+                this.outcome = outcome;
+                return this;
+            }
+
+            public Builder afterTaskId(long afterTaskId) {
+                this.afterTaskId = afterTaskId;
+                return this;
+            }
+
+            /** Maximum rows one call touches, {@code 1..}{@value Selector#MAX_LIMIT}. */
+            public Builder limit(int limit) {
+                this.limit = limit;
+                return this;
+            }
+
+            public Selector build() {
+                return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
+                    completedAfter, completedBefore, errorContains, outcome, afterTaskId, limit);
+            }
         }
     }
 
@@ -285,6 +554,16 @@ public interface VardeAdmin {
         DISCARDED,
         /** {@link Decision#filtered}: finished without doing its work; the reason is in {@code lastError}. */
         FILTERED;
+
+        public short code() {
+            return switch (this) {
+                case SUCCEEDED -> 1;
+                case CANCELLED -> 2;
+                case EXPIRED -> 3;
+                case DISCARDED -> 4;
+                case FILTERED -> 5;
+            };
+        }
 
         public static Outcome fromCode(short code) {
             return switch (code) {

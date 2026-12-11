@@ -18,6 +18,11 @@ crashed node's tasks, node crashes with late (fenced) commands, and revive and d
 | `NoLostTask` | Every task id is exactly one of queued, dead letter, settled, or an open insert |
 | `Drains` (liveness) | Once pushing stops, every queued task leaves the queue and every dead letter is handled |
 
+Admin `reprioritize` is deliberately outside the model: it is refused on `SINGULAR` topics, because the model (and
+the `Order` property) treats a task's `(priority, task id)` position in its key's line as fixed once pushed. Admin
+`reschedule` of a `SINGULAR` task is covered by the existing steps: a claimed task moved later is a waiting retry (it
+keeps its key's place, like a backoff), and a never-claimed one is a delayed push.
+
 ## Running
 
 ```bash

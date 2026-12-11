@@ -137,30 +137,32 @@ class ClaimBatchOptimizationTest {
                     .contains("Tid Scan on run_queue")
                     .doesNotContain("Seq Scan on run_queue");
 
-                // 2) Fused 1-RTT FIFO completeAndClaim
-                String fifoE1Plan;
-                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO)) {
-                    ps.setLong(1, 0L);
-                    ps.setLong(2, nodeId);
-                    ps.setLong(3, 0L);
-                    ps.setShort(4, fifoTopic);
-                    ps.setArray(5, conn.createArrayOf("bigint", new Long[] { 1L, 2L }));
-                    ps.setArray(6, conn.createArrayOf("int4", new Integer[] { 1, 1 }));
-                    ps.setLong(7, nodeId);
-                    ps.setInt(8, 2);
-                    ps.setShort(9, fifoTopic);
-                    ps.setInt(10, 50);
-                    ps.setInt(11, 2);
-                    ps.setShort(12, fifoTopic);
-                    ps.setInt(13, 50);
-                    ps.setLong(14, nodeId);
-                    fifoE1Plan = readPlan(ps);
+                // 2) Fused 1-RTT FIFO completeAndClaim (gated, auto-commit safe): checked under both custom and
+                // generic plans. The gate's FOR UPDATE lock and the gated DELETE must seek this node's active rows
+                // via run_queue_active_node_idx, and the claim must keep the Tid Scan on
+                // ctid = ANY(ARRAY(SELECT tid FROM picked)).
+                for (String mode : List.of("force_custom_plan", "force_generic_plan")) {
+                    try (Statement st = conn.createStatement()) {
+                        st.execute("SET plan_cache_mode = '" + mode + "'");
+                    }
+                    String fifoE1Plan;
+                    try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO)) {
+                        bindCompleteAndClaimFifo(ps, conn, nodeId, fifoTopic, new Long[] { 1L, 2L }, new Integer[] { 1, 1 }, 2, 50);
+                        fifoE1Plan = readPlan(ps);
+                    }
+                    assertThat(fifoE1Plan)
+                        .as("E1 plan under %s", mode)
+                        .contains("CTE locked\n    ->  LockRows")
+                        .contains("run_queue_active_node_idx")
+                        .contains("One-Time Filter")
+                        .contains("run_queue_fifo_ready_idx")
+                        .contains("run_queue_cancel_ready_idx")
+                        .contains("Tid Scan on run_queue")
+                        .doesNotContain("Seq Scan on run_queue");
                 }
-                assertThat(fifoE1Plan)
-                    .contains("run_queue_fifo_ready_idx")
-                    .contains("run_queue_cancel_ready_idx")
-                    .contains("Tid Scan on run_queue")
-                    .doesNotContain("Seq Scan on run_queue");
+                try (Statement st = conn.createStatement()) {
+                    st.execute("SET plan_cache_mode = 'force_generic_plan'");
+                }
 
                 // 3) SINGULAR Statement 1 (context + shard discovery + advisory lock)
                 String singularLockPlan;
@@ -575,6 +577,32 @@ class ClaimBatchOptimizationTest {
             ident, "text", ident.getBytes(StandardCharsets.UTF_8), "{}", "{}",
             false, priority, null, null, null, null, null
         );
+    }
+
+    static void bindCompleteAndClaimFifo(
+        PreparedStatement ps,
+        Connection conn,
+        long nodeId,
+        short topic,
+        Long[] ids,
+        Integer[] claims,
+        long expected,
+        int limit
+    ) throws SQLException {
+        ps.setLong(1, 0L);
+        ps.setLong(2, nodeId);
+        ps.setLong(3, 0L);
+        ps.setShort(4, topic);
+        ps.setArray(5, conn.createArrayOf("bigint", ids));
+        ps.setArray(6, conn.createArrayOf("int4", claims));
+        ps.setLong(7, nodeId);
+        ps.setLong(8, expected);
+        ps.setLong(9, nodeId);
+        ps.setShort(10, topic);
+        ps.setInt(11, limit);
+        ps.setShort(12, topic);
+        ps.setInt(13, limit);
+        ps.setLong(14, nodeId);
     }
 
     private static String readPlan(PreparedStatement ps) throws SQLException {

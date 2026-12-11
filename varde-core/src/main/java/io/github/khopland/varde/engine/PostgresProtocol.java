@@ -107,6 +107,36 @@ public final class PostgresProtocol {
         return claimer.claim(conn, topicId, nodeId, limit, startShard);
     }
 
+    /** True when this node's ordering hint says {@code topicId} is FIFO (claims are then one statement). */
+    boolean isFifoHint(short topicId) {
+        return claimer.isFifoHint(topicId);
+    }
+
+    /**
+     * Single-statement FIFO claim for {@code autoCommit = true} connections; {@code null} means the topic
+     * is SINGULAR (nothing changed) and the claim must be repeated inside an explicit transaction.
+     */
+    @Nullable List<ClaimedRow> claimFifoSingleStatement(Connection conn, short topicId, long nodeId, int limit)
+            throws SQLException {
+        return claimer.claimFifoSingleStatement(conn, topicId, nodeId, limit);
+    }
+
+    /**
+     * Single-statement FIFO E1 {@code completeAndClaim} for {@code autoCommit = true} connections: a fenced
+     * batch throws {@code SQLSTATE_FENCED} with zero changes made. {@code null} means the batch completed but
+     * the topic is SINGULAR, so the next batch must be claimed separately inside an explicit transaction.
+     */
+    @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        short topicId,
+        int claimLimit
+    ) throws SQLException {
+        return completer.completeAndClaimFifoSingleStatement(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit);
+    }
+
     public int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
         return completer.completeBatch(conn, nodeId, taskIds, claims);
     }
@@ -156,9 +186,10 @@ public final class PostgresProtocol {
         return completer.failBatch(conn, nodeId, taskIds, claims, kinds, errors, retryInMs);
     }
 
-    public int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, Instant[] runAts)
+    /** Reschedules owned active tasks to run {@code delayMicros[i]} after the database's current time. */
+    public int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros)
             throws SQLException {
-        return completer.laterBatch(conn, nodeId, taskIds, claims, runAts);
+        return completer.laterBatch(conn, nodeId, taskIds, claims, delayMicros);
     }
 
     // --- Housekeeping & Partitions ---

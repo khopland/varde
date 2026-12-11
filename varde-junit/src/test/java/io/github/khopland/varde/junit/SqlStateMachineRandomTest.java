@@ -613,9 +613,8 @@ class SqlStateMachineRandomTest {
             }
             long delay = rnd.nextBoolean() ? 0 : 2 * MINUTE;
             note("later %s delay=%d".formatted(tok, delay));
-            Instant target = baseInstant.plusMillis(now + delay);
             int got = op(c -> protocol.laterBatch(c, tok.node(), new long[] { tok.id() },
-                new int[] { tok.claims() }, new Instant[] { target }));
+                new int[] { tok.claims() }, new long[] { delay * 1_000L }));
             Row row = matching(tok);
             int expected = 0;
             if (row != null) {

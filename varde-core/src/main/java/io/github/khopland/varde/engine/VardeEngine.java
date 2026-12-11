@@ -626,7 +626,11 @@ public final class VardeEngine implements Varde {
             // M12: Active transaction belongs to another DataSource/manager -> fail fast rather than silently splitting tx
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
-        PushOutcome outcome = inTransaction(dataSource, conn -> pushOnConnection(conn, drafts, true));
+        PreparedPush<T> prepared = preparePush(drafts, null, null, null);
+        PushOutcome outcome = isSingleStatementPush(prepared)
+            // One statement is atomic on its own: skip the separate COMMIT round trip
+            ? inAutoCommit(dataSource, conn -> executePush(conn, prepared, true))
+            : inTransaction(dataSource, conn -> executePush(conn, prepared, true));
         notifyAfterPush(outcome);
         return outcome.results();
     }
@@ -1056,13 +1060,16 @@ public final class VardeEngine implements Varde {
     // Push encoding & post-commit wake-up
     // -----------------------------------------------------------------------
     private <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts, boolean allowCacheTopicId) {
-        return pushOnConnection(conn, drafts, allowCacheTopicId, null, null, null);
+        return executePush(conn, preparePush(drafts, null, null, null), allowCacheTopicId);
     }
 
-    private <T> PushOutcome pushOnConnection(
-        Connection conn,
+    /**
+     * Validates and encodes every draft before any SQL runs, so a bad draft fails the whole call without
+     * leaving earlier chunks in a caller transaction that might still commit. The observer's system
+     * metadata is captured and JSON-encoded once per call (all drafts share one topic), not per draft.
+     */
+    private <T> PreparedPush<T> preparePush(
         List<TaskDraft<T>> drafts,
-        boolean allowCacheTopicId,
         @Nullable Long parentId,
         @Nullable Long rootId,
         @Nullable Map<String, String> preCapturedSystemMeta
@@ -1074,23 +1081,36 @@ public final class VardeEngine implements Varde {
             }
         }
         PayloadCodec<T> codec = resolveCodec(topic.payloadType());
+        String systemMetaJson = HeadersJson.encode(
+            preCapturedSystemMeta != null ? preCapturedSystemMeta : safeCaptureSystemMeta(topic.name())
+        );
+        boolean hasReady = false;
+        boolean hasScheduled = false;
+        List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(drafts.size());
+        for (TaskDraft<T> draft : drafts) {
+            EncodedDraft ed = encodeDraft(topic.name(), codec, draft, parentId, rootId, systemMetaJson);
+            hasReady |= ed.ready();
+            hasScheduled |= ed.scheduled();
+            encoded.add(ed.encoded());
+        }
+        return new PreparedPush<>(topic, drafts, encoded, hasReady, hasScheduled);
+    }
+
+    /**
+     * True when the prepared push runs as exactly one SQL statement: one chunk of a single push kind, to a
+     * topic whose id is already cached (so no create-if-missing statement precedes it).
+     */
+    private boolean isSingleStatementPush(PreparedPush<?> prepared) {
+        return prepared.encoded().size() <= PUSH_CHUNK_SIZE
+            && topicIds.containsKey(prepared.topic().name())
+            && TaskPusher.isSingleStatement(prepared.encoded());
+    }
+
+    private <T> PushOutcome executePush(Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId) {
+        TopicRef<T> topic = prepared.topic();
+        List<PostgresProtocol.EncodedPush> encoded = prepared.encoded();
         try {
             short topicId = resolveOrCreateTopicId(conn, topic.name(), allowCacheTopicId);
-            boolean hasReady = false;
-            boolean hasScheduled = false;
-            List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(drafts.size());
-
-            for (TaskDraft<T> draft : drafts) {
-                EncodedDraft ed = encodeDraft(
-                    topic.name(), codec, draft, parentId, rootId, preCapturedSystemMeta
-                );
-                hasReady |= ed.ready();
-                hasScheduled |= ed.scheduled();
-                encoded.add(ed.encoded());
-            }
-
-            // Every draft is encoded and validated above before any SQL runs, so a bad draft fails the
-            // whole call without leaving earlier chunks in a caller transaction that might still commit.
             List<PushResult> results = new ArrayList<>(encoded.size());
             for (int from = 0; from < encoded.size(); from += PUSH_CHUNK_SIZE) {
                 int to = Math.min(from + PUSH_CHUNK_SIZE, encoded.size());
@@ -1100,11 +1120,21 @@ public final class VardeEngine implements Varde {
             for (PushResult r : results) {
                 safeObserve(() -> observer.onPush(topic.name(), r.status()));
             }
-            return new PushOutcome(topic, topicId, List.copyOf(drafts), results, hasReady, hasScheduled);
+            return new PushOutcome(
+                topic, topicId, List.copyOf(prepared.drafts()), results, prepared.hasReady(), prepared.hasScheduled()
+            );
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topic.name(), e);
         }
     }
+
+    private record PreparedPush<T>(
+        TopicRef<T> topic,
+        List<TaskDraft<T>> drafts,
+        List<PostgresProtocol.EncodedPush> encoded,
+        boolean hasReady,
+        boolean hasScheduled
+    ) {}
 
     private <T> EncodedDraft encodeDraft(
         String topicName,
@@ -1112,7 +1142,7 @@ public final class VardeEngine implements Varde {
         TaskDraft<T> draft,
         @Nullable Long parentId,
         @Nullable Long rootId,
-        @Nullable Map<String, String> preCapturedSystemMeta
+        String systemMetaJson
     ) {
         validateNoNul(draft.identifier(), "identifier");
         Instant runAt = draft.runAt();
@@ -1132,15 +1162,12 @@ public final class VardeEngine implements Varde {
                 "Encoded payload for topic '" + topicName + "' is " + bytes.length
                     + " bytes, exceeding maxPayloadBytes=" + maxPayloadBytes);
         }
-        Map<String, String> capturedMeta = preCapturedSystemMeta != null
-            ? preCapturedSystemMeta
-            : safeCaptureSystemMeta(topicName);
         PostgresProtocol.EncodedPush encoded = new PostgresProtocol.EncodedPush(
             draft.identifier(),
             codec.contentType(),
             bytes,
             HeadersJson.encode(draft.headers()),
-            HeadersJson.encode(capturedMeta),
+            systemMetaJson,
             draft.insertion() == Insertion.COALESCE,
             draft.priority(),
             draft.dedupKey(),
@@ -1160,7 +1187,9 @@ public final class VardeEngine implements Varde {
     }
 
     private <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
-        return pushOnConnection(conn, staged.drafts(), false, staged.parentId(), staged.rootId(), staged.systemMeta());
+        return executePush(
+            conn, preparePush(staged.drafts(), staged.parentId(), staged.rootId(), staged.systemMeta()), false
+        );
     }
 
     /**
@@ -1277,9 +1306,10 @@ public final class VardeEngine implements Varde {
         PayloadCodec<C> codec = resolveCodec(ref.payloadType());
         boolean hasReady = false;
         boolean hasScheduled = false;
+        String systemMetaJson = HeadersJson.encode(staged.systemMeta());
         for (TaskDraft<C> draft : staged.drafts()) {
             EncodedDraft ed = encodeDraft(
-                topicName, codec, draft, staged.parentId(), staged.rootId(), staged.systemMeta()
+                topicName, codec, draft, staged.parentId(), staged.rootId(), systemMetaJson
             );
             hasReady |= ed.ready();
             hasScheduled |= ed.scheduled();
@@ -1654,6 +1684,35 @@ public final class VardeEngine implements Varde {
         }
     }
 
+    /**
+     * Retrying single-statement variant of {@link #inTransactionRetrying}: runs {@code work} with
+     * {@code autoCommit = true}, so the statement's own implicit transaction commits with its result and
+     * no separate {@code COMMIT} round trip is paid.
+     *
+     * <p>Only for work that is atomic on its own: exactly one data-modifying SQL statement (optionally
+     * followed by read-only statements). Postgres rolls back a failed auto-committed statement as a whole,
+     * so a transient failure leaves nothing behind and the retry is as safe as for a full transaction.
+     */
+    private <R> R inAutoCommitRetrying(DataSource ds, boolean allowDuringDrain, SqlWork<R> work) {
+        long backoffMs = 25L;
+        for (int attempt = 1; ; attempt++) {
+            if (isFenced() || closed.get() || (!allowDuringDrain && draining.get())) {
+                throw new VardeException("Aborted DB retry because node is fenced or closing");
+            }
+            try {
+                return inAutoCommit(ds, work);
+            } catch (VardeException e) {
+                if (attempt >= 4 || !TransientSql.isTransient(e) || isFenced() || closed.get()
+                    || (!allowDuringDrain && draining.get())) {
+                    throw e;
+                }
+                log.debug("Transient DB error on attempt {}, backing off {}ms: {}", attempt, backoffMs, e.getMessage());
+                sleepQuietly(backoffMs);
+                backoffMs = Math.min(backoffMs * 2, 500L);
+            }
+        }
+    }
+
     private void inTransactionVoidRetrying(DataSource ds, boolean allowDuringDrain, SqlAction action) {
         inTransactionRetrying(ds, allowDuringDrain, conn -> {
             action.run(conn);
@@ -1703,7 +1762,8 @@ public final class VardeEngine implements Varde {
     /**
      * Runs {@code work} with {@code autoCommit = true}: every statement commits on its own, with no
      * separate {@code BEGIN}/{@code COMMIT} round trip. Only for work whose statements are each atomic and
-     * safe to commit independently (the single-statement heartbeat, the fenced housekeeping phases).
+     * safe to commit independently (the single-statement heartbeat, the fenced housekeeping phases, FIFO
+     * claim and E1 completeAndClaim, single-statement pushes).
      */
     private <R> R inAutoCommitDirect(DataSource ds, SqlWork<R> work) {
         try (Connection conn = ds.getConnection()) {
@@ -2060,12 +2120,7 @@ public final class VardeEngine implements Varde {
                             rows = prefetched;
                             prefetched = List.of();
                         } else if (claimGates.isEmpty()) {
-                            int shard = shardCursor.getAndIncrement() & 63;
-                            rows = inTransactionRetrying(
-                                dataSource,
-                                false,
-                                conn -> protocol.claim(conn, topicId, nodeId.get(), claimLimit, shard)
-                            );
+                            rows = claimBatch(claimLimit);
                             trackClaimed(rows);
                         } else {
                             int gateCount = claimGates.size();
@@ -2116,12 +2171,7 @@ public final class VardeEngine implements Varde {
                             final int limitToClaim = effectiveLimit;
                             int claimed = 0;
                             try {
-                                int shard = shardCursor.getAndIncrement() & 63;
-                                rows = inTransactionRetrying(
-                                    dataSource,
-                                    false,
-                                    conn -> protocol.claim(conn, topicId, nodeId.get(), limitToClaim, shard)
-                                );
+                                rows = claimBatch(limitToClaim);
                                 claimed = rows.size();
                                 trackClaimed(rows);
                             } finally {
@@ -2143,10 +2193,19 @@ public final class VardeEngine implements Varde {
                         totalClaims.addAndGet(rows.size());
                         inFlight.incrementAndGet();
                         inClaimWindow = leaveClaimWindow();
+                        // Read before the batch commits: a push landing after E1's claim snapshot bumps the
+                        // epoch past this value, so idling on a drained E1 below can never miss it.
+                        long preCommitWake = wakeEpoch.get();
+                        NextBatch next;
                         try {
-                            prefetched = executeAndFinish(rows, claimLimit);
+                            next = executeAndFinish(rows, claimLimit);
                         } finally {
                             inFlight.decrementAndGet();
+                        }
+                        prefetched = next.rows();
+                        if (next.drained() && !draining.get() && !closed.get() && !isFenced()) {
+                            // E1 already claimed and found the queue empty: idle instead of claiming again
+                            awaitIdle(preCommitWake, idlePollMillis());
                         }
                     } catch (Throwable t) {
                         if (inClaimWindow) {
@@ -2170,6 +2229,27 @@ public final class VardeEngine implements Varde {
             }
         }
 
+        /**
+         * Claims up to {@code limit} tasks. FIFO claims are one atomic statement and run auto-committed (no
+         * separate COMMIT round trip); SINGULAR claims hold transaction-scoped shard locks across two
+         * statements and run in an explicit transaction, as does a FIFO claim that discovers a SINGULAR topic.
+         */
+        private List<PostgresProtocol.ClaimedRow> claimBatch(int limit) {
+            if (protocol.isFifoHint(topicId)) {
+                Optional<List<PostgresProtocol.ClaimedRow>> fifo = inAutoCommitRetrying(dataSource, false, conn ->
+                    Optional.ofNullable(protocol.claimFifoSingleStatement(conn, topicId, nodeId.get(), limit)));
+                if (fifo.isPresent()) {
+                    return fifo.get();
+                }
+            }
+            int shard = shardCursor.getAndIncrement() & 63;
+            return inTransactionRetrying(
+                dataSource,
+                false,
+                conn -> protocol.claim(conn, topicId, nodeId.get(), limit, shard)
+            );
+        }
+
         private void unwindGates(int[] granted, int acquiredCount, int claimed) {
             for (int i = acquiredCount - 1; i >= 0; i--) {
                 try {
@@ -2183,7 +2263,7 @@ public final class VardeEngine implements Varde {
             }
         }
 
-        private List<PostgresProtocol.ClaimedRow> executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
+        private NextBatch executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
             try {
                 safeObserve(() -> observer.onClaim(topicRef.name(), rows.size()));
                 BatchDeadline batchDeadline = new BatchDeadline(options.batchDeadline(), InstantSource.system());
@@ -2313,7 +2393,7 @@ public final class VardeEngine implements Varde {
                     if (fatal != null) {
                         throw fatal;
                     }
-                    return List.of();
+                    return NextBatch.NONE;
                 }
 
                 // Apply RetryPolicy exception classification to default counted retries (e.g. from Pipeline steps)
@@ -2338,10 +2418,10 @@ public final class VardeEngine implements Varde {
                     }
                 }
 
-                List<PostgresProtocol.ClaimedRow> next = commitDecisionsWithFallback(rows, handles, decisions, claimLimit);
+                NextBatch next = commitDecisionsWithFallback(rows, handles, decisions, claimLimit);
                 if (fatal != null) {
-                    if (!next.isEmpty()) {
-                        releasePrefetchedOnDrain(next);
+                    if (!next.rows().isEmpty()) {
+                        releasePrefetchedOnDrain(next.rows());
                     }
                     throw fatal;
                 }
@@ -2411,7 +2491,7 @@ public final class VardeEngine implements Varde {
             }
         }
 
-        private List<PostgresProtocol.ClaimedRow> commitDecisionsWithFallback(
+        private NextBatch commitDecisionsWithFallback(
             List<PostgresProtocol.ClaimedRow> rows,
             List<ActiveTaskHandle<T>> handles,
             Map<Long, Decision> decisions,
@@ -2443,15 +2523,16 @@ public final class VardeEngine implements Varde {
                             row.taskId(), topicRef.name(), singleErr.getMessage());
                     }
                 }
-                return List.of();
+                return NextBatch.NONE;
             }
         }
 
         /**
-         * Commits the batch's decisions in one transaction. When the whole batch succeeded and filled
-         * {@code claimLimit} (0 disables this), completes it and claims the next batch in one round trip (E1).
+         * Commits the batch's decisions in one transaction. When the whole (possibly partial) batch
+         * succeeded and {@code claimLimit > 0}, completes it and claims the next batch in one round trip (E1);
+         * for FIFO topics that round trip is a single auto-committed statement with no separate COMMIT.
          */
-        private List<PostgresProtocol.ClaimedRow> commitDecisions(
+        private NextBatch commitDecisions(
             List<PostgresProtocol.ClaimedRow> rows,
             List<ActiveTaskHandle<T>> handles,
             Map<Long, Decision> decisions,
@@ -2508,15 +2589,16 @@ public final class VardeEngine implements Varde {
                 }
             }
 
-            // E1 fast path: full succeeded batch with no commit hooks, staged pushes, or claim gates -> complete_and_claim in 1 RT!
+            // E1 fast path: all-succeeded batch (full or partial) with no commit hooks, staged pushes, or claim
+            // gates -> complete_and_claim in 1 RT, skipping the separate claim transaction and connection checkout.
             if (claimLimit > 0
+                && !rows.isEmpty()
                 && claimGates.isEmpty()
                 && succeeded.size() == rows.size()
                 && !hasHooks
                 && !hasStagedPushes
                 && testLoseCommit.get() == null
                 && !isTopicHeld(topicRef.name())
-                && rows.size() == claimLimit
                 && !draining.get()
                 && !closed.get()
                 && !isFenced()) {
@@ -2526,16 +2608,28 @@ public final class VardeEngine implements Varde {
                     ids[i] = succeeded.get(i).taskId();
                     claims[i] = succeeded.get(i).claimToken();
                 }
-                int nextShard = shardCursor.getAndIncrement() & 63;
                 try {
+                    if (protocol.isFifoHint(topicId)) {
+                        // One atomic statement (zero writes when fenced): auto-commit, no COMMIT round trip
+                        Optional<List<PostgresProtocol.ClaimedRow>> next = inAutoCommitRetrying(dataSource, false, conn ->
+                            Optional.ofNullable(protocol.completeAndClaimFifoSingleStatement(
+                                conn, nodeId.get(), ids, claims, topicId, claimLimit)));
+                        if (next.isEmpty()) {
+                            // Completed, but the topic is SINGULAR: the worker loop claims in a transaction
+                            return NextBatch.NONE;
+                        }
+                        List<PostgresProtocol.ClaimedRow> prefetchedRows = next.get();
+                        trackClaimed(prefetchedRows);
+                        return new NextBatch(prefetchedRows, prefetchedRows.isEmpty());
+                    }
+                    int nextShard = shardCursor.getAndIncrement() & 63;
                     List<PostgresProtocol.ClaimedRow> prefetchedRows = inTransactionRetrying(dataSource, false, conn ->
                         protocol.completeAndClaim(conn, nodeId.get(), ids, claims, topicId, claimLimit, nextShard));
                     trackClaimed(prefetchedRows);
-                    return prefetchedRows;
+                    return new NextBatch(prefetchedRows, prefetchedRows.isEmpty());
                 } catch (VardeException e) {
                     if (isFencedSqlError(e)) {
-                        log.warn("Completion fenced on topic {} — rolled back complete_and_claim", topicRef.name());
-                        throw e;
+                        log.warn("Completion fenced on topic {} — complete_and_claim made no changes", topicRef.name());
                     }
                     throw e;
                 }
@@ -2619,18 +2713,18 @@ public final class VardeEngine implements Varde {
                     }
 
                     if (!later.isEmpty()) {
-                        Instant now = protocol.dbNow(conn);
                         int n = later.size();
                         long[] ids = new long[n];
                         int[] claims = new int[n];
-                        Instant[] runAts = new Instant[n];
+                        long[] delayMicros = new long[n];
                         for (int i = 0; i < n; i++) {
                             LaterItem l = later.get(i);
                             ids[i] = l.taskId();
                             claims[i] = l.claimToken();
-                            runAts[i] = now.plus(l.delay());
+                            delayMicros[i] = durationToMicros(l.delay());
                         }
-                        protocol.laterBatch(conn, nodeId.get(), ids, claims, runAts);
+                        // run_at = DB now + delay, computed in the UPDATE itself (no SELECT now() round trip)
+                        protocol.laterBatch(conn, nodeId.get(), ids, claims, delayMicros);
                     }
 
                     BiPredicate<String, List<Long>> lose = testLoseCommit.get();
@@ -2649,7 +2743,7 @@ public final class VardeEngine implements Varde {
                 // Completion tx rolled back (losing CommitHooks + staged pushes); hand tasks back uncounted for immediate redelivery
                 requeueUncountedImmediately(rows);
                 wakeTopic(topicId);
-                return List.of();
+                return NextBatch.NONE;
             } finally {
                 if (!txCommitted) {
                     for (int i = 0; i < succeededHandles.size(); i++) {
@@ -2665,7 +2759,7 @@ public final class VardeEngine implements Varde {
             if (!failed.isEmpty() || !later.isEmpty()) {
                 wakeHousekeeper();
             }
-            return List.of();
+            return NextBatch.NONE;
         }
 
         private void requeueUncountedImmediately(List<PostgresProtocol.ClaimedRow> rows) {
@@ -2832,6 +2926,14 @@ public final class VardeEngine implements Varde {
     private record LaterItem(long taskId, int claimToken, Duration delay) {}
 
     private record FilteredItem(long taskId, int claimToken, String reason) {}
+
+    /**
+     * The batch prefetched while committing the previous one. {@code drained} means a claim actually ran
+     * (E1) and found nothing, so the worker may go idle without claiming again.
+     */
+    private record NextBatch(List<PostgresProtocol.ClaimedRow> rows, boolean drained) {
+        static final NextBatch NONE = new NextBatch(List.of(), false);
+    }
 
     private record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}
 

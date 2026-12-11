@@ -7,7 +7,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 
 import io.github.khopland.varde.engine.PostgresProtocol;
@@ -88,7 +87,7 @@ class SingularLaneAndRetentionTest {
 
             assertThat(claim(conn, topic, node, 1)).containsExactly(y1);
             PROTOCOL.laterBatch(conn, node, new long[] { y1 }, new int[] { 1 },
-                new Instant[] { PROTOCOL.dbNow(conn).plus(Duration.ofHours(1)) });
+                new long[] { Duration.ofHours(1).toNanos() / 1_000L });
             assertThat(claim(conn, topic, node, 10)).isEmpty();
         }
     }

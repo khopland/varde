@@ -1,0 +1,585 @@
+package io.github.khopland.varde.engine;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
+import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Verifies the {@code autoCommit = true} single-statement hot paths (FIFO claim, FIFO E1
+ * {@code completeAndClaim}, single-statement pushes), partial-batch E1, the 1-RTT {@code Decision.later},
+ * strict zero-write fencing of auto-committed {@code completeAndClaim}, and once-per-batch system-meta capture.
+ */
+class AutoCommitHotPathTest {
+
+    private static EmbeddedPostgres pg;
+    private static HikariDataSource ds;
+
+    @BeforeAll
+    static void startPostgres() throws Exception {
+        pg = EmbeddedPostgres.builder()
+            .setServerConfig("fsync", "off")
+            .setServerConfig("synchronous_commit", "off")
+            .start();
+        HikariConfig cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
+        cfg.setUsername("postgres");
+        cfg.setPassword("");
+        cfg.setMaximumPoolSize(12);
+        ds = new HikariDataSource(cfg);
+        SchemaMigrator.migrate(ds);
+    }
+
+    @AfterAll
+    static void stopPostgres() throws Exception {
+        if (ds != null) {
+            ds.close();
+        }
+        if (pg != null) {
+            pg.close();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Protocol level: strict fencing atomicity under autoCommit = true
+    // -----------------------------------------------------------------------
+
+    @Test
+    void autoCommittedFifoCompleteAndClaimWithOneFencedTaskWritesNothing() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+        try (Connection conn = ds.getConnection()) {
+            assertThat(conn.getAutoCommit()).isTrue();
+            short topic = protocol.ensureTopic(conn, "ac-fence-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            long node = protocol.registerNode(conn, "ac-fence-node", Duration.ofSeconds(60));
+
+            protocol.pushBatch(conn, topic, List.of(item("a"), item("b"), item("c")));
+            List<ClaimedRow> active = protocol.claim(conn, topic, node, 3, 0);
+            assertThat(active).hasSize(3);
+            long[] ids = active.stream().mapToLong(ClaimedRow::taskId).toArray();
+            int[] claims = active.stream().mapToInt(ClaimedRow::claimToken).toArray();
+
+            // Ready work the E1 claim would take, plus a cancel-requested ready row it would drain
+            List<Long> ready = protocol.pushBatch(conn, topic, List.of(item("d"), item("e")))
+                .stream().map(PushResult::taskId).toList();
+            long cancelReq = protocol.pushBatch(conn, topic, List.of(item("f-cancel"))).getFirst().taskId();
+            exec(conn, "UPDATE varde.run_queue SET cancel_requested_at = now() WHERE task_id = " + cancelReq);
+
+            // Fence 1 of the 3 tasks: it was re-claimed elsewhere (claims bumped)
+            exec(conn, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + ids[1]);
+
+            assertThatThrownBy(() -> protocol.completeAndClaimFifoSingleStatement(conn, node, ids, claims, topic, 10))
+                .isInstanceOf(SQLException.class)
+                .extracting(e -> ((SQLException) e).getSQLState())
+                .isEqualTo(PostgresProtocol.SQLSTATE_FENCED);
+            assertThat(conn.getAutoCommit()).isTrue();
+
+            // Zero partial writes were committed: nothing deleted, no outcomes, nothing claimed, nothing drained
+            for (long id : ids) {
+                assertThat(queueStateOf(conn, id)).isEqualTo((short) 1);
+                assertThat(outcomeCount(conn, id)).isZero();
+            }
+            for (long id : ready) {
+                assertThat(queueStateOf(conn, id)).isEqualTo((short) 0);
+            }
+            assertThat(queueStateOf(conn, cancelReq)).isEqualTo((short) 0);
+            assertThat(outcomeCount(conn, cancelReq)).isZero();
+
+            // Unfenced retry of the two healthy tasks (with a duplicated id) completes both and claims the rest
+            long[] healthy = { ids[0], ids[2], ids[0] };
+            int[] healthyClaims = { claims[0], claims[2], claims[0] };
+            List<ClaimedRow> next = protocol.completeAndClaimFifoSingleStatement(conn, node, healthy, healthyClaims, topic, 10);
+            assertThat(next).isNotNull();
+            assertThat(next).extracting(ClaimedRow::taskId).containsExactlyElementsOf(ready);
+            assertThat(outcomeOf(conn, ids[0])).isEqualTo((short) 1);
+            assertThat(outcomeOf(conn, ids[2])).isEqualTo((short) 1);
+            assertThat(queueStateOf(conn, ids[0])).isNull();
+            assertThat(queueStateOf(conn, ids[1])).isEqualTo((short) 1);
+            assertThat(queueStateOf(conn, cancelReq)).isNull();
+            assertThat(outcomeOf(conn, cancelReq)).isEqualTo((short) 2);
+        }
+    }
+
+    @Test
+    void autoCommittedFifoPathsSignalSingularTopicWithoutClaiming() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+        try (Connection conn = ds.getConnection()) {
+            short topic = protocol.ensureTopic(conn, "ac-redirect", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long node = protocol.registerNode(conn, "ac-redirect-node", Duration.ofSeconds(60));
+            protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2")));
+
+            // Stale FIFO hint: the single statement detects SINGULAR, changes nothing and flips the hint
+            assertThat(protocol.isFifoHint(topic)).isTrue();
+            assertThat(protocol.claimFifoSingleStatement(conn, topic, node, 5)).isNull();
+            assertThat(protocol.isFifoHint(topic)).isFalse();
+            assertThat(activeCount(conn, topic)).isZero();
+
+            List<ClaimedRow> claimed = protocol.claim(conn, topic, node, 1, 0);
+            assertThat(claimed).hasSize(1);
+            ClaimedRow row = claimed.getFirst();
+
+            // Completion still applies; the caller then claims SINGULAR work inside a transaction
+            PostgresProtocol fresh = PostgresProtocol.create(() -> Duration.ZERO);
+            assertThat(fresh.completeAndClaimFifoSingleStatement(
+                conn, node, new long[] { row.taskId() }, new int[] { row.claimToken() }, topic, 5)).isNull();
+            assertThat(outcomeOf(conn, row.taskId())).isEqualTo((short) 1);
+            assertThat(activeCount(conn, topic)).isZero();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Engine level: round trips and COMMITs
+    // -----------------------------------------------------------------------
+
+    @Test
+    void singleStatementPushesAutoCommitAndMultiStatementPushesUseOneTransaction() throws Exception {
+        TopicRef<String> topic = TopicRef.of("ac-push", String.class);
+        SqlLog log = new SqlLog();
+        Varde engine = Varde.builder(log.wrap(ds))
+            .nodeName("ac-push-node")
+            .migrateSchema(false)
+            .managePartitions(false)
+            .listenNotifications(false)
+            .processingEnabled(false)
+            .producerTopic(topic, TopicOptions.defaults())
+            .build();
+        engine.start();
+        try {
+            log.reset();
+            engine.push(TaskDraft.of(topic, "p1", "v"));
+            assertThat(log.autoCommitted()).hasSize(1);
+            assertThat(log.commits()).isZero();
+
+            log.reset();
+            List<TaskDraft<String>> appends = new ArrayList<>();
+            for (int i = 0; i < 50; i++) {
+                appends.add(TaskDraft.of(topic, "batch-" + i, "v"));
+            }
+            assertThat(engine.pushAll(appends)).hasSize(50);
+            assertThat(log.autoCommitted()).hasSize(1);
+            assertThat(log.commits()).isZero();
+
+            log.reset();
+            List<PushResult> dedup = engine.pushAll(List.of(
+                TaskDraft.builder(topic, "d1").payload("v").dedupKey("ac-dk-1").build(),
+                TaskDraft.builder(topic, "d2").payload("v").dedupKey("ac-dk-1").build()
+            ));
+            assertThat(dedup).extracting(PushResult::status)
+                .containsExactly(PushResult.Status.ENQUEUED, PushResult.Status.DEDUPLICATED);
+            assertThat(log.autoCommitted()).hasSize(1);
+            assertThat(log.commits()).isZero();
+
+            log.reset();
+            engine.pushAll(List.of(
+                TaskDraft.builder(topic, "c1").payload("v").insertion(Insertion.COALESCE).build(),
+                TaskDraft.builder(topic, "c1").payload("w").insertion(Insertion.COALESCE).build()
+            ));
+            assertThat(log.autoCommitted()).hasSize(1);
+            assertThat(log.commits()).isZero();
+
+            // Mixed kinds take two statements: they stay atomic in one explicit transaction
+            log.reset();
+            engine.pushAll(List.of(
+                TaskDraft.of(topic, "m1", "v"),
+                TaskDraft.builder(topic, "m2").payload("v").dedupKey("ac-dk-2").build()
+            ));
+            assertThat(log.autoCommitted()).isEmpty();
+            assertThat(log.committedTxs()).hasSize(1);
+            assertThat(log.committedTxs().getFirst()).hasSize(2);
+
+            // A push inside the caller's transaction never commits on its own
+            log.reset();
+            try (Connection caller = ds.getConnection()) {
+                caller.setAutoCommit(false);
+                engine.on(caller).push(TaskDraft.of(topic, "caller-1", "v"));
+                caller.rollback();
+                caller.setAutoCommit(true);
+            }
+            assertThat(log.autoCommitted()).isEmpty();
+            assertThat(log.commits()).isZero();
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    void fifoWorkerClaimsAndCompletesPartialBatchesWithoutExplicitCommits() throws Exception {
+        TopicRef<String> topic = TopicRef.of("ac-worker-fifo", String.class);
+        SqlLog log = new SqlLog();
+        AtomicInteger handled = new AtomicInteger();
+        Varde engine = Varde.builder(log.wrap(ds))
+            .nodeName("ac-worker-node")
+            .migrateSchema(false)
+            .managePartitions(false)
+            .listenNotifications(false)
+            .topic(topic, TopicOptions.builder()
+                .ordering(Ordering.FIFO)
+                .concurrency(1)
+                .batchSize(10)
+                .pollInterval(Duration.ofMillis(25))
+                .build(), task -> {
+                handled.incrementAndGet();
+                return Decision.success();
+            })
+            .build();
+        engine.start();
+        try {
+            // Hold claims while pushing so the worker sees one partial batch of 5 (< batchSize 10)
+            engine.admin().pause(topic);
+            List<TaskDraft<String>> drafts = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                drafts.add(TaskDraft.of(topic, "w-" + i, "v"));
+            }
+            engine.pushAll(drafts);
+            log.reset();
+            engine.admin().resume(topic);
+
+            awaitCondition(() -> handled.get() == 5 && countRows("SELECT count(*) FROM varde.run_queue q "
+                + "JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic.name() + "'") == 0);
+            awaitCondition(() -> countRows("SELECT count(*) FROM varde.task_outcome o "
+                + "JOIN varde.topic t ON t.id = o.topic_id WHERE t.name = '" + topic.name() + "'") == 5);
+        } finally {
+            engine.close();
+        }
+
+        // The partial batch was completed by the auto-committed E1 statement (no completeBatch + claim pair)
+        assertThat(log.autoCommitted()).contains(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO);
+        assertThat(log.autoCommitted()).contains(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT);
+        assertThat(log.allExecuted()).noneMatch(AutoCommitHotPathTest::isCompleteBatchSql);
+        // No FIFO claim / E1 statement ever paid an explicit COMMIT
+        for (List<String> tx : log.committedTxs()) {
+            assertThat(tx).doesNotContain(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO, TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT);
+        }
+    }
+
+    @Test
+    void decisionLaterRunsInOneStatementWithoutDbNow() throws Exception {
+        TopicRef<String> topic = TopicRef.of("ac-later", String.class);
+        SqlLog log = new SqlLog();
+        CountDownLatch ran = new CountDownLatch(1);
+        Varde engine = Varde.builder(log.wrap(ds))
+            .nodeName("ac-later-node")
+            .migrateSchema(false)
+            .managePartitions(false)
+            .listenNotifications(false)
+            .topic(topic, TopicOptions.builder()
+                .ordering(Ordering.FIFO)
+                .concurrency(1)
+                .batchSize(1)
+                .pollInterval(Duration.ofMillis(25))
+                .build(), task -> {
+                ran.countDown();
+                return Decision.later(Duration.ofHours(1));
+            })
+            .build();
+        engine.start();
+        long taskId;
+        try {
+            taskId = engine.push(TaskDraft.of(topic, "later-1", "v")).taskId();
+            assertThat(ran.await(10, TimeUnit.SECONDS)).isTrue();
+            awaitCondition(() -> countRows("SELECT count(*) FROM varde.run_queue WHERE state = 2 AND task_id = " + taskId) == 1);
+        } finally {
+            engine.close();
+        }
+
+        List<List<String>> laterTxs = log.committedTxs().stream()
+            .filter(tx -> tx.stream().anyMatch(AutoCommitHotPathTest::isLaterSql))
+            .toList();
+        // The whole Decision.later commit is one statement: run_at is computed in the UPDATE, no SELECT now()
+        assertThat(laterTxs).hasSize(1);
+        assertThat(laterTxs.getFirst()).hasSize(1).allMatch(AutoCommitHotPathTest::isLaterSql);
+
+        try (Connection conn = ds.getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                 "SELECT extract(epoch FROM (run_at - now()))::bigint, node_id FROM varde.run_queue WHERE task_id = ?")) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isBetween(3500L, 3600L);
+                rs.getLong(2);
+                assertThat(rs.wasNull()).isTrue();
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // System meta capture
+    // -----------------------------------------------------------------------
+
+    @Test
+    void systemMetaIsCapturedOncePerPushAllBatch() throws Exception {
+        TopicRef<String> topic = TopicRef.of("ac-meta", String.class);
+        AtomicInteger captures = new AtomicInteger();
+        VardeObserver observer = new VardeObserver() {
+            @Override
+            public Map<String, String> captureSystemMeta(String topicName) {
+                captures.incrementAndGet();
+                return Map.of("trace", "t-" + captures.get());
+            }
+        };
+        Varde engine = Varde.builder(ds)
+            .nodeName("ac-meta-node")
+            .migrateSchema(false)
+            .managePartitions(false)
+            .listenNotifications(false)
+            .processingEnabled(false)
+            .observer(observer)
+            .producerTopic(topic, TopicOptions.defaults())
+            .build();
+        engine.start();
+        try {
+            captures.set(0);
+            List<TaskDraft<String>> drafts = new ArrayList<>();
+            for (int i = 0; i < 40; i++) {
+                drafts.add(TaskDraft.of(topic, "meta-" + i, "v"));
+            }
+            List<PushResult> res = engine.pushAll(drafts);
+            assertThat(captures.get()).isEqualTo(1);
+
+            // A mixed-kind (two statement) batch also captures once
+            engine.pushAll(List.of(
+                TaskDraft.of(topic, "meta-mixed-1", "v"),
+                TaskDraft.builder(topic, "meta-mixed-2").payload("v").dedupKey("ac-meta-dk").build()
+            ));
+            assertThat(captures.get()).isEqualTo(2);
+
+            try (Connection conn = ds.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(
+                     "SELECT count(DISTINCT system_meta::text), min(system_meta->>'trace') FROM varde.task_body WHERE id = ANY(?)")) {
+                ps.setArray(1, conn.createArrayOf("bigint", res.stream().map(PushResult::taskId).toArray(Long[]::new)));
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getInt(1)).isEqualTo(1);
+                    assertThat(rs.getString(2)).isEqualTo("t-1");
+                }
+            }
+        } finally {
+            engine.close();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------------
+
+    private static boolean isCompleteBatchSql(String sql) {
+        return sql.contains("d.topic_id, d.identifier, ?, d.claims, d.failures");
+    }
+
+    private static boolean isLaterSql(String sql) {
+        return sql.contains("UPDATE varde.run_queue q") && sql.contains("delay_us");
+    }
+
+    private static EncodedPush item(String ident) {
+        return new EncodedPush(
+            ident, "text", ident.getBytes(StandardCharsets.UTF_8), "{}", "{}",
+            false, (short) 0, null, null, null, null, null
+        );
+    }
+
+    private static void exec(Connection conn, String sql) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute(sql);
+        }
+    }
+
+    private static Short queueStateOf(Connection conn, long taskId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT state FROM varde.run_queue WHERE task_id = ?")) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getShort(1) : null;
+            }
+        }
+    }
+
+    private static Short outcomeOf(Connection conn, long taskId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT outcome FROM varde.task_outcome WHERE task_id = ?")) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getShort(1) : null;
+            }
+        }
+    }
+
+    private static int outcomeCount(Connection conn, long taskId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM varde.task_outcome WHERE task_id = ?")) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private static int activeCount(Connection conn, short topic) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT count(*) FROM varde.run_queue WHERE topic_id = ? AND state = 1")) {
+            ps.setShort(1, topic);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private static long countRows(String sql) {
+        try (Connection conn = ds.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("Condition not met within 15s");
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    /**
+     * Records, per pooled connection, which prepared statements ran auto-committed and which ran inside an
+     * explicit transaction that ended in {@code commit()}.
+     */
+    private static final class SqlLog {
+        private static final Set<String> EXEC = Set.of("execute", "executeQuery", "executeUpdate", "executeLargeUpdate");
+
+        private final List<String> autoCommitted = new CopyOnWriteArrayList<>();
+        private final List<List<String>> committedTxs = new CopyOnWriteArrayList<>();
+        private final List<String> allExecuted = new CopyOnWriteArrayList<>();
+
+        void reset() {
+            autoCommitted.clear();
+            committedTxs.clear();
+            allExecuted.clear();
+        }
+
+        List<String> autoCommitted() {
+            return List.copyOf(autoCommitted);
+        }
+
+        List<List<String>> committedTxs() {
+            return List.copyOf(committedTxs);
+        }
+
+        int commits() {
+            return committedTxs.size();
+        }
+
+        List<String> allExecuted() {
+            return List.copyOf(allExecuted);
+        }
+
+        DataSource wrap(DataSource delegate) {
+            return (DataSource) Proxy.newProxyInstance(
+                DataSource.class.getClassLoader(),
+                new Class<?>[] { DataSource.class },
+                (proxy, method, args) -> {
+                    Object res = invoke(method, delegate, args);
+                    if ("getConnection".equals(method.getName()) && res instanceof Connection conn) {
+                        return wrapConnection(conn);
+                    }
+                    return res;
+                }
+            );
+        }
+
+        private Connection wrapConnection(Connection conn) throws SQLException {
+            boolean[] auto = { conn.getAutoCommit() };
+            List<String> pending = new ArrayList<>();
+            return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] { Connection.class },
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "setAutoCommit" -> {
+                            boolean next = (Boolean) args[0];
+                            if (next && !auto[0] && !pending.isEmpty()) {
+                                // JDBC commits an open transaction when switching to auto-commit
+                                committedTxs.add(List.copyOf(pending));
+                            }
+                            pending.clear();
+                            auto[0] = next;
+                        }
+                        case "commit" -> {
+                            committedTxs.add(List.copyOf(pending));
+                            pending.clear();
+                        }
+                        case "rollback" -> pending.clear();
+                        default -> { }
+                    }
+                    Object res = invoke(method, conn, args);
+                    if ("prepareStatement".equals(method.getName()) && args != null && args[0] instanceof String sql
+                        && res instanceof PreparedStatement ps) {
+                        return Proxy.newProxyInstance(
+                            PreparedStatement.class.getClassLoader(),
+                            new Class<?>[] { PreparedStatement.class },
+                            (psProxy, psMethod, psArgs) -> {
+                                Object out = invoke(psMethod, ps, psArgs);
+                                if (EXEC.contains(psMethod.getName())) {
+                                    allExecuted.add(sql);
+                                    if (auto[0]) {
+                                        autoCommitted.add(sql);
+                                    } else {
+                                        pending.add(sql);
+                                    }
+                                }
+                                return out;
+                            }
+                        );
+                    }
+                    return res;
+                }
+            );
+        }
+
+        private static Object invoke(java.lang.reflect.Method m, Object target, Object[] args) throws Throwable {
+            try {
+                return m.invoke(target, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        }
+    }
+}

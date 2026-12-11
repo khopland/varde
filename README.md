@@ -138,6 +138,10 @@ builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
 - **Reusable sub-pipelines:** Use `Pipeline.fragment()` + `withFragment(...)` for reusable segments
   with open requirements (validated when embedded into a top-level `Pipeline.builder().build()`), or
   `withPipeline(...)` for self-contained pipelines.
+- **Conditional batch steps:** `Steps.when(task -> ..., step)` runs a batch step with only the matching tasks, and
+  the other tasks go on untouched. If the step fails, only the matching tasks are retried. The wrapped step can
+  require and cache keys but not provide them, because tasks that don't match would reach later steps without
+  the value.
 - **Duplicate identifiers in one batch:** On `FIFO` topics pushed with `APPEND`, a batch can hold the same
   identifier more than once. Put `.withBatch(Steps.latestPerIdentifier(Decision.filtered("superseded")))` first to
   keep only the newest task (highest id) per identifier. The other overload receives both the older task and the

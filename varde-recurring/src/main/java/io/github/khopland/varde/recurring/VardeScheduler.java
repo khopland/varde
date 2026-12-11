@@ -115,6 +115,11 @@ public final class VardeScheduler implements AutoCloseable {
         this.loopThread = Thread.ofVirtual().name("varde-scheduler").start(this::runLoop);
     }
 
+    /** True after {@link #start()} and before {@link #close()}. */
+    public boolean isRunning() {
+        return started.get() && !closed.get();
+    }
+
     /** Registers or updates a recurring schedule in {@code varde.schedule}, preserving headers (H-E). */
     public <T> void register(RecurringSchedule<T> schedule) {
         Objects.requireNonNull(schedule, "schedule");
@@ -341,6 +346,56 @@ public final class VardeScheduler implements AutoCloseable {
             }
         }
         return fired;
+    }
+
+    /**
+     * Test hook: clears {@code last_fired_at} and recomputes every schedule's {@code next_fire_at}
+     * from the current (possibly simulated) DB clock, as if each schedule had just been registered.
+     * Used to reset recurring state between tests after the simulated clock has moved.
+     */
+    public int resetScheduleState() {
+        int updated = 0;
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                Instant now = protocol.dbNow(conn);
+                try (PreparedStatement sel = conn.prepareStatement(
+                         "SELECT name, cron_expr, interval_ms, zone_id FROM varde.schedule FOR UPDATE");
+                     PreparedStatement upd = conn.prepareStatement(
+                         "UPDATE varde.schedule SET last_fired_at = NULL, next_fire_at = ?, updated_at = ? WHERE name = ?");
+                     ResultSet rs = sel.executeQuery()) {
+                    while (rs.next()) {
+                        String cronExpr = rs.getString(2);
+                        long intervalMs = rs.getLong(3);
+                        boolean hasInterval = !rs.wasNull();
+                        Instant nextFire = computeNextFire(
+                            cronExpr != null ? CronExpression.parse(cronExpr) : null,
+                            hasInterval ? Duration.ofMillis(intervalMs) : null,
+                            ZoneId.of(rs.getString(4)),
+                            now,
+                            null
+                        );
+                        upd.setTimestamp(1, Timestamp.from(nextFire));
+                        upd.setTimestamp(2, Timestamp.from(now));
+                        upd.setString(3, rs.getString(1));
+                        updated += upd.executeUpdate();
+                    }
+                }
+                conn.commit();
+            } catch (Throwable t) {
+                rollbackQuietly(conn, t);
+                throw t;
+            } finally {
+                if (!conn.isClosed()) {
+                    conn.setAutoCommit(prevAuto);
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to reset recurring schedule state", e);
+        }
+        wake();
+        return updated;
     }
 
     public void wake() {

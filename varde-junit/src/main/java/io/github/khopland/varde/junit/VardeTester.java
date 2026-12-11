@@ -35,6 +35,9 @@ import org.jspecify.annotations.Nullable;
  *       {@code CommitHook}s, and staged pushes) to prove idempotency under at-least-once delivery.</li>
  *   <li>{@link #pushed(TopicRef)}, {@link #assertPushed(TopicRef, int)}, and
  *       {@link #assertNothingPushed(TopicRef)} assert on committed pushes (direct and staged).</li>
+ *   <li>{@link #advanceClock(Duration)} moves the simulated DB clock when one is attached.</li>
+ *   <li>{@link #reset()} quiesces workers and wipes queued, dead-lettered and completed tasks, captured
+ *       pushes, {@code deliverTwice} state and the clock offset, so one engine can serve many tests.</li>
  * </ul>
  */
 public final class VardeTester {
@@ -46,16 +49,23 @@ public final class VardeTester {
 
     private final List<VardeEngine> engines;
     private final @Nullable Consumer<Duration> clockAdvancer;
+    private final @Nullable Runnable clockResetter;
+    private final List<Runnable> resetHooks = new CopyOnWriteArrayList<>();
     private final List<CapturedPush<?>> captured = new CopyOnWriteArrayList<>();
     private final Set<String> deliverTwiceTopics = ConcurrentHashMap.newKeySet();
     private final Set<Long> alreadyLostTaskIds = ConcurrentHashMap.newKeySet();
 
-    private VardeTester(List<VardeEngine> engines, @Nullable Consumer<Duration> clockAdvancer) {
+    private VardeTester(
+        List<VardeEngine> engines,
+        @Nullable Consumer<Duration> clockAdvancer,
+        @Nullable Runnable clockResetter
+    ) {
         if (engines.isEmpty()) {
             throw new IllegalArgumentException("VardeTester requires at least one Varde engine");
         }
         this.engines = List.copyOf(engines);
         this.clockAdvancer = clockAdvancer;
+        this.clockResetter = clockResetter;
         for (VardeEngine engine : this.engines) {
             engine.addPushCaptureListener(this::capture);
             engine.setLoseCommitPredicate(this::shouldLoseCommit);
@@ -69,6 +79,18 @@ public final class VardeTester {
 
     /** Creates a tester with a custom clock advancer (used by {@link VardeExtension#tester()}). */
     public static VardeTester of(List<? extends Varde> engines, @Nullable Consumer<Duration> clockAdvancer) {
+        return of(engines, clockAdvancer, null);
+    }
+
+    /**
+     * Creates a tester with a clock advancer and a clock resetter that {@link #reset()} uses to move
+     * the simulated clock back to real time (see {@link VardeTestClock}).
+     */
+    public static VardeTester of(
+        List<? extends Varde> engines,
+        @Nullable Consumer<Duration> clockAdvancer,
+        @Nullable Runnable clockResetter
+    ) {
         List<VardeEngine> concrete = new ArrayList<>(engines.size());
         for (Varde v : engines) {
             if (!(v instanceof VardeEngine engine)) {
@@ -76,7 +98,7 @@ public final class VardeTester {
             }
             concrete.add(engine);
         }
-        return new VardeTester(concrete, clockAdvancer);
+        return new VardeTester(concrete, clockAdvancer, clockResetter);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -319,6 +341,94 @@ public final class VardeTester {
     /** Clears all captured push records. */
     public void clearCaptured() {
         captured.clear();
+    }
+
+    /**
+     * Advances the simulated DB clock by {@code delta}, then runs housekeeping and wakes workers so
+     * delayed tasks and retry backoffs that became due are promoted.
+     *
+     * @throws IllegalStateException if this tester has no movable clock attached
+     */
+    public void advanceClock(Duration delta) {
+        Objects.requireNonNull(delta, "delta");
+        Consumer<Duration> advancer = clockAdvancer;
+        if (advancer == null) {
+            throw new IllegalStateException("This VardeTester has no movable clock attached");
+        }
+        advancer.accept(delta);
+        runHousekeepingAll();
+        wakeAll();
+    }
+
+    /** True when {@link #advanceClock(Duration)} can move the simulated DB clock. */
+    public boolean hasMovableClock() {
+        return clockAdvancer != null;
+    }
+
+    /**
+     * Registers a step {@link #reset()} runs after the clock is reset and before tasks are wiped,
+     * e.g. to recompute recurring schedules.
+     */
+    public VardeTester addResetHook(Runnable hook) {
+        resetHooks.add(Objects.requireNonNull(hook, "hook"));
+        return this;
+    }
+
+    /** {@link #reset(Duration)} with a 30 s timeout. */
+    public void reset() {
+        reset(DEFAULT_TIMEOUT);
+    }
+
+    /**
+     * Returns the engines and database to a clean state between tests without restarting anything:
+     *
+     * <ol>
+     *   <li>holds every topic and waits (up to {@code timeout}) until no worker is claiming,
+     *       executing or committing;</li>
+     *   <li>moves the simulated clock back to real time, shifting the live node lease with it;</li>
+     *   <li>runs reset hooks (such as recomputing recurring schedules);</li>
+     *   <li>deletes all queued, scheduled, active, dead-lettered and completed tasks and resumes
+     *       paused topics, keeping {@code varde.topic} and {@code varde.node} rows;</li>
+     *   <li>clears captured pushes and {@code deliverTwice} state, and releases every topic hold.</li>
+     * </ol>
+     */
+    public void reset(Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        deliverTwiceTopics.clear();
+        for (VardeEngine engine : engines) {
+            engine.setTopicHold(_ -> true);
+        }
+        try {
+            while (!allQuiescent()) {
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("Timed out waiting for in-flight Varde work to finish before reset after " + timeout);
+                }
+                wakeAll();
+                sleepQuietly(5);
+            }
+            if (clockResetter != null) {
+                clockResetter.run();
+            }
+            for (Runnable hook : resetHooks) {
+                hook.run();
+            }
+            engines.getFirst().purgeTaskStateForTests();
+            alreadyLostTaskIds.clear();
+            captured.clear();
+        } finally {
+            for (VardeEngine engine : engines) {
+                engine.setTopicHold(null);
+            }
+        }
+    }
+
+    private boolean allQuiescent() {
+        for (VardeEngine engine : engines) {
+            if (!engine.isQuiescent()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void awaitIdleInternal(@Nullable String focusedTopic, Duration timeout) {

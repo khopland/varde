@@ -815,6 +815,43 @@ public final class VardeEngine implements Varde {
         wakeHousekeeper();
     }
 
+    /** Current simulated DB clock offset (zero unless a test clock is attached). */
+    public Duration clockOffset() {
+        return currentClockOffset();
+    }
+
+    /**
+     * Test hook: true when no worker on this node is executing, committing, or inside its claim
+     * window, and no claimed or prefetched task is awaiting its completion commit.
+     */
+    public boolean isQuiescent() {
+        for (TopicWorker<?> worker : workersByTopicId.values()) {
+            if (worker.busyCount() > 0) {
+                return false;
+            }
+        }
+        return claimedInFlight.isEmpty();
+    }
+
+    /**
+     * Test hook: deletes every task in {@code run_queue}, {@code dead_letter}, {@code task_outcome}
+     * and {@code task_body}, and resumes paused topics. Topics and nodes are kept. Callers must hold
+     * every topic and wait for {@link #isQuiescent()} first so no worker is mid-claim or mid-commit.
+     */
+    public void purgeTaskStateForTests() {
+        inTransaction(dataSource, conn -> {
+            try (var st = conn.createStatement()) {
+                st.execute("DELETE FROM varde.run_queue");
+                st.execute("DELETE FROM varde.dead_letter");
+                st.execute("DELETE FROM varde.task_outcome");
+                st.execute("DELETE FROM varde.task_body");
+                return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
+            }
+        });
+        pendingProgress.clear();
+        orphanCandidates.clear();
+    }
+
     /** Returns the registered node id, or -1 if not started. */
     public long nodeId() {
         return nodeId.get();

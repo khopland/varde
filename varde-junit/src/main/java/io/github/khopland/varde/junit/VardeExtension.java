@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -27,7 +26,7 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 public final class VardeExtension implements BeforeEachCallback, AfterEachCallback {
 
     private final List<Consumer<Varde.Builder>> customizers = new ArrayList<>();
-    private final AtomicReference<Duration> clockOffset = new AtomicReference<>(Duration.ZERO);
+    private VardeTestClock clock = new VardeTestClock();
     private final @Nullable Supplier<DataSource> externalDataSourceSupplier;
 
     private EmbeddedVardePostgres.@Nullable TestDatabase ownedDatabase;
@@ -62,7 +61,8 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
 
     @Override
     public void beforeEach(ExtensionContext context) {
-        clockOffset.set(Duration.ZERO);
+        VardeTestClock clock = new VardeTestClock();
+        this.clock = clock;
         DataSource ds;
         boolean migrate;
         if (externalDataSourceSupplier != null) {
@@ -80,14 +80,15 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         Varde.Builder builder = Varde.builder(ds)
             .migrateSchema(migrate)
             .managePartitions(false)
-            .clockOffsetSupplier(clockOffset::get)
+            .clockOffsetSupplier(clock)
             .heartbeatInterval(Duration.ofMillis(200))
             .nodeLease(Duration.ofSeconds(2));
         for (Consumer<Varde.Builder> c : customizers) {
             c.accept(builder);
         }
         Varde engine = builder.build();
-        this.tester = VardeTester.of(List.of(engine), this::advanceClock);
+        clock.attach(engine);
+        this.tester = VardeTester.of(List.of(engine), clock::advance, clock::reset);
         engine.start();
         this.varde = engine;
     }
@@ -123,7 +124,7 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
 
     /** Current simulated DB clock offset applied by {@code DbClock}. */
     public Duration clockOffset() {
-        return clockOffset.get();
+        return clock.get();
     }
 
     /**
@@ -131,20 +132,12 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
      * keeping this test node's lease alive as simulated time passes.
      */
     public void advanceClock(Duration delta) {
-        if (varde instanceof VardeEngine engine) {
-            engine.advanceSimulatedClock(delta, () -> clockOffset.updateAndGet(cur -> cur.plus(delta)));
-        } else {
-            advanceClockWithoutHeartbeat(delta);
-        }
+        clock.advance(delta);
     }
 
     /** Advances Postgres's clock without renewing this node's lease (to test lease expiry & fencing). */
     public void advanceClockWithoutHeartbeat(Duration delta) {
-        clockOffset.updateAndGet(cur -> cur.plus(delta));
-        if (varde instanceof VardeEngine engine) {
-            engine.runHousekeepingOnce();
-            engine.wakeHousekeeper();
-        }
+        clock.advanceWithoutHeartbeat(delta);
     }
 
     /** Waits until no tasks remain ready or active on the given topic. */

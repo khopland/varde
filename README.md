@@ -298,6 +298,76 @@ These are deliberate choices, not omissions:
   `Varde.builder(ds).extension(NodeTaskLimit.builder(32).priority(PAYMENTS, 10).priority(REPORTS, -10).build())`.
   Each topic's own `concurrency` still applies. The cap is per node, not cluster-wide.
 
+## Testing (`varde-junit`)
+
+Add `varde-junit` in `test` scope. Plain JUnit 6 tests use `VardeExtension`, which starts an engine on a fresh
+embedded Postgres 17 database (cloned from a pre-migrated template in milliseconds, no Docker) for every test method:
+
+```java
+@RegisterExtension
+final VardeExtension ext = VardeExtension.create().configure(b -> b.topic(ORDERS, options, handler));
+
+@Test
+void fulfils() {
+    ext.varde().push(TaskDraft.of(ORDERS, "order-42", order));
+    ext.tester().drain(ORDERS);
+}
+```
+
+### Spring Boot tests (`@VardeTest`)
+
+With `varde-spring-boot-starter` on the classpath and `varde-junit` in `test` scope, annotate a `@SpringBootTest`
+with `@VardeTest`. No extra configuration classes, test properties, or `@DirtiesContext` are needed:
+
+```java
+@SpringBootTest
+@VardeTest
+class OrderFlowTest {
+
+    @Autowired OrderService orders;
+    @Autowired VardeTester varde;
+
+    @Test
+    void committedOrderIsFulfilled() {
+        orders.placeOrder("ord-42");
+        varde.assertPushed(Topics.ORDER_FULFILLMENT, 1);
+        varde.drain(Topics.ORDER_FULFILLMENT);   // runs until nothing runnable is left, no polling loops
+    }
+
+    @Test
+    void hourlyDigestFires() {
+        varde.advanceClock(Duration.ofHours(1)); // also fires due varde-recurring schedules
+        varde.drain(Topics.ORDER_DIGEST);
+    }
+}
+```
+
+`@VardeTest` does the following:
+
+- **Movable clock.** A `VardeTestClock` is wired into the auto-configured `Varde` (through a `VardeConfigurer`) and
+  into `VardeScheduler` when `varde-recurring` is present. `drain` skips past delays, retry backoffs and claim-gate
+  deferrals in simulated time. `advanceClock` also fires recurring schedules that became due. Both move the node's
+  lease with the clock, so the node is never fenced.
+- **`VardeTester` bean.** Inject it to call `drain`, `drainOnly`, `claimOnly`, `deliverTwice`, `pushed`,
+  `assertPushed`, `assertNothingPushed`, `awaitIdle`, `advanceClock` and `reset`.
+- **Embedded Postgres when nothing else is configured.** If the test has no `DataSource` bean, no
+  `JdbcConnectionDetails` (for example a Testcontainers `@ServiceConnection`), and no `spring.datasource.url`, it gets
+  an embedded database that lives as long as the cached context. Disable it with `@VardeTest(embeddedPostgres = false)`.
+- **Fast test defaults.** `varde.manage-partitions=false`, `varde.heartbeat-interval=200ms` and `varde.node-lease=2s`
+  take precedence over `application.yml`, but `@SpringBootTest(properties = ...)`, `@TestPropertySource`, system
+  properties and environment variables still override them.
+- **Reset after each test.** `VardeTester.reset()` runs after every test method (turn it off with
+  `@VardeTest(resetAfterEach = false)`). It holds all topics and waits for in-flight work to finish. It then moves the
+  clock back to real time under the heartbeat lock, recomputes `varde.schedule` next-fire times, and deletes every
+  row in `run_queue`, `dead_letter`, `task_outcome` and `task_body`. Paused topics are resumed. Topic and node rows
+  are kept. Captured pushes and `deliverTwice` settings are cleared, and topic holds are released. Test methods, and
+  test classes with the same configuration, therefore share one Spring context without leaking state into each other.
+  Your own tables are not touched.
+
+Recurring schedules also fire on real time, so a schedule with a very short interval can still push a task while
+`reset()` runs. Prefer intervals of minutes or longer and drive them with `advanceClock`.
+`examples/quickstart/src/test/java/com/example/quickstart/QuickstartTest.java` shows the whole setup.
+
 ## Spring Boot Configuration (`varde.*`)
 
 | Property | Default | Description |
@@ -339,7 +409,7 @@ These are deliberate choices, not omissions:
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
 - `varde-core` — Public API, Postgres DDL schema, Java + plain-SQL state machine, virtual-thread engine, batch-step `Pipeline`, `TopicExtension` / `NodeTaskLimit`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui`/`varde-crypto` auto-wiring, and `SmartLifecycle`.
-- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks; and `TestTask` for testing handlers and pipeline steps without a database.
+- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).

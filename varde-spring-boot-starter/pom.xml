@@ -90,12 +90,18 @@
       <artifactId>spring-boot-configuration-processor</artifactId>
       <optional>true</optional>
     </dependency>
-
+    <!-- @VardeTest support: active only when the application has varde-junit (and spring-test) on its test classpath -->
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-junit</artifactId>
-      <scope>test</scope>
+      <optional>true</optional>
     </dependency>
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-test</artifactId>
+      <optional>true</optional>
+    </dependency>
+
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-jdbc</artifactId>

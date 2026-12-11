@@ -48,7 +48,7 @@ public class QuickstartConfig {
             Topics.ORDER_DIGEST,
             "digest-singleton",
             "send-digest",
-            Duration.ofMillis(120)
+            Duration.ofMinutes(5)
         );
     }
 }

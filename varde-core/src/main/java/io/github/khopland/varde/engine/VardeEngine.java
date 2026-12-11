@@ -59,6 +59,7 @@ import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -106,6 +107,8 @@ public final class VardeEngine implements Varde {
     @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
     private final boolean eventsEnabled;
     private final List<TopicExtension> extensions;
+    /** Push interceptors per topic name, resolved on the first push to that topic. */
+    private final Map<String, List<PushInterceptor>> pushInterceptorsByTopic = new ConcurrentHashMap<>();
     private final List<TopicExtension> startedExtensions = new CopyOnWriteArrayList<>();
     private final PayloadCodecs codecs;
     private final PostgresProtocol protocol;
@@ -619,6 +622,7 @@ public final class VardeEngine implements Varde {
         if (drafts.isEmpty()) {
             return List.of();
         }
+        drafts = interceptPush(drafts, PushInterceptor.PushContext.producer());
         Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
         if (activeTx.isPresent()) {
             TransactionBinding.ActiveTransaction tx = activeTx.get();
@@ -690,7 +694,8 @@ public final class VardeEngine implements Varde {
                 if (drafts.isEmpty()) {
                     return List.of();
                 }
-                PushOutcome outcome = pushOnConnection(connection, drafts, false);
+                PushOutcome outcome = pushOnConnection(
+                    connection, interceptPush(drafts, PushInterceptor.PushContext.producer()), false);
                 if (isAutoCommit(connection)) {
                     // Already committed: wake workers now, exactly like a push outside any transaction
                     announceCommitted(outcome);
@@ -716,6 +721,62 @@ public final class VardeEngine implements Varde {
                 }
             }
         };
+    }
+
+    private List<PushInterceptor> pushInterceptors(String topic) {
+        if (extensions.isEmpty()) {
+            return List.of();
+        }
+        return pushInterceptorsByTopic.computeIfAbsent(topic, t -> {
+            TopicOptions options = registeredTopicOptions(t);
+            List<PushInterceptor> chain = new ArrayList<>();
+            for (TopicExtension ext : extensions) {
+                PushInterceptor interceptor = ext.pushInterceptor(t, options);
+                if (interceptor != null) {
+                    chain.add(interceptor);
+                }
+            }
+            return List.copyOf(chain);
+        });
+    }
+
+    /**
+     * Runs each draft through its topic's {@link PushInterceptor}s. Returns {@code drafts} itself when no
+     * interceptor applies, so pushes without interceptors allocate nothing extra.
+     */
+    private <T> List<TaskDraft<T>> interceptPush(List<TaskDraft<T>> drafts, PushInterceptor.PushContext context) {
+        if (extensions.isEmpty()) {
+            return drafts;
+        }
+        List<TaskDraft<T>> out = null;
+        for (int i = 0; i < drafts.size(); i++) {
+            TaskDraft<T> draft = Objects.requireNonNull(drafts.get(i), "draft");
+            List<PushInterceptor> chain = pushInterceptors(draft.topic().name());
+            if (chain.isEmpty()) {
+                if (out != null) {
+                    out.add(draft);
+                }
+                continue;
+            }
+            if (out == null) {
+                out = new ArrayList<>(drafts.size());
+                out.addAll(drafts.subList(0, i));
+            }
+            TaskDraft<T> current = draft;
+            for (PushInterceptor interceptor : chain) {
+                TaskDraft<?> next = Objects.requireNonNull(
+                    interceptor.beforePush(current, context), "PushInterceptor returned null");
+                if (!next.topic().equals(current.topic())) {
+                    throw new IllegalStateException("PushInterceptor must not change a draft's topic ("
+                        + current.topic().name() + " -> " + next.topic().name() + ")");
+                }
+                @SuppressWarnings("unchecked") // same TopicRef, so same payload type
+                TaskDraft<T> typed = (TaskDraft<T>) next;
+                current = typed;
+            }
+            out.add(current);
+        }
+        return out != null ? out : drafts;
     }
 
     private void announceCommitted(PushOutcome outcome) {
@@ -3326,8 +3387,9 @@ public final class VardeEngine implements Varde {
         public <C> void push(TaskDraft<C> draft) {
             Objects.requireNonNull(draft, "draft");
             long root = row.rootId() != null ? row.rootId() : row.taskId();
+            List<TaskDraft<C>> intercepted = interceptPush(List.of(draft), new PushInterceptor.PushContext(row.taskId(), root));
             Map<String, String> meta = safeCaptureSystemMeta(draft.topic().name());
-            staged.add(new StagedPush<>(List.of(draft), row.taskId(), root, meta));
+            staged.add(new StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
         }
 
         @Override
@@ -3344,8 +3406,9 @@ public final class VardeEngine implements Varde {
                 }
             }
             long root = row.rootId() != null ? row.rootId() : row.taskId();
+            List<TaskDraft<C>> intercepted = interceptPush(copy, new PushInterceptor.PushContext(row.taskId(), root));
             Map<String, String> meta = safeCaptureSystemMeta(firstTopic);
-            staged.add(new StagedPush<>(copy, row.taskId(), root, meta));
+            staged.add(new StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
         }
     }
 

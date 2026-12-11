@@ -8,6 +8,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 
+import io.github.khopland.varde.engine.FusedBackgroundSql;
 import io.github.khopland.varde.engine.PostgresProtocol;
 import io.github.khopland.varde.engine.SchemaMigrator;
 
@@ -246,6 +247,51 @@ class PlanAuditTest {
                 nodeId);
             assertThat(failLockPlan).contains("run_queue_active_node_idx");
             assertThat(failLockPlan).doesNotContain("Seq Scan on run_queue");
+
+            // Fused 1-RTT heartbeat: renew + (optional) progress flush + active/cancel read, gated on the renewal
+            String tickPlan = explain(conn, FusedBackgroundSql.NODE_TICK, 0L, 30_000L, nodeId);
+            assertThat(tickPlan).contains("run_queue_active_node_idx");
+            assertThat(tickPlan).doesNotContain("Seq Scan on run_queue");
+
+            String tickProgressPlan = explain(conn, FusedBackgroundSql.NODE_TICK_WITH_PROGRESS, 0L, 30_000L, nodeId,
+                conn.createArrayOf("bigint", new Long[] { lastFifoId }),
+                conn.createArrayOf("int4", new Integer[] { lastFifoClaim }),
+                conn.createArrayOf("int2", new Short[] { 50 }),
+                conn.createArrayOf("text", new String[] { "half" }));
+            assertThat(tickProgressPlan).contains("run_queue_active_node_idx");
+            assertThat(tickProgressPlan).doesNotContain("Seq Scan on run_queue");
+
+            // Fused housekeeping phase 1: every write is a Tid Scan; every probe seeks a partial index
+            String housekeepPlan = explain(conn, FusedBackgroundSql.HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500);
+            assertThat(housekeepPlan)
+                .contains("Tid Scan on run_queue")
+                .contains("run_queue_sched_idx")
+                .contains("run_queue_ttl_idx")
+                .contains("run_queue_fifo_ready_idx")
+                .contains("run_queue_shard_ready_idx")
+                .contains("run_queue_active_node_idx")
+                .doesNotContain("Seq Scan on run_queue");
+
+            // Housekeeping phase 2: fenced (task_id, claims) requeue / crash-loop dead-letter
+            String requeuePlan = explain(conn, FusedBackgroundSql.REQUEUE_DEAD, 0L, 0L,
+                conn.createArrayOf("bigint", new Long[] { lastFifoId }),
+                conn.createArrayOf("int4", new Integer[] { lastFifoClaim }),
+                conn.createArrayOf("bigint", new Long[] { lastFifoId + 1 }),
+                conn.createArrayOf("int4", new Integer[] { 1 }));
+            assertThat(requeuePlan).contains("run_queue_pkey");
+            assertThat(requeuePlan).doesNotContain("Seq Scan on run_queue");
+
+            // And the real statements run correctly on generic plans past the plan-cache threshold
+            conn.setAutoCommit(true);
+            for (int i = 0; i < 8; i++) {
+                PostgresProtocol.TickResult tick = PROTOCOL.nodeTick(conn, nodeId, Duration.ofSeconds(60), List.of(
+                    new PostgresProtocol.ProgressUpdate(next.getFirst().taskId(), next.getFirst().claimToken(), i, "p" + i)));
+                assertThat(tick.alive()).isTrue();
+                assertThat(tick.activeTaskIds()).contains(next.getFirst().taskId());
+                PostgresProtocol.HousekeepResult hk = PROTOCOL.promoteAndExpire(conn, 500);
+                assertThat(hk.requeued()).isZero();
+                assertThat(hk.nextWakeAt()).isNotNull();
+            }
         }
     }
 

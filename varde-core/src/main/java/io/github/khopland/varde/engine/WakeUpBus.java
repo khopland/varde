@@ -5,10 +5,12 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -21,7 +23,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Post-commit debounced {@code NOTIFY} publisher and {@code LISTEN} receiver.
+ * Post-commit throttled {@code NOTIFY} publisher and {@code LISTEN} receiver.
+ *
+ * <p>Announcements are throttled with a leading edge and a trailing coalesce: the first announcement after a quiet
+ * period is published right away (dispatched to the notify scheduler so the pushing thread never touches the pool),
+ * and announcements arriving within {@link #DEFAULT_COALESCE_WINDOW} of the previous {@code NOTIFY} accumulate and go
+ * out together in a single trailing {@code NOTIFY} when the window closes. Idle wake-ups therefore cost one
+ * round-trip instead of a fixed debounce, while a busy node still sends at most one {@code NOTIFY} per window.
  *
  * <p>Never invokes {@code pg_notify} inside a user or completion transaction (avoiding Postgres's
  * global {@code PreCommit_Notify} lock), tags every payload with {@code originNodeId} so nodes
@@ -34,6 +42,9 @@ final class WakeUpBus implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(WakeUpBus.class);
     private static final String CHANNEL = "varde_ready";
 
+    /** Minimum spacing between two {@code NOTIFY}s from this node; announcements inside it coalesce. */
+    static final Duration DEFAULT_COALESCE_WINDOW = Duration.ofMillis(10);
+
     private final DataSource dataSource;
     private final PoolInfo.@Nullable Direct directListen;
     private final long originNodeId;
@@ -45,6 +56,10 @@ final class WakeUpBus implements AutoCloseable {
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final ScheduledExecutorService scheduler;
+    private final long coalesceWindowNanos;
+    /** {@link System#nanoTime()} at which the last flush started; seeded so the first announcement is leading-edge. */
+    private volatile long lastFlushNanos;
+    private volatile @Nullable ScheduledFuture<?> pendingFlush;
     private volatile boolean listenFromPool;
     private volatile boolean listening;
     private volatile @Nullable Thread listenerThread;
@@ -58,6 +73,25 @@ final class WakeUpBus implements AutoCloseable {
         Consumer<Short> onTopicReady,
         Runnable onListenEstablished
     ) {
+        this(dataSource, originNodeId, notifyEnabled, listenEnabled, scheduler, onTopicReady, onListenEstablished,
+            DEFAULT_COALESCE_WINDOW);
+    }
+
+    WakeUpBus(
+        DataSource dataSource,
+        long originNodeId,
+        boolean notifyEnabled,
+        boolean listenEnabled,
+        ScheduledExecutorService scheduler,
+        Consumer<Short> onTopicReady,
+        Runnable onListenEstablished,
+        Duration coalesceWindow
+    ) {
+        if (coalesceWindow.isNegative()) {
+            throw new IllegalArgumentException("coalesceWindow must not be negative: " + coalesceWindow);
+        }
+        this.coalesceWindowNanos = coalesceWindow.toNanos();
+        this.lastFlushNanos = System.nanoTime() - coalesceWindowNanos;
         this.dataSource = dataSource;
         this.directListen = listenEnabled ? PoolInfo.direct(dataSource).orElse(null) : null;
         this.listenFromPool = this.directListen == null;
@@ -94,7 +128,11 @@ final class WakeUpBus implements AutoCloseable {
         return listenEnabled && directListen != null && !listenFromPool;
     }
 
-    /** Schedules a post-commit debounced NOTIFY for the given topic (and wakes local workers immediately). */
+    /**
+     * Wakes local workers immediately and schedules a post-commit {@code NOTIFY} for the topic: right away when no
+     * {@code NOTIFY} went out within the coalesce window, otherwise once that window closes (coalesced with every
+     * other topic announced meanwhile).
+     */
     void announceReady(short topicId) {
         onTopicReady.accept(topicId);
         if (closed.get() || !notifyEnabled) {
@@ -102,15 +140,20 @@ final class WakeUpBus implements AutoCloseable {
         }
         pendingTopics.add(topicId);
         if (flushScheduled.compareAndSet(false, true)) {
+            long delay = Math.max(0L, lastFlushNanos + coalesceWindowNanos - System.nanoTime());
             try {
-                var _ = scheduler.schedule(this::flushPending, 15, TimeUnit.MILLISECONDS);
+                pendingFlush = scheduler.schedule(this::flushPending, delay, TimeUnit.NANOSECONDS);
             } catch (RuntimeException ignored) {
-                flushScheduled.set(false);
+                flushScheduled.set(false); // scheduler shut down: workers still poll
             }
         }
     }
 
     private void flushPending() {
+        // Stamp before releasing the flag so whoever schedules the next flush measures its window from this one.
+        // Releasing before draining means a topic added after the drain below always finds the flag free and
+        // schedules another flush (a CAS that fails here saw the flag still set, so its add precedes the drain).
+        lastFlushNanos = System.nanoTime();
         flushScheduled.set(false);
         if (closed.get() || pendingTopics.isEmpty()) {
             return;
@@ -226,6 +269,10 @@ final class WakeUpBus implements AutoCloseable {
     @Override
     public void close() {
         closed.set(true);
+        ScheduledFuture<?> f = pendingFlush;
+        if (f != null) {
+            f.cancel(false);
+        }
         Thread t = this.listenerThread;
         if (t != null) {
             try {

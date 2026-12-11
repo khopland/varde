@@ -88,6 +88,23 @@ public final class TaskDraft<T> {
         return headers;
     }
 
+    /**
+     * A builder pre-filled with this draft's values, for producing a modified copy (for example in a
+     * {@link io.github.khopland.varde.extension.PushInterceptor}).
+     */
+    public Builder<T> toBuilder() {
+        Builder<T> b = new Builder<>(topic, identifier);
+        b.payload = payload;
+        b.insertion = insertion;
+        b.priority = priority;
+        b.dedupKey = dedupKey;
+        b.delay = delay;
+        b.runAt = runAt;
+        b.ttl = ttl;
+        b.headers.putAll(headers);
+        return b;
+    }
+
     public static final class Builder<T> {
         private final TopicRef<T> topic;
         private final String identifier;

@@ -285,8 +285,13 @@ These are deliberate choices, not omissions:
 - **No stored task outputs.** `task.onCommit(conn -> ...)` writes results, cursors, and domain state atomically with
   completion, and `task.push(...)` hands data to the next step. Stored outputs will be revisited only for a concrete
   consumer that needs them.
-- **One retention setting.** `TopicOptions.succeededRetentionDays` governs `task_outcome` (and the `task_body` it
-  points to) for every outcome. Dead letters have no expiry: they stay until revived or discarded.
+- **Retention per outcome.** `TopicOptions.retention(Retention)` sets how long each outcome (succeeded, filtered,
+  cancelled, expired, discarded) keeps its `task_outcome` row and the `task_body` it points to, 7 days each by
+  default. Dead letters stay until revived or discarded unless `Retention.withDeadLetters(...)` gives them an expiry.
+  This replaced a single retention setting because teams want failures and operator discards kept longer than the
+  bulk of successes (or dead letters to expire at all). Partitions are shared and dropped at the longest outcome
+  retention of any topic, and shorter retentions are deleted row by row, so keep the high-volume outcome at the
+  longest retention.
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
 - **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the
@@ -418,7 +423,7 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys propagated across task hops via `system_meta` (headers stay untouched) |
 | `varde.processing.enabled` | `true` | Set `false` for push-only pods (no local workers or `LISTEN` connection) |
 | `varde.processing.include` / `exclude` | `[]` | Topic names or `*` globs processed by this deployment (`exclude` wins; unmatched fails fast) |
-| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, etc.; unknown topic fails fast) |
+| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, `retention.*` such as `retention.succeeded=14d` or `retention.dead-letters=90d`, etc.; unknown topic fails fast) |
 | `varde.metrics.queue-gauges-enabled` | `true` | Expose cached per-topic queue depth and `oldest.ready`/`oldest.failing` gauges |
 | `varde.metrics.queue-refresh-interval` | `10s` | Minimum interval between DB snapshots backing queue gauges |
 | `varde.recurring.enabled` | `true` | Auto-configure `VardeScheduler` when `varde-recurring` is on classpath |

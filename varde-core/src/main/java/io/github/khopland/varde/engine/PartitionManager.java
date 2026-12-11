@@ -130,7 +130,7 @@ final class PartitionManager {
      * Lists partitions eligible for safe {@code DETACH PARTITION CONCURRENTLY} + {@code DROP}
      * (or {@code FINALIZE} if a previous detach was interrupted).
      *
-     * <p>Uses {@code max(succeeded_retention_days)} across all topics plus a 1-day grace buffer,
+     * <p>Uses the longest outcome retention of any topic plus a 1-day grace buffer,
      * and skips {@code task_body} partitions still referenced by {@code run_queue} or by any
      * retained {@code task_outcome} (preserving replay).
      */
@@ -165,7 +165,7 @@ final class PartitionManager {
     }
 
     private static int maxRetentionDays(Connection conn, int minRetentionDays) throws SQLException {
-        String sql = "SELECT GREATEST(?, COALESCE(max(succeeded_retention_days), ?)) FROM varde.topic";
+        String sql = "SELECT GREATEST(?, COALESCE(max(" + HousekeepingStore.LONGEST_OUTCOME_RETENTION + "), ?)) FROM varde.topic";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, minRetentionDays);
             ps.setInt(2, minRetentionDays);

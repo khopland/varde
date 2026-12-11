@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
 
@@ -119,9 +120,9 @@ public class VardeProperties {
         private @Nullable Duration pollInterval;
         private @Nullable Duration listeningPollInterval;
         private @Nullable Duration batchDeadline;
-        private @Nullable Integer succeededRetentionDays;
         private @Nullable Integer settingsVersion;
         private final RetryOverride retry = new RetryOverride();
+        private final RetentionOverride retention = new RetentionOverride();
 
         public @Nullable Ordering getOrdering() {
             return ordering;
@@ -179,14 +180,6 @@ public class VardeProperties {
             this.batchDeadline = batchDeadline;
         }
 
-        public @Nullable Integer getSucceededRetentionDays() {
-            return succeededRetentionDays;
-        }
-
-        public void setSucceededRetentionDays(@Nullable Integer succeededRetentionDays) {
-            this.succeededRetentionDays = succeededRetentionDays;
-        }
-
         public @Nullable Integer getSettingsVersion() {
             return settingsVersion;
         }
@@ -199,6 +192,10 @@ public class VardeProperties {
             return retry;
         }
 
+        public RetentionOverride getRetention() {
+            return retention;
+        }
+
         TopicOptions applyTo(TopicOptions base) {
             return new TopicOptions(
                 ordering != null ? ordering : base.ordering(),
@@ -207,11 +204,96 @@ public class VardeProperties {
                 concurrency != null ? concurrency : base.concurrency(),
                 batchSize != null ? batchSize : base.batchSize(),
                 pollInterval != null ? pollInterval : base.pollInterval(),
-                succeededRetentionDays != null ? succeededRetentionDays : base.succeededRetentionDays(),
+                retention.applyTo(base.retention()),
                 settingsVersion != null ? settingsVersion : base.settingsVersion(),
                 batchDeadline != null ? batchDeadline : base.batchDeadline(),
                 listeningPollInterval != null ? listeningPollInterval : base.listeningPollInterval()
             );
+        }
+    }
+
+    /**
+     * Per-topic retention overrides under {@code varde.topics.<name>.retention.*} (whole days, e.g. {@code 14d}).
+     * Unset values keep the topic's code-defined retention. {@code dead-letters} deletes dead letters that long
+     * after they died; leave it unset to keep them until revived or discarded.
+     */
+    public static final class RetentionOverride {
+        private @Nullable Duration succeeded;
+        private @Nullable Duration filtered;
+        private @Nullable Duration cancelled;
+        private @Nullable Duration expired;
+        private @Nullable Duration discarded;
+        private @Nullable Duration deadLetters;
+
+        public @Nullable Duration getSucceeded() {
+            return succeeded;
+        }
+
+        public void setSucceeded(@Nullable Duration succeeded) {
+            this.succeeded = succeeded;
+        }
+
+        public @Nullable Duration getFiltered() {
+            return filtered;
+        }
+
+        public void setFiltered(@Nullable Duration filtered) {
+            this.filtered = filtered;
+        }
+
+        public @Nullable Duration getCancelled() {
+            return cancelled;
+        }
+
+        public void setCancelled(@Nullable Duration cancelled) {
+            this.cancelled = cancelled;
+        }
+
+        public @Nullable Duration getExpired() {
+            return expired;
+        }
+
+        public void setExpired(@Nullable Duration expired) {
+            this.expired = expired;
+        }
+
+        public @Nullable Duration getDiscarded() {
+            return discarded;
+        }
+
+        public void setDiscarded(@Nullable Duration discarded) {
+            this.discarded = discarded;
+        }
+
+        public @Nullable Duration getDeadLetters() {
+            return deadLetters;
+        }
+
+        public void setDeadLetters(@Nullable Duration deadLetters) {
+            this.deadLetters = deadLetters;
+        }
+
+        Retention applyTo(Retention base) {
+            Retention r = base;
+            if (succeeded != null) {
+                r = r.withSucceeded(succeeded);
+            }
+            if (filtered != null) {
+                r = r.withFiltered(filtered);
+            }
+            if (cancelled != null) {
+                r = r.withCancelled(cancelled);
+            }
+            if (expired != null) {
+                r = r.withExpired(expired);
+            }
+            if (discarded != null) {
+                r = r.withDiscarded(discarded);
+            }
+            if (deadLetters != null) {
+                r = r.withDeadLetters(deadLetters);
+            }
+            return r;
         }
     }
 

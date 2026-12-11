@@ -838,21 +838,21 @@ final class AdminStore {
 
     List<VardeAdmin.TopicInfo> listTopics(Connection conn, Set<String> processingLocally) throws SQLException {
         String sql = """
-            SELECT name, ordering, block_lane_on_dead_letter, succeeded_retention_days, paused_at
+            SELECT name, ordering, block_lane_on_dead_letter, paused_at, %s
             FROM varde.topic
             ORDER BY name ASC
-            """;
+            """.formatted(TopicStore.RETENTION_COLUMNS);
         List<VardeAdmin.TopicInfo> out = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 String name = rs.getString(1);
-                Timestamp pausedTs = rs.getTimestamp(5);
+                Timestamp pausedTs = rs.getTimestamp(4);
                 out.add(new VardeAdmin.TopicInfo(
                     name,
                     rs.getShort(2) == 1 ? Ordering.SINGULAR : Ordering.FIFO,
                     rs.getBoolean(3),
-                    rs.getInt(4),
+                    TopicStore.readRetention(rs, 5),
                     pausedTs != null ? pausedTs.toInstant() : null,
                     processingLocally.contains(name)
                 ));

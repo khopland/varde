@@ -370,9 +370,14 @@ final class HousekeepingStore {
         }
     }
 
+    /** SQL expression for a {@code varde.topic} row's longest outcome retention, in days. */
+    static final String LONGEST_OUTCOME_RETENTION = "GREATEST(succeeded_retention_days, filtered_retention_days, "
+        + "cancelled_retention_days, expired_retention_days, discarded_retention_days)";
+
     /**
-     * Deletes outcomes (and their bodies) for topics whose retention is shorter than the shared partition
-     * horizon. Pure DML so it also runs on DML-only deployments.
+     * Deletes outcomes (and their bodies) whose topic and outcome retention is shorter than the shared partition
+     * horizon (the longest outcome retention of any topic, which whole-partition drops honour). Pure DML so it
+     * also runs on DML-only deployments.
      */
     int purgeShortRetention(Connection conn, int limit) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 3)");
@@ -383,25 +388,29 @@ final class HousekeepingStore {
             }
         }
 
-        Integer horizon;
-        try (PreparedStatement ps = conn.prepareStatement("SELECT max(succeeded_retention_days) FROM varde.topic");
-             ResultSet rs = ps.executeQuery()) {
-            rs.next();
-            horizon = rs.getObject(1, Integer.class);
-        }
-        if (horizon == null) {
-            return 0;
-        }
-
         Instant now = clock.txNow(conn);
-        List<ShortRetentionTopic> topics = new ArrayList<>();
-        String topicsSql = "SELECT id, succeeded_retention_days FROM varde.topic WHERE succeeded_retention_days < ? ORDER BY id";
-        try (PreparedStatement ps = conn.prepareStatement(topicsSql)) {
-            ps.setInt(1, horizon);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    topics.add(new ShortRetentionTopic(rs.getShort(1), rs.getInt(2)));
-                }
+        List<ShortRetention> shortRetentions = new ArrayList<>();
+        String pairsSql = """
+            WITH horizon AS (
+                SELECT max(%s) AS days FROM varde.topic
+            )
+            SELECT t.id, v.outcome, v.days
+            FROM varde.topic t
+            CROSS JOIN horizon h
+            CROSS JOIN LATERAL (VALUES
+                (1::smallint, t.succeeded_retention_days),
+                (2::smallint, t.cancelled_retention_days),
+                (3::smallint, t.expired_retention_days),
+                (4::smallint, t.discarded_retention_days),
+                (5::smallint, t.filtered_retention_days)
+            ) AS v(outcome, days)
+            WHERE v.days < h.days
+            ORDER BY t.id, v.outcome
+            """.formatted(LONGEST_OUTCOME_RETENTION);
+        try (PreparedStatement ps = conn.prepareStatement(pairsSql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                shortRetentions.add(new ShortRetention(rs.getShort(1), rs.getShort(2), rs.getInt(3)));
             }
         }
 
@@ -411,6 +420,7 @@ final class HousekeepingStore {
                 SELECT o.completed_at, o.task_id
                 FROM varde.task_outcome o
                 WHERE o.topic_id = ?
+                  AND o.outcome = ?
                   AND o.completed_at < ?
                 ORDER BY o.completed_at
                 LIMIT ?
@@ -426,14 +436,15 @@ final class HousekeepingStore {
             WHERE b.created_at = u.created_at AND b.id = u.id
             """;
 
-        for (ShortRetentionTopic topic : topics) {
-            Instant cutoff = now.minus(java.time.Duration.ofDays(topic.retentionDays()));
+        for (ShortRetention sr : shortRetentions) {
+            Instant cutoff = now.minus(java.time.Duration.ofDays(sr.retentionDays()));
             List<Long> ids = new ArrayList<>();
             List<Timestamp> createdAts = new ArrayList<>();
             try (PreparedStatement ps = conn.prepareStatement(deleteOutcomesSql)) {
-                ps.setShort(1, topic.id());
-                ps.setTimestamp(2, Timestamp.from(cutoff));
-                ps.setInt(3, limit);
+                ps.setShort(1, sr.topicId());
+                ps.setShort(2, sr.outcome());
+                ps.setTimestamp(3, Timestamp.from(cutoff));
+                ps.setInt(4, limit);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         ids.add(rs.getLong(1));
@@ -453,11 +464,70 @@ final class HousekeepingStore {
         return total;
     }
 
-    private record ShortRetentionTopic(short id, int retentionDays) {}
+    private record ShortRetention(short topicId, short outcome, int retentionDays) {}
+
+    /**
+     * Deletes up to {@code limit} dead letters per topic that died longer ago than the topic's dead-letter
+     * retention (topics without one keep theirs), with their original {@code task_body} rows. No outcome row
+     * is written. On a {@code SINGULAR} topic with {@code blockLaneOnDeadLetter}, this unblocks the key.
+     */
+    int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 4)");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            if (!rs.getBoolean(1)) {
+                return 0;
+            }
+        }
+        Instant now = clock.txNow(conn);
+        List<ShortRetention> topics = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, dead_letter_retention_days FROM varde.topic WHERE dead_letter_retention_days IS NOT NULL ORDER BY id");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                topics.add(new ShortRetention(rs.getShort(1), (short) 0, rs.getInt(2)));
+            }
+        }
+        String sql = """
+            WITH doomed AS (
+                SELECT d.task_id
+                FROM varde.dead_letter d
+                WHERE d.topic_id = ?
+                  AND d.dead_at < ?
+                ORDER BY d.dead_at
+                LIMIT ?
+            ),
+            dl AS (
+                DELETE FROM varde.dead_letter d
+                USING doomed x
+                WHERE d.task_id = x.task_id
+                RETURNING d.task_id, d.created_at
+            ),
+            body AS (
+                DELETE FROM varde.task_body b
+                USING dl
+                WHERE b.created_at = dl.created_at AND b.id = dl.task_id
+            )
+            SELECT count(*) FROM dl
+            """;
+        int total = 0;
+        for (ShortRetention topic : topics) {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setShort(1, topic.topicId());
+                ps.setTimestamp(2, Timestamp.from(now.minus(java.time.Duration.ofDays(topic.retentionDays()))));
+                ps.setInt(3, limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    total += rs.getInt(1);
+                }
+            }
+        }
+        return total;
+    }
 
     /**
      * Deletes up to {@code limit} attempt-error rows of finished tasks (no longer queued or dead-lettered)
-     * older than their topic's retention. Rows of queued or dead-lettered tasks are kept whatever their age.
+     * older than their topic's longest outcome retention. Rows of queued or dead-lettered tasks are kept whatever their age.
      */
     int pruneAttemptErrors(Connection conn, int limit) throws SQLException {
         String sql = """
@@ -465,7 +535,7 @@ final class HousekeepingStore {
                 SELECT e.task_id, e.attempt
                 FROM varde.task_attempt_error e
                 JOIN varde.topic t ON t.id = e.topic_id
-                WHERE e.failed_at < ?::timestamptz - make_interval(days => t.succeeded_retention_days)
+                WHERE e.failed_at < ?::timestamptz - make_interval(days => %s)
                   AND NOT EXISTS (SELECT 1 FROM varde.run_queue q WHERE q.task_id = e.task_id)
                   AND NOT EXISTS (SELECT 1 FROM varde.dead_letter d WHERE d.task_id = e.task_id)
                 ORDER BY e.failed_at
@@ -474,7 +544,7 @@ final class HousekeepingStore {
             DELETE FROM varde.task_attempt_error x
             USING doomed d
             WHERE x.task_id = d.task_id AND x.attempt = d.attempt
-            """;
+            """.formatted(LONGEST_OUTCOME_RETENTION);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, Timestamp.from(clock.txNow(conn)));
             ps.setInt(2, limit);

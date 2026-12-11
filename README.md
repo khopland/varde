@@ -288,7 +288,11 @@ These are deliberate choices, not omissions:
 - **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the
   only orderings in the state machine; there are no groups, lanes, flows/feeds, or `suspendedUntil`. Topic-level traffic
   controls (such as rate limiters and circuit breakers) can be built on top via the JVM `TopicExtension` API
-  (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming.
+  (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming. The built-in
+  `NodeTaskLimit` extension is one such control. It caps how many tasks the node runs at once across topics, and free
+  capacity goes to higher-priority topics first:
+  `Varde.builder(ds).extension(NodeTaskLimit.builder(32).priority(PAYMENTS, 10).priority(REPORTS, -10).build())`.
+  Each topic's own `concurrency` still applies. The cap is per node, not cluster-wide.
 
 ## Spring Boot Configuration (`varde.*`)
 

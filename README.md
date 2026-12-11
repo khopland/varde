@@ -138,6 +138,10 @@ builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
 - **Reusable sub-pipelines:** Use `Pipeline.fragment()` + `withFragment(...)` for reusable segments
   with open requirements (validated when embedded into a top-level `Pipeline.builder().build()`), or
   `withPipeline(...)` for self-contained pipelines.
+- **Duplicate identifiers in one batch:** On `FIFO` topics pushed with `APPEND`, a batch can hold the same
+  identifier more than once. Put `.withBatch(Steps.latestPerIdentifier(Decision.filtered("superseded")))` first to
+  keep only the newest task (highest id) per identifier. The other overload receives both the older task and the
+  newer one, so the reason can name the newer task.
 - **No checkpointing:** Everything in the supplement lives in memory for one batch, so a retried
   task runs every step again. `Decision.filtered(reason)` finishes a task as outcome `FILTERED` with
   no retry and without running its `onCommit` hooks.

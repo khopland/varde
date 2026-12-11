@@ -1,8 +1,11 @@
 package io.github.khopland.varde;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
@@ -199,6 +202,47 @@ public interface VardeAdmin {
     List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit);
 
     List<CompletedTask> recentOutcomes(String topic, int limit);
+
+    /**
+     * Lists one page of a topic's finished tasks with {@code from <= completedAt < to}, newest first.
+     *
+     * <p>Pass {@code null} as {@code before} for the first page, then {@link OutcomeCursor#of(CompletedTask)} of the
+     * last returned row for the next. A {@code null} {@code outcome} lists every outcome. Only outcomes still within
+     * their topic's retention (and the outcome partitions' retention) are returned.
+     *
+     * @throws IllegalArgumentException if {@code from} is after {@code to} or {@code limit < 1}
+     */
+    List<CompletedTask> outcomes(
+        TopicRef<?> topic,
+        Instant from,
+        Instant to,
+        @Nullable Outcome outcome,
+        @Nullable OutcomeCursor before,
+        int limit
+    );
+
+    List<CompletedTask> outcomes(
+        String topic,
+        Instant from,
+        Instant to,
+        @Nullable Outcome outcome,
+        @Nullable OutcomeCursor before,
+        int limit
+    );
+
+    /**
+     * Counts a topic's finished tasks by outcome with {@code from <= completedAt < to}. Every {@link Outcome} is
+     * present in the result, with zero when none occurred. An unknown topic counts as all zero.
+     */
+    OutcomeCounts outcomeCounts(TopicRef<?> topic, Instant from, Instant to);
+
+    OutcomeCounts outcomeCounts(String topic, Instant from, Instant to);
+
+    /**
+     * Counts finished tasks by outcome for every topic with {@code from <= completedAt < to}, ordered by topic name.
+     * Topics with no outcomes in the window are left out.
+     */
+    List<OutcomeCounts> outcomeCounts(Instant from, Instant to);
 
     /** Looks up a task by id across active/ready/scheduled queue, dead letters, and outcomes. */
     Optional<TaskSummary> find(long taskId);
@@ -546,6 +590,45 @@ public interface VardeAdmin {
         Instant completedAt,
         @Nullable String lastError
     ) {}
+
+    /** Keyset position in {@link #outcomes}: the row to continue after, in newest-first order. */
+    record OutcomeCursor(Instant completedAt, long taskId) {
+
+        public OutcomeCursor {
+            Objects.requireNonNull(completedAt, "completedAt");
+        }
+
+        public static OutcomeCursor of(CompletedTask last) {
+            return new OutcomeCursor(last.completedAt(), last.taskId());
+        }
+    }
+
+    /** Outcome counts for one topic over {@code [from, to)}; {@link #counts()} holds every {@link Outcome}. */
+    record OutcomeCounts(String topic, Instant from, Instant to, Map<Outcome, Long> counts) {
+
+        public OutcomeCounts {
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(from, "from");
+            Objects.requireNonNull(to, "to");
+            EnumMap<Outcome, Long> all = new EnumMap<>(Outcome.class);
+            for (Outcome o : Outcome.values()) {
+                all.put(o, counts.getOrDefault(o, 0L));
+            }
+            counts = Collections.unmodifiableMap(all);
+        }
+
+        public long count(Outcome outcome) {
+            return counts.getOrDefault(outcome, 0L);
+        }
+
+        public long total() {
+            long sum = 0;
+            for (long c : counts.values()) {
+                sum += c;
+            }
+            return sum;
+        }
+    }
 
     enum Outcome {
         SUCCEEDED,

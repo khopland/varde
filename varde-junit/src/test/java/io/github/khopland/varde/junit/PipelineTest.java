@@ -103,6 +103,40 @@ class PipelineTest {
     }
 
     @Test
+    void latestPerIdentifierStopsOlderDuplicatesAndKeepsTheNewest() throws Exception {
+        List<String> processed = new CopyOnWriteArrayList<>();
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .withBatch(Steps.latestPerIdentifier((older, latest) -> Decision.filtered("superseded by " + latest.id())))
+            .withEach((task, s) -> {
+                processed.add(task.identifier() + "@" + task.payload().customerId());
+                return Decision.success();
+            })
+            .build();
+
+        // Batch order is not id order: the newest "a" (id 30) comes before an older one (id 20)
+        var a1 = TestTask.of("a", new Order("v1")).withId(10);
+        var b1 = TestTask.of("b", new Order("only")).withId(15);
+        var a3 = TestTask.of("a", new Order("v3")).withId(30);
+        var a2 = TestTask.of("a", new Order("v2")).withId(20);
+        Pipeline.Result result = pipeline.run(List.of(a1, b1, a3, a2));
+
+        assertThat(result.decision(a1)).isEqualTo(Decision.filtered("superseded by 30"));
+        assertThat(result.decision(a2)).isEqualTo(Decision.filtered("superseded by 30"));
+        assertThat(result.decision(a3)).isEqualTo(Decision.success());
+        assertThat(result.decision(b1)).isEqualTo(Decision.success());
+        assertThat(processed).containsExactlyInAnyOrder("a@v3", "b@only");
+
+        // No duplicates: nothing is stopped
+        BatchStep<Order> dedupe = Steps.latestPerIdentifier(Decision.cancelled());
+        var x = TestTask.of("x", new Order("1"));
+        var y = TestTask.of("y", new Order("2"));
+        assertThat(dedupe.apply(List.of(x, y), BatchSupplement.empty())).isEmpty();
+        assertThat(dedupe.apply(List.of(x, y, TestTask.of("x", new Order("3"))), BatchSupplement.empty()))
+            .containsOnlyKeys(x.id())
+            .containsValue(Decision.cancelled());
+    }
+
+    @Test
     void aStepIsTestedOnItsOwnWithDirectArgumentsOrSeededTaskSupplement() throws Exception {
         var task = TestTask.of("o1", new Order("c1"));
         var inactive = new Customer("c1", false);

@@ -16,6 +16,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -62,6 +63,8 @@ public final class VardeUiServer implements AutoCloseable {
     private static final String JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
     private static final String CSP_HEADER = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
     private static final String CSRF_HEADER = "X-Varde-Csrf";
+    /** Open upper bound for outcome queries without {@code to}; any real completion time is before it. */
+    private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
 
     private final Varde varde;
     private final DataSource dataSource;
@@ -232,8 +235,29 @@ public final class VardeUiServer implements AutoCloseable {
             String outcomeTopic = extractMiddle(path, "/api/topics/", "/outcomes");
             if ("GET".equals(method) && outcomeTopic != null) {
                 String topic = decodePathSegment(outcomeTopic);
-                int limit = parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-                sendJson(ex, 200, encodeOutcomes(varde.admin().recentOutcomes(topic, limit)));
+                String query = ex.getRequestURI().getRawQuery();
+                int limit = parseQueryInt(query, "limit", 50);
+                String outcomeParam = parseQueryParam(query, "outcome");
+                VardeAdmin.Outcome outcome = outcomeParam == null || outcomeParam.isBlank()
+                    ? null
+                    : VardeAdmin.Outcome.valueOf(outcomeParam.toUpperCase(Locale.ROOT));
+                Instant beforeAt = parseQueryInstant(query, "beforeAt");
+                String beforeId = parseQueryParam(query, "beforeId");
+                VardeAdmin.OutcomeCursor before = beforeAt == null
+                    ? null
+                    : new VardeAdmin.OutcomeCursor(beforeAt, beforeId == null ? Long.MAX_VALUE : Long.parseLong(beforeId));
+                Instant from = Objects.requireNonNullElse(parseQueryInstant(query, "from"), Instant.EPOCH);
+                Instant to = Objects.requireNonNullElse(parseQueryInstant(query, "to"), OPEN_END);
+                sendJson(ex, 200, encodeOutcomes(varde.admin().outcomes(topic, from, to, outcome, before, limit)));
+                return;
+            }
+            String countsTopic = extractMiddle(path, "/api/topics/", "/outcome-counts");
+            if ("GET".equals(method) && countsTopic != null) {
+                String query = ex.getRequestURI().getRawQuery();
+                Instant from = Objects.requireNonNullElse(parseQueryInstant(query, "from"), Instant.EPOCH);
+                Instant to = Objects.requireNonNullElse(parseQueryInstant(query, "to"), OPEN_END);
+                sendJson(ex, 200, encodeOutcomeCounts(
+                    varde.admin().outcomeCounts(decodePathSegment(countsTopic), from, to)));
                 return;
             }
             String tasksTopic = extractMiddle(path, "/api/topics/", "/tasks");
@@ -563,10 +587,18 @@ public final class VardeUiServer implements AutoCloseable {
             sb.append("{\"taskId\":").append(o.taskId())
                 .append(",\"identifier\":").append(q(o.identifier()))
                 .append(",\"outcome\":").append(q(o.outcome().name()))
+                .append(",\"failures\":").append(o.failures())
                 .append(",\"completedAt\":").append(q(o.completedAt().toString()))
+                .append(",\"lastError\":").append(o.lastError() != null ? q(o.lastError()) : "null")
                 .append('}');
         }
         return sb.append(']').toString();
+    }
+
+    private static String encodeOutcomeCounts(VardeAdmin.OutcomeCounts counts) {
+        StringBuilder sb = new StringBuilder("{\"total\":").append(counts.total());
+        counts.counts().forEach((outcome, n) -> sb.append(',').append(q(outcome.name())).append(':').append(n));
+        return sb.append('}').toString();
     }
 
     private static String encodeNodes(List<VardeAdmin.NodeInfo> list) {
@@ -695,6 +727,18 @@ public final class VardeUiServer implements AutoCloseable {
             }
         }
         return null;
+    }
+
+    private static @Nullable Instant parseQueryInstant(@Nullable String query, String key) {
+        String v = parseQueryParam(query, key);
+        if (v == null || v.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(v);
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("Bad instant for " + key, e);
+        }
     }
 
     private static int parseQueryInt(@Nullable String query, String key, int defaultValue) {

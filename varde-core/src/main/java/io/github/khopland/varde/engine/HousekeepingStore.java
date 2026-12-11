@@ -456,4 +456,31 @@ final class HousekeepingStore {
     }
 
     private record ShortRetentionTopic(short id, int retentionDays) {}
+
+    /**
+     * Deletes up to {@code limit} attempt-error rows of finished tasks (no longer queued or dead-lettered)
+     * older than their topic's retention. Rows of queued or dead-lettered tasks are kept whatever their age.
+     */
+    int pruneAttemptErrors(Connection conn, int limit) throws SQLException {
+        String sql = """
+            WITH doomed AS (
+                SELECT e.task_id, e.attempt
+                FROM varde.task_attempt_error e
+                JOIN varde.topic t ON t.id = e.topic_id
+                WHERE e.failed_at < ?::timestamptz - make_interval(days => t.succeeded_retention_days)
+                  AND NOT EXISTS (SELECT 1 FROM varde.run_queue q WHERE q.task_id = e.task_id)
+                  AND NOT EXISTS (SELECT 1 FROM varde.dead_letter d WHERE d.task_id = e.task_id)
+                ORDER BY e.failed_at
+                LIMIT ?
+            )
+            DELETE FROM varde.task_attempt_error x
+            USING doomed d
+            WHERE x.task_id = d.task_id AND x.attempt = d.attempt
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(clock.txNow(conn)));
+            ps.setInt(2, limit);
+            return ps.executeUpdate();
+        }
+    }
 }

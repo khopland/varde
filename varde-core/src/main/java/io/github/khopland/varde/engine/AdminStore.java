@@ -464,11 +464,42 @@ final class AdminStore {
             }
         }
 
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.task_attempt_error WHERE topic_id = ?")) {
+            ps.setShort(1, topicId);
+            ps.executeUpdate();
+        }
+
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.topic WHERE id = ?")) {
             ps.setShort(1, topicId);
             ps.executeUpdate();
         }
         return Optional.of(new DroppedTopic(topicId, deadLetters));
+    }
+
+    /** A task's recorded failed attempts, newest first. */
+    List<VardeAdmin.AttemptError> attemptErrors(Connection conn, long taskId) throws SQLException {
+        String sql = """
+            SELECT e.attempt, e.failed_at, n.name, e.kind, e.error
+            FROM varde.task_attempt_error e
+            LEFT JOIN varde.node n ON n.id = e.node_id
+            WHERE e.task_id = ?
+            ORDER BY e.attempt DESC
+            """;
+        List<VardeAdmin.AttemptError> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new VardeAdmin.AttemptError(
+                        rs.getInt(1),
+                        rs.getTimestamp(2).toInstant(),
+                        rs.getString(3),
+                        VardeAdmin.AttemptKind.fromCode(rs.getShort(4)),
+                        rs.getString(5)));
+                }
+            }
+        }
+        return out;
     }
 
     /** Names of {@code varde-recurring} schedules targeting a topic; empty when that module's table is absent. */

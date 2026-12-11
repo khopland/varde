@@ -186,6 +186,14 @@ class VardeCryptoTest {
                     assertThat(dl.lastError())
                         .doesNotContain("11223344556")
                         .doesNotContain("Ola Nordmann");
+                    // Per-attempt history is fed from the same scrubbed error, so it never holds PII either
+                    var attempts = varde.admin().attemptErrors(dl.taskId());
+                    assertThat(attempts).isNotEmpty();
+                    for (var attempt : attempts) {
+                        assertThat(attempt.error())
+                            .doesNotContain("11223344556")
+                            .doesNotContain("Ola Nordmann");
+                    }
                 }
                 var taxDls = varde.admin().deadLetters(VardeCrypto.wireTopic(TAX_TOPIC), 5);
                 assertThat(taxDls).hasSize(1);

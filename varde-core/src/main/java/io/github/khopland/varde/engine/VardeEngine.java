@@ -63,6 +63,7 @@ import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -93,6 +94,9 @@ public final class VardeEngine implements Varde {
     private final String nodeName;
     private final boolean migrateSchema;
     private final boolean managePartitions;
+    private final DataSource maintenanceDataSource;
+    private final Duration reindexInterval;
+    private final double reindexBloatThreshold;
     private final boolean listenNotifications;
     private final boolean processingEnabled;
     private final Set<String> enabledWorkerTopics;
@@ -110,6 +114,8 @@ public final class VardeEngine implements Varde {
     @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
     private final boolean eventsEnabled;
     private final List<TopicExtension> extensions;
+    /** Push interceptors per topic name, resolved on the first push to that topic. */
+    private final Map<String, List<PushInterceptor>> pushInterceptorsByTopic = new ConcurrentHashMap<>();
     private final List<TopicExtension> startedExtensions = new CopyOnWriteArrayList<>();
     private final PayloadCodecs codecs;
     private final PostgresProtocol protocol;
@@ -161,6 +167,9 @@ public final class VardeEngine implements Varde {
         String nodeName,
         boolean migrateSchema,
         boolean managePartitions,
+        DataSource maintenanceDataSource,
+        Duration reindexInterval,
+        double reindexBloatThreshold,
         boolean listenNotifications,
         boolean processingEnabled,
         Set<String> enabledWorkerTopics,
@@ -182,6 +191,9 @@ public final class VardeEngine implements Varde {
         this.nodeName = nodeName;
         this.migrateSchema = migrateSchema;
         this.managePartitions = managePartitions;
+        this.maintenanceDataSource = maintenanceDataSource;
+        this.reindexInterval = reindexInterval;
+        this.reindexBloatThreshold = reindexBloatThreshold;
         this.listenNotifications = listenNotifications;
         this.processingEnabled = processingEnabled;
         this.enabledWorkerTopics = enabledWorkerTopics;
@@ -625,6 +637,7 @@ public final class VardeEngine implements Varde {
         if (drafts.isEmpty()) {
             return List.of();
         }
+        drafts = interceptPush(drafts, PushInterceptor.PushContext.producer());
         Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
         if (activeTx.isPresent()) {
             TransactionBinding.ActiveTransaction tx = activeTx.get();
@@ -720,7 +733,8 @@ public final class VardeEngine implements Varde {
                 if (drafts.isEmpty()) {
                     return List.of();
                 }
-                PushOutcome outcome = pushOnConnection(connection, drafts, false);
+                PushOutcome outcome = pushOnConnection(
+                    connection, interceptPush(drafts, PushInterceptor.PushContext.producer()), false);
                 if (isAutoCommit(connection)) {
                     // Already committed: wake workers now, exactly like a push outside any transaction
                     announceCommitted(outcome);
@@ -775,6 +789,62 @@ public final class VardeEngine implements Varde {
                 }
             }
         };
+    }
+
+    private List<PushInterceptor> pushInterceptors(String topic) {
+        if (extensions.isEmpty()) {
+            return List.of();
+        }
+        return pushInterceptorsByTopic.computeIfAbsent(topic, t -> {
+            TopicOptions options = registeredTopicOptions(t);
+            List<PushInterceptor> chain = new ArrayList<>();
+            for (TopicExtension ext : extensions) {
+                PushInterceptor interceptor = ext.pushInterceptor(t, options);
+                if (interceptor != null) {
+                    chain.add(interceptor);
+                }
+            }
+            return List.copyOf(chain);
+        });
+    }
+
+    /**
+     * Runs each draft through its topic's {@link PushInterceptor}s. Returns {@code drafts} itself when no
+     * interceptor applies, so pushes without interceptors allocate nothing extra.
+     */
+    private <T> List<TaskDraft<T>> interceptPush(List<TaskDraft<T>> drafts, PushInterceptor.PushContext context) {
+        if (extensions.isEmpty()) {
+            return drafts;
+        }
+        List<TaskDraft<T>> out = null;
+        for (int i = 0; i < drafts.size(); i++) {
+            TaskDraft<T> draft = Objects.requireNonNull(drafts.get(i), "draft");
+            List<PushInterceptor> chain = pushInterceptors(draft.topic().name());
+            if (chain.isEmpty()) {
+                if (out != null) {
+                    out.add(draft);
+                }
+                continue;
+            }
+            if (out == null) {
+                out = new ArrayList<>(drafts.size());
+                out.addAll(drafts.subList(0, i));
+            }
+            TaskDraft<T> current = draft;
+            for (PushInterceptor interceptor : chain) {
+                TaskDraft<?> next = Objects.requireNonNull(
+                    interceptor.beforePush(current, context), "PushInterceptor returned null");
+                if (!next.topic().equals(current.topic())) {
+                    throw new IllegalStateException("PushInterceptor must not change a draft's topic ("
+                        + current.topic().name() + " -> " + next.topic().name() + ")");
+                }
+                @SuppressWarnings("unchecked") // same TopicRef, so same payload type
+                TaskDraft<T> typed = (TaskDraft<T>) next;
+                current = typed;
+            }
+            out.add(current);
+        }
+        return out != null ? out : drafts;
     }
 
     private void announceCommitted(PushOutcome outcome) {
@@ -931,6 +1001,7 @@ public final class VardeEngine implements Varde {
                 st.execute("DELETE FROM varde.run_queue");
                 st.execute("DELETE FROM varde.dead_letter");
                 st.execute("DELETE FROM varde.task_outcome");
+                st.execute("DELETE FROM varde.task_attempt_error");
                 st.execute("DELETE FROM varde.task_body");
                 st.execute("DELETE FROM varde.batch");
                 return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
@@ -1769,29 +1840,68 @@ public final class VardeEngine implements Varde {
             dataSource,
             conn -> protocol.findExpiredPartitions(conn, 1)
         );
-        int dropped = 0;
-        if (!expired.isEmpty()) {
-            try (Connection conn = dataSource.getConnection()) {
-                boolean prevAuto = conn.getAutoCommit();
-                conn.setAutoCommit(true);
-                try {
-                    for (PostgresProtocol.ExpiredPartition part : expired) {
-                        if (protocol.detachAndDropPartitionConcurrently(conn, part)) {
-                            dropped++;
-                        }
-                    }
-                } finally {
-                    try {
-                        conn.setAutoCommit(prevAuto);
-                    } catch (SQLException ignored) {
-                        // Connection may be closed
+        if (expired.isEmpty()) {
+            return 0;
+        }
+        long me = nodeId.get();
+        boolean leased = inAutoCommit(dataSource, conn -> IndexMaintenance.tryAcquire(
+            conn, IndexMaintenance.PARTITION_DETACH_LEASE, me, Duration.ZERO, MAINTENANCE_LEASE_STALE_AFTER));
+        if (!leased) {
+            return 0; // another node is detaching right now
+        }
+        try {
+            return inAutoCommitDirect(maintenanceDataSource, conn -> {
+                int dropped = 0;
+                for (PostgresProtocol.ExpiredPartition part : expired) {
+                    if (protocol.detachAndDropPartitionConcurrently(conn, part)) {
+                        dropped++;
                     }
                 }
-            } catch (SQLException e) {
-                throw new VardeException("Failed to detach expired partitions", e);
-            }
+                return dropped;
+            });
+        } finally {
+            releaseLease(IndexMaintenance.PARTITION_DETACH_LEASE, me);
         }
-        return dropped;
+    }
+
+    /**
+     * Rebuilds bloated or invalid {@code run_queue} indexes now, ignoring {@code reindexInterval} (but not
+     * another node's run in progress). Returns the names of the rebuilt indexes.
+     */
+    public List<String> reindexOnce() {
+        return reindex(Duration.ZERO).rebuilt();
+    }
+
+    /** Current size, estimated bloat and validity of every {@code run_queue} index. */
+    public List<IndexMaintenance.IndexStat> indexStats() {
+        return inAutoCommit(dataSource, IndexMaintenance::indexStats);
+    }
+
+    private IndexMaintenance.Report reindex(Duration minInterval) {
+        long me = nodeId.get();
+        boolean leased = inAutoCommit(dataSource, conn -> IndexMaintenance.tryAcquire(
+            conn, IndexMaintenance.REINDEX_LEASE, me, minInterval, MAINTENANCE_LEASE_STALE_AFTER));
+        if (!leased) {
+            return IndexMaintenance.Report.SKIPPED;
+        }
+        try {
+            return inAutoCommitDirect(maintenanceDataSource,
+                conn -> IndexMaintenance.run(conn, reindexBloatThreshold, REINDEX_MIN_BYTES));
+        } finally {
+            releaseLease(IndexMaintenance.REINDEX_LEASE, me);
+        }
+    }
+
+    private void releaseLease(String lease, long me) {
+        try {
+            inAutoCommit(dataSource, conn -> {
+                IndexMaintenance.release(conn, lease, me);
+                return Boolean.TRUE;
+            });
+        } catch (RuntimeException e) {
+            // The lease goes stale after MAINTENANCE_LEASE_STALE_AFTER and is taken over then
+            log.warn("Failed to release maintenance lease {}: {}", lease, e.getMessage());
+        }
     }
 
     /**
@@ -1822,6 +1932,17 @@ public final class VardeEngine implements Varde {
         return total;
     }
 
+    /** Deletes attempt-error rows of finished tasks older than their topic's retention. Returns the rows deleted. */
+    public int pruneAttemptErrorsOnce() {
+        int total = 0;
+        int batch;
+        do {
+            batch = inTransaction(dataSource, conn -> protocol.pruneAttemptErrors(conn, PURGE_BATCH));
+            total += batch;
+        } while (batch >= PURGE_BATCH && !draining.get() && !closed.get());
+        return total;
+    }
+
     private void runMaintenance() {
         if (draining.get() || closed.get() || isFenced()) {
             return;
@@ -1831,6 +1952,13 @@ public final class VardeEngine implements Varde {
                 maintainPartitionsOnce();
             } catch (RuntimeException e) {
                 log.warn("Partition maintenance failed: {}", e.getMessage());
+            }
+            if (!reindexInterval.isZero()) {
+                try {
+                    reindex(reindexInterval);
+                } catch (RuntimeException e) {
+                    log.warn("Index maintenance failed: {}", e.getMessage());
+                }
             }
         }
         try {
@@ -1842,6 +1970,11 @@ public final class VardeEngine implements Varde {
             pruneStoppedNodesOnce();
         } catch (RuntimeException e) {
             log.warn("Stopped-node prune failed: {}", e.getMessage());
+        }
+        try {
+            pruneAttemptErrorsOnce();
+        } catch (RuntimeException e) {
+            log.warn("Attempt-error prune failed: {}", e.getMessage());
         }
         try {
             pruneFinishedBatchesOnce();
@@ -3256,6 +3389,11 @@ public final class VardeEngine implements Varde {
 
     private record FilteredItem(long taskId, int claimToken, String reason) {}
 
+    /** A maintenance lease older than this is presumed abandoned (its node died mid-run) and is taken over. */
+    private static final Duration MAINTENANCE_LEASE_STALE_AFTER = Duration.ofHours(6);
+
+    /** Indexes smaller than this are never rebuilt for bloat alone: the space is not worth the work. */
+    private static final long REINDEX_MIN_BYTES = 8L * 1024 * 1024;
     /** Stand-in decision reported for a row the handler never decided (it is retried uncounted). */
     private static final Decision MISSING_DECISION =
         Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));
@@ -3528,8 +3666,9 @@ public final class VardeEngine implements Varde {
         public <C> void push(TaskDraft<C> draft) {
             Objects.requireNonNull(draft, "draft");
             long root = row.rootId() != null ? row.rootId() : row.taskId();
+            List<TaskDraft<C>> intercepted = interceptPush(List.of(draft), new PushInterceptor.PushContext(row.taskId(), root));
             Map<String, String> meta = safeCaptureSystemMeta(draft.topic().name());
-            staged.add(new StagedPush<>(List.of(draft), row.taskId(), root, meta));
+            staged.add(new StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
         }
 
         @Override
@@ -3563,8 +3702,9 @@ public final class VardeEngine implements Varde {
                 }
             }
             long root = row.rootId() != null ? row.rootId() : row.taskId();
+            List<TaskDraft<C>> intercepted = interceptPush(copy, new PushInterceptor.PushContext(row.taskId(), root));
             Map<String, String> meta = safeCaptureSystemMeta(firstTopic);
-            staged.add(new StagedPush<>(copy, row.taskId(), root, meta));
+            staged.add(new StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
         }
     }
 
@@ -3986,6 +4126,11 @@ public final class VardeEngine implements Varde {
         }
 
         @Override
+        public List<AttemptError> attemptErrors(long taskId) {
+            return inTransaction(dataSource, conn -> protocol.attemptErrors(conn, taskId));
+        }
+
+        @Override
         public List<TaskSummary> searchByIdentifier(String identifier, int limit) {
             Objects.requireNonNull(identifier, "identifier");
             if (limit < 1) {
@@ -4047,6 +4192,13 @@ public final class VardeEngine implements Varde {
         @Override
         public List<TopicQueueSnapshot> queueSnapshots() {
             return inTransaction(dataSource, protocol::queueSnapshots);
+        }
+
+        @Override
+        public List<IndexStats> indexStats() {
+            return VardeEngine.this.indexStats().stream()
+                .map(i -> new IndexStats(i.name(), i.sizeBytes(), i.estimatedBloat(), i.valid()))
+                .toList();
         }
     }
 

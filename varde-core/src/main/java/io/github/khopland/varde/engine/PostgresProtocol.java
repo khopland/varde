@@ -223,6 +223,14 @@ public final class PostgresProtocol {
         return housekeepingStore.purgeShortRetention(conn, limit);
     }
 
+    public int pruneAttemptErrors(Connection conn, int limit) throws SQLException {
+        return housekeepingStore.pruneAttemptErrors(conn, limit);
+    }
+
+    public List<VardeAdmin.AttemptError> attemptErrors(Connection conn, long taskId) throws SQLException {
+        return adminStore.attemptErrors(conn, taskId);
+    }
+
     public int pruneStoppedNodes(Connection conn, Duration retention, int limit) throws SQLException {
         return nodeLeaseStore.pruneStoppedNodes(conn, retention, limit);
     }

@@ -592,7 +592,8 @@ final class TaskCompleter {
             t.retry_jitter,
             t.retry_max_attempts,
             t.retry_budget_ms,
-            ts.tx_now
+            ts.tx_now,
+            q.topic_id
         FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
         JOIN varde.run_queue q
           ON q.task_id = u.id
@@ -605,8 +606,40 @@ final class TaskCompleter {
         FOR UPDATE OF q
         """;
 
+    /**
+     * Leading CTEs shared by every RTT-2 apply statement that records failures: appends one
+     * {@code varde.task_attempt_error} row per failed attempt and trims that task's history to the latest
+     * {@value #ATTEMPT_ERROR_CAP} attempts. Binds 7 parameters first: failed_at, node_id, then the
+     * (id, attempt, topic_id, kind, error) arrays.
+     */
+    private static final String ERR_CTES = """
+        err_in AS (
+            SELECT e.id, e.attempt, e.topic_id, e.kind, e.err
+            FROM unnest(?::bigint[], ?::int4[], ?::int2[], ?::int2[], ?::text[])
+                 AS e(id, attempt, topic_id, kind, err)
+        ),
+        ins_err AS (
+            INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error)
+            SELECT e.id, e.attempt, e.topic_id, ?::timestamptz, ?::bigint, e.kind, e.err
+            FROM err_in e
+            ON CONFLICT (task_id, attempt) DO NOTHING
+        ),
+        trim_err AS (
+            DELETE FROM varde.task_attempt_error x
+            USING err_in e
+            WHERE x.task_id = e.id
+              AND x.attempt <= e.attempt - %d
+        )
+        """.formatted(TaskCompleter.ATTEMPT_ERROR_CAP);
+
+    /** Most recent failed attempts kept per task in {@code varde.task_attempt_error}. */
+    static final int ATTEMPT_ERROR_CAP = 20;
+
+    /** Number of parameters {@link #ERR_CTES} binds ahead of each apply statement's own parameters. */
+    static final int ERR_PARAMS = 7;
+
     /** RTT 2 fast path for retry-only fail batches. */
-    static final String SQL_FAIL_APPLY_RETRIES = """
+    static final String SQL_FAIL_APPLY_RETRIES = "WITH " + ERR_CTES + """
         UPDATE varde.run_queue q
         SET state               = r.next_state,
             node_id             = NULL,
@@ -623,8 +656,8 @@ final class TaskCompleter {
         """;
 
     /** RTT 2 fast path for dead-letter-only fail batches. */
-    static final String SQL_FAIL_APPLY_DEAD_LETTERS = """
-        WITH dead_in AS (
+    static final String SQL_FAIL_APPLY_DEAD_LETTERS = "WITH " + ERR_CTES + """
+        , dead_in AS (
             SELECT u.id, u.new_failures, u.err
             FROM unnest(?::bigint[], ?::int4[], ?::text[]) AS u(id, new_failures, err)
         ),
@@ -668,8 +701,8 @@ final class TaskCompleter {
         """.formatted(BatchSql.track("del_cancel", BatchSql.CANCELLED));
 
     /** RTT 2 combined CTE for mixed fail batches (retries + dead letters + cancel-honored in 1 RTT). */
-    static final String SQL_FAIL_APPLY_MIXED = """
-        WITH cancel_in AS (
+    static final String SQL_FAIL_APPLY_MIXED = "WITH " + ERR_CTES + """
+        , cancel_in AS (
             SELECT u.id, u.err
             FROM unnest(?::bigint[], ?::text[]) AS u(id, err)
         ),
@@ -790,7 +823,8 @@ final class TaskCompleter {
                         rs.getInt(2),
                         firstFailTs != null ? firstFailTs.toInstant() : null,
                         rs.getBoolean(4),
-                        policy
+                        policy,
+                        rs.getShort(12)
                     ));
                 }
             }
@@ -804,6 +838,7 @@ final class TaskCompleter {
         List<CancelApply> cancels = new ArrayList<>();
         List<DeadApply> deads = new ArrayList<>();
         List<RetryApply> retries = new ArrayList<>();
+        List<ErrApply> errs = new ArrayList<>();
 
         for (LockedFailRow q : locked) {
             FailItem item = java.util.Objects.requireNonNull(byTaskId.get(q.taskId()));
@@ -827,6 +862,7 @@ final class TaskCompleter {
                 && java.time.Duration.between(firstFailedAt, now).toMillis() >= policy.retryBudgetMs();
             boolean isDead = (item.kind() == 2) || (item.kind() == 0 && (exhaustedAttempts || exhaustedBudget));
 
+            errs.add(new ErrApply(q.taskId(), item.claimToken(), q.topicId(), item.kind(), item.error()));
             if (isDead) {
                 deads.add(new DeadApply(q.taskId(), newFailures, item.error()));
                 outcomes.add(new FailOutcome(q.taskId(), true, null));
@@ -841,22 +877,24 @@ final class TaskCompleter {
 
         // RTT 2: Apply all transitions in 1 single statement
         int nonEmptyBuckets = (cancels.isEmpty() ? 0 : 1) + (deads.isEmpty() ? 0 : 1) + (retries.isEmpty() ? 0 : 1);
+        AttemptErrors attemptErrors = new AttemptErrors(errs, now, nodeId);
         if (nonEmptyBuckets == 1) {
             if (!retries.isEmpty()) {
-                applyRetryBatch(conn, retries);
+                applyRetryBatch(conn, retries, attemptErrors);
             } else if (!deads.isEmpty()) {
-                applyDeadLetterBatch(conn, deads, now);
+                applyDeadLetterBatch(conn, deads, now, attemptErrors);
             } else {
                 applyCancelBatch(conn, cancels, now);
             }
         } else {
-            applyMixedFailBatch(conn, cancels, deads, retries, now);
+            applyMixedFailBatch(conn, cancels, deads, retries, now, attemptErrors);
         }
 
         return outcomes;
     }
 
-    private static void applyRetryBatch(Connection conn, List<RetryApply> retries) throws SQLException {
+    private static void applyRetryBatch(Connection conn, List<RetryApply> retries, AttemptErrors errors)
+            throws SQLException {
         int n = retries.size();
         Long[] ids = new Long[n];
         Short[] states = new Short[n];
@@ -872,16 +910,18 @@ final class TaskCompleter {
             nextRuns[i] = Timestamp.from(r.nextRun());
         }
         try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_APPLY_RETRIES)) {
-            ps.setArray(1, conn.createArrayOf("bigint", ids));
-            ps.setArray(2, conn.createArrayOf("int2", states));
-            ps.setArray(3, conn.createArrayOf("int4", failures));
-            ps.setArray(4, conn.createArrayOf("timestamptz", firstFailed));
-            ps.setArray(5, conn.createArrayOf("timestamptz", nextRuns));
+            int o = errors.bind(conn, ps);
+            ps.setArray(o + 1, conn.createArrayOf("bigint", ids));
+            ps.setArray(o + 2, conn.createArrayOf("int2", states));
+            ps.setArray(o + 3, conn.createArrayOf("int4", failures));
+            ps.setArray(o + 4, conn.createArrayOf("timestamptz", firstFailed));
+            ps.setArray(o + 5, conn.createArrayOf("timestamptz", nextRuns));
             ps.executeUpdate();
         }
     }
 
-    private static void applyDeadLetterBatch(Connection conn, List<DeadApply> deads, Instant now) throws SQLException {
+    private static void applyDeadLetterBatch(Connection conn, List<DeadApply> deads, Instant now, AttemptErrors attemptErrors)
+            throws SQLException {
         int n = deads.size();
         Long[] ids = new Long[n];
         Integer[] failures = new Integer[n];
@@ -893,10 +933,11 @@ final class TaskCompleter {
             errors[i] = d.error();
         }
         try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_APPLY_DEAD_LETTERS)) {
-            ps.setArray(1, conn.createArrayOf("bigint", ids));
-            ps.setArray(2, conn.createArrayOf("int4", failures));
-            ps.setArray(3, conn.createArrayOf("text", errors));
-            ps.setTimestamp(4, Timestamp.from(now));
+            int o = attemptErrors.bind(conn, ps);
+            ps.setArray(o + 1, conn.createArrayOf("bigint", ids));
+            ps.setArray(o + 2, conn.createArrayOf("int4", failures));
+            ps.setArray(o + 3, conn.createArrayOf("text", errors));
+            ps.setTimestamp(o + 4, Timestamp.from(now));
             ps.executeUpdate();
         }
     }
@@ -923,7 +964,8 @@ final class TaskCompleter {
         List<CancelApply> cancels,
         List<DeadApply> deads,
         List<RetryApply> retries,
-        Instant now
+        Instant now,
+        AttemptErrors errors
     ) throws SQLException {
         Long[] cIds = new Long[cancels.size()];
         @Nullable String[] cErrs = new @Nullable String[cancels.size()];
@@ -959,18 +1001,19 @@ final class TaskCompleter {
 
         Timestamp tsNow = Timestamp.from(now);
         try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_APPLY_MIXED)) {
-            ps.setArray(1, conn.createArrayOf("bigint", cIds));
-            ps.setArray(2, conn.createArrayOf("text", cErrs));
-            ps.setTimestamp(3, tsNow);
-            ps.setArray(4, conn.createArrayOf("bigint", dIds));
-            ps.setArray(5, conn.createArrayOf("int4", dFails));
-            ps.setArray(6, conn.createArrayOf("text", dErrs));
-            ps.setTimestamp(7, tsNow);
-            ps.setArray(8, conn.createArrayOf("bigint", rIds));
-            ps.setArray(9, conn.createArrayOf("int2", rStates));
-            ps.setArray(10, conn.createArrayOf("int4", rFails));
-            ps.setArray(11, conn.createArrayOf("timestamptz", rFirstFailed));
-            ps.setArray(12, conn.createArrayOf("timestamptz", rNextRuns));
+            int o = errors.bind(conn, ps);
+            ps.setArray(o + 1, conn.createArrayOf("bigint", cIds));
+            ps.setArray(o + 2, conn.createArrayOf("text", cErrs));
+            ps.setTimestamp(o + 3, tsNow);
+            ps.setArray(o + 4, conn.createArrayOf("bigint", dIds));
+            ps.setArray(o + 5, conn.createArrayOf("int4", dFails));
+            ps.setArray(o + 6, conn.createArrayOf("text", dErrs));
+            ps.setTimestamp(o + 7, tsNow);
+            ps.setArray(o + 8, conn.createArrayOf("bigint", rIds));
+            ps.setArray(o + 9, conn.createArrayOf("int2", rStates));
+            ps.setArray(o + 10, conn.createArrayOf("int4", rFails));
+            ps.setArray(o + 11, conn.createArrayOf("timestamptz", rFirstFailed));
+            ps.setArray(o + 12, conn.createArrayOf("timestamptz", rNextRuns));
             ps.executeUpdate();
         }
     }
@@ -1051,8 +1094,42 @@ final class TaskCompleter {
         int failures,
         @Nullable Instant firstFailedAt,
         boolean cancelRequested,
-        TopicRetryRow policy
+        TopicRetryRow policy,
+        short topicId
     ) {}
+
+    /** One failed attempt to append to {@code varde.task_attempt_error}. */
+    private record ErrApply(long taskId, int attempt, short topicId, short kind, @Nullable String error) {}
+
+    /** The failed attempts of one fail batch, bound as the leading parameters of {@link #ERR_CTES}. */
+    private record AttemptErrors(List<ErrApply> items, Instant failedAt, long nodeId) {
+
+        /** Binds the leading parameters of {@link #ERR_CTES} and returns the index of the last one bound. */
+        int bind(Connection conn, PreparedStatement ps) throws SQLException {
+            int n = items.size();
+            Long[] ids = new Long[n];
+            Integer[] attempts = new Integer[n];
+            Short[] topics = new Short[n];
+            Short[] kinds = new Short[n];
+            @Nullable String[] errs = new @Nullable String[n];
+            for (int i = 0; i < n; i++) {
+                ErrApply e = items.get(i);
+                ids[i] = e.taskId();
+                attempts[i] = e.attempt();
+                topics[i] = e.topicId();
+                kinds[i] = e.kind();
+                errs[i] = e.error();
+            }
+            ps.setArray(1, conn.createArrayOf("bigint", ids));
+            ps.setArray(2, conn.createArrayOf("int4", attempts));
+            ps.setArray(3, conn.createArrayOf("int2", topics));
+            ps.setArray(4, conn.createArrayOf("int2", kinds));
+            ps.setArray(5, conn.createArrayOf("text", errs));
+            ps.setTimestamp(6, Timestamp.from(failedAt));
+            ps.setLong(7, nodeId);
+            return ERR_PARAMS;
+        }
+    }
 
     private record CancelApply(long taskId, @Nullable String error) {}
 

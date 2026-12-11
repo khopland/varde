@@ -969,31 +969,56 @@ class SqlStateMachineRandomTest {
                 if (ready(t).findAny().isEmpty()) {
                     return List.of();
                 }
-                List<String> seen = new ArrayList<>();
-                for (int offset = 0; offset < 64; offset++) {
-                    if (picked.size() >= limit) {
+                int start = startShard & 63;
+                int fromOffset = 0;
+                while (picked.size() < limit && fromOffset <= 63) {
+                    int remaining = limit - picked.size();
+                    int budget = Math.min(64, Math.max(2, remaining));
+                    List<Integer> lockedShards = new ArrayList<>(budget);
+                    int lastOff = -1;
+                    for (int offset = fromOffset; offset < 64 && lockedShards.size() < budget; offset++) {
+                        int shard = (start + offset) & 63;
+                        if (ready(t).anyMatch(r -> shard(r.ident) == shard)) {
+                            lockedShards.add(shard);
+                            lastOff = offset;
+                        }
+                    }
+                    if (lockedShards.isEmpty()) {
                         break;
                     }
-                    int shard = ((startShard & 63) + offset) & 63;
-                    if (ready(t).noneMatch(r -> shard(r.ident) == shard)) {
-                        continue;
+                    int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.size() - 1) / lockedShards.size());
+                    List<Row> headsAndCancels = new ArrayList<>();
+                    for (int shard : lockedShards) {
+                        List<Row> candidates = singularCandidates(t, shard, conf.blockDl(), perShardLimit);
+                        List<String> nonCancelSeen = new ArrayList<>();
+                        for (Row r : candidates) {
+                            if (nonCancelSeen.contains(r.ident)) {
+                                continue;
+                            }
+                            if (r.cancelRequested) {
+                                headsAndCancels.add(r);
+                            } else {
+                                nonCancelSeen.add(r.ident);
+                                headsAndCancels.add(r);
+                            }
+                        }
                     }
-                    List<Row> candidates = singularCandidates(t, shard, conf.blockDl(), (limit - picked.size()) * 4);
-                    for (Row r : candidates) {
-                        if (picked.size() >= limit) {
+                    int headsBefore = 0;
+                    for (Row r : headsAndCancels) {
+                        if (headsBefore >= remaining) {
                             break;
                         }
-                        if (seen.contains(r.ident)) {
-                            continue;
-                        }
-                        seen.add(r.ident);
                         if (r.cancelRequested) {
                             finish(r, 2);
-                            seen.remove(r.ident);
-                            continue;
+                        } else {
+                            activate(r, nodeId, picked);
+                            headsBefore++;
                         }
-                        activate(r, nodeId, picked);
                     }
+                    if (picked.size() >= limit || lockedShards.size() < budget || lastOff >= 63) {
+                        break;
+                    }
+                    fromOffset = lastOff + 1;
                 }
             }
             return picked.stream().sorted(Comparator.comparingLong(r -> r.id)).map(r -> r.id + ":" + r.claims).toList();

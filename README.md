@@ -474,18 +474,30 @@ mvn verify -f examples/quickstart
 mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
 ```
 
-Timing assumptions that only hold on a fast machine show up as flaky CI failures. To reproduce CI conditions locally,
-repeat tests under CPU starvation:
+Surefire sizes the test JVM for two CPUs by default (`-XX:ActiveProcessorCount=2`, override with `-Dvarde.test.cpus=N`)
+so normal local runs see the same thread-pool and virtual-thread carrier contention as GitHub Actions runners. To run
+the full local equivalent of CI before pushing (all modules, standalone examples, 1-CPU stress repeats on changed and
+affected harness tests, and an extended `SqlStateMachineRandomTest` soak when `varde-core` changes):
+
+```bash
+scripts/ci-local.sh                  # local equivalent of build.yml + core soak
+scripts/ci-local.sh --runs 10        # match PR CI's 10 stress iterations
+scripts/ci-local.sh --docker         # run inside a 2-CPU Linux JDK 25 container for OS/clock parity
+```
+
+For targeted flake hunting under 1-CPU starvation:
 
 ```bash
 scripts/flake-hunt.sh 10 varde-junit 'VardeTesterTest,AdminBulkSelectorTest'  # runs, modules, optional -Dtest filter
 FLAKE_HUNT_HOGS=$(sysctl -n hw.ncpu) scripts/flake-hunt.sh 5 varde-junit       # macOS: add busy loops on every core
 ```
 
-The script runs Maven with the `stress` profile, which sizes the test JVM for one CPU (`-XX:ActiveProcessorCount=1`).
-On Linux it also pins Maven, the test JVM and embedded Postgres to one core with `taskset`. Every pull request runs
-each test class it adds or changes 10 times this way (the `changed-tests-under-stress` job). The manual `flake-hunt`
-workflow runs whole modules under the same conditions.
+The `stress` Maven profile narrows `-XX:ActiveProcessorCount` to `1`. On Linux `scripts/flake-hunt.sh` also pins Maven,
+the test JVM and embedded Postgres to one core with `taskset`. Every pull request runs `scripts/stress-targets.sh` to
+stress-repeat changed test classes (plus core harness tests when `varde-core`, `varde-junit` or
+`varde-spring-boot-starter` production code changes) 10 times, and runs a 25-seed × 2,000-step
+`SqlStateMachineRandomTest` soak when `varde-core` changes. The manual `flake-hunt` workflow runs whole modules under
+the same conditions.
 
 `--duration=1h --rate=1000` switches `varde-bench` to sustained load: a fixed-rate FIFO/SINGULAR mix (with 2% retries)
 for the given time, reporting push-to-start latency and, per task, transactions, WAL, SQL statements (when

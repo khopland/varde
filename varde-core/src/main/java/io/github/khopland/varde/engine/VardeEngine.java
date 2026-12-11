@@ -125,8 +125,8 @@ public final class VardeEngine implements Varde {
     private final AtomicLong lastHeartbeatSuccessNanos = new AtomicLong();
     private final AtomicLong nodeId = new AtomicLong(-1);
 
-    private final ReentrantLock heartbeatLock = new ReentrantLock();
-    private final ReentrantLock housekeepExecLock = new ReentrantLock();
+    private final ReentrantLock heartbeatLock = new ReentrantLock(true);
+    private final ReentrantLock housekeepExecLock = new ReentrantLock(true);
     private final ReentrantLock housekeepLock = new ReentrantLock();
     private final Condition housekeepWake = housekeepLock.newCondition();
     private final AtomicLong housekeepEpoch = new AtomicLong();

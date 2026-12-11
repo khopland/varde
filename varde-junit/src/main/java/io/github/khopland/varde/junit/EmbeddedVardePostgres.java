@@ -125,6 +125,7 @@ public final class EmbeddedVardePostgres {
             cfg.setUsername("postgres");
             cfg.setPassword("");
             cfg.setMaximumPoolSize(maxPoolSize);
+            cfg.setMinimumIdle(Math.min(2, maxPoolSize));
             cfg.setPoolName("varde-test-" + db);
             return new HikariDataSource(cfg);
         }
@@ -138,7 +139,8 @@ public final class EmbeddedVardePostgres {
         private TestDatabase(Server server, String name) {
             this.server = server;
             this.name = name;
-            this.dataSource = server.newPool(name, 12);
+            // Above Varde's default maxDbInFlight (16) so test workers do not queue on the pool
+            this.dataSource = server.newPool(name, 20);
         }
 
         public String name() {

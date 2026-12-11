@@ -116,6 +116,198 @@ final class TaskCompleter {
         }
     }
 
+    /**
+     * Single-RTT E1 {@code completeAndClaim} for FIFO topics: completes {@code doneTaskIds} (fenced on
+     * {@code task_id, claims, node_id, state = 1}), checks node liveness + topic unpaused/ordering, and
+     * only if all {@code expected} unique tasks were completed and the topic is unpaused FIFO, drains
+     * cancel-requested rows and claims the next batch in the same statement.
+     */
+    static final String SQL_COMPLETE_AND_CLAIM_FIFO = """
+        WITH ts AS (
+            SELECT (now() + (?::bigint * interval '1 microsecond')) AS tx_now
+        ),
+        ctx AS (
+            SELECT
+                t.ordering,
+                t.block_lane_on_dead_letter,
+                (t.paused_at IS NULL AND EXISTS (
+                    SELECT 1 FROM varde.node n
+                    WHERE n.id = ?
+                      AND n.stopped_at IS NULL
+                      AND n.expires_at > (clock_timestamp() + (?::bigint * interval '1 microsecond'))
+                )) AS can_claim
+            FROM varde.topic t
+            WHERE t.id = ?
+        ),
+        uniq AS (
+            SELECT DISTINCT u.id, u.claims
+            FROM unnest(?, ?) AS u(id, claims)
+        ),
+        del AS (
+            DELETE FROM varde.run_queue q
+            USING uniq u
+            WHERE q.task_id = u.id
+              AND q.claims  = u.claims
+              AND q.node_id = ?
+              AND q.state   = 1
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+        ),
+        del_stats AS (
+            SELECT count(*)::int AS done_count FROM del
+        ),
+        cancelled AS (
+            DELETE FROM varde.run_queue q
+            WHERE q.task_id IN (
+                SELECT q2.task_id
+                FROM varde.run_queue q2
+                WHERE (SELECT ds.done_count = ? FROM del_stats ds)
+                  AND (SELECT c.can_claim AND c.ordering = 0 FROM ctx c)
+                  AND q2.topic_id = ?
+                  AND q2.state = 0
+                  AND q2.cancel_requested_at IS NOT NULL
+                ORDER BY q2.priority DESC, q2.task_id ASC
+                LIMIT ?
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+        ),
+        ins_outcomes AS (
+            INSERT INTO varde.task_outcome (
+                task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+            )
+            SELECT d.task_id, d.created_at, (SELECT tx_now FROM ts),
+                   d.topic_id, d.identifier, 1, d.claims, d.failures
+            FROM del d
+            UNION ALL
+            SELECT c.task_id, c.created_at, (SELECT tx_now FROM ts),
+                   c.topic_id, c.identifier, 2, c.claims, c.failures
+            FROM cancelled c
+        ),
+        picked AS (
+            SELECT q.ctid AS tid, q.task_id
+            FROM varde.run_queue q
+            WHERE (SELECT ds.done_count = ? FROM del_stats ds)
+              AND (SELECT c.can_claim AND c.ordering = 0 FROM ctx c)
+              AND q.topic_id = ?
+              AND q.state = 0
+              AND q.lane_shard IS NULL
+              AND q.cancel_requested_at IS NULL
+            ORDER BY q.priority DESC, q.task_id ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+        ),
+        claimed AS (
+            UPDATE varde.run_queue q
+            SET state            = 1,
+                node_id          = ?,
+                claims           = q.claims + 1,
+                progress         = NULL,
+                progress_message = NULL,
+                progress_at      = NULL
+            WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p))
+            RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures
+        )
+        SELECT NULL::bigint AS task_id, NULL::timestamptz AS created_at, NULL::text AS identifier,
+               NULL::int AS claims, NULL::int AS failures,
+               NULL::text AS content_type, NULL::bytea AS payload, NULL::jsonb AS headers,
+               NULL::jsonb AS system_meta, NULL::bigint AS parent_id, NULL::bigint AS root_id,
+               ds.done_count, c.ordering, c.block_lane_on_dead_letter, c.can_claim, ts.tx_now
+        FROM del_stats ds
+        CROSS JOIN ts
+        LEFT JOIN ctx c ON true
+        UNION ALL
+        SELECT cl.task_id, cl.created_at, cl.identifier, cl.claims, cl.failures,
+               b.content_type, b.payload, b.headers, b.system_meta, b.parent_id, b.root_id,
+               NULL::int, NULL::smallint, NULL::boolean, NULL::boolean, NULL::timestamptz
+        FROM claimed cl
+        JOIN varde.task_body b ON b.created_at = cl.created_at AND b.id = cl.task_id
+        """;
+
+    /**
+     * Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics: completes {@code doneTaskIds},
+     * verifies node liveness + topic state, and only if all {@code expected} unique tasks completed,
+     * acquires transaction advisory locks on ready shards so Statement 2 sees both the completed deletions
+     * and every prior shard-lock holder's committed claims in a fresh {@code READ COMMITTED} snapshot.
+     */
+    static final String SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR = """
+        WITH ts AS (
+            SELECT (now() + (?::bigint * interval '1 microsecond')) AS tx_now
+        ),
+        ctx AS (
+            SELECT
+                t.ordering,
+                t.block_lane_on_dead_letter,
+                (t.paused_at IS NULL AND EXISTS (
+                    SELECT 1 FROM varde.node n
+                    WHERE n.id = ?
+                      AND n.stopped_at IS NULL
+                      AND n.expires_at > (clock_timestamp() + (?::bigint * interval '1 microsecond'))
+                )) AS can_claim
+            FROM varde.topic t
+            WHERE t.id = ?
+        ),
+        uniq AS (
+            SELECT DISTINCT u.id, u.claims
+            FROM unnest(?, ?) AS u(id, claims)
+        ),
+        del AS (
+            DELETE FROM varde.run_queue q
+            USING uniq u
+            WHERE q.task_id = u.id
+              AND q.claims  = u.claims
+              AND q.node_id = ?
+              AND q.state   = 1
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+        ),
+        del_stats AS (
+            SELECT count(*)::int AS done_count FROM del
+        ),
+        ins_done AS (
+            INSERT INTO varde.task_outcome (
+                task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+            )
+            SELECT d.task_id, d.created_at, (SELECT tx_now FROM ts),
+                   d.topic_id, d.identifier, 1, d.claims, d.failures
+            FROM del d
+        ),
+        locked_shards AS MATERIALIZED (
+            SELECT g.o AS off, sh.s AS lane_shard
+            FROM generate_series(
+                0,
+                CASE WHEN (SELECT ds.done_count = ? FROM del_stats ds)
+                      AND COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false)
+                     THEN 63 ELSE -1 END
+            ) AS g(o)
+            CROSS JOIN LATERAL (SELECT ((? + g.o) & 63)::smallint AS s) AS sh
+            CROSS JOIN LATERAL (
+                SELECT 1 AS has_work
+                FROM varde.run_queue q
+                WHERE q.topic_id = ?
+                  AND q.lane_shard = sh.s
+                  AND q.state = 0
+                  AND q.lane_shard IS NOT NULL
+                ORDER BY q.priority DESC, q.task_id ASC
+                LIMIT 1
+            ) w
+            WHERE CASE
+                WHEN w.has_work = 1 THEN pg_try_advisory_xact_lock(1001, ? | sh.s::int)
+                ELSE false
+            END
+            LIMIT ?
+        )
+        SELECT
+            ds.done_count,
+            c.ordering,
+            c.block_lane_on_dead_letter,
+            c.can_claim,
+            ts.tx_now,
+            COALESCE((SELECT array_agg(ls.lane_shard ORDER BY ls.off) FROM locked_shards ls), '{}'::smallint[]) AS shards,
+            COALESCE((SELECT max(ls.off) FROM locked_shards ls), -1) AS last_off
+        FROM del_stats ds
+        CROSS JOIN ts
+        LEFT JOIN ctx c ON true
+        """;
+
     List<ClaimedRow> completeAndClaim(
         Connection conn,
         long nodeId,
@@ -130,16 +322,159 @@ final class TaskCompleter {
             uniqueIds.add(id);
         }
         int expected = uniqueIds.size();
-        if (expected > 0) {
+        if (expected == 0) {
+            return claimer.claim(conn, topicId, nodeId, claimLimit, startShard);
+        }
+        if (claimLimit <= 0) {
             int done = completeBatch(conn, nodeId, doneTaskIds, doneClaims);
             if (done < expected) {
-                throw new SQLException(
-                    "Fenced completion: expected " + expected + ", completed " + done,
-                    PostgresProtocol.SQLSTATE_FENCED
-                );
+                throw fencedException(expected, done);
+            }
+            return List.of();
+        }
+        long offsetMicros = clock.offsetMicros();
+        if (claimer.orderingHint(topicId) == 1) {
+            return completeAndClaimSingular(
+                conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
+            );
+        }
+        return completeAndClaimFifo(
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
+        );
+    }
+
+    private List<ClaimedRow> completeAndClaimFifo(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        int expected,
+        short topicId,
+        int claimLimit,
+        int startShard,
+        long offsetMicros
+    ) throws SQLException {
+        int doneCount = 0;
+        Short ordering = null;
+        boolean blockDl = false;
+        boolean canClaim = false;
+        Instant txNow = null;
+        List<ClaimedRow> rows = new ArrayList<>();
+
+        try (PreparedStatement ps = conn.prepareStatement(SQL_COMPLETE_AND_CLAIM_FIFO)) {
+            ps.setLong(1, offsetMicros);
+            ps.setLong(2, nodeId);
+            ps.setLong(3, offsetMicros);
+            ps.setShort(4, topicId);
+            ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
+            ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
+            ps.setLong(7, nodeId);
+            ps.setInt(8, expected);
+            ps.setShort(9, topicId);
+            ps.setInt(10, claimLimit);
+            ps.setInt(11, expected);
+            ps.setShort(12, topicId);
+            ps.setInt(13, claimLimit);
+            ps.setLong(14, nodeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rs.getLong(1);
+                    if (rs.wasNull()) {
+                        doneCount = rs.getInt(12);
+                        Object ordObj = rs.getObject(13);
+                        ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
+                        blockDl = rs.getBoolean(14);
+                        canClaim = rs.getBoolean(15);
+                        txNow = rs.getTimestamp(16).toInstant();
+                    } else {
+                        rows.add(PostgresProtocol.readClaimedRow(rs));
+                    }
+                }
             }
         }
-        return claimer.claim(conn, topicId, nodeId, claimLimit, startShard);
+
+        if (doneCount < expected) {
+            throw fencedException(expected, doneCount);
+        }
+        if (ordering == null || !canClaim || txNow == null) {
+            return List.of();
+        }
+        if (ordering == 1) {
+            claimer.recordOrderingHint(topicId, (short) 1);
+            return claimer.claimSingular(conn, topicId, blockDl, nodeId, claimLimit, startShard, txNow);
+        }
+        rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
+        return rows;
+    }
+
+    private List<ClaimedRow> completeAndClaimSingular(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        int expected,
+        short topicId,
+        int claimLimit,
+        int startShard,
+        long offsetMicros
+    ) throws SQLException {
+        int start = startShard & 63;
+        int budget = TaskClaimer.shardBudget(claimLimit);
+
+        int doneCount;
+        Short ordering;
+        boolean blockDl;
+        boolean canClaim;
+        Instant txNow;
+        Short[] lockedShards;
+        int lastOff;
+
+        try (PreparedStatement ps = conn.prepareStatement(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
+            ps.setLong(1, offsetMicros);
+            ps.setLong(2, nodeId);
+            ps.setLong(3, offsetMicros);
+            ps.setShort(4, topicId);
+            ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
+            ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
+            ps.setLong(7, nodeId);
+            ps.setInt(8, expected);
+            ps.setInt(9, start);
+            ps.setShort(10, topicId);
+            ps.setInt(11, TaskClaimer.topicLockBase(topicId));
+            ps.setInt(12, budget);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                doneCount = rs.getInt(1);
+                Object ordObj = rs.getObject(2);
+                ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
+                blockDl = rs.getBoolean(3);
+                canClaim = rs.getBoolean(4);
+                txNow = rs.getTimestamp(5).toInstant();
+                lockedShards = TaskClaimer.readShortArray(rs, 6);
+                lastOff = rs.getInt(7);
+            }
+        }
+
+        if (doneCount < expected) {
+            throw fencedException(expected, doneCount);
+        }
+        if (ordering == null || !canClaim || txNow == null) {
+            return List.of();
+        }
+        if (ordering == 0) {
+            claimer.recordOrderingHint(topicId, (short) 0);
+            return claimer.claimFifoBody(conn, topicId, nodeId, claimLimit, txNow);
+        }
+        return claimer.claimSingularFromLockedShards(
+            conn, topicId, blockDl, nodeId, claimLimit, start, txNow, lockedShards, lastOff, budget
+        );
+    }
+
+    private static SQLException fencedException(int expected, int done) {
+        return new SQLException(
+            "Fenced completion: expected " + expected + ", completed " + done,
+            PostgresProtocol.SQLSTATE_FENCED
+        );
     }
 
     /**

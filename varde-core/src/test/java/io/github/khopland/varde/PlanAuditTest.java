@@ -64,12 +64,12 @@ class PlanAuditTest {
             short singularTopic = PROTOCOL.ensureTopic(conn, "audit-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = PROTOCOL.registerNode(conn, "audit-node", Duration.ofSeconds(60));
 
-            // Seed 500 tasks per topic so Postgres planner sees realistic row counts
+            // Seed 1500 tasks per topic so Postgres planner sees realistic ready-vs-active ratios
             try (Statement st = conn.createStatement()) {
                 st.execute("""
                     INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
                     SELECT nextval('varde.task_id_seq'), now(), %d, 'f-' || g, 'text', '\\x616263'::bytea
-                    FROM generate_series(1, 500) g
+                    FROM generate_series(1, 1500) g
                     """.formatted(fifoTopic));
                 st.execute("""
                     INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
@@ -80,7 +80,7 @@ class PlanAuditTest {
                 st.execute("""
                     INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
                     SELECT nextval('varde.task_id_seq'), now(), %d, 's-' || g, 'text', '\\x616263'::bytea
-                    FROM generate_series(1, 500) g
+                    FROM generate_series(1, 1500) g
                     """.formatted(singularTopic));
                 st.execute("""
                     INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
@@ -108,8 +108,18 @@ class PlanAuditTest {
                 conn, nodeId, new long[] { lastFifoId }, new int[] { lastFifoClaim }, fifoTopic, 5, 0);
             assertThat(next).isNotEmpty();
 
-            // Force generic plan check with plan_cache_mode = force_generic_plan
+            // Seed waiting-retry and cancel-requested rows so partial indexes have realistic non-empty stats too
             try (Statement st = conn.createStatement()) {
+                st.execute("""
+                    UPDATE varde.run_queue SET state = 2, claims = 1, run_at = now() + interval '1 hour'
+                    WHERE task_id IN (SELECT task_id FROM varde.run_queue WHERE topic_id = %d AND state = 0 LIMIT 5)
+                    """.formatted(singularTopic));
+                st.execute("""
+                    UPDATE varde.run_queue SET cancel_requested_at = now()
+                    WHERE task_id IN (SELECT task_id FROM varde.run_queue WHERE topic_id = %d AND state = 0 LIMIT 5)
+                    """.formatted(fifoTopic));
+                st.execute("VACUUM ANALYZE varde.run_queue");
+                st.execute("ANALYZE varde.task_body");
                 st.execute("SET plan_cache_mode = 'force_generic_plan'");
             }
 
@@ -124,36 +134,67 @@ class PlanAuditTest {
             assertThat(fifoPlan).contains("run_queue_fifo_ready_idx");
             assertThat(fifoPlan).doesNotContain("Seq Scan on run_queue");
 
-            // SINGULAR per-shard probe: must seek run_queue_shard_ready_idx, never fifo_ready_idx
+            // Cancel-on-claim drain must use run_queue_cancel_ready_idx
+            String cancelDrainPlan = explain(conn, """
+                SELECT q.task_id
+                FROM varde.run_queue q
+                WHERE q.topic_id = ? AND q.state = 0 AND q.cancel_requested_at IS NOT NULL
+                ORDER BY q.priority DESC, q.task_id ASC
+                LIMIT 10
+                FOR UPDATE SKIP LOCKED
+                """, fifoTopic);
+            assertThat(cancelDrainPlan).contains("run_queue_cancel_ready_idx");
+            assertThat(cancelDrainPlan).doesNotContain("Seq Scan on run_queue");
+
+            // SINGULAR per-shard probe: must seek run_queue_shard_ready_idx, never fifo_ready_idx or topic_state_id_idx
             String shardProbePlan = explain(conn, """
                 SELECT 1
                 FROM varde.run_queue q
-                WHERE q.topic_id = ? AND q.lane_shard = ? AND q.state = 0
+                WHERE q.topic_id = ? AND q.lane_shard = ? AND q.state = 0 AND q.lane_shard IS NOT NULL
+                ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 1
                 """, singularTopic, (short) 3);
             assertThat(shardProbePlan).contains("run_queue_shard_ready_idx");
             assertThat(shardProbePlan).doesNotContain("run_queue_fifo_ready_idx");
+            assertThat(shardProbePlan).doesNotContain("run_queue_topic_state_id_idx");
             assertThat(shardProbePlan).doesNotContain("Seq Scan on run_queue");
 
-            // Same shape as TaskClaimer.findSingularCandidates
+            // Batched SINGULAR candidate selection: must use shard_ready, active_ident, and lane_wait partial indexes
             String singularPlan = explain(conn, """
-                SELECT q.task_id
-                FROM varde.run_queue q
-                WHERE q.topic_id = ? AND q.lane_shard = 3 AND q.state = 0
-                  AND NOT EXISTS (
-                      SELECT 1 FROM varde.run_queue a
-                      WHERE a.topic_id = ? AND a.identifier = q.identifier AND a.state = 1 AND a.lane_shard IS NOT NULL
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM varde.run_queue r
-                      WHERE r.topic_id = ? AND r.identifier = q.identifier
-                        AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL
-                        AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
-                  )
-                ORDER BY q.priority DESC, q.task_id ASC
-                LIMIT 10
-                """, singularTopic, singularTopic, singularTopic);
+                WITH active_idents AS MATERIALIZED (
+                    SELECT a.identifier
+                    FROM varde.run_queue a
+                    WHERE a.topic_id = ? AND a.state = 1 AND a.lane_shard IS NOT NULL
+                ),
+                has_waiting AS (
+                    SELECT EXISTS (
+                        SELECT 1 FROM varde.run_queue r
+                        WHERE r.topic_id = ? AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL
+                    ) AS any_waiting
+                )
+                SELECT ls.ord, q.task_id
+                FROM unnest(?::smallint[]) WITH ORDINALITY AS ls(shard, ord)
+                CROSS JOIN LATERAL (
+                    SELECT q.task_id
+                    FROM varde.run_queue q
+                    WHERE q.topic_id = ? AND q.lane_shard = ls.shard AND q.state = 0 AND q.lane_shard IS NOT NULL
+                      AND NOT (q.identifier = ANY (SELECT a.identifier FROM active_idents a))
+                      AND (
+                          NOT (SELECT any_waiting FROM has_waiting)
+                          OR NOT EXISTS (
+                              SELECT 1 FROM varde.run_queue r
+                              WHERE r.topic_id = ? AND r.identifier = q.identifier
+                                AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL
+                                AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
+                          )
+                      )
+                    ORDER BY q.priority DESC, q.task_id ASC
+                    LIMIT 10
+                ) q
+                """, singularTopic, singularTopic, conn.createArrayOf("smallint", new Short[] { 1, 2, 3 }), singularTopic, singularTopic);
             assertThat(singularPlan).contains("run_queue_shard_ready_idx");
+            assertThat(singularPlan).contains("run_queue_active_ident_idx");
+            assertThat(singularPlan).contains("run_queue_lane_wait_idx");
             assertThat(singularPlan).doesNotContain("Seq Scan on run_queue");
 
             // Admin queuedTasks keyset paging: both filtered and unfiltered stay O(limit) on run_queue_topic_state_id_idx

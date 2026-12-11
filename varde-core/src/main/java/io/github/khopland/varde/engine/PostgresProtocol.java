@@ -371,26 +371,30 @@ public final class PostgresProtocol {
         List<ClaimedRow> rows = new ArrayList<>();
         try (ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                long rawParent = rs.getLong(10);
-                Long parentId = rs.wasNull() ? null : rawParent;
-                long rawRoot = rs.getLong(11);
-                Long rootId = rs.wasNull() ? null : rawRoot;
-                rows.add(new ClaimedRow(
-                    rs.getLong(1),
-                    rs.getTimestamp(2).toInstant(),
-                    rs.getString(3),
-                    rs.getInt(4),
-                    rs.getInt(5),
-                    rs.getString(6),
-                    rs.getBytes(7),
-                    HeadersJson.decode(rs.getString(8)),
-                    HeadersJson.decode(rs.getString(9)),
-                    parentId,
-                    rootId
-                ));
+                rows.add(readClaimedRow(rs));
             }
         }
         return rows;
+    }
+
+    static ClaimedRow readClaimedRow(ResultSet rs) throws SQLException {
+        long rawParent = rs.getLong(10);
+        Long parentId = rs.wasNull() ? null : rawParent;
+        long rawRoot = rs.getLong(11);
+        Long rootId = rs.wasNull() ? null : rawRoot;
+        return new ClaimedRow(
+            rs.getLong(1),
+            rs.getTimestamp(2).toInstant(),
+            rs.getString(3),
+            rs.getInt(4),
+            rs.getInt(5),
+            rs.getString(6),
+            rs.getBytes(7),
+            HeadersJson.decode(rs.getString(8)),
+            HeadersJson.decode(rs.getString(9)),
+            parentId,
+            rootId
+        );
     }
 
     static Long[] boxLongs(long[] values) {

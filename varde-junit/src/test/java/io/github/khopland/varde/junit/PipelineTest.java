@@ -103,6 +103,71 @@ class PipelineTest {
     }
 
     @Test
+    void whenRunsABatchStepOnlyForMatchingTasksAndLetsTheOthersContinue() throws Exception {
+        List<List<String>> calls = new CopyOnWriteArrayList<>();
+        List<String> reachedEnd = new CopyOnWriteArrayList<>();
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .provideBatch(RATES, _ -> new ExchangeRates(11.5))
+            .withBatch(Steps.when(t -> t.payload().customerId().startsWith("vip"),
+                Steps.requireBatch(RATES, (tasks, rates) -> {
+                    calls.add(tasks.stream().map(Task::identifier).toList());
+                    return tasks.stream()
+                        .filter(t -> t.payload().customerId().endsWith("-blocked"))
+                        .collect(java.util.stream.Collectors.toMap(Task::id, _ -> Decision.filtered("blocked vip")));
+                })))
+            .withEach((task, s) -> {
+                reachedEnd.add(task.identifier());
+                return Decision.success();
+            })
+            .build();
+
+        var vip = TestTask.of("o1", new Order("vip-1"));
+        var plain = TestTask.of("o2", new Order("c2"));
+        var blocked = TestTask.of("o3", new Order("vip-blocked"));
+        Pipeline.Result result = pipeline.run(List.of(vip, plain, blocked));
+
+        assertThat(calls).containsExactly(List.of("o1", "o3"));
+        assertThat(result.decision(vip)).isEqualTo(Decision.success());
+        assertThat(result.decision(plain)).isEqualTo(Decision.success());
+        assertThat(result.decision(blocked)).isEqualTo(Decision.filtered("blocked vip"));
+        assertThat(reachedEnd).containsExactlyInAnyOrder("o1", "o2");
+
+        // No match: the wrapped step is not called at all
+        calls.clear();
+        pipeline.run(List.of(TestTask.of("o4", new Order("c4"))));
+        assertThat(calls).isEmpty();
+
+        // The wrapped step's requirements are validated at build time
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+            .withBatch(Steps.when(_ -> true, Steps.requireBatch(RATES, (tasks, rates) -> Map.of())))
+            .build())
+            .isInstanceOf(PipelineValidationException.class);
+    }
+
+    @Test
+    void whenRetriesOnlyMatchingTasksOnFailureAndRejectsProvidingSteps() throws Exception {
+        BatchStep<Order> failing = Steps.when(t -> t.identifier().startsWith("m"), (tasks, s) -> {
+            throw new IllegalStateException("downstream down");
+        });
+        var match = TestTask.of("m1", new Order("c1"));
+        var other = TestTask.of("x1", new Order("c2"));
+        Map<Long, Decision> decisions = failing.apply(List.of(match, other), BatchSupplement.empty());
+        assertThat(decisions).containsOnlyKeys(match.id());
+        assertThat(decisions.get(match.id())).isInstanceOfSatisfying(Decision.Retry.class,
+            r -> assertThat(r.cause()).hasMessage("downstream down"));
+
+        BatchStep<Order> wrongIds = Steps.when(t -> t.identifier().startsWith("m"),
+            (tasks, s) -> Map.of(other.id(), Decision.cancelled()));
+        assertThat(wrongIds.apply(List.of(match, other), BatchSupplement.empty()))
+            .containsOnlyKeys(match.id())
+            .allSatisfy((id, d) -> assertThat(d).isInstanceOf(Decision.Retry.class));
+
+        assertThatThrownBy(() -> Steps.when(_ -> true, Steps.<Order, ExchangeRates>provideBatch(RATES, _ -> new ExchangeRates(1))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("provides");
+    }
+
+    @Test
     void aStepIsTestedOnItsOwnWithDirectArgumentsOrSeededTaskSupplement() throws Exception {
         var task = TestTask.of("o1", new Order("c1"));
         var inactive = new Customer("c1", false);

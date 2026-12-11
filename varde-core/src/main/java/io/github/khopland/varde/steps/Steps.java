@@ -48,6 +48,80 @@ public final class Steps {
         };
     }
 
+    // -- conditional steps ----------------------------------------------------------------------
+
+    /**
+     * Runs {@code step} with only the batch's tasks that match {@code condition}; the others go on untouched. The step
+     * is not called when no task matches.
+     *
+     * <p>An exception from {@code step} (other than {@link SupplementException}) retries only the matching tasks,
+     * and so does a decision for a task the step was not given. A {@code condition} that throws retries every task,
+     * like any other failing step.
+     *
+     * <p>The wrapped step keeps its {@linkplain BatchStep#requiredKeys() required} and
+     * {@linkplain BatchStep#cachedKeys() cached} keys. It must not {@linkplain BatchStep#providedKeys() provide}
+     * keys, since tasks that do not match (or a batch where none match) would reach later steps without the value.
+     * Use {@link BatchStep#caches} for a value later steps read with
+     * {@link BatchSupplement#computeIfAbsent}, or provide a {@code TaskKey<Optional<V>>} for every task in an
+     * unconditional step.
+     *
+     * @throws IllegalArgumentException if {@code step} declares provided keys
+     */
+    public static <T> BatchStep<T> when(TaskCondition<T> condition, BatchStep<T> step) {
+        Objects.requireNonNull(condition, "condition");
+        Objects.requireNonNull(step, "step");
+        if (!step.providedKeys().isEmpty()) {
+            throw new IllegalArgumentException(
+                "Steps.when cannot wrap a step that provides " + step.providedKeys()
+                    + ": tasks that do not match would not get the value");
+        }
+        BatchStep<T> conditional = (tasks, supplement) -> {
+            List<Task<T>> matching = new ArrayList<>(tasks.size());
+            for (Task<T> task : tasks) {
+                if (condition.test(task)) {
+                    matching.add(task);
+                }
+            }
+            if (matching.isEmpty()) {
+                return Map.of();
+            }
+            List<Task<T>> given = Collections.unmodifiableList(matching);
+            try {
+                Map<Long, Decision> returned = step.apply(given, supplement);
+                if (returned == null) {
+                    throw new IllegalStateException("Batch step returned null instead of a map of decisions");
+                }
+                Set<Long> ids = new LinkedHashSet<>(given.size() * 2);
+                for (Task<T> task : given) {
+                    ids.add(task.id());
+                }
+                for (Map.Entry<Long, Decision> entry : returned.entrySet()) {
+                    if (!ids.contains(entry.getKey())) {
+                        throw new IllegalStateException(
+                            "Batch step decided task " + entry.getKey() + " that it was not given");
+                    }
+                    if (entry.getValue() == null) {
+                        throw new IllegalStateException("Batch step returned no decision for task " + entry.getKey());
+                    }
+                }
+                return returned;
+            } catch (SupplementException e) {
+                throw e;
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                Map<Long, Decision> retries = new LinkedHashMap<>();
+                for (Task<T> task : given) {
+                    retries.put(task.id(), Decision.retry(e));
+                }
+                return retries;
+            }
+        };
+        StepContract contract = new StepContract(step.requiredKeys(), Set.of(), step.cachedKeys());
+        return StepContract.wrapBatch(conditional, contract);
+    }
+
     // -- batch providers (total: missing tasks stop with onMissing) -----------------------------
 
     /** Provides a single batch-wide {@link BatchKey} value for the active batch. */
@@ -342,6 +416,11 @@ public final class Steps {
     @FunctionalInterface
     public interface BatchAction<T> {
         void apply(List<Task<T>> tasks, BatchSupplement supplement) throws Exception;
+    }
+
+    @FunctionalInterface
+    public interface TaskCondition<T> {
+        boolean test(Task<T> task) throws Exception;
     }
 
     @FunctionalInterface

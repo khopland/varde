@@ -138,6 +138,10 @@ builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
 - **Reusable sub-pipelines:** Use `Pipeline.fragment()` + `withFragment(...)` for reusable segments
   with open requirements (validated when embedded into a top-level `Pipeline.builder().build()`), or
   `withPipeline(...)` for self-contained pipelines.
+- **Conditional batch steps:** `Steps.when(task -> ..., step)` runs a batch step with only the matching tasks, and
+  the other tasks go on untouched. If the step fails, only the matching tasks are retried. The wrapped step can
+  require and cache keys but not provide them, because tasks that don't match would reach later steps without
+  the value.
 - **No checkpointing:** Everything in the supplement lives in memory for one batch, so a retried
   task runs every step again. `Decision.filtered(reason)` finishes a task as outcome `FILTERED` with
   no retry and without running its `onCommit` hooks.

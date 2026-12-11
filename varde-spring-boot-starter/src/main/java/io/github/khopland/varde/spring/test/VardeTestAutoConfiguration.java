@@ -1,0 +1,90 @@
+package io.github.khopland.varde.spring.test;
+
+import java.time.Duration;
+import java.util.List;
+
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.junit.VardeTestClock;
+import io.github.khopland.varde.junit.VardeTester;
+import io.github.khopland.varde.recurring.VardeScheduler;
+import io.github.khopland.varde.spring.VardeAutoConfiguration;
+import io.github.khopland.varde.spring.VardeConfigurer;
+import io.github.khopland.varde.spring.VardeRecurringAutoConfiguration;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+
+/**
+ * Test auto-configuration imported by {@link VardeTest}: a movable {@link VardeTestClock} wired into
+ * the auto-configured {@link Varde} (and {@link VardeScheduler}), plus a {@link VardeTester} bean.
+ */
+@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeRecurringAutoConfiguration.class})
+@ConditionalOnClass(VardeTester.class)
+@ConditionalOnBean(Varde.class)
+public class VardeTestAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean
+    VardeTestClock vardeTestClock() {
+        return new VardeTestClock();
+    }
+
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    VardeConfigurer vardeTestClockConfigurer(VardeTestClock clock) {
+        return builder -> builder.clockOffsetSupplier(clock);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    VardeTester vardeTester(Varde varde, VardeTestClock clock, ObjectProvider<VardeTestHook> hookProvider) {
+        clock.attach(varde);
+        List<VardeTestHook> hooks = hookProvider.orderedStream().toList();
+        VardeTester tester = VardeTester.of(
+            List.of(varde),
+            (Duration delta) -> {
+                clock.advance(delta);
+                hooks.forEach(VardeTestHook::afterClockMove);
+            },
+            clock::reset
+        );
+        hooks.forEach(hook -> tester.addResetHook(hook::onReset));
+        return tester;
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(VardeScheduler.class)
+    static class RecurringTestConfiguration {
+
+        @Bean
+        VardeTestHook vardeSchedulerTestHook(ObjectProvider<VardeScheduler> scheduler) {
+            return new VardeTestHook() {
+                @Override
+                public void afterClockMove() {
+                    VardeScheduler s = scheduler.getIfAvailable();
+                    if (s != null && s.isRunning()) {
+                        while (s.fireDueOnce() >= 50) {
+                            // keep firing until every due schedule has enqueued its task
+                        }
+                        s.wake();
+                    }
+                }
+
+                @Override
+                public void onReset() {
+                    VardeScheduler s = scheduler.getIfAvailable();
+                    if (s != null && s.isRunning()) {
+                        s.resetScheduleState();
+                    }
+                }
+            };
+        }
+    }
+}

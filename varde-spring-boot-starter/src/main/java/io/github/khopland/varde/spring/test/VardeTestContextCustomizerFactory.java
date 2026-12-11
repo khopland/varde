@@ -1,0 +1,56 @@
+package io.github.khopland.varde.spring.test;
+
+import java.util.List;
+import java.util.Map;
+
+import org.jspecify.annotations.Nullable;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.MutablePropertySources;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.test.context.ContextConfigurationAttributes;
+import org.springframework.test.context.ContextCustomizer;
+import org.springframework.test.context.ContextCustomizerFactory;
+import org.springframework.test.context.MergedContextConfiguration;
+import org.springframework.test.context.TestContextAnnotationUtils;
+
+/**
+ * Adds {@link VardeTest}'s settings and fast test defaults as a property source that ranks above
+ * application config files but below test properties, system properties and environment variables.
+ */
+final class VardeTestContextCustomizerFactory implements ContextCustomizerFactory {
+
+    static final String EMBEDDED_POSTGRES_PROPERTY = "varde.test.embedded-postgres";
+    static final String PROPERTY_SOURCE_NAME = "vardeTestDefaults";
+
+    @Override
+    public @Nullable ContextCustomizer createContextCustomizer(
+        Class<?> testClass,
+        List<ContextConfigurationAttributes> configAttributes
+    ) {
+        VardeTest annotation = TestContextAnnotationUtils.findMergedAnnotation(testClass, VardeTest.class);
+        return annotation == null ? null : new Customizer(annotation.embeddedPostgres());
+    }
+
+    /** Record equality keeps Spring's context cache keyed by the settings that change the context. */
+    private record Customizer(boolean embeddedPostgres) implements ContextCustomizer {
+
+        @Override
+        public void customizeContext(ConfigurableApplicationContext context, MergedContextConfiguration mergedConfig) {
+            ConfigurableEnvironment env = context.getEnvironment();
+            MapPropertySource defaults = new MapPropertySource(PROPERTY_SOURCE_NAME, Map.of(
+                EMBEDDED_POSTGRES_PROPERTY, Boolean.toString(embeddedPostgres),
+                "varde.manage-partitions", "false",
+                "varde.heartbeat-interval", "200ms",
+                "varde.node-lease", "2s"
+            ));
+            MutablePropertySources sources = env.getPropertySources();
+            if (sources.contains(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)) {
+                sources.addAfter(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, defaults);
+            } else {
+                sources.addLast(defaults);
+            }
+        }
+    }
+}

@@ -94,6 +94,44 @@ class VardeTesterTest {
     );
 
     @Test
+    void resetWipesTaskStateCapturesDeliverTwiceAndClockWithoutFencingTheNode() throws Exception {
+        VardeTester tester = ext.tester();
+        VardeAdmin admin = ext.varde().admin();
+        ext.varde().push(TaskDraft.of(ALWAYS_DEAD, "d-1", "boom"));
+        tester.drain(ALWAYS_DEAD);
+        // Pause before draining: drainOnly releases its hold on STEP_2 when it returns
+        admin.pause(STEP_2);
+        ext.varde().push(TaskDraft.of(STEP_1, "s-1", "one"));
+        tester.drainOnly(STEP_1);
+        ext.varde().push(TaskDraft.builder(RETRY_DELAY, "later").payload("x").delay(Duration.ofDays(2)).build());
+        tester.deliverTwice(STEP_1);
+        assertThat(admin.stats(ALWAYS_DEAD).deadLetter()).isEqualTo(1);
+        assertThat(admin.stats(STEP_2).ready()).isEqualTo(1);
+        assertThat(ext.clockOffset()).isPositive();
+
+        tester.reset();
+
+        for (TopicRef<String> topic : List.of(RETRY_DELAY, ALWAYS_DEAD, STEP_1, STEP_2)) {
+            assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(admin.recentOutcomes(topic, 10)).isEmpty();
+        }
+        assertThat(admin.topics()).noneMatch(VardeAdmin.TopicInfo::paused);
+        assertThat(tester.captured()).isEmpty();
+        assertThat(ext.clockOffset()).isZero();
+
+        // deliverTwice was cleared: the handler runs once and the downstream topic was resumed
+        ext.varde().push(TaskDraft.of(STEP_1, "s-2", "two"));
+        tester.drain(STEP_1);
+        tester.drain(STEP_2);
+        assertThat(step1Handled).containsExactly("one", "two");
+        assertThat(step2Handled).containsExactly("from-step-1:two");
+
+        // Lease followed the clock back: still alive after several heartbeats
+        Thread.sleep(700);
+        assertThat(((io.github.khopland.varde.engine.VardeEngine) ext.varde()).isHealthy()).isTrue();
+    }
+
+    @Test
     void drainAdvancesClockAcrossLongDelayAndRetryBackoffs() {
         long t0 = System.nanoTime();
         ext.varde().push(TaskDraft.builder(RETRY_DELAY, "r-1")

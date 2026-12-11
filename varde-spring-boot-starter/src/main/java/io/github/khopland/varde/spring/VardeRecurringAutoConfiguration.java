@@ -7,6 +7,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
 
@@ -44,7 +45,8 @@ public class VardeRecurringAutoConfiguration {
             dataSource,
             varde,
             PayloadCodecs.chain(all),
-            () -> Duration.ZERO,
+            // Share the engine's (possibly simulated) DB clock so test clock moves also fire schedules
+            varde instanceof VardeEngine engine ? engine::clockOffset : () -> Duration.ZERO,
             properties.getRecurring().resolveMigrateSchema(properties.isMigrateSchema())
         );
     }

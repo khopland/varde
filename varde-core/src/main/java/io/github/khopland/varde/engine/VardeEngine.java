@@ -785,15 +785,28 @@ public final class VardeEngine implements Varde {
     }
 
     /**
-     * Test hook: atomically advances a simulated DB clock offset and shifts this node's lease while
-     * holding the heartbeat lock so concurrent heartbeat ticks cannot overwrite {@code expires_at}
-     * with the old clock and accidentally fence the node.
+     * Test hook: advances (or, with a negative {@code delta}, rewinds) a simulated DB clock offset and
+     * shifts this node's lease by the same amount while holding the heartbeat lock, so concurrent
+     * heartbeat ticks cannot overwrite {@code expires_at} with the old clock and fence the node.
      */
     public void advanceSimulatedClock(Duration delta, Runnable advanceClockOffset) {
         Objects.requireNonNull(delta, "delta");
         Objects.requireNonNull(advanceClockOffset, "advanceClockOffset");
+        // The heartbeat lock keeps heartbeat ticks out, but housekeeping on other threads judges this
+        // node's lease against the clock it read when its pass began, and marks the node stopped if the
+        // lease looks expired. Moving forward is safe when the lease is extended before the clock moves:
+        // a stale (earlier) clock only makes the lease look longer. Moving back is not: a pass that read
+        // the old, later clock and then sees the shrunken lease would stop the node. So a rewind also
+        // excludes housekeeping passes, and moves the clock before shrinking the lease.
+        boolean backwards = delta.isNegative();
+        if (backwards) {
+            housekeepExecLock.lock();
+        }
         heartbeatLock.lock();
         try {
+            if (backwards) {
+                advanceClockOffset.run();
+            }
             long id = nodeId.get();
             if (id > 0 && !closed.get() && !isFenced()) {
                 inTransactionDirect(heartbeatDataSource, conn -> {
@@ -807,12 +820,54 @@ public final class VardeEngine implements Varde {
                 });
                 lastHeartbeatSuccessNanos.set(System.nanoTime());
             }
-            advanceClockOffset.run();
+            if (!backwards) {
+                advanceClockOffset.run();
+            }
         } finally {
             heartbeatLock.unlock();
+            if (backwards) {
+                housekeepExecLock.unlock();
+            }
         }
         runHousekeepingOnce();
         wakeHousekeeper();
+    }
+
+    /** Current simulated DB clock offset (zero unless a test clock is attached). */
+    public Duration clockOffset() {
+        return currentClockOffset();
+    }
+
+    /**
+     * Test hook: true when no worker on this node is executing, committing, or inside its claim
+     * window, and no claimed or prefetched task is awaiting its completion commit.
+     */
+    public boolean isQuiescent() {
+        for (TopicWorker<?> worker : workersByTopicId.values()) {
+            if (worker.busyCount() > 0) {
+                return false;
+            }
+        }
+        return claimedInFlight.isEmpty();
+    }
+
+    /**
+     * Test hook: deletes every task in {@code run_queue}, {@code dead_letter}, {@code task_outcome}
+     * and {@code task_body}, and resumes paused topics. Topics and nodes are kept. Callers must hold
+     * every topic and wait for {@link #isQuiescent()} first so no worker is mid-claim or mid-commit.
+     */
+    public void purgeTaskStateForTests() {
+        inTransaction(dataSource, conn -> {
+            try (var st = conn.createStatement()) {
+                st.execute("DELETE FROM varde.run_queue");
+                st.execute("DELETE FROM varde.dead_letter");
+                st.execute("DELETE FROM varde.task_outcome");
+                st.execute("DELETE FROM varde.task_body");
+                return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
+            }
+        });
+        pendingProgress.clear();
+        orphanCandidates.clear();
     }
 
     /** Returns the registered node id, or -1 if not started. */

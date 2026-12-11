@@ -5,7 +5,12 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.crypto.VardeCrypto;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+import io.github.khopland.varde.junit.VardeTestClock;
+import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.recurring.VardeScheduler;
+import io.github.khopland.varde.spring.test.VardeTestAutoConfiguration;
+import io.github.khopland.varde.spring.test.VardeTestEmbeddedPostgresAutoConfiguration;
 import io.github.khopland.varde.ui.VardeUiServer;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -63,6 +68,40 @@ class VardeClasspathOptionalityTest {
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(JacksonPayloadCodecs.class);
                 assertThat(ctx).doesNotHaveBean(VardeCryptoProperties.class);
+            });
+    }
+
+    private final ApplicationContextRunner testSupportRunner = runner
+        .withConfiguration(AutoConfigurations.of(
+            VardeTestEmbeddedPostgresAutoConfiguration.class,
+            VardeTestAutoConfiguration.class
+        ))
+        .withPropertyValues("varde.test.embedded-postgres=true");
+
+    @Test
+    void testSupportBacksOffWhenVardeJunitIsAbsent() {
+        testSupportRunner
+            .withClassLoader(new FilteredClassLoader(VardeTester.class, EmbeddedVardePostgres.class, VardeCrypto.class))
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx).hasSingleBean(Varde.class);
+                assertThat(ctx).doesNotHaveBean(VardeTestClock.class);
+                assertThat(ctx).doesNotHaveBean(EmbeddedVardePostgres.TestDatabase.class);
+            });
+    }
+
+    @Test
+    void testSupportLoadsWithoutVardeRecurringAndKeepsAnExistingDataSource() {
+        testSupportRunner
+            .withClassLoader(new FilteredClassLoader(VardeScheduler.class, VardeCrypto.class))
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx).hasSingleBean(VardeTester.class);
+                assertThat(ctx).hasSingleBean(VardeTestClock.class);
+                assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
+                // The DataSource supplied by the runner wins over the embedded one
+                assertThat(ctx).hasSingleBean(DataSource.class);
+                assertThat(ctx).doesNotHaveBean(EmbeddedVardePostgres.TestDatabase.class);
             });
     }
 }

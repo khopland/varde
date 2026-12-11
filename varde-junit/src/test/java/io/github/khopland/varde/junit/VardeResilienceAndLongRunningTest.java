@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Verifies Phase 1 resilience properties:
  * - dedicated heartbeatDataSource prevents self-fencing under worker pool saturation
  * - expired node self-fences promptly
- * - long-running reportProgress() and cooperative cancel_requested_at delivery via _node_tick
+ * - long-running reportProgress() and cooperative cancel_requested_at delivery via nodeTick
  * - retry clears stale cancel_requested_at
  * - DETACH PARTITION CONCURRENTLY drops expired partitions while protecting live run_queue bodies
  */
@@ -127,7 +127,7 @@ class VardeResilienceAndLongRunningTest {
         PushResult res = ext.varde().push(TaskDraft.of(LONG_JOB, "job-1", "payload"));
         assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
-        // Wait for _node_tick to flush progress=42, 'halfway' to Postgres
+        // Wait for nodeTick to flush progress=42, 'halfway' to Postgres
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         int observedPct = -1;
         String observedMsg = null;
@@ -149,7 +149,7 @@ class VardeResilienceAndLongRunningTest {
         assertThat(observedPct).isEqualTo(42);
         assertThat(observedMsg).isEqualTo("halfway");
 
-        // Request cancellation while running -> delivered on next _node_tick
+        // Request cancellation while running -> delivered on next nodeTick
         assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
         assertThat(cancelObserved.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(handlerSawCancel.get()).isTrue();

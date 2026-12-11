@@ -1,9 +1,9 @@
 # Shards.tla
 
 A TLA+ model of Varde's `SINGULAR` claim protocol under `READ COMMITTED`, one SQL statement per step, as
-implemented in `varde-core/.../db/R__varde_functions.sql`. The single-threaded random test
-(`SqlStateMachineRandomTest`) checks the functions' logic; this model checks the races between transactions
-that it cannot reach.
+implemented in `varde-core/.../engine/` (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `HousekeepingStore`, and
+`AdminStore`). The single-threaded random test (`SqlStateMachineRandomTest`) checks the state machine's logic; this
+model checks the races between transactions that it cannot reach.
 
 It covers lock-free and `COALESCE` pushes (open inserts, `ON CONFLICT` waiting on row locks), the claim
 (shard try-lock, a fresh snapshot after the lock, `FOR UPDATE SKIP LOCKED` on each key's head, seen keys,
@@ -37,9 +37,9 @@ java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ShardsLiven
 
 Each counterexample is replayed against Postgres in `TlaCounterexampleReplayTest`.
 
-- **Priority vs. a waiting retry** (`waitingRetryOrdersByPriorityAndTaskId`). Previously, `_singular_candidates`
-  compared only `task_id` in the waiting-retry check, which held a higher-priority task behind a lower-priority
-  waiting retry while letting an earlier lower-priority task run ahead of it (and then ran the higher-priority
-  task ahead of the retry anyway once due). `_singular_candidates` now compares `(priority DESC, task_id ASC)`
-  consistently across ready tasks and waiting retries, and `run_queue_lane_wait_idx` indexes
-  `(topic_id, identifier, priority DESC, task_id ASC)`.
+- **Priority vs. a waiting retry** (`waitingRetryOrdersByPriorityAndTaskId`). Previously, the candidate query
+  (originally `_singular_candidates` in SQL, now `TaskClaimer.findSingularCandidates`) compared only `task_id` in the
+  waiting-retry check, which held a higher-priority task behind a lower-priority waiting retry while letting an earlier
+  lower-priority task run ahead of it (and then ran the higher-priority task ahead of the retry anyway once due).
+  `TaskClaimer.findSingularCandidates` now compares `(priority DESC, task_id ASC)` consistently across ready tasks and
+  waiting retries, and `run_queue_lane_wait_idx` indexes `(topic_id, identifier, priority DESC, task_id ASC)`.

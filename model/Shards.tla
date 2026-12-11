@@ -1,23 +1,28 @@
 ------------------------------- MODULE Shards -------------------------------
 (***************************************************************************)
 (* Varde's SINGULAR protocol under READ COMMITTED, one SQL statement per   *)
-(* step, as implemented in R__varde_functions.sql.                          *)
+(* step, as implemented in varde-core/.../engine/ (TaskPusher, TaskClaimer, *)
+(* TaskCompleter, HousekeepingStore, AdminStore).                           *)
 (*                                                                          *)
-(*  - push (_push_batch): a lock-free INSERT, visible only at commit, so    *)
-(*    task_id order is not commit order. COALESCE is INSERT .. ON CONFLICT  *)
-(*    on the partial unique index (coalescable, claims = 0, state IN (0,2)) *)
-(*    and waits on a conflicting row lock or an open conflicting insert.    *)
-(*  - claim (_claim, SINGULAR path): shard try-lock; a candidate query in a *)
-(*    fresh snapshot taken after the lock (_singular_candidates); per       *)
-(*    candidate, the first one seen for a key is its head, locked with      *)
-(*    FOR UPDATE SKIP LOCKED (re-checked against the newest committed       *)
-(*    version), and a locked head skips the whole key; activation commits   *)
-(*    with the claim.                                                       *)
-(*  - fail / later (_fail_batch, _later_batch): fenced on (task, claims,    *)
-(*    node, active); back to waiting (backoff, keeps its place) or ready.   *)
-(*  - dead letter (_fail_batch), revive and discard of dead letters.        *)
-(*  - housekeeping (_promote_and_expire): promote with SKIP LOCKED, and the *)
-(*    two-statement fenced requeue of a crashed node's active tasks.        *)
+(*  - push (TaskPusher.pushBatch): a lock-free INSERT, visible only at      *)
+(*    commit, so task_id order is not commit order. COALESCE is INSERT ..   *)
+(*    ON CONFLICT on the partial unique index (coalescable, claims = 0,     *)
+(*    state IN (0,2)) and waits on a conflicting row lock or an open        *)
+(*    conflicting insert.                                                   *)
+(*  - claim (TaskClaimer.claim, SINGULAR path): shard try-lock; a candidate *)
+(*    query in a fresh snapshot taken after the lock                        *)
+(*    (TaskClaimer.findSingularCandidates); per candidate, the first one    *)
+(*    seen for a key is its head, locked with FOR UPDATE SKIP LOCKED        *)
+(*    (re-checked against the newest committed version), and a locked head  *)
+(*    skips the whole key; activation commits with the claim.               *)
+(*  - fail / later (TaskCompleter.failBatch, laterBatch): fenced on         *)
+(*    (task, claims, node, active); back to waiting (backoff, keeps its     *)
+(*    place) or ready.                                                      *)
+(*  - dead letter (TaskCompleter.failBatch), revive and discard of dead     *)
+(*    letters (AdminStore).                                                 *)
+(*  - housekeeping (HousekeepingStore.promoteAndExpire): promote with       *)
+(*    SKIP LOCKED, and the two-statement fenced requeue of a crashed node's *)
+(*    active tasks.                                                         *)
 (*  - node crash: in-flight transactions abort; the node's last commands    *)
 (*    may still arrive and must be fenced.                                  *)
 (*                                                                          *)
@@ -96,7 +101,7 @@ Drop(f, i) == [j \in DOMAIN f \ {i} |-> f[j]]
 
 KeyOf(i) == rows[i].key
 
-\* _singular_candidates: ready, no active task for the key, no claimed task ahead of it in
+\* TaskClaimer.findSingularCandidates: ready, no active task for the key, no claimed task ahead of it in
 \* (priority DESC, task_id ASC) order waiting to run again, and no dead letter when the lane blocks on one
 ClaimsBefore(R, i, j) == R[i].prio > R[j].prio \/ (R[i].prio = R[j].prio /\ i < j)
 

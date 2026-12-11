@@ -305,7 +305,7 @@ These are deliberate choices, not omissions:
 | `varde.enabled` | `true` | Enable Varde auto-configuration |
 | `varde.auto-start` | `true` | Auto-start workers, scheduler, and UI via `SmartLifecycle` |
 | `varde.node-name` | hostname + PID | Identifier recorded in `varde.node` |
-| `varde.migrate-schema` | `true` | Apply built-in SQL schema & functions on startup (`false` for Flyway/DML-only) |
+| `varde.migrate-schema` | `true` | Apply built-in SQL schema on startup (`false` for Flyway/DML-only) |
 | `varde.manage-partitions` | `true` | Auto-create/detach daily partitions (`false` when DBA/`pg_partman` manages DDL) |
 | `varde.listen-notifications` | `true` | Cross-node debounced `LISTEN/NOTIFY` wake-ups |
 | `varde.dedicated-heartbeat-pool` | `true` | Isolate heartbeats on a dedicated 2-connection Hikari pool |
@@ -337,9 +337,9 @@ These are deliberate choices, not omissions:
 ## Modules
 
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
-- `varde-core` — Public API, Postgres SQL schema & functions, virtual-thread engine, batch-step `Pipeline`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
+- `varde-core` — Public API, Postgres DDL schema, Java + plain-SQL state machine, virtual-thread engine, batch-step `Pipeline`, `TopicExtension` / `NodeTaskLimit`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui`/`varde-crypto` auto-wiring, and `SmartLifecycle`.
-- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock (`varde.clock_offset`); `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks; and `TestTask` for testing handlers and pipeline steps without a database.
+- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks; and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
@@ -355,17 +355,18 @@ mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
 ```
 
 `--duration=1h --rate=1000` switches `varde-bench` to sustained load: a fixed-rate FIFO/SINGULAR mix (with 2% retries)
-for the given time, reporting push-to-start latency and, per task, transactions, WAL, `varde._*` function calls,
-statements, table churn and autovacuum, `run_queue` index scans and sizes, and a 60-second `pg_walinspect` window
-that attributes WAL records and B-tree inserts to each relation. Point it at a real server with `--jdbc-url`
-(it enables `track_functions` and `pg_walinspect`, and uses `pg_stat_statements` when preloaded) and write the
-numbers with `--json-out=<file>`. [`docs/benchmark-report.html`](docs/benchmark-report.html) has the latest results.
+for the given time, reporting push-to-start latency and, per task, transactions, WAL, SQL statements (when
+`pg_stat_statements` is preloaded), table churn and autovacuum, `run_queue` index scans and sizes, and a 60-second
+`pg_walinspect` window that attributes WAL records and B-tree inserts to each relation. Point it at a real server with
+`--jdbc-url` (it enables `pg_walinspect`, and uses `pg_stat_statements` when preloaded) and write the numbers with
+`--json-out=<file>`. [`docs/benchmark-report.html`](docs/benchmark-report.html) has the latest recorded run.
 
-`SqlStateMachineRandomTest` (in `varde-junit`) runs seeded random sequences of every SQL state-machine operation
-(push in all insertion modes, claim, complete, fail, later, filter, cancel, revive, discard, run-now, replay,
-housekeeping, node loss, pause, and stale-token probes) against a small in-memory reference model, and compares every
-`run_queue`, `dead_letter`, `task_outcome`, and node row after each step. CI runs 12 fixed seeds; the nightly
-workflow runs 200 fresh seeds of 2,000 steps. To replay or extend a run locally:
+`SqlStateMachineRandomTest` (in `varde-junit`) runs seeded random sequences of every state-machine operation
+(push in all insertion modes, claim, complete, fail, later, filter, cancel, cancel-pending, revive, discard, run-now,
+reschedule, reprioritize, replay, selector-based bulk admin mutations, housekeeping, node loss, pause/resume, and
+stale-token probes) against a small in-memory reference model, and compares every `run_queue`, `dead_letter`,
+`task_outcome`, and node row after each step. CI runs 16 fixed seeds (300 steps each); the nightly workflow runs 200
+fresh seeds of 2,000 steps. To replay or extend a run locally:
 
 ```bash
 mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=count:50 -Dvarde.random.steps=2000
@@ -373,7 +374,7 @@ mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=<
 ```
 
 [`model/Shards.tla`](model/README.md) is a TLA+ model of the sharded `SINGULAR` claim protocol under
-`READ COMMITTED`, checked with TLC in CI whenever the model or the SQL functions change. It checks that at most
+`READ COMMITTED`, checked with TLC in CI whenever the model or its workflow changes, and weekly. It checks that at most
 one task per identifier runs, that claims keep the documented order, that no task is lost, and that nothing is
 wedged once pushing stops.
 

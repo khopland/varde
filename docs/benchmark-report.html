@@ -176,8 +176,10 @@
   </div>
 
   <h2 class="section">Sustained Load</h2>
-  <p class="section-note">December 2026 · <code>--duration=1h --rate=1000 --nodes=2</code> against Postgres 17.12 in Docker
-    (arm64 laptop, shared_buffers 320 MB, max_wal_size 2 GB, pg_stat_statements loaded). Short Maven test runs shared the
+  <p class="section-note">December 2026 baseline (captured before PR #18 moved the state machine from PL/pgSQL functions
+    to Java + plain SQL and introduced nullable <code>lane_shard</code> disjoint partial indexes) ·
+    <code>--duration=1h --rate=1000 --nodes=2</code> against Postgres 17.12 in Docker (arm64 laptop,
+    shared_buffers 320 MB, max_wal_size 2 GB, pg_stat_statements loaded). Short Maven test runs shared the
     machine during minutes 2–8 of the hour.</p>
   <div class="card">
     <div class="head">
@@ -302,12 +304,13 @@
           <tr><td>10</td><td>52,776</td><td>1.41</td><td>186</td></tr>
       </tbody>
     </table>
-    <p class="prose"><strong>Suggested follow-up (not part of this change):</strong> leave <code>lane_shard</code>
-      NULL for FIFO rows and make <code>shard_ready_idx</code> and <code>active_ident_idx</code> partial on
-      <code>lane_shard IS NOT NULL</code> and <code>fifo_ready_idx</code> on <code>lane_shard IS NULL</code>. That
-      saves about 1.7 index inserts per task at this mix (the 1.4 above, plus SINGULAR rows in
-      <code>fifo_ready_idx</code>) and leaves the shard probe no index but the right one. Switching a
-      topic's ordering would then need a backfill of <code>lane_shard</code> for the rows it already has.</p>
+    <p class="prose"><strong>Follow-up status (implemented in PR #18):</strong> this optimization has since been
+      applied — <code>lane_shard</code> is now <code>NULL</code> for FIFO rows, <code>run_queue_shard_ready_idx</code>,
+      <code>run_queue_active_ident_idx</code>, and <code>run_queue_lane_wait_idx</code> are partial on
+      <code>lane_shard IS NOT NULL</code>, and <code>run_queue_fifo_ready_idx</code> is partial on
+      <code>lane_shard IS NULL</code> (with housekeeping reconciling misaligned shards on ordering changes). PR #18
+      also replaced the <code>varde._*</code> PL/pgSQL functions shown above with plain SQL executed from Java, so
+      the numbers in this report serve as the pre-PR #18 baseline until a fresh 1-hour run is recorded.</p>
   </div>
 </div>
 </body>

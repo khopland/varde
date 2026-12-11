@@ -26,7 +26,7 @@ public interface ExtensionContext {
      */
     InstantSource clock();
 
-    /** Current simulated clock offset (zero in production); useful when calling Postgres functions using {@code varde.clock_offset}. */
+    /** Current simulated clock offset (zero in production), added to Postgres server time by the engine. */
     Duration clockOffset();
 
     /** True when Varde is configured to run DDL schema migrations on startup ({@code false} for Flyway / DML-only roles). */

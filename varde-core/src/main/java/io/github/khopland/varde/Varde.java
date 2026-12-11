@@ -270,7 +270,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Test-only hook supplying a time offset applied via the {@code varde.clock_offset} GUC. */
+        /** Test-only hook supplying a simulated offset added to Postgres server time. */
         public Builder clockOffsetSupplier(Supplier<Duration> clockOffsetSupplier) {
             this.clockOffsetSupplier = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
             return this;

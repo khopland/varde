@@ -487,7 +487,7 @@ public interface VardeAdmin {
         String name,
         Ordering ordering,
         boolean blockLaneOnDeadLetter,
-        int succeededRetentionDays,
+        Retention retention,
         @Nullable Instant pausedAt,
         boolean processingLocally
     ) {

@@ -28,13 +28,24 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     retry_jitter              double precision NOT NULL DEFAULT 0.2,
     retry_max_attempts        int NOT NULL DEFAULT 5,
     retry_budget_ms           bigint,
+    -- Retention per outcome (whole days); dead_letter_retention_days NULL keeps dead letters until
+    -- revived or discarded
     succeeded_retention_days  int NOT NULL DEFAULT 7,
+    filtered_retention_days   int NOT NULL DEFAULT 7,
+    cancelled_retention_days  int NOT NULL DEFAULT 7,
+    expired_retention_days    int NOT NULL DEFAULT 7,
+    discarded_retention_days  int NOT NULL DEFAULT 7,
+    dead_letter_retention_days int,
     settings_version          int,
     paused_at                 timestamptz,
     created_at                timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT topic_ordering_chk CHECK (ordering IN (0, 1)),
     CONSTRAINT topic_retry_attempts_chk CHECK (retry_max_attempts >= 1),
-    CONSTRAINT topic_settings_version_chk CHECK (settings_version IS NULL OR settings_version >= 0)
+    CONSTRAINT topic_settings_version_chk CHECK (settings_version IS NULL OR settings_version >= 0),
+    CONSTRAINT topic_retention_chk CHECK (
+        succeeded_retention_days >= 1 AND filtered_retention_days >= 1 AND cancelled_retention_days >= 1
+        AND expired_retention_days >= 1 AND discarded_retention_days >= 1
+        AND (dead_letter_retention_days IS NULL OR dead_letter_retention_days >= 1))
 );
 
 -- ---------------------------------------------------------------------------

@@ -20,9 +20,8 @@ import java.util.Objects;
  *       {@code max(pollInterval, listeningPollInterval)} as a safety net. Pushes made directly via SQL
  *       (e.g. CDC triggers) or through {@code varde.on(connection)} without {@code afterCommit()} do not
  *       notify, so topics fed that way should set {@code listeningPollInterval} to their {@code pollInterval}.</li>
- *   <li>{@code succeededRetentionDays}: how long finished tasks (outcome and payload, for replay) are kept.
- *       Topics share daily partitions, so the longest retention of any topic is dropped by partition and
- *       topics with a shorter one are purged row by row.</li>
+ *   <li>{@code retention}: how long finished tasks (outcome and payload, for replay) are kept, per outcome,
+ *       and optionally how long dead letters are kept. See {@link Retention}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
  *       Bump this whenever changing persisted settings (ordering, retry policy, dead-letter
  *       lane blocking, or retention) so newer nodes upgrade the row while restarting older nodes never
@@ -36,7 +35,7 @@ public record TopicOptions(
     int concurrency,
     int batchSize,
     Duration pollInterval,
-    int succeededRetentionDays,
+    Retention retention,
     int settingsVersion,
     Duration batchDeadline,
     Duration listeningPollInterval
@@ -49,6 +48,7 @@ public record TopicOptions(
         Objects.requireNonNull(ordering, "ordering");
         Objects.requireNonNull(retryPolicy, "retryPolicy");
         Objects.requireNonNull(pollInterval, "pollInterval");
+        Objects.requireNonNull(retention, "retention");
         Objects.requireNonNull(batchDeadline, "batchDeadline");
         Objects.requireNonNull(listeningPollInterval, "listeningPollInterval");
         if (concurrency < 1) {
@@ -59,9 +59,6 @@ public record TopicOptions(
         }
         if (pollInterval.isZero() || pollInterval.isNegative()) {
             throw new IllegalArgumentException("pollInterval must be > 0");
-        }
-        if (succeededRetentionDays < 1) {
-            throw new IllegalArgumentException("succeededRetentionDays must be >= 1");
         }
         if (settingsVersion < 0) {
             throw new IllegalArgumentException("settingsVersion must be >= 0");
@@ -74,79 +71,9 @@ public record TopicOptions(
         }
     }
 
-    public TopicOptions(
-        Ordering ordering,
-        boolean blockLaneOnDeadLetter,
-        RetryPolicy retryPolicy,
-        int concurrency,
-        int batchSize,
-        Duration pollInterval,
-        int succeededRetentionDays,
-        int settingsVersion,
-        Duration batchDeadline
-    ) {
-        this(
-            ordering,
-            blockLaneOnDeadLetter,
-            retryPolicy,
-            concurrency,
-            batchSize,
-            pollInterval,
-            succeededRetentionDays,
-            settingsVersion,
-            batchDeadline,
-            DEFAULT_LISTENING_POLL_INTERVAL
-        );
-    }
-
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
     public Duration effectiveListeningPollInterval() {
         return pollInterval.compareTo(listeningPollInterval) >= 0 ? pollInterval : listeningPollInterval;
-    }
-
-    public TopicOptions(
-        Ordering ordering,
-        boolean blockLaneOnDeadLetter,
-        RetryPolicy retryPolicy,
-        int concurrency,
-        int batchSize,
-        Duration pollInterval,
-        int succeededRetentionDays
-    ) {
-        this(
-            ordering,
-            blockLaneOnDeadLetter,
-            retryPolicy,
-            concurrency,
-            batchSize,
-            pollInterval,
-            succeededRetentionDays,
-            0,
-            DEFAULT_BATCH_DEADLINE
-        );
-    }
-
-    public TopicOptions(
-        Ordering ordering,
-        boolean blockLaneOnDeadLetter,
-        RetryPolicy retryPolicy,
-        int concurrency,
-        int batchSize,
-        Duration pollInterval,
-        int succeededRetentionDays,
-        int settingsVersion
-    ) {
-        this(
-            ordering,
-            blockLaneOnDeadLetter,
-            retryPolicy,
-            concurrency,
-            batchSize,
-            pollInterval,
-            succeededRetentionDays,
-            settingsVersion,
-            DEFAULT_BATCH_DEADLINE
-        );
     }
 
     public static TopicOptions defaults() {
@@ -164,7 +91,7 @@ public record TopicOptions(
         private int concurrency = 4;
         private int batchSize = 10;
         private Duration pollInterval = Duration.ofMillis(250);
-        private int succeededRetentionDays = 7;
+        private Retention retention = Retention.defaults();
         private int settingsVersion = 0;
         private Duration batchDeadline = DEFAULT_BATCH_DEADLINE;
         private Duration listeningPollInterval = DEFAULT_LISTENING_POLL_INTERVAL;
@@ -199,8 +126,15 @@ public record TopicOptions(
             return this;
         }
 
+        /** Retention per outcome, and optionally for dead letters (default {@link Retention#defaults()}). */
+        public Builder retention(Retention retention) {
+            this.retention = Objects.requireNonNull(retention, "retention");
+            return this;
+        }
+
+        /** Shorthand for {@code retention(retention.withSucceeded(Duration.ofDays(days)))}. */
         public Builder succeededRetentionDays(int days) {
-            this.succeededRetentionDays = days;
+            this.retention = retention.withSucceeded(Duration.ofDays(days));
             return this;
         }
 
@@ -231,7 +165,7 @@ public record TopicOptions(
                 concurrency,
                 batchSize,
                 pollInterval,
-                succeededRetentionDays,
+                retention,
                 settingsVersion,
                 batchDeadline,
                 listeningPollInterval

@@ -223,6 +223,10 @@ public final class PostgresProtocol {
         return housekeepingStore.purgeShortRetention(conn, limit);
     }
 
+    public int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
+        return housekeepingStore.purgeExpiredDeadLetters(conn, limit);
+    }
+
     public int pruneStoppedNodes(Connection conn, Duration retention, int limit) throws SQLException {
         return nodeLeaseStore.pruneStoppedNodes(conn, retention, limit);
     }

@@ -6,12 +6,14 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
@@ -95,6 +97,11 @@ final class TopicStore {
                     retry_max_attempts        = ?,
                     retry_budget_ms           = ?,
                     succeeded_retention_days  = ?,
+                    filtered_retention_days   = ?,
+                    cancelled_retention_days  = ?,
+                    expired_retention_days    = ?,
+                    discarded_retention_days  = ?,
+                    dead_letter_retention_days = ?,
                     settings_version          = ?
                 WHERE id = ?
                 """;
@@ -111,9 +118,9 @@ final class TopicStore {
                 } else {
                     ps.setNull(8, Types.BIGINT);
                 }
-                ps.setInt(9, options.succeededRetentionDays());
-                ps.setInt(10, settingsVersion);
-                ps.setShort(11, existing.id());
+                int next = bindRetention(ps, 9, options.retention());
+                ps.setInt(next, settingsVersion);
+                ps.setShort(next + 1, existing.id());
                 ps.executeUpdate();
             }
             if (existing.ordering() != options.ordering().code()) {
@@ -150,10 +157,10 @@ final class TopicStore {
         String sql = """
             SELECT ordering, block_lane_on_dead_letter,
                    retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-                   retry_max_attempts, retry_budget_ms, succeeded_retention_days, settings_version
+                   retry_max_attempts, retry_budget_ms, settings_version, %s
             FROM varde.topic
             WHERE name = ?
-            """;
+            """.formatted(RETENTION_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (Varde.TopicRegistration<?> reg : regs) {
                 TopicOptions opts = reg.options();
@@ -184,11 +191,11 @@ final class TopicStore {
         String sql = """
             SELECT id, ordering, block_lane_on_dead_letter,
                    retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-                   retry_max_attempts, retry_budget_ms, succeeded_retention_days, settings_version
+                   retry_max_attempts, retry_budget_ms, settings_version, %s
             FROM varde.topic
             WHERE name = ?
             FOR UPDATE
-            """;
+            """.formatted(RETENTION_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
@@ -206,8 +213,8 @@ final class TopicStore {
                     rs.getDouble(7),
                     rs.getInt(8),
                     rs.getObject(9, Long.class),
-                    rs.getInt(10),
-                    rs.getObject(11, Integer.class)
+                    rs.getObject(10, Integer.class),
+                    readRetention(rs, 11)
                 );
             }
         }
@@ -224,8 +231,8 @@ final class TopicStore {
             rs.getDouble(6),
             rs.getInt(7),
             rs.getObject(8, Long.class),
-            rs.getInt(9),
-            rs.getObject(10, Integer.class)
+            rs.getObject(9, Integer.class),
+            readRetention(rs, 10)
         );
     }
 
@@ -241,12 +248,12 @@ final class TopicStore {
             INSERT INTO varde.topic (
                 name, ordering, block_lane_on_dead_letter,
                 retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-                retry_max_attempts, retry_budget_ms, succeeded_retention_days,
+                retry_max_attempts, retry_budget_ms, %s,
                 settings_version, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (name) DO NOTHING
             RETURNING id
-            """;
+            """.formatted(RETENTION_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             ps.setShort(2, options.ordering().code());
@@ -261,9 +268,9 @@ final class TopicStore {
             } else {
                 ps.setNull(9, Types.BIGINT);
             }
-            ps.setInt(10, options.succeededRetentionDays());
-            ps.setInt(11, options.settingsVersion());
-            ps.setTimestamp(12, Timestamp.from(now));
+            int next = bindRetention(ps, 10, options.retention());
+            ps.setInt(next, options.settingsVersion());
+            ps.setTimestamp(next + 1, Timestamp.from(now));
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getShort(1) : null;
             }
@@ -300,10 +307,53 @@ final class TopicStore {
         if (!Objects.equals(db.retryBudgetMs(), localBudget)) {
             diffs.add("retry_budget_ms (local=" + localBudget + ", db=" + db.retryBudgetMs() + ")");
         }
-        if (db.succeededRetentionDays() != opts.succeededRetentionDays()) {
-            diffs.add("succeeded_retention_days (local=" + opts.succeededRetentionDays() + ", db=" + db.succeededRetentionDays() + ")");
-        }
+        Retention local = opts.retention();
+        Retention stored = db.retention();
+        diffDays(diffs, "succeeded_retention_days", local.succeeded(), stored.succeeded());
+        diffDays(diffs, "filtered_retention_days", local.filtered(), stored.filtered());
+        diffDays(diffs, "cancelled_retention_days", local.cancelled(), stored.cancelled());
+        diffDays(diffs, "expired_retention_days", local.expired(), stored.expired());
+        diffDays(diffs, "discarded_retention_days", local.discarded(), stored.discarded());
+        diffDays(diffs, "dead_letter_retention_days", local.deadLetters(), stored.deadLetters());
         return diffs;
+    }
+
+    private static void diffDays(List<String> diffs, String column, @Nullable Duration local, @Nullable Duration db) {
+        if (!Objects.equals(local, db)) {
+            diffs.add(column + " (local=" + (local != null ? local.toDays() : null)
+                + ", db=" + (db != null ? db.toDays() : null) + ")");
+        }
+    }
+
+    /** Retention columns of {@code varde.topic}, in the order {@link #bindRetention} and {@link #readRetention} use. */
+    static final String RETENTION_COLUMNS = "succeeded_retention_days, filtered_retention_days, cancelled_retention_days, "
+        + "expired_retention_days, discarded_retention_days, dead_letter_retention_days";
+
+    /** Binds the six retention columns from {@code index}; returns the next free parameter index. */
+    static int bindRetention(PreparedStatement ps, int index, Retention r) throws SQLException {
+        ps.setInt(index, (int) r.succeeded().toDays());
+        ps.setInt(index + 1, (int) r.filtered().toDays());
+        ps.setInt(index + 2, (int) r.cancelled().toDays());
+        ps.setInt(index + 3, (int) r.expired().toDays());
+        ps.setInt(index + 4, (int) r.discarded().toDays());
+        if (r.deadLetters() != null) {
+            ps.setInt(index + 5, (int) r.deadLetters().toDays());
+        } else {
+            ps.setNull(index + 5, Types.INTEGER);
+        }
+        return index + 6;
+    }
+
+    /** Reads the six retention columns starting at {@code index}. */
+    static Retention readRetention(ResultSet rs, int index) throws SQLException {
+        Integer deadLetterDays = rs.getObject(index + 5, Integer.class);
+        return new Retention(
+            Duration.ofDays(rs.getInt(index)),
+            Duration.ofDays(rs.getInt(index + 1)),
+            Duration.ofDays(rs.getInt(index + 2)),
+            Duration.ofDays(rs.getInt(index + 3)),
+            Duration.ofDays(rs.getInt(index + 4)),
+            deadLetterDays != null ? Duration.ofDays(deadLetterDays) : null);
     }
 
     private record TopicRow(
@@ -316,7 +366,7 @@ final class TopicStore {
         double retryJitter,
         int retryMaxAttempts,
         @Nullable Long retryBudgetMs,
-        int succeededRetentionDays,
-        @Nullable Integer settingsVersion
+        @Nullable Integer settingsVersion,
+        Retention retention
     ) {}
 }

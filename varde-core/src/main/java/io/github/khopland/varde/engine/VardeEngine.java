@@ -1614,6 +1614,20 @@ public final class VardeEngine implements Varde {
         return total;
     }
 
+    /**
+     * Deletes dead letters older than their topic's dead-letter retention (topics without one keep theirs).
+     * Returns the number of dead letters deleted.
+     */
+    public int purgeExpiredDeadLettersOnce() {
+        int total = 0;
+        int batch;
+        do {
+            batch = inTransaction(dataSource, conn -> protocol.purgeExpiredDeadLetters(conn, PURGE_BATCH));
+            total += batch;
+        } while (batch >= PURGE_BATCH && !draining.get() && !closed.get());
+        return total;
+    }
+
     private void runMaintenance() {
         if (draining.get() || closed.get() || isFenced()) {
             return;
@@ -1629,6 +1643,11 @@ public final class VardeEngine implements Varde {
             purgeShortRetentionOnce();
         } catch (RuntimeException e) {
             log.warn("Short-retention purge failed: {}", e.getMessage());
+        }
+        try {
+            purgeExpiredDeadLettersOnce();
+        } catch (RuntimeException e) {
+            log.warn("Dead-letter retention purge failed: {}", e.getMessage());
         }
         try {
             pruneStoppedNodesOnce();

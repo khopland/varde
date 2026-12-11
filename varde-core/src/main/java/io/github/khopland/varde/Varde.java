@@ -108,6 +108,9 @@ public interface Varde extends AutoCloseable {
         private String nodeName = defaultNodeName();
         private boolean migrateSchema = true;
         private boolean managePartitions = true;
+        private @Nullable DataSource maintenanceDataSource;
+        private Duration reindexInterval = Duration.ofDays(1);
+        private double reindexBloatThreshold = 0.3;
         private boolean listenNotifications = true;
         private boolean processingEnabled = true;
         private final List<String> includeTopics = new ArrayList<>();
@@ -150,6 +153,47 @@ public interface Varde extends AutoCloseable {
         /** Disable for DML-only database roles where DBAs or {@code pg_partman} manage partitions. */
         public Builder managePartitions(boolean managePartitions) {
             this.managePartitions = managePartitions;
+            return this;
+        }
+
+        /**
+         * Connection source for maintenance DDL that cannot run inside a transaction and may run for minutes
+         * ({@code REINDEX INDEX CONCURRENTLY}, {@code DETACH PARTITION CONCURRENTLY}). Defaults to the main
+         * {@code DataSource}.
+         *
+         * <p>Behind PgBouncer in transaction mode, point this at a direct or session-mode connection: a
+         * pooler's {@code query_timeout} or the server's {@code statement_timeout} can cancel a long
+         * rebuild. A cancelled rebuild is harmless (the original index stays, and the leftover is dropped),
+         * but it never finishes.
+         */
+        public Builder maintenanceDataSource(@Nullable DataSource maintenanceDataSource) {
+            this.maintenanceDataSource = maintenanceDataSource;
+            return this;
+        }
+
+        /**
+         * How often to check {@code run_queue} indexes and rebuild bloated ones with
+         * {@code REINDEX INDEX CONCURRENTLY} (default 1 day; {@link Duration#ZERO} disables it). Runs on one
+         * node at a time, only on nodes with {@link #managePartitions(boolean)} enabled (it needs index
+         * ownership). Invalid indexes, and leftovers of an interrupted rebuild, are always handled on a run.
+         */
+        public Builder reindexInterval(Duration reindexInterval) {
+            Objects.requireNonNull(reindexInterval, "reindexInterval");
+            if (reindexInterval.isNegative()) {
+                throw new IllegalArgumentException("reindexInterval must be >= 0");
+            }
+            this.reindexInterval = reindexInterval;
+            return this;
+        }
+
+        /**
+         * Estimated dead-space fraction (0..1, default 0.3) at which an index of at least 8 MiB is rebuilt.
+         */
+        public Builder reindexBloatThreshold(double reindexBloatThreshold) {
+            if (!(reindexBloatThreshold > 0.0 && reindexBloatThreshold < 1.0)) {
+                throw new IllegalArgumentException("reindexBloatThreshold must be in (0, 1)");
+            }
+            this.reindexBloatThreshold = reindexBloatThreshold;
             return this;
         }
 
@@ -407,6 +451,9 @@ public interface Varde extends AutoCloseable {
                 nodeName,
                 migrateSchema,
                 managePartitions,
+                maintenanceDataSource != null ? maintenanceDataSource : dataSource,
+                reindexInterval,
+                reindexBloatThreshold,
                 listenNotifications,
                 processingEnabled,
                 Set.copyOf(enabledWorkers),

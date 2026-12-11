@@ -66,6 +66,18 @@ public interface TopicExtension {
     }
 
     /**
+     * Returns an optional interceptor for drafts pushed to {@code topic}, or {@code null} if none applies.
+     *
+     * <p>Unlike the other hooks, this is resolved for every topic this node pushes to, including topics it
+     * does not process, the first time it pushes there (then cached), and {@link #appliesTo} is not
+     * consulted. {@code options} is the topic's registered options, or null when this node did not
+     * register the topic.
+     */
+    default @Nullable PushInterceptor pushInterceptor(String topic, @Nullable TopicOptions options) {
+        return null;
+    }
+
+    /**
      * Optional informational diagnostics surfaced in {@link io.github.khopland.varde.VardeHealth#extensionDiagnostics()}
      * (e.g. {@code Map.of("payments", "OPEN (retry in 14s)")}). Diagnostics are purely informational
      * and never change {@link io.github.khopland.varde.VardeHealth.Status}.

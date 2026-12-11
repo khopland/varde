@@ -361,6 +361,7 @@ function renderDeadLetters(dls) {
     tr.appendChild(tdText(String(d.failures)));
     tr.appendChild(tdText(d.lastError || '', 'mono'));
     tr.appendChild(actionsCell([
+      actionButton('History', () => toggleAttempts(tr, d.taskId), 'secondary'),
       actionButton('Revive', () => postAction('/api/dead-letters/' + d.taskId + '/revive', 'Revive')),
       actionButton('Discard', () => {
         if (confirm('Discard dead letter ' + d.taskId + '? Its payload copy is deleted.')) {
@@ -370,6 +371,41 @@ function renderDeadLetters(dls) {
     ]));
     dlBody.appendChild(tr);
   }
+}
+
+async function toggleAttempts(row, taskId) {
+  const next = row.nextElementSibling;
+  if (next && next.dataset.attemptsFor === String(taskId)) {
+    next.remove();
+    return;
+  }
+  let attempts;
+  try {
+    attempts = await apiFetch('/api/tasks/' + taskId + '/attempts');
+  } catch (e) {
+    setError('History failed: ' + e.message);
+    return;
+  }
+  const tr = document.createElement('tr');
+  tr.dataset.attemptsFor = String(taskId);
+  const td = document.createElement('td');
+  td.colSpan = row.children.length;
+  if (!attempts.length) {
+    td.textContent = 'No attempt history recorded';
+  } else {
+    const list = document.createElement('ol');
+    list.reversed = true;
+    for (const a of attempts) {
+      const li = document.createElement('li');
+      li.className = 'mono';
+      li.textContent = '#' + a.attempt + ' ' + a.failedAt + ' ' + a.kind.toLowerCase()
+        + (a.node ? ' on ' + a.node : '') + ': ' + (a.error || '');
+      list.appendChild(li);
+    }
+    td.appendChild(list);
+  }
+  tr.appendChild(td);
+  row.after(tr);
 }
 
 function renderOutcomes() {

@@ -25,6 +25,10 @@ public class VardeProperties {
     private @Nullable String nodeName;
     private boolean migrateSchema = true;
     private boolean managePartitions = true;
+    /** How often to rebuild bloated run_queue indexes concurrently (0 disables). Needs manage-partitions. */
+    private Duration reindexInterval = Duration.ofDays(1);
+    /** Estimated dead-space fraction (0..1) at which an index of at least 8 MiB is rebuilt. */
+    private double reindexBloatThreshold = 0.3;
     private boolean listenNotifications = true;
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);
@@ -523,6 +527,22 @@ public class VardeProperties {
 
     public void setManagePartitions(boolean managePartitions) {
         this.managePartitions = managePartitions;
+    }
+
+    public Duration getReindexInterval() {
+        return reindexInterval;
+    }
+
+    public void setReindexInterval(Duration reindexInterval) {
+        this.reindexInterval = reindexInterval;
+    }
+
+    public double getReindexBloatThreshold() {
+        return reindexBloatThreshold;
+    }
+
+    public void setReindexBloatThreshold(double reindexBloatThreshold) {
+        this.reindexBloatThreshold = reindexBloatThreshold;
     }
 
     public boolean isListenNotifications() {

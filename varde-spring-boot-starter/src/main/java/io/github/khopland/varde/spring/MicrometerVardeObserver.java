@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.VardeObserver;
 
 import io.micrometer.core.instrument.Counter;
@@ -69,6 +70,19 @@ public final class MicrometerVardeObserver implements VardeObserver {
             restoreMdc(MDC_TASK_ID, prevId);
             restoreMdc(MDC_IDENTIFIER, prevIdent);
         };
+    }
+
+    /**
+     * Forwards to the per-topic callbacks and also counts {@link TaskEvent.LostClaim} (a decision
+     * that never committed) under {@code outcome=lost_claim}, which has no per-topic callback.
+     */
+    @Override
+    public void onEvent(TaskEvent event) {
+        if (event instanceof TaskEvent.LostClaim lost) {
+            recordOutcome(lost.topic(), "lost_claim", lost.handlerDuration());
+            return;
+        }
+        VardeObserver.super.onEvent(event);
     }
 
     @Override

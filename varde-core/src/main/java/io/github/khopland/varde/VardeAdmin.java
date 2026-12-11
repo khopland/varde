@@ -247,6 +247,38 @@ public interface VardeAdmin {
     /** Looks up a task by id across active/ready/scheduled queue, dead letters, and outcomes. */
     Optional<TaskSummary> find(long taskId);
 
+    /**
+     * The failed attempts recorded for a task, newest first: the latest 20 per task. Kept while the task
+     * is queued or dead-lettered, and for the topic's retention after it finishes. A revived dead letter
+     * gets a new task id; its earlier history stays under the old id.
+     */
+    List<AttemptError> attemptErrors(long taskId);
+
+    /** How a failed attempt was decided. */
+    enum AttemptKind {
+        /** A retry that counted against the retry budget (it may have exhausted it and dead-lettered the task). */
+        RETRY,
+        /** A retry that did not count against the budget. */
+        UNCOUNTED_RETRY,
+        /** The handler asked for a dead letter directly. */
+        DEAD_LETTER;
+
+        public static AttemptKind fromCode(short code) {
+            return switch (code) {
+                case 0 -> RETRY;
+                case 1 -> UNCOUNTED_RETRY;
+                case 2 -> DEAD_LETTER;
+                default -> throw new IllegalArgumentException("Unknown attempt kind: " + code);
+            };
+        }
+    }
+
+    /**
+     * One failed attempt. {@code attempt} is the claim token of the failed run; {@code node} is null when the
+     * node row has since been pruned.
+     */
+    record AttemptError(int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error) {}
+
     /** Searches tasks across every topic by exact identifier, newest task id first. */
     List<TaskSummary> searchByIdentifier(String identifier, int limit);
 
@@ -272,6 +304,19 @@ public interface VardeAdmin {
 
     /** Single-query queue depth and oldest-task age snapshot for every topic in the store. */
     List<TopicQueueSnapshot> queueSnapshots();
+
+    /**
+     * Size, estimated bloat and validity of every {@code varde.run_queue} index, from catalog statistics
+     * (cheap: no index scan). Bloat is an estimate from the entry count at the last vacuum or analyze and
+     * the average key width; it reads 0 for an index that has never been vacuumed or analyzed.
+     */
+    List<IndexStats> indexStats();
+
+    /**
+     * One {@code run_queue} index. {@code estimatedBloat} is the estimated dead-space fraction (0..1);
+     * {@code valid} is false while a concurrent build or rebuild is incomplete or after one failed.
+     */
+    record IndexStats(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
 
     record TopicStats(long ready, long active, long scheduled, long deadLetter) {}
 

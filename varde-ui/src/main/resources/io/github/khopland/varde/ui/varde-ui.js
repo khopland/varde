@@ -7,6 +7,9 @@ let selectedTopic = null;
 // Queued tasks are paged by task id; a refresh reloads as many rows as are currently shown.
 let queueRows = [];
 let queueHasMore = false;
+// Outcomes are keyset-paged newest first by (completedAt, taskId) inside the chosen window.
+let outRows = [];
+let outHasMore = false;
 let topicReqSeq = 0;
 let refreshInFlight = false;
 
@@ -108,6 +111,7 @@ async function deleteTopic(name) {
   if (selectedTopic === name) {
     selectedTopic = null;
     queueRows = [];
+    outRows = [];
     document.getElementById('detailCard').style.display = 'none';
   }
   await refresh();
@@ -154,6 +158,7 @@ function renderTopics(topics) {
       if (selectedTopic !== tr.dataset.topic) {
         selectedTopic = tr.dataset.topic;
         queueRows = [];
+        outRows = [];
       }
       refresh();
     });
@@ -226,15 +231,21 @@ async function loadTopic(name, appendPage) {
     requested = Math.min(MAX_ROWS, Math.max(PAGE_SIZE, queueRows.length));
     queueRequest = apiFetch(queueUrl(name, 0, requested));
   }
-  const [page, dls, outs] = await Promise.all([
+  const outRequested = Math.min(MAX_ROWS, Math.max(PAGE_SIZE, outRows.length));
+  const filter = outcomeFilter();
+  const [page, dls, outs, counts] = await Promise.all([
     queueRequest,
     apiFetch('/api/topics/' + enc + '/dead-letters?limit=25'),
-    apiFetch('/api/topics/' + enc + '/outcomes?limit=25')
+    apiFetch(outcomesUrl(name, filter, null, outRequested)),
+    filter.from ? apiFetch('/api/topics/' + enc + '/outcome-counts?' + windowQuery(filter)) : Promise.resolve(null)
   ]);
   // Discard stale responses if the user switched topics, changed the filter, or started a newer load
   if (seq !== topicReqSeq || name !== selectedTopic || stateFilter !== document.getElementById('queueStateSelect').value) {
     return;
   }
+  outRows = outs;
+  outHasMore = outs.length === outRequested && outRows.length < MAX_ROWS;
+  renderOutcomeCounts(counts);
   if (appendPage) {
     queueRows = queueRows.concat(page);
     queueHasMore = page.length === PAGE_SIZE && queueRows.length < MAX_ROWS;
@@ -244,7 +255,63 @@ async function loadTopic(name, appendPage) {
   }
   renderQueue();
   renderDeadLetters(dls);
-  renderOutcomes(outs);
+  renderOutcomes();
+}
+
+// datetime-local values are local time; the API takes ISO-8601 instants.
+function localInputToIso(id) {
+  const v = document.getElementById(id).value;
+  return v ? new Date(v).toISOString() : '';
+}
+
+function outcomeFilter() {
+  return {
+    from: localInputToIso('outFromInput'),
+    to: localInputToIso('outToInput'),
+    outcome: document.getElementById('outOutcomeSelect').value
+  };
+}
+
+function windowQuery(filter) {
+  const parts = [];
+  if (filter.from) parts.push('from=' + encodeURIComponent(filter.from));
+  if (filter.to) parts.push('to=' + encodeURIComponent(filter.to));
+  return parts.join('&');
+}
+
+function outcomesUrl(name, filter, before, limit) {
+  let url = '/api/topics/' + encodeURIComponent(name) + '/outcomes?limit=' + limit;
+  const win = windowQuery(filter);
+  if (win) url += '&' + win;
+  if (filter.outcome) url += '&outcome=' + filter.outcome;
+  if (before) url += '&beforeAt=' + encodeURIComponent(before.completedAt) + '&beforeId=' + before.taskId;
+  return url;
+}
+
+async function loadOlderOutcomes() {
+  if (!selectedTopic || !outRows.length) return;
+  const name = selectedTopic;
+  const seq = topicReqSeq;
+  const page = await apiFetch(outcomesUrl(name, outcomeFilter(), outRows[outRows.length - 1], PAGE_SIZE));
+  if (seq !== topicReqSeq || name !== selectedTopic) return;
+  outRows = outRows.concat(page);
+  outHasMore = page.length === PAGE_SIZE && outRows.length < MAX_ROWS;
+  renderOutcomes();
+}
+
+function renderOutcomeCounts(counts) {
+  const el = document.getElementById('outCounts');
+  if (!counts) {
+    el.style.display = 'none';
+    el.textContent = '';
+    return;
+  }
+  const parts = ['Total ' + counts.total];
+  for (const k of ['SUCCEEDED', 'FILTERED', 'CANCELLED', 'EXPIRED', 'DISCARDED']) {
+    if (counts[k]) parts.push(k.toLowerCase() + ' ' + counts[k]);
+  }
+  el.textContent = parts.join(' · ');
+  el.style.display = 'block';
 }
 
 function renderQueue() {
@@ -305,19 +372,21 @@ function renderDeadLetters(dls) {
   }
 }
 
-function renderOutcomes(outs) {
+function renderOutcomes() {
   const outBody = document.getElementById('outBody');
   outBody.replaceChildren();
-  if (!outs.length) {
-    outBody.appendChild(emptyRow(5, 'None'));
+  document.getElementById('outMoreBtn').style.display = outHasMore ? 'inline-block' : 'none';
+  if (!outRows.length) {
+    outBody.appendChild(emptyRow(6, 'None'));
     return;
   }
-  for (const o of outs) {
+  for (const o of outRows) {
     const tr = document.createElement('tr');
     tr.appendChild(tdText(String(o.taskId), 'mono'));
     tr.appendChild(tdText(o.identifier, 'mono'));
     tr.appendChild(tdText(o.outcome));
     tr.appendChild(tdText(o.completedAt, 'mono'));
+    tr.appendChild(tdText(o.lastError || '', 'mono'));
     tr.appendChild(actionsCell([
       actionButton('Replay', () => postAction(
         '/api/outcomes/' + o.taskId + '/replay?completedAt=' + encodeURIComponent(o.completedAt), 'Replay'))
@@ -368,6 +437,21 @@ document.getElementById('queueStateSelect').addEventListener('change', () => {
 });
 document.getElementById('queueMoreBtn').addEventListener('click', () => {
   if (selectedTopic) loadTopic(selectedTopic, true).catch(err => setError(err.message));
+});
+document.getElementById('outFilterForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  outRows = [];
+  if (selectedTopic) loadTopic(selectedTopic, false).catch(err => setError(err.message));
+});
+document.getElementById('outClearBtn').addEventListener('click', () => {
+  document.getElementById('outFromInput').value = '';
+  document.getElementById('outToInput').value = '';
+  document.getElementById('outOutcomeSelect').value = '';
+  outRows = [];
+  if (selectedTopic) loadTopic(selectedTopic, false).catch(err => setError(err.message));
+});
+document.getElementById('outMoreBtn').addEventListener('click', () => {
+  loadOlderOutcomes().catch(err => setError(err.message));
 });
 // Bulk dead-letter actions: the server handles one bounded batch per request, so repeat until a batch is empty
 async function bulkDeadLetters(action, label) {

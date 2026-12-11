@@ -785,15 +785,28 @@ public final class VardeEngine implements Varde {
     }
 
     /**
-     * Test hook: atomically advances a simulated DB clock offset and shifts this node's lease while
-     * holding the heartbeat lock so concurrent heartbeat ticks cannot overwrite {@code expires_at}
-     * with the old clock and accidentally fence the node.
+     * Test hook: advances (or, with a negative {@code delta}, rewinds) a simulated DB clock offset and
+     * shifts this node's lease by the same amount while holding the heartbeat lock, so concurrent
+     * heartbeat ticks cannot overwrite {@code expires_at} with the old clock and fence the node.
      */
     public void advanceSimulatedClock(Duration delta, Runnable advanceClockOffset) {
         Objects.requireNonNull(delta, "delta");
         Objects.requireNonNull(advanceClockOffset, "advanceClockOffset");
+        // The heartbeat lock keeps heartbeat ticks out, but housekeeping on other threads judges this
+        // node's lease against the clock it read when its pass began, and marks the node stopped if the
+        // lease looks expired. Moving forward is safe when the lease is extended before the clock moves:
+        // a stale (earlier) clock only makes the lease look longer. Moving back is not: a pass that read
+        // the old, later clock and then sees the shrunken lease would stop the node. So a rewind also
+        // excludes housekeeping passes, and moves the clock before shrinking the lease.
+        boolean backwards = delta.isNegative();
+        if (backwards) {
+            housekeepExecLock.lock();
+        }
         heartbeatLock.lock();
         try {
+            if (backwards) {
+                advanceClockOffset.run();
+            }
             long id = nodeId.get();
             if (id > 0 && !closed.get() && !isFenced()) {
                 inTransactionDirect(heartbeatDataSource, conn -> {
@@ -807,9 +820,14 @@ public final class VardeEngine implements Varde {
                 });
                 lastHeartbeatSuccessNanos.set(System.nanoTime());
             }
-            advanceClockOffset.run();
+            if (!backwards) {
+                advanceClockOffset.run();
+            }
         } finally {
             heartbeatLock.unlock();
+            if (backwards) {
+                housekeepExecLock.unlock();
+            }
         }
         runHousekeepingOnce();
         wakeHousekeeper();

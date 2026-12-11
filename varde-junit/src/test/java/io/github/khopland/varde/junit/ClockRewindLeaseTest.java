@@ -1,0 +1,51 @@
+package io.github.khopland.varde.junit;
+
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.engine.VardeEngine;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Moving the simulated clock back ({@link VardeTester#reset()}) must never let a concurrent
+ * housekeeping pass see this node's lease as expired: it would mark the node stopped and fence it.
+ */
+class ClockRewindLeaseTest {
+
+    private static final TopicRef<String> T = TopicRef.of("rewind-lease", String.class);
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create().configure(b -> b.topic(T,
+        TopicOptions.builder().concurrency(1).batchSize(1).build(), _ -> Decision.success()));
+
+    @Test
+    void rewindingTheClockNeverFencesTheNodeUnderConcurrentHousekeeping() throws Exception {
+        VardeEngine engine = (VardeEngine) ext.varde();
+        AtomicBoolean stop = new AtomicBoolean();
+        Thread housekeeping = Thread.ofPlatform().name("rewind-housekeeping").start(() -> {
+            while (!stop.get()) {
+                engine.runHousekeepingOnce();
+            }
+        });
+        try {
+            for (int i = 0; i < 40 && engine.isHealthy(); i++) {
+                ext.advanceClock(Duration.ofHours(1));
+                ext.tester().reset();
+            }
+        } finally {
+            stop.set(true);
+            housekeeping.join();
+        }
+        engine.runHousekeepingOnce();
+        assertThat(engine.isHealthy()).as("node must stay alive across clock rewinds").isTrue();
+        assertThat(engine.isRunning()).isTrue();
+        assertThat(ext.clockOffset()).isZero();
+    }
+}

@@ -6,9 +6,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +38,9 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.BatchResult;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
@@ -109,6 +113,7 @@ public final class VardeEngine implements Varde {
     private final List<TopicExtension> startedExtensions = new CopyOnWriteArrayList<>();
     private final PayloadCodecs codecs;
     private final PostgresProtocol protocol;
+    private final BatchStore batchStore;
     private final List<TopicRegistration<?>> registrations;
 
     private final Map<String, Short> topicIds = new ConcurrentHashMap<>();
@@ -194,6 +199,7 @@ public final class VardeEngine implements Varde {
         this.extensions = extensions;
         this.codecs = codecs;
         this.protocol = new PostgresProtocol(clockOffsetSupplier);
+        this.batchStore = new BatchStore(new DbClock(clockOffsetSupplier));
         this.registrations = registrations;
     }
 
@@ -642,6 +648,30 @@ public final class VardeEngine implements Varde {
     }
 
     @Override
+    public BatchResult pushBatch(BatchDraft batch) {
+        Objects.requireNonNull(batch, "batch");
+        Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
+        if (activeTx.isPresent()) {
+            TransactionBinding.ActiveTransaction tx = activeTx.get();
+            Optional<Connection> boundConn = tx.connection();
+            if (boundConn.isPresent()) {
+                List<PushOutcome> outcomes = new ArrayList<>();
+                BatchResult result = pushBatchOnConnection(boundConn.get(), batch, null, null, null, outcomes);
+                tx.afterCommit(() -> outcomes.forEach(this::announceCommitted));
+                return result;
+            }
+            throw new VardeException("Active transaction is not bound to Varde's DataSource");
+        }
+        List<PushOutcome> outcomes = new ArrayList<>();
+        BatchResult result = inTransaction(dataSource, conn -> {
+            outcomes.clear();
+            return pushBatchOnConnection(conn, batch, null, null, null, outcomes);
+        });
+        outcomes.forEach(this::announceCommitted);
+        return result;
+    }
+
+    @Override
     public int cancelPending(TopicRef<?> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(identifier, "identifier");
@@ -698,6 +728,35 @@ public final class VardeEngine implements Varde {
                     pending.add(outcome);
                 }
                 return outcome.results();
+            }
+
+            @Override
+            public BatchResult pushBatch(BatchDraft batch) {
+                Objects.requireNonNull(batch, "batch");
+                List<PushOutcome> outcomes = new ArrayList<>();
+                if (!isAutoCommit(connection)) {
+                    BatchResult result = pushBatchOnConnection(connection, batch, null, null, null, outcomes);
+                    pending.addAll(outcomes);
+                    return result;
+                }
+                // Children must not become claimable before they are linked to the batch: one transaction
+                BatchResult result;
+                try {
+                    connection.setAutoCommit(false);
+                    try {
+                        result = pushBatchOnConnection(connection, batch, null, null, null, outcomes);
+                        connection.commit();
+                    } catch (RuntimeException | SQLException e) {
+                        connection.rollback();
+                        throw e;
+                    } finally {
+                        connection.setAutoCommit(true);
+                    }
+                } catch (SQLException e) {
+                    throw new VardeException("Failed to push batch", e);
+                }
+                outcomes.forEach(VardeEngine.this::announceCommitted);
+                return result;
             }
 
             @Override
@@ -873,6 +932,7 @@ public final class VardeEngine implements Varde {
                 st.execute("DELETE FROM varde.dead_letter");
                 st.execute("DELETE FROM varde.task_outcome");
                 st.execute("DELETE FROM varde.task_body");
+                st.execute("DELETE FROM varde.batch");
                 return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
             }
         });
@@ -1201,6 +1261,131 @@ public final class VardeEngine implements Varde {
     private static long durationToMicros(Duration d) {
         long micros = d.getSeconds() * 1_000_000L + (d.getNano() / 1_000L);
         return (micros == 0L && d.isPositive()) ? 1L : micros;
+    }
+
+    private static final BatchDraft.Result[] BATCH_SLOTS = {
+        BatchDraft.Result.COMPLETED, BatchDraft.Result.EXHAUSTED, BatchDraft.Result.DISCARDED, BatchDraft.Result.CANCELLED
+    };
+
+    /**
+     * Pushes a batch's children (grouped by topic, in one statement per topic and chunk) and its
+     * callbacks, then links and holds them in {@code varde.batch}. Must run inside a transaction:
+     * children would otherwise be claimable before they count. Children's push outcomes are added to
+     * {@code outcomes} for the post-commit wake-up; held callbacks are not, as they are not ready.
+     */
+    private BatchResult pushBatchOnConnection(
+        Connection conn,
+        BatchDraft batch,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        @Nullable Map<String, Map<String, String>> metaByTopic,
+        List<PushOutcome> outcomes
+    ) {
+        try {
+            long batchId = batchStore.nextId(conn);
+            List<TaskDraft<?>> children = batch.children();
+            PushResult[] results = new PushResult[children.size()];
+            Map<String, List<Integer>> byTopic = new LinkedHashMap<>();
+            for (int i = 0; i < children.size(); i++) {
+                byTopic.computeIfAbsent(children.get(i).topic().name(), _ -> new ArrayList<>()).add(i);
+            }
+            for (Map.Entry<String, List<Integer>> group : byTopic.entrySet()) {
+                List<TaskDraft<Object>> drafts = new ArrayList<>(group.getValue().size());
+                for (int idx : group.getValue()) {
+                    drafts.add(erase(children.get(idx)));
+                }
+                Map<String, String> meta = metaByTopic != null ? metaByTopic.get(group.getKey()) : null;
+                PushOutcome out = executePush(conn, preparePush(drafts, parentId, rootId, meta), false);
+                outcomes.add(out);
+                for (int k = 0; k < drafts.size(); k++) {
+                    results[group.getValue().get(k)] = out.results().get(k);
+                }
+            }
+            long[] childIds = new long[children.size()];
+            for (int i = 0; i < results.length; i++) {
+                if (results[i].status() != PushResult.Status.ENQUEUED) {
+                    throw new VardeException("Batch child " + children.get(i).identifier() + " was not enqueued: "
+                        + results[i].status());
+                }
+                childIds[i] = results[i].taskId();
+            }
+
+            if (children.isEmpty()) {
+                // Nothing to wait for: finished at once, and the completed callback is pushed ready
+                TaskDraft<?> cb = batch.callback(BatchDraft.Result.COMPLETED);
+                Long cbId = null;
+                if (cb != null) {
+                    PushOutcome out = pushBatchCallback(conn, cb, batchId, parentId, rootId, metaByTopic);
+                    outcomes.add(out);
+                    cbId = out.results().getFirst().taskId();
+                }
+                batchStore.createEmpty(conn, batchId, cbId);
+                return new BatchResult(batchId, List.of());
+            }
+
+            IdentityHashMap<TaskDraft<?>, Long> idByDraft = new IdentityHashMap<>();
+            @Nullable Long[] slots = new @Nullable Long[BATCH_SLOTS.length];
+            List<Long> held = new ArrayList<>();
+            for (int s = 0; s < BATCH_SLOTS.length; s++) {
+                TaskDraft<?> cb = batch.callback(BATCH_SLOTS[s]);
+                if (cb == null) {
+                    continue;
+                }
+                Long id = idByDraft.get(cb);
+                if (id == null) {
+                    id = pushBatchCallback(conn, cb, batchId, parentId, rootId, metaByTopic).results().getFirst().taskId();
+                    idByDraft.put(cb, id);
+                    held.add(id);
+                }
+                slots[s] = id;
+            }
+            long[] heldIds = new long[held.size()];
+            for (int i = 0; i < heldIds.length; i++) {
+                heldIds[i] = held.get(i);
+            }
+            batchStore.create(conn, batchId, childIds, slots, heldIds);
+            return new BatchResult(batchId, Arrays.asList(results));
+        } catch (SQLException e) {
+            throw new VardeException("Failed to push batch", e);
+        }
+    }
+
+    private PushOutcome pushBatchCallback(
+        Connection conn,
+        TaskDraft<?> callback,
+        long batchId,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        @Nullable Map<String, Map<String, String>> metaByTopic
+    ) {
+        TaskDraft<Object> base = erase(callback);
+        TaskDraft<Object> stamped = TaskDraft.builder(base.topic(), base.identifier())
+            .payload(base.payload())
+            .priority(base.priority())
+            .headers(base.headers())
+            .header(BatchDraft.BATCH_ID_HEADER, Long.toString(batchId))
+            .build();
+        Map<String, String> meta = metaByTopic != null ? metaByTopic.get(base.topic().name()) : null;
+        return executePush(conn, preparePush(List.of(stamped), parentId, rootId, meta), false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static TaskDraft<Object> erase(TaskDraft<?> draft) {
+        return (TaskDraft<Object>) draft;
+    }
+
+    private void pushStagedBatches(
+        Connection conn,
+        List<? extends ActiveTaskHandle<?>> succeededHandles,
+        List<PushOutcome> committedPushes
+    ) {
+        for (ActiveTaskHandle<?> h : succeededHandles) {
+            for (StagedBatch staged : h.stagedBatches()) {
+                pushBatchOnConnection(
+                    conn, staged.batch(), staged.parentId(), staged.rootId(), staged.metaByTopic(), committedPushes
+                );
+            }
+        }
     }
 
     private <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
@@ -1658,6 +1843,22 @@ public final class VardeEngine implements Varde {
         } catch (RuntimeException e) {
             log.warn("Stopped-node prune failed: {}", e.getMessage());
         }
+        try {
+            pruneFinishedBatchesOnce();
+        } catch (RuntimeException e) {
+            log.warn("Finished-batch prune failed: {}", e.getMessage());
+        }
+    }
+
+    /** Deletes finished batches past the longest succeeded retention of any topic; returns the count. */
+    public int pruneFinishedBatchesOnce() {
+        int total = 0;
+        int batch;
+        do {
+            batch = inTransaction(dataSource, conn -> batchStore.prune(conn, PURGE_BATCH));
+            total += batch;
+        } while (batch >= PURGE_BATCH && !draining.get() && !closed.get());
+        return total;
     }
 
     private void wakeTopic(short topicId) {
@@ -2603,7 +2804,7 @@ public final class VardeEngine implements Varde {
                             if (!h.commitHooks().isEmpty()) {
                                 hasHooks = true;
                             }
-                            if (!h.stagedPushes().isEmpty()) {
+                            if (!h.stagedPushes().isEmpty() || !h.stagedBatches().isEmpty()) {
                                 hasStagedPushes = true;
                             }
                         }
@@ -2676,9 +2877,9 @@ public final class VardeEngine implements Varde {
 
             // Snapshot each handle's handler-staged push count so pushes staged inside CommitHooks are
             // committed in the same tx and cleanly discarded if the tx retries or falls back per-task.
-            int[] baseStagedCounts = new int[succeededHandles.size()];
+            StagedMark[] baseStagedCounts = new StagedMark[succeededHandles.size()];
             for (int i = 0; i < succeededHandles.size(); i++) {
-                baseStagedCounts[i] = succeededHandles.get(i).stagedPushes().size();
+                baseStagedCounts[i] = succeededHandles.get(i).stagedMark();
             }
 
             // General atomic completion transaction (allowed during graceful drain H3!)
@@ -2690,7 +2891,7 @@ public final class VardeEngine implements Varde {
                     committedPushes.clear();
                     failOutcomes.clear();
                     for (int i = 0; i < succeededHandles.size(); i++) {
-                        succeededHandles.get(i).truncateStagedPushes(baseStagedCounts[i]);
+                        succeededHandles.get(i).truncateStaged(baseStagedCounts[i]);
                     }
                     if (!succeeded.isEmpty()) {
                         long[] ids = new long[succeeded.size()];
@@ -2709,6 +2910,7 @@ public final class VardeEngine implements Varde {
                             }
                         }
                         pushStagedBatched(conn, succeededHandles, committedPushes);
+                        pushStagedBatches(conn, succeededHandles, committedPushes);
                     }
 
                     if (!cancelled.isEmpty()) {
@@ -2791,7 +2993,7 @@ public final class VardeEngine implements Varde {
             } finally {
                 if (!txCommitted) {
                     for (int i = 0; i < succeededHandles.size(); i++) {
-                        succeededHandles.get(i).truncateStagedPushes(baseStagedCounts[i]);
+                        succeededHandles.get(i).truncateStaged(baseStagedCounts[i]);
                     }
                 }
             }
@@ -3085,6 +3287,11 @@ public final class VardeEngine implements Varde {
 
     private record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}
 
+    private record StagedBatch(BatchDraft batch, long parentId, long rootId, Map<String, Map<String, String>> metaByTopic) {}
+
+    /** How much a handle had staged at a point in time, to roll back what a failed attempt staged. */
+    private record StagedMark(int pushes, int batches) {}
+
     private static final class SimulatedCrashRollback extends RuntimeException {
         SimulatedCrashRollback() {
             super(null, null, true, false);
@@ -3165,6 +3372,7 @@ public final class VardeEngine implements Varde {
         private final AtomicReference<@Nullable Thread> runningThread = new AtomicReference<>();
         private final List<CommitHook> hooks = new CopyOnWriteArrayList<>();
         private final List<StagedPush<?>> staged = new CopyOnWriteArrayList<>();
+        private final List<StagedBatch> batches = new CopyOnWriteArrayList<>();
 
         ActiveTaskHandle(
             PostgresProtocol.ClaimedRow row,
@@ -3216,9 +3424,20 @@ public final class VardeEngine implements Varde {
             return staged;
         }
 
-        void truncateStagedPushes(int size) {
-            while (staged.size() > size) {
+        List<StagedBatch> stagedBatches() {
+            return batches;
+        }
+
+        StagedMark stagedMark() {
+            return new StagedMark(staged.size(), batches.size());
+        }
+
+        void truncateStaged(StagedMark mark) {
+            while (staged.size() > mark.pushes()) {
                 staged.removeLast();
+            }
+            while (batches.size() > mark.batches()) {
+                batches.removeLast();
             }
         }
 
@@ -3311,6 +3530,23 @@ public final class VardeEngine implements Varde {
             long root = row.rootId() != null ? row.rootId() : row.taskId();
             Map<String, String> meta = safeCaptureSystemMeta(draft.topic().name());
             staged.add(new StagedPush<>(List.of(draft), row.taskId(), root, meta));
+        }
+
+        @Override
+        public void pushBatch(BatchDraft batch) {
+            Objects.requireNonNull(batch, "batch");
+            long root = row.rootId() != null ? row.rootId() : row.taskId();
+            Map<String, Map<String, String>> metaByTopic = new HashMap<>();
+            for (TaskDraft<?> d : batch.children()) {
+                metaByTopic.computeIfAbsent(d.topic().name(), VardeEngine.this::safeCaptureSystemMeta);
+            }
+            for (BatchDraft.Result r : BATCH_SLOTS) {
+                TaskDraft<?> cb = batch.callback(r);
+                if (cb != null) {
+                    metaByTopic.computeIfAbsent(cb.topic().name(), VardeEngine.this::safeCaptureSystemMeta);
+                }
+            }
+            batches.add(new StagedBatch(batch, row.taskId(), root, Map.copyOf(metaByTopic)));
         }
 
         @Override
@@ -3742,6 +3978,11 @@ public final class VardeEngine implements Varde {
         @Override
         public Optional<TaskSummary> find(long taskId) {
             return inTransaction(dataSource, conn -> protocol.findTask(conn, taskId));
+        }
+
+        @Override
+        public Optional<BatchInfo> batch(long batchId) {
+            return inTransaction(dataSource, conn -> batchStore.find(conn, batchId));
         }
 
         @Override

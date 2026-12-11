@@ -12,6 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -55,6 +56,7 @@ public final class TestTask<T> implements Task<T> {
 
     private final List<CommitHook> commitHooks = new CopyOnWriteArrayList<>();
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
+    private final List<BatchDraft> stagedBatches = new CopyOnWriteArrayList<>();
     private final AtomicReference<Instant> deadline;
     private volatile boolean cancelRequested;
     private volatile @Nullable Integer progress;
@@ -159,6 +161,11 @@ public final class TestTask<T> implements Task<T> {
     /** All downstream task drafts staged via {@link #push} / {@link #pushAll}, in order. */
     public List<TaskDraft<?>> stagedPushes() {
         return List.copyOf(stagedPushes);
+    }
+
+    /** Fan-in batches staged via {@link #pushBatch}, in order. */
+    public List<BatchDraft> stagedBatches() {
+        return List.copyOf(stagedBatches);
     }
 
     /** Downstream task drafts staged for the given topic, in order. */
@@ -266,6 +273,11 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public void onCommit(CommitHook hook) {
         commitHooks.add(Objects.requireNonNull(hook, "hook"));
+    }
+
+    @Override
+    public void pushBatch(BatchDraft batch) {
+        stagedBatches.add(Objects.requireNonNull(batch, "batch"));
     }
 
     @Override

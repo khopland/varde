@@ -96,7 +96,7 @@ final class HousekeepingStore {
             DELETE FROM varde.run_queue q
             WHERE q.ctid = ANY (ARRAY(SELECT x.tid FROM ttl x))
               AND q.state IN (0, 2)
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
         ),
         expired_out AS (
             INSERT INTO varde.task_outcome (
@@ -106,6 +106,7 @@ final class HousekeepingStore {
             FROM expired e
             RETURNING topic_id
         ),
+        %s,
         stopped AS (
             UPDATE varde.node n
             SET stopped_at = c.clock_now
@@ -212,7 +213,7 @@ final class HousekeepingStore {
             )                                       AS next_wake_at,
             c.clock_now                             AS server_now
         FROM clk c, dead_agg da
-        """;
+        """.formatted(BatchSql.track("expired", BatchSql.EXPIRED));
 
     /**
      * Phase 2, run only when phase 1 found active tasks of dead nodes: {@code RequeueApply} of
@@ -256,17 +257,18 @@ final class HousekeepingStore {
             INSERT INTO varde.dead_letter (
                 task_id, topic_id, identifier, claims, failures,
                 created_at, dead_at, content_type, payload, headers, system_meta, last_error,
-                parent_id, root_id
+                parent_id, root_id, batch_id
             )
             SELECT
                 d.task_id, d.topic_id, d.identifier, d.claims, d.failures,
                 d.created_at, (SELECT c.tx_now FROM clk c), b.content_type, b.payload, b.headers, b.system_meta,
                 'Exceeded maximum claim limit (suspected crash loop)',
-                b.parent_id, b.root_id
+                b.parent_id, b.root_id, d.batch_id
             FROM crashed d
             JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
             RETURNING topic_id
         ),
+        %s,
         stopped AS (
             UPDATE varde.node n
             SET stopped_at = c.clock_now
@@ -290,7 +292,7 @@ final class HousekeepingStore {
                 SELECT r.topic_id FROM requeued r
                 UNION SELECT d.topic_id FROM crashed_dl d
             )                                    AS woken
-        """;
+        """.formatted(BatchSql.track("crashed", BatchSql.DEAD_LETTERED));
 
     HousekeepResult promoteAndExpire(Connection conn, int limit) throws SQLException {
         long offsetMicros = clock.offsetMicros();

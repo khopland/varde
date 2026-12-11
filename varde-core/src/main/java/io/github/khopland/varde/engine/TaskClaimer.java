@@ -76,7 +76,7 @@ final class TaskClaimer {
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
             )
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
         ),
         ins_cancelled AS (
             INSERT INTO varde.task_outcome (
@@ -85,6 +85,7 @@ final class TaskClaimer {
             SELECT c.task_id, c.created_at, (SELECT tx_now FROM ts), c.topic_id, c.identifier, 2, c.claims, c.failures
             FROM cancelled c
         ),
+        %s,
         picked AS (
             SELECT q.ctid AS tid, q.task_id
             FROM varde.run_queue q
@@ -119,7 +120,7 @@ final class TaskClaimer {
                ctx.block_lane_on_dead_letter, ts.tx_now
         FROM ctx, ts
         WHERE ctx.can_claim AND ctx.ordering = 1
-        """;
+        """.formatted(BatchSql.track("cancelled", BatchSql.CANCELLED));
 
     /** Fallback FIFO claim body used when a SINGULAR hint observes an ordering switch to FIFO. */
     static final String SQL_CLAIM_FIFO_BODY = """
@@ -135,7 +136,7 @@ final class TaskClaimer {
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
             )
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
         ),
         ins_cancelled AS (
             INSERT INTO varde.task_outcome (
@@ -144,6 +145,7 @@ final class TaskClaimer {
             SELECT c.task_id, c.created_at, ?, c.topic_id, c.identifier, 2, c.claims, c.failures
             FROM cancelled c
         ),
+        %s,
         picked AS (
             SELECT q.ctid AS tid, q.task_id
             FROM varde.run_queue q
@@ -172,7 +174,7 @@ final class TaskClaimer {
         FROM claimed c
         JOIN varde.task_body b ON b.created_at = c.created_at AND b.id = c.task_id
         ORDER BY c.task_id ASC
-        """;
+        """.formatted(BatchSql.track("cancelled", BatchSql.CANCELLED));
 
     /**
      * Statement 1 for SINGULAR claim: verifies node liveness + topic state, finds ready shards in
@@ -370,7 +372,7 @@ final class TaskClaimer {
                 WHERE q.ctid = ANY (ARRAY(
                     SELECT vl.tid FROM valid_locked vl WHERE vl.cancel_req AND vl.heads_before < ?
                 ))
-                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
             ),
             ins_cancelled AS (
                 INSERT INTO varde.task_outcome (
@@ -379,6 +381,8 @@ final class TaskClaimer {
                 SELECT c.task_id, c.created_at, ?, c.topic_id, c.identifier, 2, c.claims, c.failures
                 FROM del_cancelled c
             ),
+            """ + BatchSql.track("del_cancelled", BatchSql.CANCELLED) + """
+            ,
             claimed AS (
                 UPDATE varde.run_queue q
                 SET state            = 1,

@@ -459,6 +459,11 @@ public final class VardeCrypto {
             wire.pushAll(drafts);
         }
 
+        @Override
+        public void pushBatch(io.github.khopland.varde.BatchDraft batch) {
+            wire.pushBatch(batch);
+        }
+
         /** Names the task only; the decrypted subject, identifier and payload stay out of logs. */
         @Override
         public String toString() {

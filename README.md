@@ -82,6 +82,33 @@ builder.topic(ORDERS, options, task -> {
 });
 ```
 
+### Fan-in batches
+
+`varde.pushBatch(...)` (or `task.pushBatch(...)` from a handler) pushes a group of children and the callback to run
+once every child has finished. Children may span topics. Each child counts itself in `varde.batch` inside its own
+completion transaction. The statement that finishes the last child releases exactly one callback, so there is no
+polling and no double fire under retries, lost claims, or many nodes:
+
+```java
+BatchResult batch = varde.pushBatch(BatchDraft.builder()
+    .addAll(images.stream().map(i -> TaskDraft.of(RESIZE, i.id(), i)).toList())
+    .onCompleted(TaskDraft.of(PUBLISH, albumId, new Publish(albumId)))   // every child succeeded or was filtered
+    .onExhausted(TaskDraft.of(ALERT, albumId, new Alert(albumId)))       // a child dead-lettered or expired
+    .onFinished(TaskDraft.of(CLEANUP, albumId, null))                    // any result without its own callback
+    .build());
+```
+
+There are four results: `COMPLETED`, `EXHAUSTED` (a child dead-lettered or expired), `DISCARDED` (a dead-lettered
+child was discarded while the batch was open), and `CANCELLED`. If several apply, the first in that order wins. Each
+has its own callback slot (`onCompleted`, `onExhausted`, `onDiscarded`, `onCancelled`), with `onFinished` as the
+fallback. Callbacks are pushed with the batch and wait in the `HELD` queue state, so they are never lost; the ones
+not picked are deleted. A callback reads its batch with `BatchDraft.batchId(task)` and
+`varde.admin().batch(id)`, which return the counts for each outcome. Reviving a dead-lettered child before the
+batch finishes puts it back to pending. A finished batch never reopens. Children and callbacks must use
+`Insertion.APPEND` without a `dedupKey`, and callbacks take no delay or TTL. The completion that releases a callback
+does not send `NOTIFY`, so the callback starts within the callback topic's `listeningPollInterval` (2 s by default).
+`ext.tester().drainBatch(id)` runs a batch to the end in tests.
+
 Topic settings persisted in `varde.topic` (ordering, dead-letter lane blocking, retry policy, and retention)
 are guarded by `TopicOptions.Builder.settingsVersion(int)` (default `0`). Bump `settingsVersion` when changing stored
 settings: newer nodes upgrade the row, conflicting nodes at the same version fail startup fast, and older nodes

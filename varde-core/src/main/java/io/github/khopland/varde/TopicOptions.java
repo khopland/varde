@@ -17,10 +17,9 @@ import java.util.Objects;
  *   <li>{@code pollInterval} / {@code listeningPollInterval}: how long an idle worker waits before polling
  *       again. While this node's {@code LISTEN} connection is up, pushes, completions, admin actions and
  *       housekeeping on any node wake workers directly, so an idle worker only polls every
- *       {@code max(pollInterval, listeningPollInterval)} as a safety net. Pushes made from SQL
- *       ({@code varde.push}, CDC triggers) and through {@code varde.on(connection)} without
- *       {@code afterCommit()} do not notify, so topics fed that way should set {@code listeningPollInterval}
- *       to their {@code pollInterval}.</li>
+ *       {@code max(pollInterval, listeningPollInterval)} as a safety net. Pushes made directly via SQL
+ *       (e.g. CDC triggers) or through {@code varde.on(connection)} without {@code afterCommit()} do not
+ *       notify, so topics fed that way should set {@code listeningPollInterval} to their {@code pollInterval}.</li>
  *   <li>{@code succeededRetentionDays}: how long finished tasks (outcome and payload, for replay) are kept.
  *       Topics share daily partitions, so the longest retention of any topic is dropped by partition and
  *       topics with a shorter one are purged row by row.</li>

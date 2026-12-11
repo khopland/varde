@@ -46,8 +46,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>The workload mixes a FIFO topic and a SINGULAR topic, and retries a small share of first attempts
  * after one second so the scheduled path (fail, promote, claim again) carries load too. It reports
- * end-to-end latency (push to handler start), transactions, WAL bytes and records, function calls
- * ({@code track_functions = pl}), statement calls ({@code pg_stat_statements}, when preloaded), table row
+ * end-to-end latency (push to handler start), transactions, WAL bytes and records, statement calls
+ * ({@code pg_stat_statements}, when preloaded), any user function calls ({@code track_functions = pl}), table row
  * churn and autovacuum runs, {@code run_queue} index scans and sizes, and, from a 60-second
  * {@code pg_walinspect} window in steady state, WAL records per task by type (B-tree inserts are the
  * index tuples written).
@@ -764,7 +764,7 @@ final class SustainedBenchmark {
         System.out.printf(Locale.ROOT,
             "Per task: %.2f transactions, %.0f WAL bytes, %.1f WAL records, %.3f full-page images%n",
             r.perTask(r.transactions()), r.perTask(r.walBytes()), r.perTask(r.walRecords()), r.perTask(r.walFpi()));
-        System.out.printf(Locale.ROOT, "task_outcome rows purged by _purge_short_retention: %,d%n", r.purgedOutcomeRows());
+        System.out.printf(Locale.ROOT, "task_outcome rows purged by purgeShortRetention: %,d%n", r.purgedOutcomeRows());
 
         System.out.println();
         System.out.printf(Locale.ROOT, "%-34s %12s %10s %12s%n", "Function", "Calls", "Per task", "Total ms");

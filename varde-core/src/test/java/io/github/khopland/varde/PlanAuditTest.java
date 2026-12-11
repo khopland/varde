@@ -222,6 +222,30 @@ class PlanAuditTest {
                 """, fifoTopic, fifoTopic, fifoTopic);
             assertThat(queuedAllStatesPlan).contains("run_queue_topic_state_id_idx");
             assertThat(queuedAllStatesPlan).doesNotContain("Seq Scan on run_queue");
+
+            // Dedup lookup and failBatch lock must use partial unique / PK indexes with no Seq Scan
+            String dedupLookupPlan = explain(conn, """
+                SELECT q.task_id
+                FROM varde.run_queue q
+                WHERE q.topic_id = ? AND q.dedup_key = ? AND q.dedup_key IS NOT NULL
+                """, fifoTopic, "dedup-probe");
+            assertThat(dedupLookupPlan).contains("run_queue_dedup_uq");
+            assertThat(dedupLookupPlan).doesNotContain("Seq Scan on run_queue");
+
+            String failLockPlan = explain(conn, """
+                SELECT q.task_id
+                FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
+                JOIN varde.run_queue q
+                  ON q.task_id = u.id AND q.claims = u.claims AND q.node_id = ? AND q.state = 1
+                JOIN varde.topic t ON t.id = q.topic_id
+                ORDER BY q.task_id ASC
+                FOR UPDATE OF q
+                """,
+                conn.createArrayOf("bigint", new Long[] { lastFifoId }),
+                conn.createArrayOf("int4", new Integer[] { lastFifoClaim }),
+                nodeId);
+            assertThat(failLockPlan).contains("run_queue_active_node_idx");
+            assertThat(failLockPlan).doesNotContain("Seq Scan on run_queue");
         }
     }
 

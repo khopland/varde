@@ -426,8 +426,28 @@ public final class PostgresProtocol {
         @Nullable Instant runAt,
         @Nullable Instant expiresAt,
         @Nullable Long parentId,
-        @Nullable Long rootId
-    ) {}
+        @Nullable Long rootId,
+        @Nullable Long delayMicros,
+        @Nullable Long ttlMicros
+    ) {
+        public EncodedPush(
+            String identifier,
+            String contentType,
+            byte @Nullable [] payload,
+            String headersJson,
+            String systemMetaJson,
+            boolean coalescable,
+            short priority,
+            @Nullable String dedupKey,
+            @Nullable Instant runAt,
+            @Nullable Instant expiresAt,
+            @Nullable Long parentId,
+            @Nullable Long rootId
+        ) {
+            this(identifier, contentType, payload, headersJson, systemMetaJson, coalescable,
+                priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null);
+        }
+    }
 
     @SuppressWarnings("ArrayRecordComponent")
     public record ClaimedRow(

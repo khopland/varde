@@ -1021,55 +1021,17 @@ public final class VardeEngine implements Varde {
         PayloadCodec<T> codec = resolveCodec(topic.payloadType());
         try {
             short topicId = resolveOrCreateTopicId(conn, topic.name(), allowCacheTopicId);
-            Instant dbNow = null;
             boolean hasReady = false;
             boolean hasScheduled = false;
             List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(drafts.size());
 
             for (TaskDraft<T> draft : drafts) {
-                validateNoNul(draft.identifier(), "identifier");
-                Instant runAt = draft.runAt();
-                if (draft.delay() != null && !draft.delay().isZero()) {
-                    if (dbNow == null) {
-                        dbNow = protocol.dbNow(conn);
-                    }
-                    runAt = dbNow.plus(clampDelay(draft.delay()));
-                }
-                Instant expiresAt = null;
-                if (draft.ttl() != null) {
-                    if (dbNow == null) {
-                        dbNow = protocol.dbNow(conn);
-                    }
-                    expiresAt = dbNow.plus(clampDelay(draft.ttl()));
-                }
-                if (runAt == null) {
-                    hasReady = true;
-                } else {
-                    hasScheduled = true;
-                }
-                byte[] bytes = draft.payload() != null ? codec.encode(draft.payload()) : null;
-                if (maxPayloadBytes > 0 && bytes != null && bytes.length > maxPayloadBytes) {
-                    throw new IllegalArgumentException(
-                        "Encoded payload for topic '" + topic.name() + "' is " + bytes.length
-                            + " bytes, exceeding maxPayloadBytes=" + maxPayloadBytes);
-                }
-                Map<String, String> capturedMeta = preCapturedSystemMeta != null
-                    ? preCapturedSystemMeta
-                    : safeCaptureSystemMeta(topic.name());
-                encoded.add(new PostgresProtocol.EncodedPush(
-                    draft.identifier(),
-                    codec.contentType(),
-                    bytes,
-                    HeadersJson.encode(draft.headers()),
-                    HeadersJson.encode(capturedMeta),
-                    draft.insertion() == Insertion.COALESCE,
-                    draft.priority(),
-                    draft.dedupKey(),
-                    runAt,
-                    expiresAt,
-                    parentId,
-                    rootId
-                ));
+                EncodedDraft ed = encodeDraft(
+                    topic.name(), codec, draft, parentId, rootId, preCapturedSystemMeta
+                );
+                hasReady |= ed.ready();
+                hasScheduled |= ed.scheduled();
+                encoded.add(ed.encoded());
             }
 
             // Every draft is encoded and validated above before any SQL runs, so a bad draft fails the
@@ -1089,9 +1051,189 @@ public final class VardeEngine implements Varde {
         }
     }
 
+    private <T> EncodedDraft encodeDraft(
+        String topicName,
+        PayloadCodec<T> codec,
+        TaskDraft<T> draft,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        @Nullable Map<String, String> preCapturedSystemMeta
+    ) {
+        validateNoNul(draft.identifier(), "identifier");
+        Instant runAt = draft.runAt();
+        Long delayMicros = null;
+        if (draft.delay() != null && !draft.delay().isZero()) {
+            delayMicros = durationToMicros(clampDelay(draft.delay()));
+        }
+        Long ttlMicros = null;
+        if (draft.ttl() != null) {
+            ttlMicros = durationToMicros(clampDelay(draft.ttl()));
+        }
+        boolean ready = runAt == null && delayMicros == null;
+        boolean scheduled = !ready;
+        byte[] bytes = draft.payload() != null ? codec.encode(draft.payload()) : null;
+        if (maxPayloadBytes > 0 && bytes != null && bytes.length > maxPayloadBytes) {
+            throw new IllegalArgumentException(
+                "Encoded payload for topic '" + topicName + "' is " + bytes.length
+                    + " bytes, exceeding maxPayloadBytes=" + maxPayloadBytes);
+        }
+        Map<String, String> capturedMeta = preCapturedSystemMeta != null
+            ? preCapturedSystemMeta
+            : safeCaptureSystemMeta(topicName);
+        PostgresProtocol.EncodedPush encoded = new PostgresProtocol.EncodedPush(
+            draft.identifier(),
+            codec.contentType(),
+            bytes,
+            HeadersJson.encode(draft.headers()),
+            HeadersJson.encode(capturedMeta),
+            draft.insertion() == Insertion.COALESCE,
+            draft.priority(),
+            draft.dedupKey(),
+            runAt,
+            null,
+            parentId,
+            rootId,
+            delayMicros,
+            ttlMicros
+        );
+        return new EncodedDraft(encoded, ready, scheduled);
+    }
+
+    private static long durationToMicros(Duration d) {
+        long micros = d.getSeconds() * 1_000_000L + (d.getNano() / 1_000L);
+        return (micros == 0L && d.isPositive()) ? 1L : micros;
+    }
+
     private <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
         return pushOnConnection(conn, staged.drafts(), false, staged.parentId(), staged.rootId(), staged.systemMeta());
     }
+
+    /**
+     * Groups staged child pushes across all succeeded tasks in a batch by target topic name so N tasks
+     * pushing to the same downstream topic execute 1 batch push CTE (per {@code PUSH_CHUNK_SIZE}) instead
+     * of N separate round trips, while preserving each draft's exact lineage and system metadata.
+     */
+    private void pushStagedBatched(
+        Connection conn,
+        List<? extends ActiveTaskHandle<?>> succeededHandles,
+        List<PushOutcome> committedPushes
+    ) {
+        Map<String, List<StagedPush<?>>> byTopic = null;
+        for (ActiveTaskHandle<?> h : succeededHandles) {
+            List<StagedPush<?>> stagedList = h.stagedPushes();
+            if (stagedList.isEmpty()) {
+                continue;
+            }
+            if (byTopic == null) {
+                byTopic = new LinkedHashMap<>();
+            }
+            for (StagedPush<?> staged : stagedList) {
+                String targetTopic = staged.drafts().getFirst().topic().name();
+                byTopic.computeIfAbsent(targetTopic, _ -> new ArrayList<>()).add(staged);
+            }
+        }
+        if (byTopic == null) {
+            return;
+        }
+        for (Map.Entry<String, List<StagedPush<?>>> entry : byTopic.entrySet()) {
+            List<StagedPush<?>> group = entry.getValue();
+            if (group.size() == 1) {
+                committedPushes.add(pushStaged(conn, group.getFirst()));
+            } else {
+                pushStagedGroup(conn, entry.getKey(), group, committedPushes);
+            }
+        }
+    }
+
+    private void pushStagedGroup(
+        Connection conn,
+        String topicName,
+        List<StagedPush<?>> group,
+        List<PushOutcome> committedPushes
+    ) {
+        try {
+            short topicId = resolveOrCreateTopicId(conn, topicName, false);
+            int totalDrafts = 0;
+            TopicRef<?> firstRef = group.getFirst().drafts().getFirst().topic();
+            boolean sameTopicRef = true;
+            for (StagedPush<?> staged : group) {
+                totalDrafts += staged.drafts().size();
+                if (!firstRef.equals(staged.drafts().getFirst().topic())) {
+                    sameTopicRef = false;
+                }
+            }
+
+            List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(totalDrafts);
+            List<TaskDraft<?>> allDrafts = sameTopicRef ? new ArrayList<>(totalDrafts) : List.of();
+            boolean hasReady = false;
+            boolean hasScheduled = false;
+
+            for (StagedPush<?> staged : group) {
+                boolean[] flags = encodeStagedEntry(topicName, staged, encoded);
+                hasReady |= flags[0];
+                hasScheduled |= flags[1];
+                if (sameTopicRef) {
+                    allDrafts.addAll(staged.drafts());
+                }
+            }
+
+            List<PushResult> results = new ArrayList<>(encoded.size());
+            for (int from = 0; from < encoded.size(); from += PUSH_CHUNK_SIZE) {
+                int to = Math.min(from + PUSH_CHUNK_SIZE, encoded.size());
+                results.addAll(protocol.pushBatch(conn, topicId, encoded.subList(from, to)));
+            }
+
+            for (PushResult r : results) {
+                safeObserve(() -> observer.onPush(topicName, r.status()));
+            }
+
+            if (sameTopicRef) {
+                committedPushes.add(new PushOutcome(
+                    firstRef, topicId, List.copyOf(allDrafts), results, hasReady, hasScheduled
+                ));
+            } else {
+                int offset = 0;
+                for (int i = 0; i < group.size(); i++) {
+                    StagedPush<?> staged = group.get(i);
+                    int count = staged.drafts().size();
+                    TopicRef<?> ref = staged.drafts().getFirst().topic();
+                    committedPushes.add(new PushOutcome(
+                        ref,
+                        topicId,
+                        staged.drafts(),
+                        List.copyOf(results.subList(offset, offset + count)),
+                        i == 0 && hasReady,
+                        i == 0 && hasScheduled
+                    ));
+                    offset += count;
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to push tasks to topic " + topicName, e);
+        }
+    }
+
+    private <C> boolean[] encodeStagedEntry(
+        String topicName,
+        StagedPush<C> staged,
+        List<PostgresProtocol.EncodedPush> out
+    ) {
+        TopicRef<C> ref = staged.drafts().getFirst().topic();
+        PayloadCodec<C> codec = resolveCodec(ref.payloadType());
+        boolean hasReady = false;
+        boolean hasScheduled = false;
+        for (TaskDraft<C> draft : staged.drafts()) {
+            EncodedDraft ed = encodeDraft(
+                topicName, codec, draft, staged.parentId(), staged.rootId(), staged.systemMeta()
+            );
+            hasReady |= ed.ready();
+            hasScheduled |= ed.scheduled();
+            out.add(ed.encoded());
+        }
+        return new boolean[] { hasReady, hasScheduled };
+    }
+
+    private record EncodedDraft(PostgresProtocol.EncodedPush encoded, boolean ready, boolean scheduled) {}
 
     private void notifyAfterPush(PushOutcome outcome) {
         if (!pushCaptureListeners.isEmpty()) {
@@ -2331,11 +2473,7 @@ public final class VardeEngine implements Varde {
                                 hook.onCommit(conn);
                             }
                         }
-                        for (ActiveTaskHandle<T> h : succeededHandles) {
-                            for (StagedPush<?> staged : h.stagedPushes()) {
-                                committedPushes.add(pushStaged(conn, staged));
-                            }
-                        }
+                        pushStagedBatched(conn, succeededHandles, committedPushes);
                     }
 
                     if (!cancelled.isEmpty()) {

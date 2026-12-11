@@ -33,6 +33,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.engine.SqlSchema;
 
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
@@ -81,7 +82,7 @@ public final class VardeUiServer implements AutoCloseable {
 
     private VardeUiServer(Builder b) {
         this.varde = b.varde;
-        this.dataSource = b.dataSource;
+        this.dataSource = SqlSchema.of(varde.schema()).wrap(b.dataSource);
         this.host = b.host;
         this.configuredPort = b.port;
         this.authorizer = b.authorizer;

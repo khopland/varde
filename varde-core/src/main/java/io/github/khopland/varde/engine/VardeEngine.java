@@ -90,6 +90,9 @@ public final class VardeEngine implements Varde {
     private static final int PUSH_CHUNK_SIZE = 1000;
 
     private final DataSource dataSource;
+    /** The caller's DataSource, unwrapped: for pool introspection and the LISTEN connection. */
+    private final DataSource rawDataSource;
+    private final SqlSchema schema;
     private final DataSource heartbeatDataSource;
     private final String nodeName;
     private final boolean migrateSchema;
@@ -184,14 +187,17 @@ public final class VardeEngine implements Varde {
         VardeObserver observer,
         List<TopicExtension> extensions,
         PayloadCodecs codecs,
-        List<TopicRegistration<?>> registrations
+        List<TopicRegistration<?>> registrations,
+        SqlSchema schema
     ) {
-        this.dataSource = dataSource;
-        this.heartbeatDataSource = heartbeatDataSource;
+        this.schema = schema;
+        this.rawDataSource = dataSource;
+        this.dataSource = SchemaJdbc.wrap(dataSource, schema);
+        this.heartbeatDataSource = SchemaJdbc.wrap(heartbeatDataSource, schema);
         this.nodeName = nodeName;
         this.migrateSchema = migrateSchema;
         this.managePartitions = managePartitions;
-        this.maintenanceDataSource = maintenanceDataSource;
+        this.maintenanceDataSource = SchemaJdbc.wrap(maintenanceDataSource, schema);
         this.reindexInterval = reindexInterval;
         this.reindexBloatThreshold = reindexBloatThreshold;
         this.listenNotifications = listenNotifications;
@@ -225,14 +231,14 @@ public final class VardeEngine implements Varde {
         fenced.set(false);
 
         try {
-            OptionalInt poolMax = PoolInfo.maximumSize(dataSource);
+            OptionalInt poolMax = PoolInfo.maximumSize(rawDataSource);
             if (poolMax.isPresent() && maxDbInFlight > poolMax.getAsInt()) {
                 log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
                     maxDbInFlight, poolMax.getAsInt());
             }
 
             if (migrateSchema) {
-                SchemaMigrator.migrate(dataSource);
+                SchemaMigrator.migrate(rawDataSource, schema);
             }
 
             // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
@@ -258,8 +264,8 @@ public final class VardeEngine implements Varde {
             this.notifyScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
             boolean shouldListen = processingEnabled && listenNotifications && !enabledWorkerTopics.isEmpty();
-            this.wakeUpBus = new WakeUpBus(dataSource, id, listenNotifications, shouldListen, notifyScheduler,
-                this::wakeTopic, this::wakeOnePerTopic);
+            this.wakeUpBus = new WakeUpBus(rawDataSource, id, listenNotifications, shouldListen, notifyScheduler,
+                this::wakeTopic, this::wakeOnePerTopic, WakeUpBus.DEFAULT_COALESCE_WINDOW, schema.notifyChannel());
             this.wakeUpBus.start();
 
             if (!processingEnabled) {
@@ -602,6 +608,16 @@ public final class VardeEngine implements Varde {
         return result != null ? result : Map.of();
     }
 
+    @Override
+    public String schema() {
+        return schema.name();
+    }
+
+    /** The Postgres schema this engine's tables live in. */
+    public SqlSchema sqlSchema() {
+        return schema;
+    }
+
     /** Returns the names of topics registered on this node. */
     public List<String> registeredTopicNames() {
         List<String> names = new ArrayList<>(registrations.size());
@@ -644,7 +660,7 @@ public final class VardeEngine implements Varde {
             Optional<Connection> boundConn = tx.connection();
             if (boundConn.isPresent()) {
                 // H7: Do not cache newly created topic IDs while inside a caller tx that may roll back
-                PushOutcome outcome = pushOnConnection(boundConn.get(), drafts, false);
+                PushOutcome outcome = pushOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), drafts, false);
                 tx.afterCommit(() -> announceCommitted(outcome));
                 return outcome.results();
             }
@@ -669,7 +685,7 @@ public final class VardeEngine implements Varde {
             Optional<Connection> boundConn = tx.connection();
             if (boundConn.isPresent()) {
                 List<PushOutcome> outcomes = new ArrayList<>();
-                BatchResult result = pushBatchOnConnection(boundConn.get(), batch, null, null, null, outcomes);
+                BatchResult result = pushBatchOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), batch, null, null, null, outcomes);
                 tx.afterCommit(() -> outcomes.forEach(this::announceCommitted));
                 return result;
             }
@@ -692,7 +708,7 @@ public final class VardeEngine implements Varde {
         if (activeTx.isPresent()) {
             Optional<Connection> boundConn = activeTx.get().connection();
             if (boundConn.isPresent()) {
-                return cancelPendingOnConnection(boundConn.get(), topic.name(), identifier);
+                return cancelPendingOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), topic.name(), identifier);
             }
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
@@ -717,8 +733,9 @@ public final class VardeEngine implements Varde {
     }
 
     @Override
-    public Pusher on(Connection connection) {
-        Objects.requireNonNull(connection, "connection");
+    public Pusher on(Connection callerConnection) {
+        Objects.requireNonNull(callerConnection, "connection");
+        Connection connection = SchemaJdbc.wrap(callerConnection, schema);
         return new Pusher() {
             // Pushes made inside the caller's open transaction, announced by afterCommit()
             private final java.util.Queue<PushOutcome> pending = new java.util.concurrent.ConcurrentLinkedQueue<>();

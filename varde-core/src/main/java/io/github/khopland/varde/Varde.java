@@ -15,6 +15,7 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -81,6 +82,9 @@ public interface Varde extends AutoCloseable {
     /** Administrative and inspection operations. */
     VardeAdmin admin();
 
+    /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */
+    String schema();
+
     /** Gracefully stops claiming, drains in-flight tasks, unregisters the node, and closes resources. */
     @Override
     void close();
@@ -135,6 +139,7 @@ public interface Varde extends AutoCloseable {
         private int maxDbInFlight = 16;
         private int maxPayloadBytes = 0;
         private TransactionBinding transactionBinding = TransactionBinding.NONE;
+        private SqlSchema schema = SqlSchema.DEFAULT;
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
         private final List<VardeObserver> observers = new ArrayList<>();
         private final List<TopicExtension> extensions = new ArrayList<>();
@@ -180,6 +185,19 @@ public interface Varde extends AutoCloseable {
          */
         public Builder maintenanceDataSource(@Nullable DataSource maintenanceDataSource) {
             this.maintenanceDataSource = maintenanceDataSource;
+            return this;
+        }
+
+        /**
+         * Postgres schema for Varde's tables (default {@code varde}): a lower-case unquoted identifier
+         * of at most 51 characters. Engines with different schemas share nothing: not tables, not
+         * advisory locks, not the {@code NOTIFY} channel. So several isolated instances (per tenant,
+         * per team, or parallel test runs) can share one database. {@code migrateSchema(true)} creates
+         * the schema. To apply the DDL yourself, render the scripts for the schema first: see
+         * {@code SchemaMigrator.script(SqlSchema)}.
+         */
+        public Builder schema(String schema) {
+            this.schema = SqlSchema.of(schema);
             return this;
         }
 
@@ -480,7 +498,8 @@ public interface Varde extends AutoCloseable {
                 VardeObserver.composite(observers),
                 List.copyOf(extensions),
                 PayloadCodecs.chain(allCodecs),
-                List.copyOf(resolved.values())
+                List.copyOf(resolved.values()),
+                schema
             );
         }
 

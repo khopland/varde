@@ -24,6 +24,7 @@ public class VardeProperties {
     private boolean autoStart = true;
     private @Nullable String nodeName;
     private boolean migrateSchema = true;
+    private String schema = "varde";
     private boolean managePartitions = true;
     /** How often to rebuild bloated run_queue indexes concurrently (0 disables). Needs manage-partitions. */
     private Duration reindexInterval = Duration.ofDays(1);
@@ -515,6 +516,15 @@ public class VardeProperties {
 
     public boolean isMigrateSchema() {
         return migrateSchema;
+    }
+
+    /** Postgres schema for Varde's tables ({@code varde.schema}, default {@code varde}). */
+    public String getSchema() {
+        return schema;
+    }
+
+    public void setSchema(String schema) {
+        this.schema = schema;
     }
 
     public void setMigrateSchema(boolean migrateSchema) {

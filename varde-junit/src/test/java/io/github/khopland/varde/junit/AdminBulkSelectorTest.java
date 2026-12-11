@@ -288,8 +288,9 @@ class AdminBulkSelectorTest {
         ext.awaitIdle(Q, Duration.ofSeconds(5));
         qHandled.clear();
 
-        // Bounded above, so the replays' own outcomes (higher task ids) are not picked up by later pages
-        Instant until = Instant.now().plus(ext.clockOffset()).plusMillis(1);
+        // Pause Q so replayed tasks stay queued while paging and cannot race the completedBetween upper bound
+        admin().pause(Q);
+        Instant until = Instant.now().plus(ext.clockOffset()).plus(Duration.ofMinutes(1));
         Selector sel = Selector.builder(Q).outcome(VardeAdmin.Outcome.SUCCEEDED).completedBetween(null, until).limit(2).build();
         VardeAdmin.ReplayResult first = admin().replay(sel);
         assertThat(first.replayed()).isEqualTo(2);
@@ -298,6 +299,7 @@ class AdminBulkSelectorTest {
         VardeAdmin.ReplayResult third = admin().replay(sel.withAfterTaskId(second.lastTaskId()));
         assertThat(third).isEqualTo(new VardeAdmin.ReplayResult(0, second.lastTaskId()));
 
+        admin().resume(Q);
         ext.awaitIdle(Q, Duration.ofSeconds(5));
         assertThat(qHandled).containsExactly("rp-0", "rp-1", "rp-2");
     }

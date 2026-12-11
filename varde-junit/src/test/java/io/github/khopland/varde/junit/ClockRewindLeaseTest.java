@@ -32,6 +32,7 @@ class ClockRewindLeaseTest {
         Thread housekeeping = Thread.ofPlatform().name("rewind-housekeeping").start(() -> {
             while (!stop.get()) {
                 engine.runHousekeepingOnce();
+                Thread.yield();
             }
         });
         try {

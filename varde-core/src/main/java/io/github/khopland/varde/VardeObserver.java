@@ -29,6 +29,33 @@ public interface VardeObserver {
         return Scope.NOOP;
     }
 
+    /**
+     * Receives every task-level {@link TaskEvent}. The engine reports task activity only through
+     * this method; the default implementation forwards each event to the matching per-topic
+     * callback below ({@link #onPush}, {@link #onClaim}, {@link #onComplete}, ...), so observers
+     * written against those callbacks keep working unchanged.
+     *
+     * <p>Override this to receive the full event (task id, identifier, lineage, headers,
+     * {@code system_meta}, durations, error). An override that does not call
+     * {@code VardeObserver.super.onEvent(event)} stops the per-topic callbacks from firing.
+     *
+     * <p>{@link TaskEvent.LostClaim} has no per-topic callback. {@link TaskEvent.Cancelled} maps to
+     * {@link #onComplete}, as it always has.
+     */
+    default void onEvent(TaskEvent event) {
+        switch (event) {
+            case TaskEvent.Pushed p -> onPush(p.topic(), p.status());
+            case TaskEvent.Claimed c -> onClaim(c.topic(), c.runs().size());
+            case TaskEvent.Completed c -> onComplete(c.topic(), c.handlerDuration());
+            case TaskEvent.Cancelled c -> onComplete(c.topic(), c.handlerDuration());
+            case TaskEvent.Retried r -> onRetry(r.topic(), r.handlerDuration());
+            case TaskEvent.DeadLettered d -> onDeadLetter(d.topic(), d.handlerDuration());
+            case TaskEvent.Later l -> onLater(l.topic(), l.handlerDuration());
+            case TaskEvent.Filtered f -> onFiltered(f.topic(), f.handlerDuration());
+            case TaskEvent.LostClaim _ -> { }
+        }
+    }
+
     default void onPush(String topic, PushResult.Status status) {}
 
     default void onClaim(String topic, int count) {}
@@ -118,6 +145,13 @@ public interface VardeObserver {
                         scopes[i].close();
                     }
                 };
+            }
+
+            @Override
+            public void onEvent(TaskEvent event) {
+                for (VardeObserver obs : copy) {
+                    obs.onEvent(event);
+                }
             }
 
             @Override

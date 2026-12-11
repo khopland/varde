@@ -90,6 +90,9 @@ public final class VardeEngine implements Varde {
     private final String nodeName;
     private final boolean migrateSchema;
     private final boolean managePartitions;
+    private final DataSource maintenanceDataSource;
+    private final Duration reindexInterval;
+    private final double reindexBloatThreshold;
     private final boolean listenNotifications;
     private final boolean processingEnabled;
     private final Set<String> enabledWorkerTopics;
@@ -159,6 +162,9 @@ public final class VardeEngine implements Varde {
         String nodeName,
         boolean migrateSchema,
         boolean managePartitions,
+        DataSource maintenanceDataSource,
+        Duration reindexInterval,
+        double reindexBloatThreshold,
         boolean listenNotifications,
         boolean processingEnabled,
         Set<String> enabledWorkerTopics,
@@ -180,6 +186,9 @@ public final class VardeEngine implements Varde {
         this.nodeName = nodeName;
         this.migrateSchema = migrateSchema;
         this.managePartitions = managePartitions;
+        this.maintenanceDataSource = maintenanceDataSource;
+        this.reindexInterval = reindexInterval;
+        this.reindexBloatThreshold = reindexBloatThreshold;
         this.listenNotifications = listenNotifications;
         this.processingEnabled = processingEnabled;
         this.enabledWorkerTopics = enabledWorkerTopics;
@@ -1646,29 +1655,68 @@ public final class VardeEngine implements Varde {
             dataSource,
             conn -> protocol.findExpiredPartitions(conn, 1)
         );
-        int dropped = 0;
-        if (!expired.isEmpty()) {
-            try (Connection conn = dataSource.getConnection()) {
-                boolean prevAuto = conn.getAutoCommit();
-                conn.setAutoCommit(true);
-                try {
-                    for (PostgresProtocol.ExpiredPartition part : expired) {
-                        if (protocol.detachAndDropPartitionConcurrently(conn, part)) {
-                            dropped++;
-                        }
-                    }
-                } finally {
-                    try {
-                        conn.setAutoCommit(prevAuto);
-                    } catch (SQLException ignored) {
-                        // Connection may be closed
+        if (expired.isEmpty()) {
+            return 0;
+        }
+        long me = nodeId.get();
+        boolean leased = inAutoCommit(dataSource, conn -> IndexMaintenance.tryAcquire(
+            conn, IndexMaintenance.PARTITION_DETACH_LEASE, me, Duration.ZERO, MAINTENANCE_LEASE_STALE_AFTER));
+        if (!leased) {
+            return 0; // another node is detaching right now
+        }
+        try {
+            return inAutoCommitDirect(maintenanceDataSource, conn -> {
+                int dropped = 0;
+                for (PostgresProtocol.ExpiredPartition part : expired) {
+                    if (protocol.detachAndDropPartitionConcurrently(conn, part)) {
+                        dropped++;
                     }
                 }
-            } catch (SQLException e) {
-                throw new VardeException("Failed to detach expired partitions", e);
-            }
+                return dropped;
+            });
+        } finally {
+            releaseLease(IndexMaintenance.PARTITION_DETACH_LEASE, me);
         }
-        return dropped;
+    }
+
+    /**
+     * Rebuilds bloated or invalid {@code run_queue} indexes now, ignoring {@code reindexInterval} (but not
+     * another node's run in progress). Returns the names of the rebuilt indexes.
+     */
+    public List<String> reindexOnce() {
+        return reindex(Duration.ZERO).rebuilt();
+    }
+
+    /** Current size, estimated bloat and validity of every {@code run_queue} index. */
+    public List<IndexMaintenance.IndexStat> indexStats() {
+        return inAutoCommit(dataSource, IndexMaintenance::indexStats);
+    }
+
+    private IndexMaintenance.Report reindex(Duration minInterval) {
+        long me = nodeId.get();
+        boolean leased = inAutoCommit(dataSource, conn -> IndexMaintenance.tryAcquire(
+            conn, IndexMaintenance.REINDEX_LEASE, me, minInterval, MAINTENANCE_LEASE_STALE_AFTER));
+        if (!leased) {
+            return IndexMaintenance.Report.SKIPPED;
+        }
+        try {
+            return inAutoCommitDirect(maintenanceDataSource,
+                conn -> IndexMaintenance.run(conn, reindexBloatThreshold, REINDEX_MIN_BYTES));
+        } finally {
+            releaseLease(IndexMaintenance.REINDEX_LEASE, me);
+        }
+    }
+
+    private void releaseLease(String lease, long me) {
+        try {
+            inAutoCommit(dataSource, conn -> {
+                IndexMaintenance.release(conn, lease, me);
+                return Boolean.TRUE;
+            });
+        } catch (RuntimeException e) {
+            // The lease goes stale after MAINTENANCE_LEASE_STALE_AFTER and is taken over then
+            log.warn("Failed to release maintenance lease {}: {}", lease, e.getMessage());
+        }
     }
 
     /**
@@ -1719,6 +1767,13 @@ public final class VardeEngine implements Varde {
                 maintainPartitionsOnce();
             } catch (RuntimeException e) {
                 log.warn("Partition maintenance failed: {}", e.getMessage());
+            }
+            if (!reindexInterval.isZero()) {
+                try {
+                    reindex(reindexInterval);
+                } catch (RuntimeException e) {
+                    log.warn("Index maintenance failed: {}", e.getMessage());
+                }
             }
         }
         try {
@@ -3132,6 +3187,11 @@ public final class VardeEngine implements Varde {
 
     private record FilteredItem(long taskId, int claimToken, String reason) {}
 
+    /** A maintenance lease older than this is presumed abandoned (its node died mid-run) and is taken over. */
+    private static final Duration MAINTENANCE_LEASE_STALE_AFTER = Duration.ofHours(6);
+
+    /** Indexes smaller than this are never rebuilt for bloat alone: the space is not worth the work. */
+    private static final long REINDEX_MIN_BYTES = 8L * 1024 * 1024;
     /** Stand-in decision reported for a row the handler never decided (it is retried uncounted). */
     private static final Decision MISSING_DECISION =
         Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));
@@ -3891,6 +3951,13 @@ public final class VardeEngine implements Varde {
         @Override
         public List<TopicQueueSnapshot> queueSnapshots() {
             return inTransaction(dataSource, protocol::queueSnapshots);
+        }
+
+        @Override
+        public List<IndexStats> indexStats() {
+            return VardeEngine.this.indexStats().stream()
+                .map(i -> new IndexStats(i.name(), i.sizeBytes(), i.estimatedBloat(), i.valid()))
+                .toList();
         }
     }
 

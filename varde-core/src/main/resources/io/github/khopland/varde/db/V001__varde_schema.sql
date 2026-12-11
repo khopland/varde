@@ -241,6 +241,18 @@ CREATE INDEX IF NOT EXISTS task_outcome_created_brin
     ON varde.task_outcome USING brin (created_at);
 
 -- ---------------------------------------------------------------------------
+-- Cluster-wide leases for maintenance that must run on one node at a time and cannot run inside a
+-- transaction (REINDEX / DETACH PARTITION CONCURRENTLY). A row lease instead of a session advisory
+-- lock, so it works through PgBouncer in transaction mode.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS varde.maintenance_lock (
+    name         text PRIMARY KEY,
+    node_id      bigint NOT NULL,
+    started_at   timestamptz NOT NULL,
+    finished_at  timestamptz
+);
+
+-- ---------------------------------------------------------------------------
 -- Human-friendly unified inspection view across run_queue, dead_letter, and task_outcome
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE VIEW varde.task_view AS

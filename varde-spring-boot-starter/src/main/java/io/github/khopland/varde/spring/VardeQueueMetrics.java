@@ -32,6 +32,8 @@ import org.slf4j.LoggerFactory;
  *   <li>{@value #FAILING}: tasks currently failing or dead-lettered per {@code topic}</li>
  *   <li>{@value #OLDEST_READY_SECONDS}: age in seconds of the oldest ready task (0 when none)</li>
  *   <li>{@value #OLDEST_FAILING_SECONDS}: age in seconds since the oldest failing task first failed (0 when none)</li>
+ *   <li>{@value #INDEX_SIZE_BYTES}: size of each {@code run_queue} index, tagged {@code index}</li>
+ *   <li>{@value #INDEX_BLOAT_RATIO}: estimated dead-space fraction (0..1) of each {@code run_queue} index</li>
  * </ul>
  */
 public final class VardeQueueMetrics implements MeterBinder {
@@ -41,6 +43,8 @@ public final class VardeQueueMetrics implements MeterBinder {
     public static final String FAILING = "varde.queue.failing";
     public static final String OLDEST_READY_SECONDS = "varde.queue.oldest.ready.seconds";
     public static final String OLDEST_FAILING_SECONDS = "varde.queue.oldest.failing.seconds";
+    public static final String INDEX_SIZE_BYTES = "varde.index.size.bytes";
+    public static final String INDEX_BLOAT_RATIO = "varde.index.bloat.ratio";
 
     private static final Logger log = LoggerFactory.getLogger(VardeQueueMetrics.class);
     private static final Map<String, ToDoubleFunction<VardeAdmin.TopicQueueSnapshot>> STATES = Map.of(
@@ -53,6 +57,8 @@ public final class VardeQueueMetrics implements MeterBinder {
     private final Varde varde;
     private final long refreshNanos;
     private final Set<String> registeredTopics = ConcurrentHashMap.newKeySet();
+    private final Set<String> registeredIndexes = ConcurrentHashMap.newKeySet();
+    private volatile Map<String, VardeAdmin.IndexStats> latestIndexes = Map.of();
     private volatile Map<String, VardeAdmin.TopicQueueSnapshot> latest = Map.of();
     private volatile long lastRefreshNanos;
     private volatile boolean refreshedOnce;
@@ -75,6 +81,7 @@ public final class VardeQueueMetrics implements MeterBinder {
         }
         this.boundRegistry = registry;
         registeredTopics.clear();
+        registeredIndexes.clear();
         Gauge.builder(TOPICS, this, self -> (double) self.refreshIfStale().size())
             .strongReference(true)
             .register(registry);
@@ -109,10 +116,14 @@ public final class VardeQueueMetrics implements MeterBinder {
                 latest = Map.copyOf(byTopic);
                 lastRefreshNanos = System.nanoTime();
                 refreshedOnce = true;
+                refreshIndexes();
                 MeterRegistry reg = boundRegistry;
                 if (reg != null) {
                     for (String topic : byTopic.keySet()) {
                         registerTopicGauges(reg, topic);
+                    }
+                    for (String index : latestIndexes.keySet()) {
+                        registerIndexGauges(reg, index);
                     }
                 }
             } catch (RuntimeException e) {
@@ -120,6 +131,43 @@ public final class VardeQueueMetrics implements MeterBinder {
             }
             return latest;
         }
+    }
+
+    private void refreshIndexes() {
+        try {
+            Map<String, VardeAdmin.IndexStats> byName = new HashMap<>();
+            for (VardeAdmin.IndexStats i : varde.admin().indexStats()) {
+                byName.put(i.name(), i);
+            }
+            latestIndexes = Map.copyOf(byName);
+        } catch (RuntimeException e) {
+            log.debug("Failed to refresh Varde index gauges: {}", e.getMessage());
+        }
+    }
+
+    private void registerIndexGauges(MeterRegistry registry, String index) {
+        if (!registeredIndexes.add(index)) {
+            return;
+        }
+        Gauge.builder(INDEX_SIZE_BYTES, this, self -> indexValue(self, index, i -> (double) i.sizeBytes()))
+            .tag("index", index)
+            .baseUnit("bytes")
+            .strongReference(true)
+            .register(registry);
+        Gauge.builder(INDEX_BLOAT_RATIO, this, self -> indexValue(self, index, VardeAdmin.IndexStats::estimatedBloat))
+            .tag("index", index)
+            .strongReference(true)
+            .register(registry);
+    }
+
+    private static double indexValue(
+        VardeQueueMetrics self,
+        String index,
+        ToDoubleFunction<VardeAdmin.IndexStats> extractor
+    ) {
+        self.refreshIfStale();
+        VardeAdmin.IndexStats stats = self.latestIndexes.get(index);
+        return stats != null ? extractor.applyAsDouble(stats) : 0.0;
     }
 
     private void registerTopicGauges(MeterRegistry registry, String topic) {

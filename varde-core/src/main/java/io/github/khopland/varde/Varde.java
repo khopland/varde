@@ -49,6 +49,12 @@ public interface Varde extends AutoCloseable {
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
     /**
+     * Pushes a fan-in batch: its children, and its callbacks held until every child has finished, in
+     * one transaction (the caller's, if one is bound). See {@link BatchDraft} for the rules.
+     */
+    BatchResult pushBatch(BatchDraft batch);
+
+    /**
      * Cancels every waiting, never-claimed task for {@code identifier} on {@code topic}, joining the
      * active {@link TransactionBinding} if one exists, so the cancel commits or rolls back with the
      * caller's own writes. Ready and scheduled tasks that no worker has claimed yet finish as
@@ -85,6 +91,12 @@ public interface Varde extends AutoCloseable {
 
         /** Same chunking as {@link Varde#pushAll}; every chunk runs on this pusher's connection. */
         <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
+
+        /**
+         * Same as {@link Varde#pushBatch}, on this pusher's connection. On an auto-commit connection the
+         * batch still commits as one transaction.
+         */
+        BatchResult pushBatch(BatchDraft batch);
 
         /** Same as {@link Varde#cancelPending}, on this pusher's connection. */
         int cancelPending(TopicRef<?> topic, String identifier);

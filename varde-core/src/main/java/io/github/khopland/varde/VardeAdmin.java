@@ -247,6 +247,9 @@ public interface VardeAdmin {
     /** Looks up a task by id across active/ready/scheduled queue, dead letters, and outcomes. */
     Optional<TaskSummary> find(long taskId);
 
+    /** Progress and counts of a fan-in batch ({@link Varde#pushBatch}), or empty if unknown or already pruned. */
+    Optional<BatchInfo> batch(long batchId);
+
     /**
      * The failed attempts recorded for a task, newest first: the latest 20 per task. Kept while the task
      * is queued or dead-lettered, and for the topic's retention after it finishes. A revived dead letter
@@ -572,13 +575,16 @@ public interface VardeAdmin {
         READY,
         ACTIVE,
         /** Delayed, retrying after a failure, or postponed with {@link Decision#later}. */
-        SCHEDULED;
+        SCHEDULED,
+        /** A {@link BatchDraft} callback waiting for its batch to finish. Never claimed, promoted or expired. */
+        HELD;
 
         public short code() {
             return switch (this) {
                 case READY -> 0;
                 case ACTIVE -> 1;
                 case SCHEDULED -> 2;
+                case HELD -> 3;
             };
         }
 
@@ -587,6 +593,7 @@ public interface VardeAdmin {
                 case 0 -> READY;
                 case 1 -> ACTIVE;
                 case 2 -> SCHEDULED;
+                case 3 -> HELD;
                 default -> throw new IllegalArgumentException("Unknown queue state code: " + code);
             };
         }
@@ -672,6 +679,31 @@ public interface VardeAdmin {
                 sum += c;
             }
             return sum;
+        }
+    }
+
+    /**
+     * A fan-in batch. {@code pending} children have not finished yet; the other counts add up to
+     * {@code total - pending}. {@code result} and {@code finishedAt} are set once the last child
+     * finished. {@code callbackTaskId} is the callback that was released, or null if none.
+     */
+    record BatchInfo(
+        long batchId,
+        Instant createdAt,
+        @Nullable Instant finishedAt,
+        BatchDraft.@Nullable Result result,
+        @Nullable Long callbackTaskId,
+        int total,
+        int pending,
+        int succeeded,
+        int filtered,
+        int cancelled,
+        int expired,
+        int discarded,
+        int deadLettered
+    ) {
+        public boolean isFinished() {
+            return finishedAt != null;
         }
     }
 

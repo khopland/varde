@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS varde.task_body (
 
 -- ---------------------------------------------------------------------------
 -- Hot scheduling table: narrow rows, minimal partial indexes, zero cold rows
--- state: 0=ready, 1=active, 2=scheduled
+-- state: 0=ready, 1=active, 2=scheduled, 3=held (a batch callback waiting for its batch to finish)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.run_queue (
     task_id              bigint PRIMARY KEY,
@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     progress             smallint,
     progress_message     text,
     progress_at          timestamptz,
-    CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2)),
+    batch_id             bigint,
+    CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2, 3)),
     CONSTRAINT run_queue_shard_chk CHECK (lane_shard IS NULL OR (lane_shard >= 0 AND lane_shard < 64)),
     CONSTRAINT run_queue_progress_chk CHECK (progress IS NULL OR (progress >= 0 AND progress <= 100))
 ) WITH (fillfactor = 80);
@@ -172,6 +173,44 @@ CREATE UNIQUE INDEX IF NOT EXISTS run_queue_dedup_uq
     ON varde.run_queue (topic_id, dedup_key)
     WHERE dedup_key IS NOT NULL;
 
+-- Batch children still waiting or running (batch_id is set once, in the push transaction)
+CREATE INDEX IF NOT EXISTS run_queue_batch_idx
+    ON varde.run_queue (batch_id)
+    WHERE batch_id IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- Batches (fan-in). Every statement that finishes a child (deletes its run_queue row) counts it
+-- here in the same transaction; the statement that takes pending to 0 sets finished_at and result
+-- and releases exactly one held callback task. Callbacks are pushed with the batch and wait in
+-- run_queue with state 3 (held), which no claim, promotion or expiry query selects, until then.
+-- result: 1=completed, 2=exhausted, 3=discarded, 4=cancelled
+-- ---------------------------------------------------------------------------
+CREATE SEQUENCE IF NOT EXISTS varde.batch_id_seq AS bigint;
+
+CREATE TABLE IF NOT EXISTS varde.batch (
+    id             bigint PRIMARY KEY,
+    created_at     timestamptz NOT NULL,
+    finished_at    timestamptz,
+    result         smallint,
+    total          int NOT NULL,
+    pending        int NOT NULL,
+    succeeded      int NOT NULL DEFAULT 0,
+    filtered       int NOT NULL DEFAULT 0,
+    cancelled      int NOT NULL DEFAULT 0,
+    expired        int NOT NULL DEFAULT 0,
+    discarded      int NOT NULL DEFAULT 0,
+    dead_lettered  int NOT NULL DEFAULT 0,
+    on_completed   bigint,
+    on_exhausted   bigint,
+    on_discarded   bigint,
+    on_cancelled   bigint,
+    CONSTRAINT batch_result_chk CHECK (result IS NULL OR result IN (1, 2, 3, 4))
+);
+
+CREATE INDEX IF NOT EXISTS batch_finished_idx
+    ON varde.batch (finished_at)
+    WHERE finished_at IS NOT NULL;
+
 -- ---------------------------------------------------------------------------
 -- Cold dead-letter table (horizontal split: never bloats run_queue heap or vacuum)
 -- Self-contained copy of payload/headers so task_body partitions can drop freely.
@@ -190,8 +229,13 @@ CREATE TABLE IF NOT EXISTS varde.dead_letter (
     system_meta   jsonb NOT NULL DEFAULT '{}'::jsonb,
     last_error    text,
     parent_id     bigint,
-    root_id       bigint
+    root_id       bigint,
+    batch_id      bigint
 );
+
+CREATE INDEX IF NOT EXISTS dead_letter_batch_idx
+    ON varde.dead_letter (batch_id)
+    WHERE batch_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS dead_letter_topic_ident_idx
     ON varde.dead_letter (topic_id, identifier);
@@ -274,6 +318,7 @@ SELECT tp.name AS topic,
            WHEN 0 THEN 'ready'
            WHEN 1 THEN 'active'
            WHEN 2 THEN 'scheduled'
+           WHEN 3 THEN 'held'
            ELSE 'unknown'
        END AS state,
        q.claims,

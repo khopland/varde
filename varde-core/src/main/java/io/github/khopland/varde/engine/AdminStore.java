@@ -50,7 +50,7 @@ final class AdminStore {
             del AS (
                 DELETE FROM varde.run_queue q
                 WHERE q.task_id IN (SELECT task_id FROM target) AND q.state IN (0, 2)
-                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
             ),
             ins AS (
                 INSERT INTO varde.task_outcome (
@@ -60,6 +60,7 @@ final class AdminStore {
                 FROM del d
                 RETURNING topic_id AS tid
             ),
+            %s,
             marked AS (
                 UPDATE varde.run_queue q
                 SET cancel_requested_at = COALESCE(q.cancel_requested_at, ?)
@@ -69,7 +70,7 @@ final class AdminStore {
             SELECT u.tid, count(*)::int
             FROM (SELECT tid FROM ins UNION ALL SELECT tid FROM marked) u
             GROUP BY u.tid
-            """.formatted(targetSql);
+            """.formatted(targetSql, BatchSql.track("del", BatchSql.CANCELLED));
         params.add(ts);
         params.add(ts);
         return executeTopicEffect(conn, sql, params);
@@ -86,7 +87,7 @@ final class AdminStore {
             WITH del AS (
                 DELETE FROM varde.run_queue q
                 WHERE q.topic_id = ? AND q.identifier = ? AND q.claims = 0 AND q.state IN (0, 2)
-                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
             ),
             ins AS (
                 INSERT INTO varde.task_outcome (
@@ -95,9 +96,10 @@ final class AdminStore {
                 SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 2, d.claims, d.failures
                 FROM del d
                 RETURNING 1
-            )
+            ),
+            %s
             SELECT count(*)::int FROM ins
-            """;
+            """.formatted(BatchSql.track("del", BatchSql.CANCELLED));
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setShort(1, topicId);
             ps.setString(2, identifier);
@@ -127,8 +129,9 @@ final class AdminStore {
                 DELETE FROM varde.dead_letter d
                 WHERE d.task_id IN (SELECT task_id FROM target)
                 RETURNING d.task_id, d.topic_id, d.identifier, d.content_type, d.payload, d.headers, d.system_meta,
-                          d.parent_id, d.root_id
+                          d.parent_id, d.root_id, d.batch_id
             ),
+            %s,
             src AS MATERIALIZED (
                 SELECT s.*, nextval('varde.task_id_seq') AS new_id
                 FROM (SELECT * FROM del ORDER BY task_id ASC) s
@@ -147,16 +150,16 @@ final class AdminStore {
             rq AS (
                 INSERT INTO varde.run_queue (
                     task_id, created_at, topic_id, lane_shard, identifier,
-                    dedup_key, coalescable, state, priority, run_at
+                    dedup_key, coalescable, state, priority, run_at, batch_id
                 )
                 SELECT s.new_id, ?, s.topic_id,
                        CASE WHEN COALESCE(t.ordering, 0) = 1 THEN (hashtext(s.identifier) & 63)::smallint END,
-                       s.identifier, NULL, false, 0, 1, ?
+                       s.identifier, NULL, false, 0, 1, ?, s.batch_id
                 FROM src s
                 LEFT JOIN varde.topic t ON t.id = s.topic_id
             )
             SELECT s.topic_id, count(*)::int FROM src s GROUP BY s.topic_id
-            """.formatted(targetSql);
+            """.formatted(targetSql, BatchSql.deadLetterMoved("del", true));
         params.add(ts);
         params.add(ts);
         params.add(ts);
@@ -172,10 +175,15 @@ final class AdminStore {
     ) throws SQLException {
         Instant now = clock.txNow(conn);
         String deleteSql = """
-            DELETE FROM varde.dead_letter d
-            WHERE d.task_id = ? AND d.topic_id = ?
-            RETURNING task_id, topic_id, identifier, content_type, payload, headers, system_meta, parent_id, root_id
-            """;
+            WITH del AS (
+                DELETE FROM varde.dead_letter d
+                WHERE d.task_id = ? AND d.topic_id = ?
+                RETURNING task_id, topic_id, identifier, content_type, payload, headers, system_meta, parent_id,
+                          root_id, batch_id
+            ),
+            %s
+            SELECT * FROM del
+            """.formatted(BatchSql.deadLetterMoved("del", true));
         RevivedRow row;
         try (PreparedStatement ps = conn.prepareStatement(deleteSql)) {
             ps.setLong(1, taskId);
@@ -240,13 +248,13 @@ final class AdminStore {
         String insertQueue = """
             INSERT INTO varde.run_queue (
                 task_id, created_at, topic_id, lane_shard, identifier,
-                dedup_key, coalescable, state, priority, run_at
+                dedup_key, coalescable, state, priority, run_at, batch_id
             )
             SELECT ?, ?, ?,
                    CASE WHEN COALESCE((SELECT ordering FROM varde.topic WHERE id = ?), 0) = 1
                         THEN (hashtext(?) & 63)::smallint
                         ELSE NULL::smallint END,
-                   ?, NULL, false, 0, 1, ?
+                   ?, NULL, false, 0, 1, ?, ?
             """;
         try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
             ps.setLong(1, newId);
@@ -256,6 +264,7 @@ final class AdminStore {
             ps.setString(5, row.identifier());
             ps.setString(6, row.identifier());
             ps.setTimestamp(7, ts);
+            setNullableLong(ps, 8, row.batchId());
             ps.executeUpdate();
         }
         return newId;
@@ -273,8 +282,10 @@ final class AdminStore {
             del AS (
                 DELETE FROM varde.dead_letter d
                 WHERE d.task_id IN (SELECT task_id FROM target)
-                RETURNING d.task_id, d.created_at, d.topic_id, d.identifier, d.claims, d.failures, d.last_error
+                RETURNING d.task_id, d.created_at, d.topic_id, d.identifier, d.claims, d.failures, d.last_error,
+                          d.batch_id
             ),
+            %s,
             ins AS (
                 INSERT INTO varde.task_outcome (
                     task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
@@ -285,7 +296,7 @@ final class AdminStore {
                 RETURNING topic_id AS tid
             )
             SELECT ins.tid, count(*)::int FROM ins GROUP BY ins.tid
-            """.formatted(targetSql);
+            """.formatted(targetSql, BatchSql.deadLetterMoved("del", false));
         params.add(ts);
         return executeTopicEffect(conn, sql, params);
     }
@@ -1185,6 +1196,8 @@ final class AdminStore {
         Long parentId = rs.wasNull() ? null : rawParent;
         long rawRoot = rs.getLong(9);
         Long rootId = rs.wasNull() ? null : rawRoot;
+        long rawBatch = rs.getLong(10);
+        Long batchId = rs.wasNull() ? null : rawBatch;
         String headers = rs.getString(6);
         String systemMeta = rs.getString(7);
         return new RevivedRow(
@@ -1196,7 +1209,8 @@ final class AdminStore {
             headers != null ? headers : "{}",
             systemMeta != null ? systemMeta : "{}",
             parentId,
-            rootId
+            rootId,
+            batchId
         );
     }
 
@@ -1218,6 +1232,7 @@ final class AdminStore {
         String headersJson,
         String systemMetaJson,
         @Nullable Long parentId,
-        @Nullable Long rootId
+        @Nullable Long rootId,
+        @Nullable Long batchId
     ) {}
 }

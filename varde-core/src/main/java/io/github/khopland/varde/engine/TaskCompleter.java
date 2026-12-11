@@ -43,12 +43,7 @@ final class TaskCompleter {
         return finishActiveBatch(conn, nodeId, taskIds, claims, (short) 2);
     }
 
-    private int finishActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, short outcomeCode)
-            throws SQLException {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        String sql = """
+    private static final String SQL_FINISH_ACTIVE = """
             WITH uniq AS (
                 SELECT DISTINCT u.id, u.claims
                 FROM unnest(?, ?) AS u(id, claims)
@@ -60,8 +55,9 @@ final class TaskCompleter {
                   AND q.claims  = u.claims
                   AND q.node_id = ?
                   AND q.state   = 1
-                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
-            )
+                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
+            ),
+            %s
             INSERT INTO varde.task_outcome (
                 task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
             )
@@ -69,6 +65,19 @@ final class TaskCompleter {
                    d.topic_id, d.identifier, ?, d.claims, d.failures
             FROM del d
             """;
+
+    private static final String SQL_FINISH_ACTIVE_SUCCEEDED =
+        SQL_FINISH_ACTIVE.formatted(BatchSql.track("del", BatchSql.SUCCEEDED));
+
+    private static final String SQL_FINISH_ACTIVE_CANCELLED =
+        SQL_FINISH_ACTIVE.formatted(BatchSql.track("del", BatchSql.CANCELLED));
+
+    private int finishActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, short outcomeCode)
+            throws SQLException {
+        if (taskIds.length == 0) {
+            return 0;
+        }
+        String sql = outcomeCode == 2 ? SQL_FINISH_ACTIVE_CANCELLED : SQL_FINISH_ACTIVE_SUCCEEDED;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
@@ -79,12 +88,7 @@ final class TaskCompleter {
         }
     }
 
-    int filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
-            throws SQLException {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        String sql = """
+    private static final String SQL_FILTER = """
             WITH uniq AS (
                 SELECT DISTINCT ON (u.id) u.id, u.claims, u.reason
                 FROM unnest(?, ?, ?) AS u(id, claims, reason)
@@ -97,15 +101,23 @@ final class TaskCompleter {
                   AND q.claims  = u.claims
                   AND q.node_id = ?
                   AND q.state   = 1
-                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, u.reason
-            )
+                RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, u.reason, q.batch_id
+            ),
+            %s
             INSERT INTO varde.task_outcome (
                 task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
             )
             SELECT d.task_id, d.created_at, (now() + (?::bigint * interval '1 microsecond')),
                    d.topic_id, d.identifier, 5, d.claims, d.failures, d.reason
             FROM del d
-            """;
+            """.formatted(BatchSql.track("del", BatchSql.FILTERED));
+
+    int filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
+            throws SQLException {
+        if (taskIds.length == 0) {
+            return 0;
+        }
+        String sql = SQL_FILTER;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
@@ -168,7 +180,7 @@ final class TaskCompleter {
               AND q.claims  = u.claims
               AND q.node_id = ?
               AND q.state   = 1
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
         ),
         del_stats AS (
             SELECT count(*)::int AS done_count FROM del
@@ -187,7 +199,7 @@ final class TaskCompleter {
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
             )
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
         ),
         ins_outcomes AS (
             INSERT INTO varde.task_outcome (
@@ -201,6 +213,7 @@ final class TaskCompleter {
                    c.topic_id, c.identifier, 2, c.claims, c.failures
             FROM cancelled c
         ),
+        %s,
         picked AS (
             SELECT q.ctid AS tid, q.task_id
             FROM varde.run_queue q
@@ -239,7 +252,7 @@ final class TaskCompleter {
                NULL::int, NULL::smallint, NULL::boolean, NULL::boolean, NULL::timestamptz
         FROM claimed cl
         JOIN varde.task_body b ON b.created_at = cl.created_at AND b.id = cl.task_id
-        """;
+        """.formatted(BatchSql.track("del", BatchSql.SUCCEEDED, "cancelled", BatchSql.CANCELLED));
 
     /**
      * Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics: completes {@code doneTaskIds},
@@ -275,7 +288,7 @@ final class TaskCompleter {
               AND q.claims  = u.claims
               AND q.node_id = ?
               AND q.state   = 1
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
         ),
         del_stats AS (
             SELECT count(*)::int AS done_count FROM del
@@ -288,6 +301,7 @@ final class TaskCompleter {
                    d.topic_id, d.identifier, 1, d.claims, d.failures
             FROM del d
         ),
+        %s,
         locked_shards AS MATERIALIZED (
             SELECT g.o AS off, sh.s AS lane_shard
             FROM generate_series(
@@ -324,7 +338,7 @@ final class TaskCompleter {
         FROM del_stats ds
         CROSS JOIN ts
         LEFT JOIN ctx c ON true
-        """;
+        """.formatted(BatchSql.track("del", BatchSql.SUCCEEDED));
 
     List<ClaimedRow> completeAndClaim(
         Connection conn,
@@ -651,19 +665,20 @@ final class TaskCompleter {
             DELETE FROM varde.run_queue q
             USING dead_in d
             WHERE q.task_id = d.id
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err
-        )
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err, q.batch_id
+        ),
+        %s
         INSERT INTO varde.dead_letter (
             task_id, topic_id, identifier, claims, failures,
             created_at, dead_at, content_type, payload, headers, system_meta, last_error,
-            parent_id, root_id
+            parent_id, root_id, batch_id
         )
         SELECT d.task_id, d.topic_id, d.identifier, d.claims, d.new_failures,
                d.created_at, ?, b.content_type, b.payload, b.headers, b.system_meta, d.err,
-               b.parent_id, b.root_id
+               b.parent_id, b.root_id, d.batch_id
         FROM del_dead d
         JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
-        """;
+        """.formatted(BatchSql.track("del_dead", BatchSql.DEAD_LETTERED));
 
     /** RTT 2 fast path for cancel-honored-only fail batches. */
     static final String SQL_FAIL_APPLY_CANCELS = """
@@ -675,14 +690,15 @@ final class TaskCompleter {
             DELETE FROM varde.run_queue q
             USING cancel_in c
             WHERE q.task_id = c.id
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err
-        )
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err, q.batch_id
+        ),
+        %s
         INSERT INTO varde.task_outcome (
             task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
         )
         SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 2, d.claims, d.failures, d.err
         FROM del_cancel d
-        """;
+        """.formatted(BatchSql.track("del_cancel", BatchSql.CANCELLED));
 
     /** RTT 2 combined CTE for mixed fail batches (retries + dead letters + cancel-honored in 1 RTT). */
     static final String SQL_FAIL_APPLY_MIXED = "WITH " + ERR_CTES + """
@@ -694,7 +710,7 @@ final class TaskCompleter {
             DELETE FROM varde.run_queue q
             USING cancel_in c
             WHERE q.task_id = c.id
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err, q.batch_id
         ),
         ins_cancel AS (
             INSERT INTO varde.task_outcome (
@@ -711,20 +727,21 @@ final class TaskCompleter {
             DELETE FROM varde.run_queue q
             USING dead_in d
             WHERE q.task_id = d.id
-            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err
+            RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err, q.batch_id
         ),
         ins_dead AS (
             INSERT INTO varde.dead_letter (
                 task_id, topic_id, identifier, claims, failures,
                 created_at, dead_at, content_type, payload, headers, system_meta, last_error,
-                parent_id, root_id
+                parent_id, root_id, batch_id
             )
             SELECT d.task_id, d.topic_id, d.identifier, d.claims, d.new_failures,
                    d.created_at, ?, b.content_type, b.payload, b.headers, b.system_meta, d.err,
-                   b.parent_id, b.root_id
+                   b.parent_id, b.root_id, d.batch_id
             FROM del_dead d
             JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
-        )
+        ),
+        %s
         UPDATE varde.run_queue q
         SET state               = r.next_state,
             node_id             = NULL,
@@ -738,7 +755,7 @@ final class TaskCompleter {
         FROM unnest(?::bigint[], ?::int2[], ?::int4[], ?::timestamptz[], ?::timestamptz[])
              AS r(id, next_state, new_failures, first_failed_at, next_run)
         WHERE q.task_id = r.id
-        """;
+        """.formatted(BatchSql.track("del_cancel", BatchSql.CANCELLED, "del_dead", BatchSql.DEAD_LETTERED));
 
     /**
      * Fails a batch of active tasks (fenced by {@code task_id, claims, node_id, state = 1}) in 2 RTTs total

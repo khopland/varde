@@ -242,6 +242,10 @@ final class PartitionManager {
     /**
      * Detaches a partition without blocking concurrent reads/writes using
      * {@code DETACH PARTITION CONCURRENTLY} (must run in autocommit mode), then drops it.
+     *
+     * <p>The caller must hold the {@code partition-detach} lease in {@code varde.maintenance_lock} so two
+     * nodes never detach at once. (A session advisory lock taken here would break behind PgBouncer in
+     * transaction mode: the lock and its unlock can run on different server connections.)
      */
     boolean detachAndDropPartitionConcurrently(Connection autoCommitConn, ExpiredPartition part) throws SQLException {
         if (!"task_outcome".equals(part.parentRel()) && !"task_body".equals(part.parentRel())) {
@@ -249,16 +253,6 @@ final class PartitionManager {
         }
         if (!SAFE_PARTITION_IDENT.matcher(part.partitionRel()).matches()) {
             throw new IllegalArgumentException("Unexpected partition name: " + part.partitionRel());
-        }
-        boolean locked = false;
-        try (PreparedStatement ps = autoCommitConn.prepareStatement("SELECT pg_try_advisory_lock(1003, 2)")) {
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                locked = rs.getBoolean(1);
-            }
-        }
-        if (!locked) {
-            return false;
         }
         try (Statement st = autoCommitConn.createStatement()) {
             String detachSql = part.detachPending()
@@ -274,12 +268,6 @@ final class PartitionManager {
             }
             st.execute("DROP TABLE IF EXISTS varde." + part.partitionRel());
             return true;
-        } finally {
-            try (PreparedStatement ps = autoCommitConn.prepareStatement("SELECT pg_advisory_unlock(1003, 2)")) {
-                ps.execute();
-            } catch (SQLException ignored) {
-                // Connection closing will also release session advisory locks
-            }
         }
     }
 

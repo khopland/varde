@@ -273,6 +273,19 @@ public interface VardeAdmin {
     /** Single-query queue depth and oldest-task age snapshot for every topic in the store. */
     List<TopicQueueSnapshot> queueSnapshots();
 
+    /**
+     * Size, estimated bloat and validity of every {@code varde.run_queue} index, from catalog statistics
+     * (cheap: no index scan). Bloat is an estimate from the entry count at the last vacuum or analyze and
+     * the average key width; it reads 0 for an index that has never been vacuumed or analyzed.
+     */
+    List<IndexStats> indexStats();
+
+    /**
+     * One {@code run_queue} index. {@code estimatedBloat} is the estimated dead-space fraction (0..1);
+     * {@code valid} is false while a concurrent build or rebuild is incomplete or after one failed.
+     */
+    record IndexStats(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
+
     record TopicStats(long ready, long active, long scheduled, long deadLetter) {}
 
     /** Result of {@link #deleteTopic(String)}: the deleted topic and how many rows went with it. */

@@ -1,5 +1,9 @@
 package io.github.khopland.varde.junit;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -51,6 +55,29 @@ class ManualProcessingTest {
         return ext.varde().admin();
     }
 
+    private String dbState() {
+        StringBuilder sb = new StringBuilder("clockOffset=" + ext.clockOffset() + "\n");
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            for (String sql : List.of(
+                "SELECT task_id, state, claims, failures, lease_requeues, run_at, node_id, now() AS db_now FROM varde.run_queue",
+                "SELECT task_id, outcome, claims, failures, completed_at FROM varde.task_outcome",
+                "SELECT id, heartbeat_at, expires_at, stopped_at FROM varde.node")) {
+                try (ResultSet rs = st.executeQuery(sql)) {
+                    int cols = rs.getMetaData().getColumnCount();
+                    while (rs.next()) {
+                        for (int i = 1; i <= cols; i++) {
+                            sb.append(rs.getMetaData().getColumnLabel(i)).append('=').append(rs.getObject(i)).append(' ');
+                        }
+                        sb.append('\n');
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            sb.append("(state query failed: ").append(e.getMessage()).append(')');
+        }
+        return sb.toString();
+    }
+
     @Test
     void nothingRunsUntilTheTestDrainsTheTopic() throws Exception {
         assertThat(ext.tester().isManualProcessing()).isTrue();
@@ -83,12 +110,14 @@ class ManualProcessingTest {
         try (VardeTester.Hold _ = ext.tester().claimOnly(FLAKY)) {
             ext.tester().awaitIdle();
         }
-        assertThat(handled).containsExactly("flaky:0");
+        // Seen once in ~460 CPU-starved runs: the retry ran again at once despite its 10 min delay.
+        // Dump the row so the next occurrence shows whether run_at, the clock or the node was off.
+        assertThat(handled).as(this::dbState).containsExactly("flaky:0");
 
         // The retry becomes due, housekeeping promotes it to ready, but nobody claims it unasked
         ext.advanceClock(Duration.ofMinutes(11));
         Thread.sleep(300);
-        assertThat(handled).containsExactly("flaky:0");
+        assertThat(handled).as(this::dbState).containsExactly("flaky:0");
         assertThat(admin().stats(FLAKY).ready()).isEqualTo(1);
 
         ext.tester().drain(FLAKY);

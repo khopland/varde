@@ -26,6 +26,7 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 public final class VardeExtension implements BeforeEachCallback, AfterEachCallback {
 
     private final List<Consumer<Varde.Builder>> customizers = new ArrayList<>();
+    private boolean manualProcessing;
     private VardeTestClock clock = new VardeTestClock();
     private final @Nullable Supplier<DataSource> externalDataSourceSupplier;
 
@@ -52,6 +53,16 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
     /** Creates an extension resolving a caller-managed {@link DataSource} before each test. */
     public static VardeExtension withDataSource(Supplier<DataSource> dataSourceSupplier) {
         return new VardeExtension(Objects.requireNonNull(dataSourceSupplier, "dataSourceSupplier"));
+    }
+
+    /**
+     * Starts each test's engine in manual processing mode: workers only run tasks inside
+     * {@code tester().drain(...)}, {@code drainOnly(...)} or a {@code claimOnly(...)} hold.
+     * See {@link VardeTester#setManualProcessing(boolean)}.
+     */
+    public VardeExtension manualProcessing() {
+        this.manualProcessing = true;
+        return this;
     }
 
     public VardeExtension configure(Consumer<Varde.Builder> customizer) {
@@ -88,7 +99,11 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         }
         Varde engine = builder.build();
         clock.attach(engine);
-        this.tester = VardeTester.of(List.of(engine), clock::advance, clock::reset);
+        VardeTester tester = VardeTester.of(List.of(engine), clock::advance, clock::reset);
+        if (manualProcessing) {
+            tester.setManualProcessing(true); // before start, so no worker claims anything unasked
+        }
+        this.tester = tester;
         engine.start();
         this.varde = engine;
     }

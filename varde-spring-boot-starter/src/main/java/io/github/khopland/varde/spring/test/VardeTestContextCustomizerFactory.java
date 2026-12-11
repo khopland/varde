@@ -22,6 +22,7 @@ import org.springframework.test.context.TestContextAnnotationUtils;
 final class VardeTestContextCustomizerFactory implements ContextCustomizerFactory {
 
     static final String EMBEDDED_POSTGRES_PROPERTY = "varde.test.embedded-postgres";
+    static final String PROCESSING_PROPERTY = "varde.test.processing";
     static final String PROPERTY_SOURCE_NAME = "vardeTestDefaults";
 
     @Override
@@ -30,17 +31,18 @@ final class VardeTestContextCustomizerFactory implements ContextCustomizerFactor
         List<ContextConfigurationAttributes> configAttributes
     ) {
         VardeTest annotation = TestContextAnnotationUtils.findMergedAnnotation(testClass, VardeTest.class);
-        return annotation == null ? null : new Customizer(annotation.embeddedPostgres());
+        return annotation == null ? null : new Customizer(annotation.embeddedPostgres(), annotation.processing());
     }
 
     /** Record equality keeps Spring's context cache keyed by the settings that change the context. */
-    private record Customizer(boolean embeddedPostgres) implements ContextCustomizer {
+    private record Customizer(boolean embeddedPostgres, VardeTest.Processing processing) implements ContextCustomizer {
 
         @Override
         public void customizeContext(ConfigurableApplicationContext context, MergedContextConfiguration mergedConfig) {
             ConfigurableEnvironment env = context.getEnvironment();
             MapPropertySource defaults = new MapPropertySource(PROPERTY_SOURCE_NAME, Map.of(
                 EMBEDDED_POSTGRES_PROPERTY, Boolean.toString(embeddedPostgres),
+                PROCESSING_PROPERTY, processing.name(),
                 "varde.manage-partitions", "false",
                 "varde.heartbeat-interval", "200ms",
                 "varde.node-lease", "2s"

@@ -27,6 +27,8 @@ import org.springframework.test.context.TestExecutionListeners;
  *       {@code @ServiceConnection}, and no {@code spring.datasource.url});</li>
  *   <li>applies fast test defaults ({@code varde.manage-partitions=false}, 200 ms heartbeat,
  *       2 s node lease), which {@code @SpringBootTest(properties = ...)} can still override;</li>
+ *   <li>optionally holds all background processing ({@code processing = MANUAL}) so tasks only
+ *       run when the test drains a topic;</li>
  *   <li>calls {@link VardeTester#reset()} after every test method, so test methods (and test
  *       classes sharing the same configuration) reuse one cached context without
  *       {@code @DirtiesContext}.</li>
@@ -52,4 +54,19 @@ public @interface VardeTest {
 
     /** Whether to call {@link VardeTester#reset()} after each test method. Default {@code true}. */
     boolean resetAfterEach() default true;
+
+    /**
+     * How workers pick up tasks. {@link Processing#AUTO} (default) runs them in the background as in
+     * production; {@link Processing#MANUAL} only runs them inside {@code VardeTester.drain},
+     * {@code drainOnly} or a {@code claimOnly} hold (see {@link VardeTester#setManualProcessing(boolean)}).
+     */
+    Processing processing() default Processing.AUTO;
+
+    /** Worker processing mode for {@link VardeTest#processing()}. */
+    enum Processing {
+        /** Workers claim tasks in the background, as in production. */
+        AUTO,
+        /** Workers only claim tasks while the test drains a topic, so intermediate state never races. */
+        MANUAL
+    }
 }

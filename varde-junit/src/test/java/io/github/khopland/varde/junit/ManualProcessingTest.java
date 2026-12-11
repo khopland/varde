@@ -1,0 +1,116 @@
+package io.github.khopland.varde.junit;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeAdmin;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * {@link VardeExtension#manualProcessing()}: workers only claim inside {@code drain}, {@code drainOnly}
+ * or a {@code claimOnly} hold, so intermediate state can be asserted without racing them.
+ */
+class ManualProcessingTest {
+
+    private static final TopicRef<String> UP = TopicRef.of("manual-up", String.class);
+    private static final TopicRef<String> DOWN = TopicRef.of("manual-down", String.class);
+    private static final TopicRef<String> FLAKY = TopicRef.of("manual-flaky", String.class);
+
+    private final List<String> handled = new CopyOnWriteArrayList<>();
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> {
+        TopicOptions fast = TopicOptions.builder().concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(10)).build();
+        b.topic(UP, fast, task -> {
+            handled.add("up:" + task.payload());
+            task.push(DOWN, task.identifier(), task.payload());
+            return Decision.success();
+        });
+        b.topic(DOWN, fast, task -> {
+            handled.add("down:" + task.payload());
+            return Decision.success();
+        });
+        b.topic(FLAKY, fast, task -> {
+            handled.add("flaky:" + task.failures());
+            return task.failures() == 0
+                ? Decision.retryAfter(Duration.ofMinutes(10), new IllegalStateException("first attempt"))
+                : Decision.success();
+        });
+    });
+
+    private VardeAdmin admin() {
+        return ext.varde().admin();
+    }
+
+    @Test
+    void nothingRunsUntilTheTestDrainsTheTopic() throws Exception {
+        assertThat(ext.tester().isManualProcessing()).isTrue();
+        ext.varde().push(TaskDraft.of(UP, "a", "a"));
+
+        // Pushes wake the workers and they poll every 10 ms, but every topic is held
+        Thread.sleep(300);
+        ext.tester().awaitIdle();
+        assertThat(handled).isEmpty();
+        assertThat(admin().stats(UP)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+    }
+
+    @Test
+    void drainRunsOnlyTheDrainedTopicAndDownstreamWorkStaysQueued() throws Exception {
+        ext.varde().push(TaskDraft.of(UP, "a", "a"));
+        ext.tester().drain(UP);
+        assertThat(handled).containsExactly("up:a");
+
+        Thread.sleep(300);
+        assertThat(handled).containsExactly("up:a");
+        assertThat(admin().stats(DOWN)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+
+        ext.tester().drain(DOWN);
+        assertThat(handled).containsExactly("up:a", "down:a");
+    }
+
+    @Test
+    void retriesWaitForTheNextDrainEvenAfterTheClockMoves() throws Exception {
+        ext.varde().push(TaskDraft.of(FLAKY, "f", "f"));
+        try (VardeTester.Hold _ = ext.tester().claimOnly(FLAKY)) {
+            ext.tester().awaitIdle();
+        }
+        assertThat(handled).containsExactly("flaky:0");
+
+        // The retry becomes due, housekeeping promotes it to ready, but nobody claims it unasked
+        ext.advanceClock(Duration.ofMinutes(11));
+        Thread.sleep(300);
+        assertThat(handled).containsExactly("flaky:0");
+        assertThat(admin().stats(FLAKY).ready()).isEqualTo(1);
+
+        ext.tester().drain(FLAKY);
+        assertThat(handled).containsExactly("flaky:0", "flaky:1");
+    }
+
+    @Test
+    void resetKeepsManualModeAndCanBeSwitchedOff() throws Exception {
+        ext.varde().push(TaskDraft.of(UP, "a", "a"));
+        ext.tester().reset();
+        assertThat(ext.tester().isManualProcessing()).isTrue();
+
+        ext.varde().push(TaskDraft.of(UP, "b", "b"));
+        Thread.sleep(300);
+        assertThat(handled).isEmpty();
+
+        // Back to background processing: the queued task now runs without a drain
+        ext.tester().setManualProcessing(false);
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (handled.size() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(handled).containsExactly("up:b", "down:b");
+    }
+}

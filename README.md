@@ -364,6 +364,36 @@ class OrderFlowTest {
   test classes with the same configuration, therefore share one Spring context without leaking state into each other.
   Your own tables are not touched.
 
+### Race-free assertions with manual processing
+
+By default, workers claim tasks in the background just as in production. A check made right after `drainOnly` returns or a
+hold is released (for example "this downstream task is still queued", or "nothing ran") then races those workers. It
+usually passes on a fast laptop and fails on a busy CI runner. Manual processing removes the race. Every topic is
+held, so workers only claim tasks inside `drain` (which then behaves like `drainOnly`), `drainOnly`, or an open
+`claimOnly` hold. Every topic is held again as soon as those return:
+
+```java
+@RegisterExtension
+final VardeExtension ext = VardeExtension.create().manualProcessing().configure(...);
+
+// or, for Spring Boot tests:
+@SpringBootTest
+@VardeTest(processing = VardeTest.Processing.MANUAL)
+```
+
+```java
+varde.push(TaskDraft.of(ORDERS, "o-1", order));
+assertThat(admin.stats(ORDERS).ready()).isEqualTo(1);    // nothing can have claimed it
+tester.drain(ORDERS);                                    // runs ORDERS only
+assertThat(admin.stats(SHIPMENTS).ready()).isEqualTo(1); // the downstream push is still queued
+tester.drain(SHIPMENTS);
+```
+
+Pushes, admin actions and housekeeping still run, so delayed tasks whose real time has passed still become ready;
+only claiming waits for the test. `VardeTester.setManualProcessing(boolean)` switches the mode at runtime. Keep the
+default mode for tests that check background behaviour itself (cross-node wake-ups, polling, lease expiry), and in
+those tests wait for an outcome instead of sleeping for a fixed time.
+
 Recurring schedules also fire on real time, so a schedule with a very short interval can still push a task while
 `reset()` runs. Prefer intervals of minutes or longer and drive them with `advanceClock`.
 `examples/quickstart/src/test/java/com/example/quickstart/QuickstartTest.java` shows the whole setup.
@@ -423,6 +453,19 @@ mvn install
 mvn verify -f examples/quickstart
 mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--tasks=5000"
 ```
+
+Timing assumptions that only hold on a fast machine show up as flaky CI failures. To reproduce CI conditions locally,
+repeat tests under CPU starvation:
+
+```bash
+scripts/flake-hunt.sh 10 varde-junit 'VardeTesterTest,AdminBulkSelectorTest'  # runs, modules, optional -Dtest filter
+FLAKE_HUNT_HOGS=$(sysctl -n hw.ncpu) scripts/flake-hunt.sh 5 varde-junit       # macOS: add busy loops on every core
+```
+
+The script runs Maven with the `stress` profile, which sizes the test JVM for one CPU (`-XX:ActiveProcessorCount=1`).
+On Linux it also pins Maven, the test JVM and embedded Postgres to one core with `taskset`. Every pull request runs
+each test class it adds or changes 10 times this way (the `changed-tests-under-stress` job). The manual `flake-hunt`
+workflow runs whole modules under the same conditions.
 
 `--duration=1h --rate=1000` switches `varde-bench` to sustained load: a fixed-rate FIFO/SINGULAR mix (with 2% retries)
 for the given time, reporting push-to-start latency and, per task, transactions, WAL, SQL statements (when

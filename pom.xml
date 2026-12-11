@@ -267,4 +267,30 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!--
+      Reproduces slow-CI timing locally: the test JVM sizes its thread pools (and virtual-thread
+      carriers) for one CPU, so background workers and the test thread contend like on a busy
+      2-vCPU runner. Combine with scripts/flake-hunt.sh to repeat tests, which also pins the JVM
+      (and the embedded Postgres it forks) to one core with taskset where available.
+    -->
+    <profile>
+      <id>stress</id>
+      <build>
+        <pluginManagement>
+          <plugins>
+            <plugin>
+              <groupId>org.apache.maven.plugins</groupId>
+              <artifactId>maven-surefire-plugin</artifactId>
+              <configuration>
+                <argLine>-XX:ActiveProcessorCount=1</argLine>
+                <rerunFailingTestsCount>0</rerunFailingTestsCount>
+              </configuration>
+            </plugin>
+          </plugins>
+        </pluginManagement>
+      </build>
+    </profile>
+  </profiles>
 </project>

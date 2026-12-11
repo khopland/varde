@@ -15,6 +15,10 @@ on:
         description: 'Optional Surefire -Dtest filter (leave empty for all tests in modules)'
         type: string
         default: ''
+      stress:
+        description: 'Pin tests to one CPU core and size the JVM for one CPU (-Pstress)'
+        type: boolean
+        default: true
       stop_on_failure:
         description: 'Stop immediately on first failing iteration to save CI minutes'
         type: boolean
@@ -50,6 +54,7 @@ jobs:
           MODULES: ${{ inputs.modules }}
           TEST_FILTER: ${{ inputs.test }}
           STOP_ON_FAILURE: ${{ inputs.stop_on_failure }}
+          STRESS: ${{ inputs.stress }}
         run: |
           passed=0
           failed=0
@@ -59,12 +64,18 @@ jobs:
             echo "- Modules: \`$MODULES\`"
             echo "- Filter: \`${TEST_FILTER:-<all>}\`"
             echo "- Iterations requested: \`$RUNS\`"
+            echo "- Stress (one CPU core): \`$STRESS\`"
             echo ""
             echo "| Run | Result | Duration |"
             echo "| --- | --- | --- |"
           } >> "$GITHUB_STEP_SUMMARY"
 
           extra_args=()
+          pin=()
+          if [ "$STRESS" = "true" ]; then
+            extra_args+=("-Pstress")
+            pin=(taskset -c 0)
+          fi
           if [ -n "$TEST_FILTER" ]; then
             extra_args+=("-Dtest=$TEST_FILTER" "-Dsurefire.failIfNoSpecifiedTests=false")
           fi
@@ -72,7 +83,7 @@ jobs:
           for i in $(seq 1 "$RUNS"); do
             echo "::group::Iteration $i / $RUNS"
             start_s=$(date +%s)
-            if mvn -B -ntp -pl "$MODULES" test "${extra_args[@]}"; then
+            if "${pin[@]}" mvn -B -ntp -pl "$MODULES" test "${extra_args[@]}"; then
               end_s=$(date +%s)
               passed=$((passed + 1))
               echo "| $i | PASS | $((end_s - start_s))s |" >> "$GITHUB_STEP_SUMMARY"

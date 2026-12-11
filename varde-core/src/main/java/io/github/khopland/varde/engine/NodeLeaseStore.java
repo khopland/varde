@@ -4,9 +4,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -78,67 +78,102 @@ final class NodeLeaseStore {
         }
     }
 
+    /**
+     * Shared head of both heartbeat variants: the lease renewal. Every later CTE is gated on
+     * {@code (SELECT r.id FROM renew r)}, which is {@code NULL} when the node was stopped or its lease had
+     * already expired, so a fenced node flushes no progress and sees no active rows.
+     */
+    private static final String SQL_TICK_HEAD = """
+        WITH clk AS (
+            SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS ts
+        ),
+        renew AS (
+            UPDATE varde.node n
+            SET heartbeat_at = clk.ts,
+                expires_at   = clk.ts + (?::bigint * interval '1 millisecond')
+            FROM clk
+            WHERE n.id = ?
+              AND n.stopped_at IS NULL
+              AND n.expires_at > clk.ts
+            RETURNING n.id
+        ),
+        """;
+
+    private static final String SQL_TICK_TAIL = """
+        active AS (
+            SELECT q.task_id, q.claims, q.cancel_requested_at IS NOT NULL AS cancel_requested
+            FROM varde.run_queue q
+            WHERE q.node_id = (SELECT r.id FROM renew r)
+              AND q.state = 1
+        )
+        SELECT (SELECT r.id FROM renew r) IS NOT NULL AS alive, clk.ts, a.task_id, a.claims, a.cancel_requested
+        FROM clk
+        LEFT JOIN active a ON true
+        """;
+
+    /** 1-RTT heartbeat: renew the lease, then read this node's active rows and cancel flags. */
+    static final String SQL_TICK = SQL_TICK_HEAD + SQL_TICK_TAIL;
+
+    /**
+     * 1-RTT heartbeat with a progress flush: renew, apply the buffered progress updates (fenced on
+     * {@code (task_id, claims, node_id, state = 1)}), then read the active rows. The flush and the read share
+     * the statement snapshot; the read never looks at progress columns, so their relative order is irrelevant.
+     */
+    static final String SQL_TICK_WITH_PROGRESS = SQL_TICK_HEAD + """
+        prog AS (
+            UPDATE varde.run_queue q
+            SET progress         = u.pct,
+                progress_message = u.msg,
+                progress_at      = (SELECT c.ts FROM clk c)
+            FROM unnest(?::bigint[], ?::int4[], ?::int2[], ?::text[]) AS u(id, claims, pct, msg)
+            WHERE q.task_id = u.id
+              AND q.claims  = u.claims
+              AND q.node_id = (SELECT r.id FROM renew r)
+              AND q.state   = 1
+        ),
+        """ + SQL_TICK_TAIL;
+
+    /**
+     * Heartbeat in a single statement (1 wire RTT when run with {@code autoCommit = true}): lease renewal,
+     * optional progress flush and active-task / cancel-flag read, all gated on the renewal succeeding.
+     */
     TickResult nodeTick(Connection conn, long nodeId, Duration lease, List<ProgressUpdate> progress)
             throws SQLException {
         long offsetMicros = clock.offsetMicros();
-        String renewSql = """
-            WITH clk AS (
-                SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS ts
-            ),
-            upd AS (
-                UPDATE varde.node n
-                SET heartbeat_at = clk.ts,
-                    expires_at   = clk.ts + (?::bigint * interval '1 millisecond')
-                FROM clk
-                WHERE n.id = ?
-                  AND n.stopped_at IS NULL
-                  AND n.expires_at > clk.ts
-                RETURNING n.id
-            )
-            SELECT EXISTS(SELECT 1 FROM upd) AS alive, clk.ts FROM clk
-            """;
-        boolean alive;
-        Instant now;
-        try (PreparedStatement ps = conn.prepareStatement(renewSql)) {
+        boolean withProgress = !progress.isEmpty();
+        boolean alive = false;
+        Instant now = null;
+        Set<Long> cancelled = new HashSet<>();
+        List<Long> activeIdList = new ArrayList<>();
+        List<Integer> activeClaimList = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(withProgress ? SQL_TICK_WITH_PROGRESS : SQL_TICK)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, lease.toMillis());
             ps.setLong(3, nodeId);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                alive = rs.getBoolean(1);
-                now = rs.getTimestamp(2).toInstant();
+            if (withProgress) {
+                bindProgress(conn, ps, 4, progress);
             }
-        }
-        if (!alive) {
-            return new TickResult(false, now, Set.of(), new long[0], new int[0]);
-        }
-
-        if (!progress.isEmpty()) {
-            flushProgress(conn, nodeId, progress, now);
-        }
-
-        String activeSql = """
-            SELECT task_id, claims, cancel_requested_at IS NOT NULL AS cancel_requested
-            FROM varde.run_queue
-            WHERE node_id = ? AND state = 1
-            """;
-        Set<Long> cancelled = new HashSet<>();
-        java.util.List<Long> activeIdList = new java.util.ArrayList<>();
-        java.util.List<Integer> activeClaimList = new java.util.ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(activeSql)) {
-            ps.setLong(1, nodeId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    long taskId = rs.getLong(1);
-                    int claims = rs.getInt(2);
-                    boolean cancelReq = rs.getBoolean(3);
+                    alive = rs.getBoolean(1);
+                    now = rs.getTimestamp(2).toInstant();
+                    long taskId = rs.getLong(3);
+                    if (rs.wasNull()) {
+                        continue;
+                    }
                     activeIdList.add(taskId);
-                    activeClaimList.add(claims);
-                    if (cancelReq) {
+                    activeClaimList.add(rs.getInt(4));
+                    if (rs.getBoolean(5)) {
                         cancelled.add(taskId);
                     }
                 }
             }
+        }
+        if (now == null) {
+            throw new SQLException("Heartbeat statement returned no row");
+        }
+        if (!alive) {
+            return new TickResult(false, now, Set.of(), new long[0], new int[0]);
         }
         long[] activeIds = new long[activeIdList.size()];
         int[] activeClaims = new int[activeClaimList.size()];
@@ -149,7 +184,7 @@ final class NodeLeaseStore {
         return new TickResult(true, now, cancelled, activeIds, activeClaims);
     }
 
-    private static void flushProgress(Connection conn, long nodeId, List<ProgressUpdate> progress, Instant now)
+    private static void bindProgress(Connection conn, PreparedStatement ps, int firstIndex, List<ProgressUpdate> progress)
             throws SQLException {
         int n = progress.size();
         Long[] ids = new Long[n];
@@ -163,26 +198,10 @@ final class NodeLeaseStore {
             pcts[i] = (short) p.percent();
             msgs[i] = p.message();
         }
-        String sql = """
-            UPDATE varde.run_queue q
-            SET progress         = u.pct,
-                progress_message = u.msg,
-                progress_at      = ?
-            FROM unnest(?, ?, ?, ?) AS u(id, claims, pct, msg)
-            WHERE q.task_id = u.id
-              AND q.claims  = u.claims
-              AND q.node_id = ?
-              AND q.state   = 1
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setTimestamp(1, Timestamp.from(now));
-            ps.setArray(2, conn.createArrayOf("bigint", ids));
-            ps.setArray(3, conn.createArrayOf("int4", claims));
-            ps.setArray(4, conn.createArrayOf("int2", pcts));
-            ps.setArray(5, conn.createArrayOf("text", msgs));
-            ps.setLong(6, nodeId);
-            ps.executeUpdate();
-        }
+        ps.setArray(firstIndex, conn.createArrayOf("bigint", ids));
+        ps.setArray(firstIndex + 1, conn.createArrayOf("int4", claims));
+        ps.setArray(firstIndex + 2, conn.createArrayOf("int2", pcts));
+        ps.setArray(firstIndex + 3, conn.createArrayOf("text", msgs));
     }
 
     int requeueOrphans(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {

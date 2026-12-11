@@ -776,7 +776,7 @@ public final class VardeEngine implements Varde {
     public int runHousekeepingOnce() {
         housekeepExecLock.lock();
         try {
-            PostgresProtocol.HousekeepResult res = inTransaction(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
+            PostgresProtocol.HousekeepResult res = inAutoCommit(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
             announceTopics(res.topicIds());
             return res.promoted() + res.expiredTtl() + res.requeued();
         } finally {
@@ -1351,7 +1351,8 @@ public final class VardeEngine implements Varde {
         List<PostgresProtocol.ProgressUpdate> batch = drainProgressUpdates();
         long startNanos = System.nanoTime();
         try {
-            PostgresProtocol.TickResult tick = inTransactionDirect(
+            // Single-statement tick in autoCommit: exactly 1 wire RTT per heartbeat
+            PostgresProtocol.TickResult tick = inAutoCommitDirect(
                 heartbeatDataSource,
                 conn -> protocol.nodeTick(conn, id, nodeLease, batch)
             );
@@ -1467,7 +1468,8 @@ public final class VardeEngine implements Varde {
                 PostgresProtocol.HousekeepResult res;
                 housekeepExecLock.lock();
                 try {
-                    res = inTransaction(
+                    // Each housekeeping statement is atomic on its own (phase 2 is fenced), so no COMMIT RTT
+                    res = inAutoCommit(
                         dataSource,
                         conn -> protocol.promoteAndExpire(conn, 500)
                     );
@@ -1679,6 +1681,49 @@ public final class VardeEngine implements Varde {
             if (acquired) {
                 dbInFlight.release();
             }
+        }
+    }
+
+    private <R> R inAutoCommit(DataSource ds, SqlWork<R> work) {
+        boolean acquired = false;
+        try {
+            dbInFlight.acquire();
+            acquired = true;
+            return inAutoCommitDirect(ds, work);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new VardeException("Interrupted waiting for DB slot", e);
+        } finally {
+            if (acquired) {
+                dbInFlight.release();
+            }
+        }
+    }
+
+    /**
+     * Runs {@code work} with {@code autoCommit = true}: every statement commits on its own, with no
+     * separate {@code BEGIN}/{@code COMMIT} round trip. Only for work whose statements are each atomic and
+     * safe to commit independently (the single-statement heartbeat, the fenced housekeeping phases).
+     */
+    private <R> R inAutoCommitDirect(DataSource ds, SqlWork<R> work) {
+        try (Connection conn = ds.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            if (!prevAuto) {
+                conn.setAutoCommit(true);
+            }
+            try {
+                return work.run(conn);
+            } finally {
+                if (!prevAuto && !conn.isClosed()) {
+                    try {
+                        conn.setAutoCommit(false);
+                    } catch (SQLException ignored) {
+                        // Connection may already be broken
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Database statement failed: " + e.getMessage(), e);
         }
     }
 

@@ -866,6 +866,7 @@ public final class VardeEngine implements Varde {
                 st.execute("DELETE FROM varde.run_queue");
                 st.execute("DELETE FROM varde.dead_letter");
                 st.execute("DELETE FROM varde.task_outcome");
+                st.execute("DELETE FROM varde.task_attempt_error");
                 st.execute("DELETE FROM varde.task_body");
                 return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
             }
@@ -1614,6 +1615,17 @@ public final class VardeEngine implements Varde {
         return total;
     }
 
+    /** Deletes attempt-error rows of finished tasks older than their topic's retention. Returns the rows deleted. */
+    public int pruneAttemptErrorsOnce() {
+        int total = 0;
+        int batch;
+        do {
+            batch = inTransaction(dataSource, conn -> protocol.pruneAttemptErrors(conn, PURGE_BATCH));
+            total += batch;
+        } while (batch >= PURGE_BATCH && !draining.get() && !closed.get());
+        return total;
+    }
+
     private void runMaintenance() {
         if (draining.get() || closed.get() || isFenced()) {
             return;
@@ -1634,6 +1646,11 @@ public final class VardeEngine implements Varde {
             pruneStoppedNodesOnce();
         } catch (RuntimeException e) {
             log.warn("Stopped-node prune failed: {}", e.getMessage());
+        }
+        try {
+            pruneAttemptErrorsOnce();
+        } catch (RuntimeException e) {
+            log.warn("Attempt-error prune failed: {}", e.getMessage());
         }
     }
 
@@ -3607,6 +3624,11 @@ public final class VardeEngine implements Varde {
         @Override
         public Optional<TaskSummary> find(long taskId) {
             return inTransaction(dataSource, conn -> protocol.findTask(conn, taskId));
+        }
+
+        @Override
+        public List<AttemptError> attemptErrors(long taskId) {
+            return inTransaction(dataSource, conn -> protocol.attemptErrors(conn, taskId));
         }
 
         @Override

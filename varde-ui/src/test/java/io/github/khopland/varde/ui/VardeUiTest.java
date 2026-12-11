@@ -149,6 +149,16 @@ class VardeUiTest {
             assertThat(dls.statusCode()).isEqualTo(200);
             assertThat(dls.body()).contains("ui-boom");
 
+            // Per-attempt history of the dead letter
+            HttpResponse<String> attempts = client.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/tasks/" + pushed.taskId() + "/attempts"))
+                    .header("Authorization", "Bearer secret")
+                    .GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(attempts.statusCode()).isEqualTo(200);
+            assertThat(attempts.body()).contains("\"attempt\":1").contains("ui-boom");
+
             // 5) POST without CSRF header -> 403 even with valid Authorization
             HttpResponse<String> noCsrf = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/" + pushed.taskId() + "/revive"))

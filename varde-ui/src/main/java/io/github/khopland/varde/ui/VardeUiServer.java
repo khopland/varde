@@ -225,6 +225,18 @@ public final class VardeUiServer implements AutoCloseable {
                 sendJson(ex, 200, encodeTaskSummaries(varde.admin().searchByIdentifier(ident, limit)));
                 return;
             }
+            String attemptsId = extractMiddle(path, "/api/tasks/", "/attempts");
+            if ("GET".equals(method) && attemptsId != null) {
+                long id;
+                try {
+                    id = Long.parseLong(attemptsId);
+                } catch (NumberFormatException e) {
+                    sendJson(ex, 400, "{\"error\":\"bad task id\"}");
+                    return;
+                }
+                sendJson(ex, 200, encodeAttempts(varde.admin().attemptErrors(id)));
+                return;
+            }
             String deadLetterTopic = extractMiddle(path, "/api/topics/", "/dead-letters");
             if ("GET".equals(method) && deadLetterTopic != null) {
                 String topic = decodePathSegment(deadLetterTopic);
@@ -555,6 +567,23 @@ public final class VardeUiServer implements AutoCloseable {
                 .append(",\"scheduled\":").append(r.scheduled())
                 .append(",\"deadLetter\":").append(r.deadLetter())
                 .append(",\"paused\":").append(r.paused())
+                .append('}');
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String encodeAttempts(List<VardeAdmin.AttemptError> list) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            VardeAdmin.AttemptError a = list.get(i);
+            sb.append("{\"attempt\":").append(a.attempt())
+                .append(",\"failedAt\":").append(q(a.failedAt().toString()))
+                .append(",\"node\":").append(a.node() != null ? q(a.node()) : "null")
+                .append(",\"kind\":").append(q(a.kind().name()))
+                .append(",\"error\":").append(a.error() != null ? q(a.error()) : "null")
                 .append('}');
         }
         return sb.append(']').toString();

@@ -2948,6 +2948,74 @@ public final class VardeEngine implements Varde {
         }
 
         @Override
+        public List<CompletedTask> outcomes(
+            TopicRef<?> topic,
+            Instant from,
+            Instant to,
+            @Nullable Outcome outcome,
+            @Nullable OutcomeCursor before,
+            int limit
+        ) {
+            return outcomes(Objects.requireNonNull(topic, "topic").name(), from, to, outcome, before, limit);
+        }
+
+        @Override
+        public List<CompletedTask> outcomes(
+            String topic,
+            Instant from,
+            Instant to,
+            @Nullable Outcome outcome,
+            @Nullable OutcomeCursor before,
+            int limit
+        ) {
+            Objects.requireNonNull(topic, "topic");
+            checkWindow(from, to);
+            if (limit < 1) {
+                throw new IllegalArgumentException("limit must be >= 1");
+            }
+            return inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic);
+                if (tid == null) {
+                    return List.of();
+                }
+                return protocol.outcomes(conn, tid, topic, from, to, outcome, before, limit);
+            });
+        }
+
+        @Override
+        public OutcomeCounts outcomeCounts(TopicRef<?> topic, Instant from, Instant to) {
+            return outcomeCounts(Objects.requireNonNull(topic, "topic").name(), from, to);
+        }
+
+        @Override
+        public OutcomeCounts outcomeCounts(String topic, Instant from, Instant to) {
+            Objects.requireNonNull(topic, "topic");
+            checkWindow(from, to);
+            List<OutcomeCounts> counts = inTransaction(dataSource, conn -> {
+                Short tid = protocol.findTopicId(conn, topic);
+                if (tid == null) {
+                    return List.of();
+                }
+                return protocol.outcomeCounts(conn, tid, from, to);
+            });
+            return counts.isEmpty() ? new OutcomeCounts(topic, from, to, Map.of()) : counts.getFirst();
+        }
+
+        @Override
+        public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
+            checkWindow(from, to);
+            return inTransaction(dataSource, conn -> protocol.outcomeCounts(conn, null, from, to));
+        }
+
+        private static void checkWindow(Instant from, Instant to) {
+            Objects.requireNonNull(from, "from");
+            Objects.requireNonNull(to, "to");
+            if (from.isAfter(to)) {
+                throw new IllegalArgumentException("from must not be after to");
+            }
+        }
+
+        @Override
         public Optional<TaskSummary> find(long taskId) {
             return inTransaction(dataSource, conn -> protocol.findTask(conn, taskId));
         }

@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -204,7 +205,7 @@ class VardeUiTest {
 
             // The dashboard script wires every operator action through the CSRF-protected API
             String js = get(client, base + "/app.js").body();
-            assertThat(js).contains("/discard", "/run-now", "/cancel", "/pause", "/resume", "/api/tasks/search", "/api/nodes", "/tasks?after=")
+            assertThat(js).contains("/discard", "/run-now", "/cancel", "/pause", "/resume", "/api/tasks/search", "/api/nodes", "/tasks?after=", "/outcome-counts?", "&beforeAt=")
                 .doesNotContain("innerHTML");
 
             // Dead letter -> discard over HTTP records a DISCARDED outcome
@@ -215,6 +216,16 @@ class VardeUiTest {
             assertThat(discarded.body()).contains("\"discarded\":1");
             HttpResponse<String> outcomes = get(client, base + "/api/topics/ui+orders/outcomes?limit=10");
             assertThat(outcomes.body()).contains("\"outcome\":\"DISCARDED\"");
+            // Windowed, filtered and keyset-paged outcome history plus per-outcome counts
+            String from = URLEncoder.encode(Instant.now().minusSeconds(3600).toString(), StandardCharsets.UTF_8);
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?outcome=discarded&from=" + from).body())
+                .contains("\"taskId\":" + poisoned.taskId(), "\"lastError\":");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?outcome=SUCCEEDED").body()).isEqualTo("[]");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?beforeAt=1970-01-02T00:00:00Z").body())
+                .isEqualTo("[]");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcome-counts?from=" + from).body())
+                .contains("\"total\":1", "\"DISCARDED\":1", "\"SUCCEEDED\":0");
+            assertThat(get(client, base + "/api/topics/ui+orders/outcomes?from=yesterday").statusCode()).isEqualTo(400);
 
             // Pause, then queue one delayed and two ready tasks; nothing is claimed while paused
             assertThat(post(client, base + "/api/topics/ui+orders/pause").body()).contains("\"paused\":true");

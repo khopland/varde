@@ -306,6 +306,24 @@ public final class PostgresProtocol {
         return adminStore.recentOutcomes(conn, topicId, topicName, limit);
     }
 
+    List<VardeAdmin.CompletedTask> outcomes(
+        Connection conn,
+        short topicId,
+        String topicName,
+        Instant from,
+        Instant to,
+        VardeAdmin.@Nullable Outcome outcome,
+        VardeAdmin.@Nullable OutcomeCursor before,
+        int limit
+    ) throws SQLException {
+        return adminStore.outcomes(conn, topicId, topicName, from, to, outcome, before, limit);
+    }
+
+    List<VardeAdmin.OutcomeCounts> outcomeCounts(Connection conn, @Nullable Short topicId, Instant from, Instant to)
+            throws SQLException {
+        return adminStore.outcomeCounts(conn, topicId, from, to);
+    }
+
     // --- Shared helpers & records ---
 
     static List<ClaimedRow> readClaimedRows(PreparedStatement ps) throws SQLException {

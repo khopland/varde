@@ -21,7 +21,7 @@
   header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
   h1 { margin: 0; font-size: 20px; }
   .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  input[type="password"], input[type="search"], select { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 12px; }
+  input[type="password"], input[type="search"], input[type="datetime-local"], select { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 12px; }
   input[type="password"] { width: 170px; }
   input[type="search"] { width: 260px; max-width: 100%; }
   .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); }
@@ -97,11 +97,31 @@
       <thead><tr><th>ID</th><th>Identifier</th><th>Failures</th><th>Error</th><th>Action</th></tr></thead>
       <tbody id="dlBody"></tbody>
     </table>
-    <h3>Recent Outcomes</h3>
+    <div class="card-head">
+      <h3>Outcomes</h3>
+      <form id="outFilterForm" class="controls">
+        <label class="muted" for="outFromInput">From</label>
+        <input id="outFromInput" type="datetime-local" step="1" />
+        <label class="muted" for="outToInput">To</label>
+        <input id="outToInput" type="datetime-local" step="1" />
+        <select id="outOutcomeSelect" aria-label="Filter outcomes">
+          <option value="">All outcomes</option>
+          <option value="SUCCEEDED">Succeeded</option>
+          <option value="FILTERED">Filtered</option>
+          <option value="CANCELLED">Cancelled</option>
+          <option value="EXPIRED">Expired</option>
+          <option value="DISCARDED">Discarded</option>
+        </select>
+        <button type="submit">Apply</button>
+        <button id="outClearBtn" class="secondary" type="button">Clear</button>
+      </form>
+    </div>
+    <div id="outCounts" class="muted" style="display:none; margin-bottom:8px"></div>
     <table>
-      <thead><tr><th>ID</th><th>Identifier</th><th>Outcome</th><th>Completed</th><th>Action</th></tr></thead>
+      <thead><tr><th>ID</th><th>Identifier</th><th>Outcome</th><th>Completed</th><th>Detail</th><th>Action</th></tr></thead>
       <tbody id="outBody"></tbody>
     </table>
+    <button id="outMoreBtn" class="secondary more" type="button" style="display:none">Load older</button>
   </div>
 
   <div class="card">

@@ -210,6 +210,7 @@ does not process the topic (a separate admin service or UI pod).
 | Need | `VardeAdmin` |
 |---|---|
 | Inspect a topic | `stats`, `queuedTasks` (ready / scheduled / active, keyset-paged by task id), `activeTasks`, `deadLetters`, `recentOutcomes` |
+| Look back in time | `outcomes` (finished tasks in a `[from, to)` window, optional outcome filter, keyset-paged newest first), `outcomeCounts` (per outcome for one topic or every topic) |
 | Find a task anywhere | `find(taskId)`, `searchByIdentifier` (queue, dead letters and outcomes, via `varde.task_view`) |
 | Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task) |
 | Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
@@ -230,7 +231,7 @@ outcome or dead letter points to age out with their daily partition. Pushing to 
 creates a new topic. Topic ids are never reused, and `smallint` caps the total ever created at 32,767.
 
 The `varde-ui` dashboard exposes the same actions: per-topic queued tasks with run-now and cancel, dead letters
-with revive and discard, outcome replay, pause/resume, topic delete (offered for topics with no queued tasks),
+with revive and discard, outcome history with a time window, outcome filter, counts and paging, outcome replay, pause/resume, topic delete (offered for topics with no queued tasks),
 identifier search, and node liveness. Every `POST` needs an
 authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on every request.
 

@@ -9,8 +9,11 @@ import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -904,21 +907,116 @@ final class AdminStore {
             List<VardeAdmin.CompletedTask> result = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    result.add(new VardeAdmin.CompletedTask(
-                        rs.getLong(1),
-                        topicName,
-                        rs.getString(2),
-                        VardeAdmin.Outcome.fromCode(rs.getShort(3)),
-                        rs.getInt(4),
-                        rs.getInt(5),
-                        rs.getTimestamp(6).toInstant(),
-                        rs.getTimestamp(7).toInstant(),
-                        rs.getString(8)
-                    ));
+                    result.add(readCompletedTask(rs, topicName));
                 }
             }
             return result;
         }
+    }
+
+    List<VardeAdmin.CompletedTask> outcomes(
+        Connection conn,
+        short topicId,
+        String topicName,
+        Instant from,
+        Instant to,
+        VardeAdmin.@Nullable Outcome outcome,
+        VardeAdmin.@Nullable OutcomeCursor before,
+        int limit
+    ) throws SQLException {
+        // Keyset on (completed_at, task_id) DESC; the range bound on completed_at prunes outcome partitions
+        String sql = """
+            SELECT task_id, identifier, outcome, claims, failures, created_at, completed_at, last_error
+            FROM varde.task_outcome
+            WHERE topic_id = ?
+              AND completed_at >= ? AND completed_at < ?
+              AND (?::smallint IS NULL OR outcome = ?::smallint)
+              AND (?::timestamptz IS NULL OR (completed_at, task_id) < (?::timestamptz, ?::bigint))
+            ORDER BY completed_at DESC, task_id DESC
+            LIMIT ?
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setTimestamp(2, Timestamp.from(from));
+            ps.setTimestamp(3, Timestamp.from(to));
+            if (outcome == null) {
+                ps.setNull(4, Types.SMALLINT);
+                ps.setNull(5, Types.SMALLINT);
+            } else {
+                ps.setShort(4, outcome.code());
+                ps.setShort(5, outcome.code());
+            }
+            if (before == null) {
+                ps.setNull(6, Types.TIMESTAMP_WITH_TIMEZONE);
+                ps.setNull(7, Types.TIMESTAMP_WITH_TIMEZONE);
+                ps.setNull(8, Types.BIGINT);
+            } else {
+                Timestamp at = Timestamp.from(before.completedAt());
+                ps.setTimestamp(6, at);
+                ps.setTimestamp(7, at);
+                ps.setLong(8, before.taskId());
+            }
+            ps.setInt(9, limit);
+            List<VardeAdmin.CompletedTask> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(readCompletedTask(rs, topicName));
+                }
+            }
+            return result;
+        }
+    }
+
+    List<VardeAdmin.OutcomeCounts> outcomeCounts(
+        Connection conn,
+        @Nullable Short topicId,
+        Instant from,
+        Instant to
+    ) throws SQLException {
+        String sql = """
+            SELECT t.name, o.outcome, count(*)
+            FROM varde.task_outcome o
+            JOIN varde.topic t ON t.id = o.topic_id
+            WHERE o.completed_at >= ? AND o.completed_at < ?
+              AND (?::smallint IS NULL OR o.topic_id = ?::smallint)
+            GROUP BY t.name, o.outcome
+            ORDER BY t.name
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(from));
+            ps.setTimestamp(2, Timestamp.from(to));
+            if (topicId == null) {
+                ps.setNull(3, Types.SMALLINT);
+                ps.setNull(4, Types.SMALLINT);
+            } else {
+                ps.setShort(3, topicId);
+                ps.setShort(4, topicId);
+            }
+            Map<String, Map<VardeAdmin.Outcome, Long>> byTopic = new LinkedHashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    byTopic.computeIfAbsent(rs.getString(1), _ -> new EnumMap<>(VardeAdmin.Outcome.class))
+                        .put(VardeAdmin.Outcome.fromCode(rs.getShort(2)), rs.getLong(3));
+                }
+            }
+            List<VardeAdmin.OutcomeCounts> result = new ArrayList<>(byTopic.size());
+            byTopic.forEach((name, counts) -> result.add(new VardeAdmin.OutcomeCounts(name, from, to, counts)));
+            return result;
+        }
+    }
+
+    private static VardeAdmin.CompletedTask readCompletedTask(ResultSet rs, String topicName) throws SQLException {
+        return new VardeAdmin.CompletedTask(
+            rs.getLong(1),
+            topicName,
+            rs.getString(2),
+            VardeAdmin.Outcome.fromCode(rs.getShort(3)),
+            rs.getInt(4),
+            rs.getInt(5),
+            rs.getTimestamp(6).toInstant(),
+            rs.getTimestamp(7).toInstant(),
+            rs.getString(8)
+        );
     }
 
     private static VardeAdmin.TaskSummary readTaskSummary(ResultSet rs) throws SQLException {

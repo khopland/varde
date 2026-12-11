@@ -189,6 +189,28 @@ CREATE INDEX IF NOT EXISTS dead_letter_topic_dead_idx
     ON varde.dead_letter (topic_id, dead_at DESC);
 
 -- ---------------------------------------------------------------------------
+-- Append-only error history: one row per failed attempt, written only by the failure statement
+-- (never on success), so run_queue rows stay narrow and retry storms add no TOAST churn there.
+-- Capped at the latest 20 attempts per task on write. Rows of finished tasks are pruned by
+-- housekeeping after the topic's retention; rows of queued or dead-lettered tasks are kept.
+-- kind: 0=counted retry, 1=uncounted retry, 2=dead letter requested by the handler
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS varde.task_attempt_error (
+    task_id    bigint NOT NULL,
+    attempt    int NOT NULL,
+    topic_id   smallint NOT NULL,
+    failed_at  timestamptz NOT NULL,
+    node_id    bigint,
+    kind       smallint NOT NULL,
+    error      text,
+    PRIMARY KEY (task_id, attempt),
+    CONSTRAINT task_attempt_error_kind_chk CHECK (kind IN (0, 1, 2))
+);
+
+CREATE INDEX IF NOT EXISTS task_attempt_error_failed_idx
+    ON varde.task_attempt_error (failed_at);
+
+-- ---------------------------------------------------------------------------
 -- Partitioned completion outcome log (no payload copy; joins task_body on replay)
 -- outcome: 1=succeeded, 2=cancelled, 3=expired, 4=discarded, 5=filtered
 -- ---------------------------------------------------------------------------

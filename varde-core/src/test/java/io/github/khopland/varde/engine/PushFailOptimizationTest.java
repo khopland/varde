@@ -148,11 +148,12 @@ class PushFailOptimizationTest {
                 // 3) failBatch RTT 2 retry / dead-letter / cancel / mixed apply must use run_queue_pkey
                 String retryPlan;
                 try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_FAIL_APPLY_RETRIES)) {
-                    ps.setArray(1, conn.createArrayOf("bigint", new Long[] { 1L }));
-                    ps.setArray(2, conn.createArrayOf("int2", new Short[] { 2 }));
-                    ps.setArray(3, conn.createArrayOf("int4", new Integer[] { 1 }));
-                    ps.setArray(4, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
-                    ps.setArray(5, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
+                    bindNoAttemptErrors(conn, ps);
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 1, conn.createArrayOf("bigint", new Long[] { 1L }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 2, conn.createArrayOf("int2", new Short[] { 2 }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 3, conn.createArrayOf("int4", new Integer[] { 1 }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 4, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 5, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
                     retryPlan = readPlan(ps);
                 }
                 assertThat(retryPlan)
@@ -161,19 +162,20 @@ class PushFailOptimizationTest {
 
                 String mixedPlan;
                 try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_FAIL_APPLY_MIXED)) {
+                    bindNoAttemptErrors(conn, ps);
                     Timestamp ts = Timestamp.from(Instant.now());
-                    ps.setArray(1, conn.createArrayOf("bigint", new Long[] { 1L }));
-                    ps.setArray(2, conn.createArrayOf("text", new String[] { "c" }));
-                    ps.setTimestamp(3, ts);
-                    ps.setArray(4, conn.createArrayOf("bigint", new Long[] { 2L }));
-                    ps.setArray(5, conn.createArrayOf("int4", new Integer[] { 3 }));
-                    ps.setArray(6, conn.createArrayOf("text", new String[] { "d" }));
-                    ps.setTimestamp(7, ts);
-                    ps.setArray(8, conn.createArrayOf("bigint", new Long[] { 3L }));
-                    ps.setArray(9, conn.createArrayOf("int2", new Short[] { 2 }));
-                    ps.setArray(10, conn.createArrayOf("int4", new Integer[] { 1 }));
-                    ps.setArray(11, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
-                    ps.setArray(12, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 1, conn.createArrayOf("bigint", new Long[] { 1L }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 2, conn.createArrayOf("text", new String[] { "c" }));
+                    ps.setTimestamp(TaskCompleter.ERR_PARAMS + 3, ts);
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 4, conn.createArrayOf("bigint", new Long[] { 2L }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 5, conn.createArrayOf("int4", new Integer[] { 3 }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 6, conn.createArrayOf("text", new String[] { "d" }));
+                    ps.setTimestamp(TaskCompleter.ERR_PARAMS + 7, ts);
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 8, conn.createArrayOf("bigint", new Long[] { 3L }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 9, conn.createArrayOf("int2", new Short[] { 2 }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 10, conn.createArrayOf("int4", new Integer[] { 1 }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 11, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
+                    ps.setArray(TaskCompleter.ERR_PARAMS + 12, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
                     mixedPlan = readPlan(ps);
                 }
                 assertThat(mixedPlan)
@@ -183,6 +185,17 @@ class PushFailOptimizationTest {
                 conn.rollback();
             }
         }
+    }
+
+    /** Binds the leading attempt-error parameters of a fail-apply statement with one sample row. */
+    private static void bindNoAttemptErrors(Connection conn, PreparedStatement ps) throws java.sql.SQLException {
+        ps.setArray(1, conn.createArrayOf("bigint", new Long[] { 1L }));
+        ps.setArray(2, conn.createArrayOf("int4", new Integer[] { 1 }));
+        ps.setArray(3, conn.createArrayOf("int2", new Short[] { 1 }));
+        ps.setArray(4, conn.createArrayOf("int2", new Short[] { 0 }));
+        ps.setArray(5, conn.createArrayOf("text", new String[] { "e" }));
+        ps.setTimestamp(6, Timestamp.from(Instant.now()));
+        ps.setLong(7, 1L);
     }
 
     @Test

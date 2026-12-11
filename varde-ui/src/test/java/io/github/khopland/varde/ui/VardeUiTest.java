@@ -18,6 +18,7 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -41,7 +42,7 @@ class VardeUiTest {
             .batchSize(1)
             .pollInterval(Duration.ofMillis(20))
             .build(), task -> {
-            if (failOnce.compareAndSet(true, false)) {
+            if ("bulk-poison".equals(task.payload()) || failOnce.compareAndSet(true, false)) {
                 return Decision.deadLetter(new IllegalStateException("ui-boom"));
             }
             handled.add(task.payload());
@@ -226,6 +227,23 @@ class VardeUiTest {
             assertThat(get(client, base + "/api/topics/ui+orders/outcome-counts?from=" + from).body())
                 .contains("\"total\":1", "\"DISCARDED\":1", "\"SUCCEEDED\":0");
             assertThat(get(client, base + "/api/topics/ui+orders/outcomes?from=yesterday").statusCode()).isEqualTo(400);
+
+            // Bulk dead-letter actions by topic, optionally narrowed to one identifier, in bounded batches
+            assertThat(js).contains("/dead-letters/", "dlReviveAllBtn", "dlDiscardAllBtn");
+            for (String ident : List.of("bulk-a", "bulk-a", "bulk-b")) {
+                ext.varde().push(TaskDraft.of(UI_TOPIC, ident, "bulk-poison"));
+            }
+            awaitTrue(() -> ext.varde().admin().stats(UI_TOPIC).deadLetter() == 3);
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a&limit=1").body())
+                .contains("\"discarded\":1");
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a").body())
+                .contains("\"discarded\":1");
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a").body())
+                .contains("\"discarded\":0");
+            assertThat(ext.varde().admin().deadLetters(UI_TOPIC, 0, 10)).extracting(VardeAdmin.DeadLetterTask::identifier)
+                .containsExactly("bulk-b");
+            assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard").body()).contains("\"discarded\":1");
+            assertThat(post(client, base + "/api/topics/no-such/dead-letters/revive").body()).contains("\"revived\":0");
 
             // Pause, then queue one delayed and two ready tasks; nothing is claimed while paused
             assertThat(post(client, base + "/api/topics/ui+orders/pause").body()).contains("\"paused\":true");

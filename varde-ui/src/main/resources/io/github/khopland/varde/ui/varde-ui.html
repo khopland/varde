@@ -92,7 +92,14 @@
       <tbody id="queueBody"></tbody>
     </table>
     <button id="queueMoreBtn" class="secondary more" type="button" style="display:none">Load more</button>
-    <h3>Dead Letters</h3>
+    <div class="card-head">
+      <h3>Dead Letters</h3>
+      <div class="controls">
+        <input id="dlBulkIdentifier" type="search" placeholder="Identifier (optional)" autocomplete="off" aria-label="Limit bulk dead-letter actions to an identifier" />
+        <button id="dlReviveAllBtn" type="button">Revive all</button>
+        <button id="dlDiscardAllBtn" type="button" class="danger">Discard all</button>
+      </div>
+    </div>
     <table>
       <thead><tr><th>ID</th><th>Identifier</th><th>Failures</th><th>Error</th><th>Action</th></tr></thead>
       <tbody id="dlBody"></tbody>

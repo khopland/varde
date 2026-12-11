@@ -453,6 +453,29 @@ document.getElementById('outClearBtn').addEventListener('click', () => {
 document.getElementById('outMoreBtn').addEventListener('click', () => {
   loadOlderOutcomes().catch(err => setError(err.message));
 });
+// Bulk dead-letter actions: the server handles one bounded batch per request, so repeat until a batch is empty
+async function bulkDeadLetters(action, label) {
+  const topic = selectedTopic;
+  if (!topic) return;
+  const identifier = document.getElementById('dlBulkIdentifier').value.trim();
+  const scope = identifier ? 'identifier ' + identifier + ' on ' + topic : 'every dead letter on ' + topic;
+  const warning = action === 'discard' ? ' Their payload copies are deleted.' : '';
+  if (!confirm(label + ' ' + scope + '?' + warning)) return;
+  let url = '/api/topics/' + encodeURIComponent(topic) + '/dead-letters/' + action + '?limit=500';
+  if (identifier) url += '&identifier=' + encodeURIComponent(identifier);
+  const key = action === 'revive' ? 'revived' : 'discarded';
+  try {
+    for (let batch = 0; batch < 1000; batch++) {
+      const res = await apiFetch(url, { method: 'POST' });
+      if (!res[key]) break;
+    }
+    await refresh();
+  } catch (err) {
+    setError(label + ' failed: ' + err.message);
+  }
+}
+document.getElementById('dlReviveAllBtn').addEventListener('click', () => bulkDeadLetters('revive', 'Revive'));
+document.getElementById('dlDiscardAllBtn').addEventListener('click', () => bulkDeadLetters('discard', 'Discard'));
 document.getElementById('searchForm').addEventListener('submit', (event) => {
   event.preventDefault();
   const identifier = document.getElementById('searchInput').value.trim();

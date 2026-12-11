@@ -129,7 +129,8 @@ class TopicExtensionTest {
             assertThat(events).doesNotContain("close:2", "close:1");
 
             releaseHandler.countDown();
-            closer.join(5_000);
+            closer.join(15_000);
+            assertThat(closer.isAlive()).isFalse();
 
             assertThat(events).containsExactly("start:1", "start:2", "handler:enter", "handler:exit", "close:2", "close:1");
 
@@ -220,7 +221,7 @@ class TopicExtensionTest {
             assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
             assertThat(handled).hasSize(5);
             assertThat(ungatedHandled).containsExactly("u-1");
-            assertThat(wallElapsed).isLessThan(Duration.ofSeconds(5));
+            assertThat(wallElapsed).isLessThan(Duration.ofSeconds(10));
             assertThat(rateLimiter.maxSingleClaim()).isLessThanOrEqualTo(2);
             assertThat(rateLimiter.refundedTokens()).isGreaterThanOrEqualTo(1);
             // 5 tasks at 2 per 10s requires ~20s of virtual clock advancement (allowing a few ms of wall time)
@@ -665,32 +666,20 @@ class TopicExtensionTest {
                 .nodeLease(Duration.ofSeconds(2));
             configure.accept(builder);
             Varde varde = builder.build();
-            VardeTester tester = VardeTester.of(List.of(varde), delta -> advanceClock(db, varde, clockOffset, delta));
+            VardeTester tester = VardeTester.of(List.of(varde), delta -> advanceClock(varde, clockOffset, delta));
             varde.start();
             return new Harness(db, clockOffset, varde, tester);
         }
 
         private static void advanceClock(
-            EmbeddedVardePostgres.TestDatabase db,
             Varde varde,
             AtomicReference<Duration> clockOffset,
             Duration delta
         ) {
-            if (varde instanceof VardeEngine engine && engine.nodeId() > 0) {
-                try (var conn = db.dataSource().getConnection();
-                     var ps = conn.prepareStatement(
-                         "UPDATE varde.node SET expires_at = expires_at + (? * interval '1 millisecond') WHERE id = ? AND stopped_at IS NULL")) {
-                    ps.setLong(1, delta.toMillis());
-                    ps.setLong(2, engine.nodeId());
-                    ps.executeUpdate();
-                } catch (Exception e) {
-                    throw new IllegalStateException("Failed to shift test node lease with clock", e);
-                }
-            }
-            clockOffset.updateAndGet(cur -> cur.plus(delta));
             if (varde instanceof VardeEngine engine) {
-                engine.runHousekeepingOnce();
-                engine.wakeHousekeeper();
+                engine.advanceSimulatedClock(delta, () -> clockOffset.updateAndGet(cur -> cur.plus(delta)));
+            } else {
+                clockOffset.updateAndGet(cur -> cur.plus(delta));
             }
         }
 

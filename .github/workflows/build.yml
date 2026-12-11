@@ -56,6 +56,44 @@ jobs:
           path: '**/target/surefire-reports/'
           retention-days: 7
 
+  # Re-runs every test class this PR adds or changes 10 times on one pinned CPU core, so timing
+  # assumptions that only hold on a fast machine fail here instead of flaking later on main.
+  changed-tests-under-stress:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Find changed test classes
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          files=$(git diff --name-only --diff-filter=AM "origin/$BASE_REF...HEAD" \
+            | grep -E '^varde-[a-z-]+/src/test/java/.+Test\.java$' | grep -v '^varde-bench/' || true)
+          classes=$(printf '%s\n' "$files" | sed -n 's#.*/\([^/]*\)\.java$#\1#p' | paste -sd, -)
+          modules=$(printf '%s\n' "$files" | cut -d/ -f1 | sed '/^$/d' | sort -u | paste -sd, -)
+          echo "classes=$classes" >> "$GITHUB_OUTPUT"
+          echo "modules=$modules" >> "$GITHUB_OUTPUT"
+          echo "Changed test classes: ${classes:-<none>}"
+      - name: Run changed tests 10x on one CPU core
+        if: steps.changed.outputs.classes != ''
+        run: scripts/flake-hunt.sh 10 "${{ steps.changed.outputs.modules }}" "${{ steps.changed.outputs.classes }}"
+      - name: Upload failing reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-reports
+          path: target/flake-hunt/
+          retention-days: 7
+
   benchmark:
     if: github.event_name == 'workflow_dispatch' && inputs.run_benchmark
     needs: build

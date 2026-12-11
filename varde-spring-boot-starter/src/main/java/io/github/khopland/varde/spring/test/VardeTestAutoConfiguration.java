@@ -20,6 +20,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 
 /**
  * Test auto-configuration imported by {@link VardeTest}: a movable {@link VardeTestClock} wired into
@@ -44,7 +45,12 @@ public class VardeTestAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    VardeTester vardeTester(Varde varde, VardeTestClock clock, ObjectProvider<VardeTestHook> hookProvider) {
+    VardeTester vardeTester(
+        Varde varde,
+        VardeTestClock clock,
+        ObjectProvider<VardeTestHook> hookProvider,
+        Environment environment
+    ) {
         clock.attach(varde);
         List<VardeTestHook> hooks = hookProvider.orderedStream().toList();
         VardeTester tester = VardeTester.of(
@@ -56,6 +62,12 @@ public class VardeTestAutoConfiguration {
             clock::reset
         );
         hooks.forEach(hook -> tester.addResetHook(hook::onReset));
+        // Created before VardeLifecycle starts the engine, so no worker claims anything unasked
+        VardeTest.Processing processing = environment.getProperty(
+            VardeTestContextCustomizerFactory.PROCESSING_PROPERTY, VardeTest.Processing.class, VardeTest.Processing.AUTO);
+        if (processing == VardeTest.Processing.MANUAL) {
+            tester.setManualProcessing(true);
+        }
         return tester;
     }
 

@@ -38,6 +38,8 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@link #advanceClock(Duration)} moves the simulated DB clock when one is attached.</li>
  *   <li>{@link #reset()} quiesces workers and wipes queued, dead-lettered and completed tasks, captured
  *       pushes, {@code deliverTwice} state and the clock offset, so one engine can serve many tests.</li>
+ *   <li>{@link #setManualProcessing(boolean)} holds every topic so work only runs inside {@code drain} /
+ *       {@code drainOnly} / {@code claimOnly}, which makes intermediate-state assertions race-free.</li>
  * </ul>
  */
 public final class VardeTester {
@@ -51,6 +53,7 @@ public final class VardeTester {
     private final @Nullable Consumer<Duration> clockAdvancer;
     private final @Nullable Runnable clockResetter;
     private final List<Runnable> resetHooks = new CopyOnWriteArrayList<>();
+    private volatile boolean manualProcessing;
     private final List<CapturedPush<?>> captured = new CopyOnWriteArrayList<>();
     private final Set<String> deliverTwiceTopics = ConcurrentHashMap.newKeySet();
     private final Set<Long> alreadyLostTaskIds = ConcurrentHashMap.newKeySet();
@@ -141,6 +144,10 @@ public final class VardeTester {
     /** Like {@link #drain(TopicRef)} with a custom real-time timeout. */
     public VardeAdmin.TopicStats drain(TopicRef<?> topic, Duration timeout) {
         Objects.requireNonNull(topic, "topic");
+        return manualProcessing ? drainOnly(topic, timeout) : drainUnheld(topic, timeout);
+    }
+
+    private VardeAdmin.TopicStats drainUnheld(TopicRef<?> topic, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         VardeEngine primary = engines.getFirst();
         VardeAdmin admin = primary.admin();
@@ -217,7 +224,7 @@ public final class VardeTester {
     public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         try (Hold _ = claimOnly(topic, deadline, timeout)) {
-            return drain(topic, Duration.ofNanos(Math.max(1L, deadline - System.nanoTime())));
+            return drainUnheld(topic, Duration.ofNanos(Math.max(1L, deadline - System.nanoTime())));
         }
     }
 
@@ -374,6 +381,43 @@ public final class VardeTester {
         return this;
     }
 
+    /**
+     * Switches manual processing on or off. In manual mode every topic is held, so workers never pick
+     * up tasks on their own: work only runs inside {@link #drain(TopicRef)} (which then behaves like
+     * {@link #drainOnly(TopicRef)}), {@link #drainOnly(TopicRef)} or an open {@link #claimOnly(TopicRef)}
+     * hold, and every topic is held again when those return. State between two calls cannot change
+     * under the test, so "nothing ran" and "still queued" assertions are exact instead of timing-based.
+     *
+     * <p>Pushes, housekeeping (promoting due delayed tasks to ready) and admin actions still happen;
+     * only claiming is held. Switching it on waits until in-flight work has finished.
+     */
+    public VardeTester setManualProcessing(boolean enabled) {
+        this.manualProcessing = enabled;
+        for (VardeEngine engine : engines) {
+            engine.setTopicHold(baseHold());
+        }
+        if (enabled) {
+            long deadline = System.nanoTime() + DEFAULT_TIMEOUT.toNanos();
+            while (!allQuiescent()) {
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("Timed out waiting for in-flight Varde work before manual processing");
+                }
+                wakeAll();
+                sleepQuietly(5);
+            }
+        }
+        return this;
+    }
+
+    /** True when workers only run inside {@code drain}, {@code drainOnly} or a {@code claimOnly} hold. */
+    public boolean isManualProcessing() {
+        return manualProcessing;
+    }
+
+    private @Nullable Predicate<String> baseHold() {
+        return manualProcessing ? _ -> true : null;
+    }
+
     /** {@link #reset(Duration)} with a 30 s timeout. */
     public void reset() {
         reset(DEFAULT_TIMEOUT);
@@ -417,7 +461,7 @@ public final class VardeTester {
             captured.clear();
         } finally {
             for (VardeEngine engine : engines) {
-                engine.setTopicHold(null);
+                engine.setTopicHold(baseHold());
             }
         }
     }

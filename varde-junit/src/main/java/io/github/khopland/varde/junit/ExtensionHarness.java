@@ -1,0 +1,369 @@
+package io.github.khopland.varde.junit;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.extension.BatchInterceptor;
+import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.TaskInterceptor;
+import io.github.khopland.varde.extension.TopicExtension;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Runs {@link TopicExtension}s the way the engine does, with no database and a clock the test moves,
+ * so a custom extension's claim gates and interceptors can be unit-tested in milliseconds.
+ *
+ * <pre>{@code
+ * try (ExtensionHarness h = ExtensionHarness.of(myRateLimit).topic("emails").start()) {
+ *     assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(5);  // 5 tokens
+ *     assertThat(h.claim("emails", 10, 10).deferred()).isTrue();      // empty bucket
+ *     h.advanceClock(Duration.ofSeconds(1));
+ *     assertThat(h.claim("emails", 10, 2).claimed()).isEqualTo(2);   // 2 ready: unused tokens refunded
+ * }
+ * }</pre>
+ *
+ * <p>It follows the engine's contract exactly: extensions start in registration order and close in
+ * reverse; gates run in registration order, each {@code Allow} narrows the next gate's
+ * {@code maxTasks}, the first {@code Defer} stops the chain, and every gate that allowed gets exactly one
+ * {@code afterClaim(allowed, claimed)}, in reverse order; interceptors wrap the handler with the first
+ * registered extension outermost. It also checks the parts of the contract that are the extension's
+ * job, such as {@code beforeClaim} never returning null, and fails the test if they break.
+ */
+public final class ExtensionHarness implements AutoCloseable {
+
+    /** One evaluation of a topic's claim gates. */
+    public record Claim(int allowed, int claimed, @Nullable Duration deferredFor) {
+
+        /** True when a gate deferred the claim (nothing was claimed). */
+        public boolean deferred() {
+            return deferredFor != null;
+        }
+    }
+
+    private final List<TopicExtension> extensions;
+    private final Map<String, TopicOptions> topics = new LinkedHashMap<>();
+    private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
+    private final InstantSource clock = now::get;
+    private final List<String> woken = new CopyOnWriteArrayList<>();
+    private final Map<String, List<ClaimGate>> gates = new LinkedHashMap<>();
+    private @Nullable DataSource dataSource;
+    private boolean started;
+    private boolean closed;
+
+    private ExtensionHarness(List<TopicExtension> extensions) {
+        this.extensions = List.copyOf(extensions);
+    }
+
+    /** A harness for these extensions, in registration order. */
+    public static ExtensionHarness of(TopicExtension... extensions) {
+        return new ExtensionHarness(List.of(extensions));
+    }
+
+    /** Registers a worker topic with default options. */
+    public ExtensionHarness topic(String topic) {
+        return topic(topic, TopicOptions.builder().build());
+    }
+
+    /** Registers a worker topic with these options. */
+    public ExtensionHarness topic(String topic, TopicOptions options) {
+        requireNotStarted();
+        topics.put(Objects.requireNonNull(topic, "topic"), Objects.requireNonNull(options, "options"));
+        return this;
+    }
+
+    /** The data source {@link ExtensionContext#dataSource()} returns (default: none; calling it fails). */
+    public ExtensionHarness dataSource(DataSource dataSource) {
+        requireNotStarted();
+        this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        return this;
+    }
+
+    /** Sets the harness clock (default 2030-01-01T00:00:00Z). */
+    public ExtensionHarness at(Instant instant) {
+        now.set(Objects.requireNonNull(instant, "instant"));
+        return this;
+    }
+
+    /** Calls {@link TopicExtension#onStart} on every extension, in registration order. */
+    public ExtensionHarness start() {
+        requireNotStarted();
+        started = true;
+        ExtensionContext context = new HarnessContext();
+        for (TopicExtension extension : extensions) {
+            extension.onStart(context);
+        }
+        return this;
+    }
+
+    /** The harness clock, as extensions see it through {@link ExtensionContext#clock()}. */
+    public Instant now() {
+        return now.get();
+    }
+
+    /** Moves the clock forward. */
+    public void advanceClock(Duration delta) {
+        Objects.requireNonNull(delta, "delta");
+        if (delta.isNegative()) {
+            throw new IllegalArgumentException("delta must be >= 0");
+        }
+        now.updateAndGet(t -> t.plus(delta));
+    }
+
+    /**
+     * Evaluates {@code topic}'s claim gates for a worker that wants up to {@code maxTasks} tasks, as if
+     * {@code ready} tasks were waiting: the claim gets {@code min(allowed, ready)} of them, and that is
+     * what each gate's {@code afterClaim} sees.
+     */
+    public Claim claim(String topic, int maxTasks, int ready) {
+        requireStarted();
+        if (maxTasks < 1) {
+            throw new IllegalArgumentException("maxTasks must be >= 1");
+        }
+        if (ready < 0) {
+            throw new IllegalArgumentException("ready must be >= 0");
+        }
+        List<ClaimGate> chain = gates(topic);
+        int[] granted = new int[chain.size()];
+        int acquired = 0;
+        int limit = maxTasks;
+        Duration defer = null;
+        try {
+            for (int i = 0; i < chain.size(); i++) {
+                ClaimGate.ClaimPermit permit = chain.get(i).beforeClaim(limit);
+                if (permit == null) {
+                    throw new AssertionError("ClaimGate " + i + " on '" + topic + "' returned null from beforeClaim");
+                }
+                switch (permit) {
+                    case ClaimGate.ClaimPermit.Allow a -> {
+                        granted[i] = Math.min(a.maxTasks(), limit);
+                        acquired = i + 1;
+                        limit = granted[i];
+                    }
+                    case ClaimGate.ClaimPermit.Defer d -> defer = d.delay();
+                }
+                if (defer != null) {
+                    break;
+                }
+            }
+        } catch (RuntimeException | Error e) {
+            unwind(chain, granted, acquired, 0);
+            throw e;
+        }
+        if (defer != null) {
+            unwind(chain, granted, acquired, 0);
+            return new Claim(0, 0, defer);
+        }
+        int claimed = Math.min(limit, ready);
+        unwind(chain, granted, acquired, claimed);
+        return new Claim(limit, claimed, null);
+    }
+
+    private static void unwind(List<ClaimGate> chain, int[] granted, int acquired, int claimed) {
+        for (int i = acquired - 1; i >= 0; i--) {
+            chain.get(i).afterClaim(granted[i], Math.min(claimed, granted[i]));
+        }
+    }
+
+    /**
+     * Runs a single-task handler through {@code topic}'s task interceptors. An exception the chain
+     * throws becomes {@link Decision#retry(Throwable)}, as the engine's default retry policy would make it.
+     */
+    public <T> Decision run(String topic, Task<T> task, TaskHandler<T> handler) {
+        requireStarted();
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(handler, "handler");
+        TopicOptions options = options(topic);
+        List<TaskInterceptor> chain = new ArrayList<>();
+        for (TopicExtension ext : extensions) {
+            if (ext.appliesTo(topic, options)) {
+                TaskInterceptor ti = ext.taskInterceptor(topic, options);
+                if (ti != null) {
+                    chain.add(ti);
+                }
+            }
+        }
+        TaskHandler<T> current = handler;
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            TaskInterceptor interceptor = chain.get(i);
+            TaskHandler<T> next = current;
+            current = t -> interceptor.intercept(t, () -> next.handle(t));
+        }
+        try {
+            return Objects.requireNonNull(current.handle(task), "handler returned null Decision");
+        } catch (Exception e) {
+            return Decision.retry(e);
+        }
+    }
+
+    /** Runs a batch handler through {@code topic}'s batch interceptors; a thrown exception retries every task. */
+    public <T> Map<Long, Decision> runBatch(String topic, List<Task<T>> batch, BatchHandler<T> handler) {
+        requireStarted();
+        Objects.requireNonNull(batch, "batch");
+        Objects.requireNonNull(handler, "handler");
+        TopicOptions options = options(topic);
+        List<BatchInterceptor> chain = new ArrayList<>();
+        for (TopicExtension ext : extensions) {
+            if (ext.appliesTo(topic, options)) {
+                BatchInterceptor bi = ext.batchInterceptor(topic, options);
+                if (bi != null) {
+                    chain.add(bi);
+                }
+            }
+        }
+        BatchHandler<T> current = handler;
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            BatchInterceptor interceptor = chain.get(i);
+            BatchHandler<T> next = current;
+            current = b -> interceptor.intercept(b, () -> next.handle(b));
+        }
+        Map<Long, Decision> out = new LinkedHashMap<>();
+        try {
+            Map<Long, Decision> returned = current.handle(Collections.unmodifiableList(batch));
+            for (Task<T> task : batch) {
+                Decision d = returned == null ? null : returned.get(task.id());
+                out.put(task.id(), d != null ? d : Decision.success());
+            }
+        } catch (Exception e) {
+            for (Task<T> task : batch) {
+                out.put(task.id(), Decision.retry(e));
+            }
+        }
+        return out;
+    }
+
+    /** Topics the extensions woke through {@link ExtensionContext#wakeTopic} or {@code announceReady}, in order. */
+    public List<String> woken() {
+        return List.copyOf(woken);
+    }
+
+    /** Clears {@link #woken()}. */
+    public void clearWoken() {
+        woken.clear();
+    }
+
+    /** Each extension's {@link TopicExtension#diagnostics()}, by name. */
+    public Map<String, Map<String, String>> diagnostics() {
+        Map<String, Map<String, String>> out = new LinkedHashMap<>();
+        for (TopicExtension ext : extensions) {
+            out.put(ext.name(), ext.diagnostics());
+        }
+        return out;
+    }
+
+    /** Calls {@link TopicExtension#onClose} on every extension, in reverse registration order. */
+    @Override
+    public void close() {
+        if (!started || closed) {
+            return;
+        }
+        closed = true;
+        for (int i = extensions.size() - 1; i >= 0; i--) {
+            extensions.get(i).onClose();
+        }
+    }
+
+    private List<ClaimGate> gates(String topic) {
+        return gates.computeIfAbsent(topic, t -> {
+            TopicOptions options = options(t);
+            List<ClaimGate> chain = new ArrayList<>();
+            for (TopicExtension ext : extensions) {
+                if (ext.appliesTo(t, options)) {
+                    ClaimGate gate = ext.claimGate(t, options);
+                    if (gate != null) {
+                        chain.add(gate);
+                    }
+                }
+            }
+            return List.copyOf(chain);
+        });
+    }
+
+    private TopicOptions options(String topic) {
+        TopicOptions options = topics.get(Objects.requireNonNull(topic, "topic"));
+        if (options == null) {
+            throw new IllegalArgumentException("Topic '" + topic + "' is not registered; call topic(\"" + topic + "\") first");
+        }
+        return options;
+    }
+
+    private void requireStarted() {
+        if (!started || closed) {
+            throw new IllegalStateException("Call start() first (and not after close())");
+        }
+    }
+
+    private void requireNotStarted() {
+        if (started) {
+            throw new IllegalStateException("Configure the harness before start()");
+        }
+    }
+
+    private final class HarnessContext implements ExtensionContext {
+        @Override
+        public DataSource dataSource() {
+            DataSource ds = dataSource;
+            if (ds == null) {
+                throw new IllegalStateException("ExtensionHarness has no DataSource; set one with dataSource(...)");
+            }
+            return ds;
+        }
+
+        @Override
+        public long nodeId() {
+            return 1L;
+        }
+
+        @Override
+        public InstantSource clock() {
+            return clock;
+        }
+
+        @Override
+        public Duration clockOffset() {
+            return Duration.ZERO;
+        }
+
+        @Override
+        public boolean migrateSchema() {
+            return false;
+        }
+
+        @Override
+        public VardeAdmin admin() {
+            throw new UnsupportedOperationException("ExtensionHarness has no VardeAdmin; test admin use against VardeExtension");
+        }
+
+        @Override
+        public Map<String, TopicOptions> workerTopics() {
+            return Collections.unmodifiableMap(topics);
+        }
+
+        @Override
+        public void wakeTopic(String topic) {
+            woken.add(topic);
+        }
+
+        @Override
+        public void announceReady(String topic) {
+            woken.add(topic);
+        }
+    }
+}

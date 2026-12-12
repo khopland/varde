@@ -323,12 +323,22 @@ These are deliberate choices, not omissions:
   15/16 are not tested.
 - **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the
   only orderings in the state machine; there are no groups, lanes, flows/feeds, or `suspendedUntil`. Topic-level traffic
-  controls (such as rate limiters and circuit breakers) can be built on top via the JVM `TopicExtension` API
-  (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming. The built-in
-  `NodeTaskLimit` extension is one such control. It caps how many tasks the node runs at once across topics, and free
-  capacity goes to higher-priority topics first:
-  `Varde.builder(ds).extension(NodeTaskLimit.builder(32).priority(PAYMENTS, 10).priority(REPORTS, -10).build())`.
-  Each topic's own `concurrency` still applies. The cap is per node, not cluster-wide.
+  controls are built on top via the JVM `TopicExtension` API (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`)
+  without modifying SQL claiming. Three ship built in, and all of them are per node, not cluster-wide:
+  - `NodeTaskLimit` caps how many tasks the node runs at once across topics, and free capacity goes to
+    higher-priority topics first:
+    `NodeTaskLimit.builder(32).priority(PAYMENTS, 10).priority(REPORTS, -10).build()`. Each topic's own
+    `concurrency` still applies.
+  - `RateLimit` is a token bucket in front of the claim, so tasks over the rate stay queued instead of being claimed
+    and held: `RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EMAILS).build()`. Add `.shared()` to
+    put several topics on one bucket.
+  - `CircuitBreaker` stops claiming while a downstream system fails, then probes with one task:
+    `CircuitBreaker.builder().topics(PAYMENTS).failureThreshold(5).openDuration(Duration.ofSeconds(30))
+    .failureWhen(e -> e instanceof IOException).build()`. Its state shows in `health().extensionDiagnostics()`.
+
+  Register them with `Varde.builder(ds).extension(...)`. To unit-test your own extension without a database, use
+  `ExtensionHarness` from `varde-junit`. It runs gates and interceptors exactly as the engine does, on a clock the
+  test moves.
 
 ## Testing (`varde-junit`)
 

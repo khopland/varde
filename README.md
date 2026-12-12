@@ -18,6 +18,23 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 
 Import `varde-bom` and add `varde-spring-boot-starter` (see [examples/quickstart](examples/quickstart)):
 
+```xml
+<dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-bom</artifactId>
+      <version>0.1.0-SNAPSHOT</version>
+      <type>pom</type>
+      <scope>import</scope>
+    </dependency>
+  </dependencies>
+</dependencyManagement>
+```
+
+Varde is not on Maven Central yet. Until it is, run `mvn install` in this repository to put the `0.1.0-SNAPSHOT`
+artifacts in your local Maven repository.
+
 ```java
 // 1. Define a typed topic
 public static final TopicRef<OrderPlaced> ORDERS = TopicRef.of("orders", OrderPlaced.class);

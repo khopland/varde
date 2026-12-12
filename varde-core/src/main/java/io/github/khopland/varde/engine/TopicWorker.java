@@ -62,6 +62,10 @@ final class TopicWorker<T> {
     final ReentrantLock wakeLock = new ReentrantLock();
     final Condition wakeCond = wakeLock.newCondition();
     final Condition gateWakeCond = wakeLock.newCondition();
+    // Signalled only by wakeAll and wakeForGate (stop, fence, hold toggles, gate wakes): batchLinger waits on it
+    final Condition lingerCond = wakeLock.newCondition();
+    final long lingerNanos;
+    final AtomicLong lingerTopUps = new AtomicLong();
     final AtomicLong wakeEpoch = new AtomicLong();
     final AtomicLong gateWakeEpoch = new AtomicLong();
     // Guarded by wakeLock for mutations; AtomicInteger lets the busy hot path check for zero idle slots lock-free.
@@ -92,6 +96,7 @@ final class TopicWorker<T> {
             ? options.concurrency()
             : (options.concurrency() + options.batchSize() - 1) / options.batchSize();
         this.slotDeferredUntil = new AtomicReferenceArray<>(slotCount);
+        this.lingerNanos = options.batchLinger().toNanos();
         this.handlerThreads = Thread.ofVirtual().name("varde-" + topicRef.name() + "-task-", 0).factory();
     }
 
@@ -162,6 +167,7 @@ final class TopicWorker<T> {
             wakePermits = idleWaiters.get();
             wakeCond.signalAll();
             gateWakeCond.signalAll();
+            lingerCond.signalAll();
         } finally {
             wakeLock.unlock();
         }
@@ -175,6 +181,7 @@ final class TopicWorker<T> {
             wakePermits = idleWaiters.get();
             wakeCond.signalAll();
             gateWakeCond.signalAll();
+            lingerCond.signalAll();
         } finally {
             wakeLock.unlock();
         }
@@ -280,37 +287,9 @@ final class TopicWorker<T> {
                         rows = claimBatch(claimLimit);
                         trackClaimed(rows);
                     } else {
-                        int gateCount = claimGates.size();
-                        int[] granted = new int[gateCount];
-                        int acquiredCount = 0;
-                        int effectiveLimit = claimLimit;
-                        Duration deferDelay = null;
-                        try {
-                            for (int i = 0; i < gateCount; i++) {
-                                ClaimGate.ClaimPermit permit = Objects.requireNonNull(
-                                    claimGates.get(i).beforeClaim(effectiveLimit),
-                                    "ClaimGate.beforeClaim returned null"
-                                );
-                                switch (permit) {
-                                    case ClaimGate.ClaimPermit.Allow a -> {
-                                        int clamped = Math.min(a.maxTasks(), effectiveLimit);
-                                        granted[i] = clamped;
-                                        acquiredCount = i + 1;
-                                        effectiveLimit = clamped;
-                                    }
-                                    case ClaimGate.ClaimPermit.Defer d -> deferDelay = d.delay();
-                                }
-                                if (deferDelay != null) {
-                                    break;
-                                }
-                            }
-                        } catch (Throwable t) {
-                            unwindGates(granted, acquiredCount, 0);
-                            throw t;
-                        }
-
+                        GatedClaim gated = claimGated(claimLimit);
+                        Duration deferDelay = gated.deferDelay();
                         if (deferDelay != null) {
-                            unwindGates(granted, acquiredCount, 0);
                             inClaimWindow = leaveClaimWindow();
                             if (deferDelay.isZero()) {
                                 slotDeferredUntil.set(slot, null);
@@ -323,23 +302,18 @@ final class TopicWorker<T> {
                             }
                             continue;
                         }
-
                         slotDeferredUntil.set(slot, null);
-                        final int limitToClaim = effectiveLimit;
-                        int claimed = 0;
-                        try {
-                            rows = claimBatch(limitToClaim);
-                            claimed = rows.size();
-                            trackClaimed(rows);
-                        } finally {
-                            unwindGates(granted, acquiredCount, claimed);
-                        }
+                        rows = gated.rows();
                     }
 
                     if (rows.isEmpty()) {
                         inClaimWindow = leaveClaimWindow();
                         awaitIdle(wakeSeen, idlePollMillis());
                         continue;
+                    }
+
+                    if (rows.size() < claimLimit && lingerNanos > 0) {
+                        rows = lingerAndTopUp(rows, claimLimit);
                     }
 
                     // A full batch hints that more work may be waiting; wake one idle sibling to cascade.
@@ -405,6 +379,113 @@ final class TopicWorker<T> {
             false,
             conn -> engine.protocol.claim(conn, topicId, engine.nodeId.get(), limit, shard)
         );
+    }
+
+    /** A claim through the claim gates: the rows claimed, or the delay of the gate that deferred it. */
+    record GatedClaim(List<PostgresProtocol.ClaimedRow> rows, @Nullable Duration deferDelay) {}
+
+    /**
+     * Evaluates the claim gates in order (each {@code Allow} narrows the next) and, unless one defers,
+     * claims and tracks up to the narrowed limit. Every gate that allowed gets its {@code afterClaim}.
+     */
+    GatedClaim claimGated(int limit) {
+        int gateCount = claimGates.size();
+        int[] granted = new int[gateCount];
+        int acquiredCount = 0;
+        int effectiveLimit = limit;
+        Duration deferDelay = null;
+        try {
+            for (int i = 0; i < gateCount; i++) {
+                ClaimGate.ClaimPermit permit = Objects.requireNonNull(
+                    claimGates.get(i).beforeClaim(effectiveLimit),
+                    "ClaimGate.beforeClaim returned null"
+                );
+                switch (permit) {
+                    case ClaimGate.ClaimPermit.Allow a -> {
+                        int clamped = Math.min(a.maxTasks(), effectiveLimit);
+                        granted[i] = clamped;
+                        acquiredCount = i + 1;
+                        effectiveLimit = clamped;
+                    }
+                    case ClaimGate.ClaimPermit.Defer d -> deferDelay = d.delay();
+                }
+                if (deferDelay != null) {
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            unwindGates(granted, acquiredCount, 0);
+            throw t;
+        }
+        if (deferDelay != null) {
+            unwindGates(granted, acquiredCount, 0);
+            return new GatedClaim(List.of(), deferDelay);
+        }
+        int claimed = 0;
+        try {
+            List<PostgresProtocol.ClaimedRow> rows = claimBatch(effectiveLimit);
+            claimed = rows.size();
+            trackClaimed(rows);
+            return new GatedClaim(rows, null);
+        } finally {
+            unwindGates(granted, acquiredCount, claimed);
+        }
+    }
+
+    /**
+     * {@link TopicOptions#batchLinger()}: keeps a partly full claim, waits up to the linger for more tasks to
+     * arrive, then claims once more for the rest. Returns the rows to run. Never waits or claims again while
+     * the engine stops or the topic is held, and a failed top-up claim runs what it already has.
+     */
+    List<PostgresProtocol.ClaimedRow> lingerAndTopUp(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
+        if (!awaitLinger(lingerNanos) || engine.isTopicHeld(topicRef.name())) {
+            return rows;
+        }
+        int want = claimLimit - rows.size();
+        List<PostgresProtocol.ClaimedRow> more;
+        try {
+            if (claimGates.isEmpty()) {
+                more = claimBatch(want);
+                trackClaimed(more);
+            } else {
+                // A gate that defers now just means no top-up: run what was claimed
+                more = claimGated(want).rows();
+            }
+        } catch (RuntimeException e) {
+            VardeEngine.log.debug("Top-up claim after batchLinger failed on topic {}: {}", topicRef.name(), e.getMessage());
+            return rows;
+        }
+        if (more.isEmpty()) {
+            return rows;
+        }
+        List<PostgresProtocol.ClaimedRow> all = new ArrayList<>(rows.size() + more.size());
+        all.addAll(rows);
+        all.addAll(more);
+        lingerTopUps.addAndGet(more.size());
+        return all;
+    }
+
+    /**
+     * Sleeps for the linger. Waits on a condition only {@link #wakeAll()} and {@link #wakeForGate()} signal, so it never takes a push
+     * wake-up meant for an idle slot. Returns false when the engine began stopping or the thread was interrupted.
+     */
+    boolean awaitLinger(long nanos) {
+        long remainingNanos = nanos;
+        wakeLock.lock();
+        try {
+            while (remainingNanos > 0) {
+                if (engine.draining.get() || engine.closed.get() || engine.healthReporter.isFenced()) {
+                    return false;
+                }
+                remainingNanos = lingerCond.awaitNanos(remainingNanos);
+            }
+            return !(engine.draining.get() || engine.closed.get() || engine.healthReporter.isFenced());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            wakeLock.unlock();
+        }
     }
 
     void unwindGates(int[] granted, int acquiredCount, int claimed) {

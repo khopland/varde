@@ -248,6 +248,17 @@ public final class EngineTestHooks {
         return sum;
     }
 
+    /** Test hook: tasks on {@code topicName} that a top-up claim after {@code batchLinger} added to a batch. */
+    public long lingerTopUpCount(String topicName) {
+        long sum = 0;
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            if (worker.topicName().equals(topicName)) {
+                sum += worker.lingerTopUps.get();
+            }
+        }
+        return sum;
+    }
+
     /**
      * Test hook: installs a function that, for a claimed task of the given topic, returns a failure to
      * record instead of running the handler (null runs the handler). It is consulted once per claimed task.

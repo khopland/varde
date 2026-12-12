@@ -46,7 +46,9 @@ VardeConfigurer vardeTopics() {
 
 `concurrency` caps how many handlers of a topic run at once on a node. `batchSize` caps how many tasks one claim
 takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `BatchHandler`, `concurrency` is the
-number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
+number of batches in flight. Under a trickle of pushes a `BatchHandler` gets batches of one or two;
+`batchLinger(Duration.ofMillis(200))` makes a worker whose claim came back partly full wait up to that long and claim
+once more before running, so it gets fewer, larger batches for up to 200 ms of added latency. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
 A producer can withdraw work it queued earlier with `varde.cancelPending(topic, identifier)` (or the same method on
@@ -451,7 +453,7 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys propagated across task hops via `system_meta` (headers stay untouched) |
 | `varde.processing.enabled` | `true` | Set `false` for push-only pods (no local workers or `LISTEN` connection) |
 | `varde.processing.include` / `exclude` | `[]` | Topic names or `*` globs processed by this deployment (`exclude` wins; unmatched fails fast) |
-| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, `retention.*` such as `retention.succeeded=14d` or `retention.dead-letters=90d`, etc.; unknown topic fails fast) |
+| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `batch-linger`, `retry.*`, `retention.*` such as `retention.succeeded=14d` or `retention.dead-letters=90d`, etc.; unknown topic fails fast) |
 | `varde.metrics.queue-gauges-enabled` | `true` | Expose cached per-topic queue depth and `oldest.ready`/`oldest.failing` gauges |
 | `varde.metrics.queue-refresh-interval` | `10s` | Minimum interval between DB snapshots backing queue gauges |
 | `varde.recurring.enabled` | `true` | Auto-configure `VardeScheduler` when `varde-recurring` is on classpath |

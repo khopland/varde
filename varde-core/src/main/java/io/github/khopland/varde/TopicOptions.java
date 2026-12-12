@@ -20,6 +20,8 @@ import java.util.Objects;
  *       {@code max(pollInterval, listeningPollInterval)} as a safety net. Pushes made directly via SQL
  *       (e.g. CDC triggers) or through {@code varde.on(connection)} without {@code afterCommit()} do not
  *       notify, so topics fed that way should set {@code listeningPollInterval} to their {@code pollInterval}.</li>
+ *   <li>{@code batchLinger}: how long a worker whose claim came back partly full waits for more tasks before
+ *       running it (default zero: run at once). See {@link Builder#batchLinger(Duration)}.</li>
  *   <li>{@code retention}: how long finished tasks (outcome and payload, for replay) are kept, per outcome,
  *       and optionally how long dead letters are kept. See {@link Retention}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
@@ -38,7 +40,8 @@ public record TopicOptions(
     Retention retention,
     int settingsVersion,
     Duration batchDeadline,
-    Duration listeningPollInterval
+    Duration listeningPollInterval,
+    Duration batchLinger
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -51,6 +54,7 @@ public record TopicOptions(
         Objects.requireNonNull(retention, "retention");
         Objects.requireNonNull(batchDeadline, "batchDeadline");
         Objects.requireNonNull(listeningPollInterval, "listeningPollInterval");
+        Objects.requireNonNull(batchLinger, "batchLinger");
         if (concurrency < 1) {
             throw new IllegalArgumentException("concurrency must be >= 1");
         }
@@ -69,6 +73,26 @@ public record TopicOptions(
         if (listeningPollInterval.isZero() || listeningPollInterval.isNegative()) {
             throw new IllegalArgumentException("listeningPollInterval must be > 0");
         }
+        if (batchLinger.isNegative()) {
+            throw new IllegalArgumentException("batchLinger must be >= 0");
+        }
+    }
+
+    /** Options without {@code batchLinger} (no lingering), as before it existed. */
+    public TopicOptions(
+        Ordering ordering,
+        boolean blockLaneOnDeadLetter,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval
+    ) {
+        this(ordering, blockLaneOnDeadLetter, retryPolicy, concurrency, batchSize, pollInterval, retention,
+            settingsVersion, batchDeadline, listeningPollInterval, Duration.ZERO);
     }
 
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
@@ -95,6 +119,7 @@ public record TopicOptions(
         private int settingsVersion = 0;
         private Duration batchDeadline = DEFAULT_BATCH_DEADLINE;
         private Duration listeningPollInterval = DEFAULT_LISTENING_POLL_INTERVAL;
+        private Duration batchLinger = Duration.ZERO;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -157,6 +182,21 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * How long to wait for a partly full batch to fill (default zero: no waiting). When a claim returns
+         * fewer than {@code batchSize} tasks, the worker keeps them, waits up to this long, and claims once more
+         * for the rest before it runs the batch. A trickle of pushes then becomes fewer, larger batches (one
+         * handler call and one commit for many tasks) at the cost of up to this much added latency. Meant
+         * mainly for {@link BatchHandler} topics whose handler does a bulk write or API call per batch.
+         *
+         * <p>The tasks are claimed while the worker waits, so keep it short (milliseconds to a second), well
+         * under {@code batchDeadline}. A full claim, an empty claim, shutdown and a test hold never wait.
+         */
+        public Builder batchLinger(Duration batchLinger) {
+            this.batchLinger = Objects.requireNonNull(batchLinger, "batchLinger");
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -168,7 +208,8 @@ public record TopicOptions(
                 retention,
                 settingsVersion,
                 batchDeadline,
-                listeningPollInterval
+                listeningPollInterval,
+                batchLinger
             );
         }
     }

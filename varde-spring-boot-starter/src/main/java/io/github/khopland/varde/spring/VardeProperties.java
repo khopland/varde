@@ -121,6 +121,7 @@ public class VardeProperties {
         private @Nullable Duration pollInterval;
         private @Nullable Duration listeningPollInterval;
         private @Nullable Duration batchDeadline;
+        private @Nullable Duration batchLinger;
         private @Nullable Integer settingsVersion;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
@@ -181,6 +182,14 @@ public class VardeProperties {
             this.batchDeadline = batchDeadline;
         }
 
+        public @Nullable Duration getBatchLinger() {
+            return batchLinger;
+        }
+
+        public void setBatchLinger(@Nullable Duration batchLinger) {
+            this.batchLinger = batchLinger;
+        }
+
         public @Nullable Integer getSettingsVersion() {
             return settingsVersion;
         }
@@ -208,7 +217,8 @@ public class VardeProperties {
                 retention.applyTo(base.retention()),
                 settingsVersion != null ? settingsVersion : base.settingsVersion(),
                 batchDeadline != null ? batchDeadline : base.batchDeadline(),
-                listeningPollInterval != null ? listeningPollInterval : base.listeningPollInterval()
+                listeningPollInterval != null ? listeningPollInterval : base.listeningPollInterval(),
+                batchLinger != null ? batchLinger : base.batchLinger()
             );
         }
     }

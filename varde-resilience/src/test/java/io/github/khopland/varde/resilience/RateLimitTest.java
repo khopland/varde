@@ -1,0 +1,416 @@
+package io.github.khopland.varde.resilience;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.TopicExtension;
+import io.github.khopland.varde.junit.ExtensionHarness;
+import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.varde.resilience.RateLimit;
+
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class RateLimitTest {
+
+    @Test
+    void grantsUpToTheTokensThenDefersUntilTheNextOneIsDue() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            assertThat(h.claim("emails", 4, 4).claimed()).isEqualTo(4);
+            assertThat(h.claim("emails", 50, 50).claimed()).isEqualTo(6);
+
+            ExtensionHarness.Claim empty = h.claim("emails", 10, 10);
+            assertThat(empty.deferred()).isTrue();
+            assertThat(empty.deferredFor()).isEqualTo(Duration.ofMillis(100));
+
+            h.advanceClock(Duration.ofMillis(350));
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(3);
+            // the half token left over counts toward the next one
+            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofMillis(50));
+        }
+    }
+
+    @Test
+    void acrossNodesSplitsTheRateAndBurstOverTheLiveNodes() {
+        RateLimit limit = RateLimit.builder(12, Duration.ofSeconds(1)).acrossNodes(Duration.ofSeconds(5)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").liveNodes(3).start()) {
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(4);  // 12 / 3
+            assertThat(limit.liveNodes()).isEqualTo(3);
+            assertThat(h.diagnostics().get("rate-limit"))
+                .containsEntry("nodes", "3 live; this node takes 1/3 of the rate")
+                .containsEntry("emails", "0/4 tokens");
+
+            h.advanceClock(Duration.ofSeconds(1));
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(4);  // refills at 4 a second
+
+            // a node stops; this node notices at the next count, 5 s after the last
+            h.liveNodes(2);
+            h.advanceClock(Duration.ofSeconds(1));
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(4);
+            h.advanceClock(Duration.ofSeconds(3));
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(6);  // 12 / 2
+            assertThat(limit.liveNodes()).isEqualTo(2);
+
+            // nodes join: the share shrinks, and what is already in the bucket is cut to it
+            h.liveNodes(6);
+            h.advanceClock(Duration.ofSeconds(5));
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(2);  // 12 / 6
+        }
+    }
+
+    @Test
+    void withoutAcrossNodesEachNodeGetsTheWholeRate() {
+        RateLimit limit = RateLimit.builder(12, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").liveNodes(3).start()) {
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(12);
+            assertThat(limit.liveNodes()).isEqualTo(1);
+            assertThat(h.diagnostics().get("rate-limit")).doesNotContainKey("nodes");
+        }
+    }
+
+    @Test
+    void aShareNeverDropsBelowOneTask() {
+        RateLimit limit = RateLimit.builder(1, Duration.ofSeconds(1)).acrossNodes().build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").liveNodes(4).start()) {
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(1);
+            ExtensionHarness.Claim next = h.claim("emails", 10, 10);
+            // a quarter of a task a second: the next one is due in 4 s
+            assertThat(next.deferredFor()).isEqualTo(Duration.ofSeconds(4));
+        }
+    }
+
+    @Test
+    void updateChangesTheRateAtTheNextClaimAndWakesTheTopics() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").topic("sms").start()) {
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
+            h.claim("sms", 1, 1);
+            h.clearWoken();
+            h.advanceClock(Duration.ofMillis(500));
+
+            limit.update(100, Duration.ofSeconds(1));
+
+            assertThat(h.woken()).containsExactlyInAnyOrder("emails", "sms");
+            assertThat(limit.permits()).isEqualTo(100);
+            assertThat(limit.burst()).isEqualTo(100);  // no explicit burst: it follows permits
+            assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "100 per 1s, burst 100");
+            // the half second before the change earned tokens at the old rate
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(5);
+            h.advanceClock(Duration.ofMillis(100));
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void updateKeepsAnExplicitBurstAndALowerBurstCutsTheBucket() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(8).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            assertThat(limit.available("emails")).isEqualTo(8);
+
+            limit.update(20, Duration.ofMinutes(1));
+            assertThat(limit.burst()).isEqualTo(8);
+            assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "20 per 1m, burst 8");
+
+            limit.update(20, Duration.ofMinutes(1), 3);
+            assertThat(limit.available("emails")).isEqualTo(3);
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(3);
+            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofSeconds(3));  // 20 a minute
+        }
+    }
+
+    @Test
+    void updateRejectsBadValuesAndKeepsTheOldRate() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
+
+        assertThatThrownBy(() -> limit.update(0, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> limit.update(5, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> limit.update(5, Duration.ofSeconds(1), 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(limit.permits()).isEqualTo(10);
+        assertThat(limit.per()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(limit.burst()).isEqualTo(10);
+    }
+
+    @Test
+    void refundsTokensTheClaimDidNotUse() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            ExtensionHarness.Claim claim = h.claim("emails", 8, 3);
+
+            assertThat(claim.allowed()).isEqualTo(8);
+            assertThat(claim.claimed()).isEqualTo(3);
+            assertThat(limit.available("emails")).isEqualTo(7);
+            assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "7/10 tokens");
+        }
+    }
+
+    @Test
+    void burstCapsTheBucketAndRefillNeverExceedsIt() {
+        RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).burst(5).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            assertThat(h.claim("emails", 50, 50).claimed()).isEqualTo(5);
+            h.advanceClock(Duration.ofHours(1));
+            assertThat(limit.available("emails")).isEqualTo(5);
+        }
+    }
+
+    @Test
+    void topicsHaveTheirOwnBucketUnlessShared() {
+        RateLimit own = RateLimit.builder(3, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(own).topic("a").topic("b").start()) {
+            assertThat(h.claim("a", 10, 10).claimed()).isEqualTo(3);
+            assertThat(h.claim("b", 10, 10).claimed()).isEqualTo(3);
+        }
+
+        RateLimit shared = RateLimit.builder(3, Duration.ofSeconds(1)).shared().build();
+        try (ExtensionHarness h = ExtensionHarness.of(shared).topic("a").topic("b").start()) {
+            assertThat(h.claim("a", 2, 2).claimed()).isEqualTo(2);
+            assertThat(h.claim("b", 10, 10).claimed()).isEqualTo(1);
+            assertThat(h.claim("a", 10, 10).deferred()).isTrue();
+            assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("rate", "shared");
+        }
+    }
+
+    @Test
+    void topicsLimitsWhereItApplies() {
+        TopicRef<String> emails = TopicRef.of("emails", String.class);
+        RateLimit limit = RateLimit.builder(1, Duration.ofSeconds(1)).topics(emails).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").topic("sms").start()) {
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(1);
+            assertThat(h.claim("sms", 10, 10).claimed()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void rejectsBadSettings() {
+        assertThatThrownBy(() -> RateLimit.builder(1, Duration.ofSeconds(1)).acrossNodes(Duration.ZERO))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RateLimit.builder(0, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RateLimit.builder(1, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RateLimit.builder(1, Duration.ofSeconds(1)).burst(0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** The harness follows the engine's gate contract: narrowing, first defer wins, reverse unwind. */
+    @Test
+    void harnessRunsGatesInOrderNarrowsAndUnwindsInReverse() {
+        List<String> log = new ArrayList<>();
+        RateLimit first = RateLimit.builder(4, Duration.ofSeconds(1)).name("first").build();
+        RecordingGate second = new RecordingGate("second", log, 2);
+        RecordingGate third = new RecordingGate("third", log, -1);
+
+        try (ExtensionHarness h = ExtensionHarness.of(first, second, third).topic("t").start()) {
+            log.clear();
+            ExtensionHarness.Claim claim = h.claim("t", 10, 1);
+
+            assertThat(claim.allowed()).isEqualTo(2);
+            assertThat(log).containsExactly(
+                "second.before(4)", "third.before(2)", "third.after(2,1)", "second.after(2,1)");
+            // first allowed 4 and saw 1 claimed: 3 refunded
+            assertThat(first.available("t")).isEqualTo(3);
+
+            log.clear();
+            third.deferNext = true;
+            assertThat(h.claim("t", 10, 10).deferred()).isTrue();
+            assertThat(log).containsExactly("second.before(3)", "third.before(2)", "second.after(2,0)");
+            assertThat(first.available("t")).isEqualTo(3);
+        }
+    }
+
+    @Test
+    void harnessUsesItsOwnClockAndStartsAndClosesInOrder() {
+        List<String> log = new ArrayList<>();
+        RecordingGate a = new RecordingGate("a", log, -1);
+        RecordingGate b = new RecordingGate("b", log, -1);
+        Instant start = Instant.parse("2031-05-01T12:00:00Z");
+
+        try (ExtensionHarness h = ExtensionHarness.of(a, b).at(start).topic("t").start()) {
+            assertThat(a.startedAt).isEqualTo(start);
+            h.advanceClock(Duration.ofMinutes(5));
+            assertThat(h.now()).isEqualTo(start.plus(Duration.ofMinutes(5)));
+            assertThatThrownBy(() -> h.claim("unknown", 1, 1)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(log).containsExactly("a.start", "b.start", "b.close", "a.close");
+    }
+
+    @Test
+    void harnessFailsAGateThatReturnsNull() {
+        TopicExtension broken = new TopicExtension() {
+            @Override
+            public String name() {
+                return "broken";
+            }
+
+            @Override
+            public ClaimGate claimGate(String topic, TopicOptions options) {
+                return new ClaimGate() {
+                    @Override
+                    @SuppressWarnings("NullAway")
+                    public ClaimPermit beforeClaim(int maxTasks) {
+                        return null;
+                    }
+
+                    @Override
+                    public void afterClaim(int allowed, int claimed) {}
+                };
+            }
+        };
+        try (ExtensionHarness h = ExtensionHarness.of(broken).topic("t").start()) {
+            assertThatThrownBy(() -> h.claim("t", 1, 1)).isInstanceOf(AssertionError.class).hasMessageContaining("null");
+        }
+    }
+
+    /** The limit on a real engine: drain advances the virtual clock past each empty bucket. */
+    @Nested
+    class OnTheEngine {
+
+        private final TopicRef<String> emails = TopicRef.of("rl-emails", String.class);
+        private final List<Instant> sentAt = new CopyOnWriteArrayList<>();
+        private final RateLimit limit = RateLimit.builder(2, Duration.ofSeconds(10)).topics(emails).build();
+        private volatile InstantSource engineClock;
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create().configure(b -> b
+            .extension(new TopicExtension() {
+                @Override
+                public String name() {
+                    return "clock-probe";
+                }
+
+                @Override
+                public void onStart(ExtensionContext context) {
+                    engineClock = context.clock();
+                }
+            })
+            .extension(limit)
+            .topic(emails, TopicOptions.builder().concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20)).build(),
+                task -> {
+                    sentAt.add(engineClock.instant());
+                    return Decision.success();
+                }));
+
+        @Test
+        void startsNoMoreThanTheRateAllows() {
+            for (int i = 0; i < 6; i++) {
+                ext.varde().push(TaskDraft.of(emails, "e" + i, "x"));
+            }
+
+            VardeAdmin.TopicStats stats = ext.tester().drain(emails, Duration.ofSeconds(20));
+
+            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(sentAt).hasSize(6);
+            List<Instant> sorted = sentAt.stream().sorted().toList();
+            // a burst of 2, then 2 more every 10 s (virtual time)
+            assertThat(Duration.between(sorted.get(0), sorted.get(5))).isGreaterThanOrEqualTo(Duration.ofSeconds(19));
+        }
+    }
+
+    @Nested
+    class AcrossNodesOnTheEngine {
+
+        private final TopicRef<String> emails = TopicRef.of("rl-across", String.class);
+        private final TopicRef<String> other = TopicRef.of("rl-other", String.class);
+        private final RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).topics(emails)
+            .acrossNodes(Duration.ofMillis(50)).build();
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create().configure(b -> b
+            .extension(limit)
+            .topic(emails, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), _ -> Decision.success()));
+
+        @Test
+        void countsTheProcessingNodesRegisteredInPostgres() throws Exception {
+            awaitLiveNodes(1);
+
+            // a push-only node does not register, so it does not take a share
+            try (Varde pushOnly = Varde.builder(ext.dataSource()).migrateSchema(false).managePartitions(false)
+                .processingEnabled(false).build()) {
+                pushOnly.start();
+                Varde second = Varde.builder(ext.dataSource()).nodeName("second").migrateSchema(false)
+                    .managePartitions(false).topic(other, TopicOptions.builder().build(), _ -> Decision.success()).build();
+                second.start();
+                try {
+                    awaitLiveNodes(2);
+                    assertThat(ext.varde().health().extensionDiagnostics().get("rate-limit"))
+                        .containsEntry("nodes", "2 live; this node takes 1/2 of the rate");
+                } finally {
+                    second.close();
+                }
+                awaitLiveNodes(1);
+            }
+        }
+
+        private void awaitLiveNodes(int expected) throws InterruptedException {
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (limit.liveNodes() != expected && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertThat(limit.liveNodes()).isEqualTo(expected);
+        }
+    }
+
+    private static final class RecordingGate implements TopicExtension {
+        private final String name;
+        private final List<String> log;
+        private final int cap;
+        boolean deferNext;
+        Instant startedAt;
+
+        RecordingGate(String name, List<String> log, int cap) {
+            this.name = name;
+            this.log = log;
+            this.cap = cap;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public void onStart(ExtensionContext context) {
+            startedAt = context.clock().instant();
+            log.add(name + ".start");
+        }
+
+        @Override
+        public void onClose() {
+            log.add(name + ".close");
+        }
+
+        @Override
+        public ClaimGate claimGate(String topic, TopicOptions options) {
+            return new ClaimGate() {
+                @Override
+                public ClaimPermit beforeClaim(int maxTasks) {
+                    log.add(name + ".before(" + maxTasks + ")");
+                    if (deferNext) {
+                        deferNext = false;
+                        return ClaimPermit.defer(Duration.ofSeconds(1));
+                    }
+                    return ClaimPermit.allow(cap < 0 ? maxTasks : cap);
+                }
+
+                @Override
+                public void afterClaim(int allowed, int claimed) {
+                    log.add(name + ".after(" + allowed + "," + claimed + ")");
+                }
+            };
+        }
+    }
+}

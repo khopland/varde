@@ -1,0 +1,225 @@
+package io.github.khopland.varde.resilience;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.junit.ExtensionHarness;
+import io.github.khopland.varde.junit.TestTask;
+import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.varde.resilience.CircuitBreaker.State;
+import io.github.khopland.varde.resilience.CircuitBreaker;
+
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class CircuitBreakerTest {
+
+    private static final String API = "cb-api";
+
+    private static CircuitBreaker breaker() {
+        return CircuitBreaker.builder()
+            .failureThreshold(3)
+            .openDuration(Duration.ofSeconds(30))
+            .failureWhen(e -> e instanceof IOException)
+            .build();
+    }
+
+    private static Decision fail(Task<String> task) {
+        return Decision.retry(new IOException("503"));
+    }
+
+    private static Decision ok(Task<String> task) {
+        return Decision.success();
+    }
+
+    @Test
+    void opensAfterConsecutiveFailuresAndDefersClaimsUntilTheOpenPeriodEnds() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(10);
+
+            h.run(API, TestTask.of("a", "x"), CircuitBreakerTest::fail);
+            h.run(API, TestTask.of("b", "x"), CircuitBreakerTest::fail);
+            assertThat(cb.state(API)).isEqualTo(State.CLOSED);
+            assertThat(h.diagnostics().get("circuit-breaker")).containsEntry(API, "CLOSED (2/3 failures)");
+            h.run(API, TestTask.of("c", "x"), CircuitBreakerTest::fail);
+
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+            ExtensionHarness.Claim claim = h.claim(API, 10, 10);
+            assertThat(claim.deferred()).isTrue();
+            assertThat(claim.deferredFor()).isEqualTo(Duration.ofSeconds(30));
+            assertThat(h.diagnostics().get("circuit-breaker")).containsEntry(API, "OPEN (probe in 30s)");
+
+            h.advanceClock(Duration.ofSeconds(10));
+            assertThat(h.claim(API, 10, 10).deferredFor()).isEqualTo(Duration.ofSeconds(20));
+        }
+    }
+
+    @Test
+    void aSuccessResetsTheCountAndUncountedErrorsAreIgnored() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            h.run(API, TestTask.of("a", "x"), CircuitBreakerTest::fail);
+            h.run(API, TestTask.of("b", "x"), CircuitBreakerTest::fail);
+            h.run(API, TestTask.of("c", "x"), CircuitBreakerTest::ok);
+            h.run(API, TestTask.of("d", "x"), CircuitBreakerTest::fail);
+            h.run(API, TestTask.of("e", "x"), CircuitBreakerTest::fail);
+            // bad input is the task's fault, not the downstream's: it neither counts nor resets
+            h.run(API, TestTask.of("f", "x"), t -> Decision.deadLetter(new IllegalArgumentException("bad")));
+            h.run(API, TestTask.of("g", "x"), t -> {
+                throw new IllegalStateException("bug");
+            });
+            h.run(API, TestTask.of("h", "x"), t -> Decision.filtered("skip"));
+
+            assertThat(cb.state(API)).isEqualTo(State.CLOSED);
+            // a thrown IOException counts
+            h.run(API, TestTask.of("i", "x"), t -> {
+                throw new IOException("timeout");
+            });
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+        }
+    }
+
+    @Test
+    void halfOpenLetsOneProbeThroughAndClosesAndWakesOnSuccess() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            for (int i = 0; i < 3; i++) {
+                h.run(API, TestTask.of("f" + i, "x"), CircuitBreakerTest::fail);
+            }
+            h.advanceClock(Duration.ofSeconds(30));
+
+            ExtensionHarness.Claim probe = h.claim(API, 10, 10);
+            assertThat(probe.claimed()).isEqualTo(1);
+            assertThat(cb.state(API)).isEqualTo(State.HALF_OPEN);
+            // a second worker waits for the probe
+            assertThat(h.claim(API, 10, 10).deferred()).isTrue();
+
+            h.run(API, TestTask.of("probe", "x"), CircuitBreakerTest::ok);
+
+            assertThat(cb.state(API)).isEqualTo(State.CLOSED);
+            assertThat(h.woken()).containsExactly(API);
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void aFailedProbeOpensAgainAndAnEmptyProbeClaimTriesAgain() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            for (int i = 0; i < 3; i++) {
+                h.run(API, TestTask.of("f" + i, "x"), CircuitBreakerTest::fail);
+            }
+            h.advanceClock(Duration.ofSeconds(30));
+
+            // nothing was ready for the probe: the next claim may probe
+            assertThat(h.claim(API, 10, 0).claimed()).isZero();
+            assertThat(h.claim(API, 10, 5).claimed()).isEqualTo(1);
+
+            h.run(API, TestTask.of("probe", "x"), CircuitBreakerTest::fail);
+
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+            assertThat(h.claim(API, 10, 10).deferredFor()).isEqualTo(Duration.ofSeconds(30));
+            assertThat(h.woken()).isEmpty();
+        }
+    }
+
+    @Test
+    void batchOutcomesCountPerTask() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            List<Task<String>> batch = List.of(TestTask.of("a", "x"), TestTask.of("b", "x"), TestTask.of("c", "x"));
+
+            h.runBatch(API, batch, tasks -> {
+                Map<Long, Decision> out = new LinkedHashMap<>();
+                for (Task<String> t : tasks) {
+                    out.put(t.id(), Decision.retry(new IOException("down")));
+                }
+                return out;
+            });
+
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+        }
+    }
+
+    @Test
+    void eachTopicHasItsOwnCircuitAndTopicsLimitsWhereItApplies() {
+        CircuitBreaker cb = CircuitBreaker.builder().failureThreshold(1).topics(TopicRef.of(API, String.class)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).topic("other").start()) {
+            h.run(API, TestTask.of("a", "x"), CircuitBreakerTest::fail);
+            h.run("other", TestTask.of("b", "x"), CircuitBreakerTest::fail);
+
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+            assertThat(cb.state("other")).isEqualTo(State.CLOSED);
+            assertThat(h.claim("other", 4, 4).claimed()).isEqualTo(4);
+        }
+    }
+
+    /** The breaker on a real engine: workers stop claiming while open, probe on the virtual clock, and recover. */
+    @Nested
+    class OnTheEngine {
+
+        private final TopicRef<String> payments = TopicRef.of("cb-payments", String.class);
+        private final AtomicBoolean down = new AtomicBoolean(true);
+        private final List<String> paid = new CopyOnWriteArrayList<>();
+        private final CircuitBreaker cb = CircuitBreaker.builder()
+            .failureThreshold(2)
+            .openDuration(Duration.ofSeconds(30))
+            .failureWhen(e -> e instanceof IOException)
+            .build();
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create().configure(b -> b
+            .extension(cb)
+            .topic(payments, TopicOptions.builder()
+                .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retryPolicy(RetryPolicy.exponential(Duration.ofSeconds(5), Duration.ofSeconds(5)).attempts(10).withJitter(0.0))
+                .build(), task -> {
+                    if (down.get()) {
+                        return Decision.retry(new IOException("503"));
+                    }
+                    paid.add(task.identifier());
+                    return Decision.success();
+                }));
+
+        @Test
+        void stopsClaimingWhileOpenAndDrainsOnceTheDownstreamRecovers() {
+            for (int i = 1; i <= 5; i++) {
+                ext.varde().push(TaskDraft.of(payments, "pay-" + i, "x"));
+            }
+
+            ext.tester().awaitIdle(Duration.ofSeconds(10));
+
+            assertThat(cb.state(payments)).isEqualTo(State.OPEN);
+            VardeAdmin.TopicStats open = ext.varde().admin().stats(payments);
+            assertThat(open.active()).isZero();
+            assertThat(open.ready()).isGreaterThanOrEqualTo(3);
+            assertThat(ext.varde().health().status()).isEqualTo(VardeHealth.Status.UP);
+            assertThat(ext.varde().health().extensionDiagnostics().get("circuit-breaker"))
+                .containsKey(payments.name());
+
+            down.set(false);
+            VardeAdmin.TopicStats done = ext.tester().drain(payments, Duration.ofSeconds(20));
+
+            assertThat(done).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(cb.state(payments)).isEqualTo(State.CLOSED);
+            assertThat(paid).hasSize(5);
+        }
+    }
+}

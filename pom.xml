@@ -42,6 +42,7 @@
     <module>varde-crypto</module>
     <module>varde-recurring</module>
     <module>varde-micrometer</module>
+    <module>varde-resilience</module>
     <module>varde-ui</module>
     <module>varde-bench</module>
   </modules>
@@ -126,6 +127,11 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-micrometer</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-resilience</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

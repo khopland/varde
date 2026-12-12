@@ -328,12 +328,32 @@ These are deliberate choices, not omissions:
   15/16 are not tested.
 - **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the
   only orderings in the state machine; there are no groups, lanes, flows/feeds, or `suspendedUntil`. Topic-level traffic
-  controls (such as rate limiters and circuit breakers) can be built on top via the JVM `TopicExtension` API
-  (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming. The built-in
-  `NodeTaskLimit` extension is one such control. It caps how many tasks the node runs at once across topics, and free
-  capacity goes to higher-priority topics first:
-  `Varde.builder(ds).extension(NodeTaskLimit.builder(32).priority(PAYMENTS, 10).priority(REPORTS, -10).build())`.
-  Each topic's own `concurrency` still applies. The cap is per node, not cluster-wide.
+  controls are built on top via the JVM `TopicExtension` API (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`)
+  without modifying SQL claiming. `varde-core` ships one, and `varde-resilience` adds two more:
+  - `NodeTaskLimit` (core) caps how many tasks the node runs at once across topics, and free capacity goes to
+    higher-priority topics first:
+    `NodeTaskLimit.builder(32).priority(PAYMENTS, 10).priority(REPORTS, -10).build()`. Each topic's own
+    `concurrency` still applies.
+  - `RateLimit` (`varde-resilience`) is a token bucket in front of the claim, so tasks over the rate stay queued
+    instead of being claimed and held: `RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EMAILS).build()`.
+    Add `.shared()` to put several topics on one bucket. `limit.update(200, Duration.ofSeconds(1))` changes the rate
+    at runtime on the node it's called on, for example from your configuration's change listener. Call it on every
+    node.
+    - **Default:** the limit is per node, so N nodes run up to N times the rate.
+    - **`.acrossNodes()`:** makes it a cluster-wide limit. Each node takes `1/N` of the rate and burst, where N is
+      the number of live nodes in `varde.node`. Nodes are counted again every 5 seconds, so the split follows
+      nodes as they start and stop. This costs one small query per count and no writes.
+    - **What it counts:** push-only nodes don't register in `varde.node`, so they don't take a share. Every node
+      that processes tasks does, even if it doesn't process the limited topics; in that case the cluster runs
+      below the rate.
+  - `CircuitBreaker` (`varde-resilience`) stops claiming while a downstream system fails, then probes with one task:
+    `CircuitBreaker.builder().topics(PAYMENTS).failureThreshold(5).openDuration(Duration.ofSeconds(30))
+    .failureWhen(e -> e instanceof IOException).build()`. Each node opens its breaker on its own, after the
+    threshold of failures it sees itself. Its state shows in `health().extensionDiagnostics()`.
+
+  Register them with `Varde.builder(ds).extension(...)`. To unit-test your own extension without a database, use
+  `ExtensionHarness` from `varde-junit`. It runs gates and interceptors exactly as the engine does, on a clock the
+  test moves. `liveNodes(n)` sets how many nodes `admin().nodes()` reports.
 
 ## Testing (`varde-junit`)
 
@@ -516,6 +536,7 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
+- `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.
 - `examples/quickstart` — Standalone Spring Boot 4 quickstart app importing `varde-bom`.

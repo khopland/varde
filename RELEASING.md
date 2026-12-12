@@ -30,14 +30,33 @@ The poms on `main` always carry the next snapshot.
 
 ## A release
 
-1. **Publish a GitHub release** on `main` with a tag such as `v0.1.0`, with release notes. Before
-   1.0, mark it as a GitHub pre-release, and raise the minor version for a break or a new feature
-   and the patch version for a fix. A tag with a suffix, such as `v0.2.0-rc.1`, runs the whole
-   release build (tests, Javadoc, signing) but uploads nothing, so it is a free dry run.
-2. **Wait for the release workflow.** It fails on a tag that isn't `v` plus a release version, on a
-   snapshot dependency, and on any failing test or Javadoc error. Central usually serves the
-   release within half an hour of the workflow finishing.
-3. **Move `main` past the release** in a pull request:
+1. **Update the changelog** in a pull request. Move what is under `## [Unreleased]` in
+   [`CHANGELOG.md`](CHANGELOG.md) to a new section for the version, with the date, leave
+   `[Unreleased]` empty, and update the links at the bottom:
+
+   ```markdown
+   ## [Unreleased]
+
+   ## [0.2.0] - 2027-01-15
+
+   ### Added
+   ...
+
+   [Unreleased]: https://github.com/khopland/varde/compare/v0.2.0...HEAD
+   [0.2.0]: https://github.com/khopland/varde/compare/v0.1.0...v0.2.0
+   ```
+
+   Before 1.0, a break or a new feature raises the minor version and a fix the patch version.
+   Keep `[Unreleased]` up to date as pull requests merge, so this step is only a move.
+2. **Publish a GitHub release** on `main` with the tag `v<version>`, and paste the version's
+   changelog section as its notes. Before 1.0, mark it as a GitHub pre-release. A tag with a
+   suffix, such as `v0.2.0-rc.1`, runs the whole release build (tests, Javadoc, signing) but
+   uploads nothing, so it is a free dry run and needs no changelog section.
+3. **Wait for the release workflow.** It fails on a tag that isn't `v` plus a release version, on a
+   missing `## [<version>]` section in `CHANGELOG.md`, on a snapshot dependency, and on any failing
+   test or Javadoc error. Central usually serves the release within half an hour of the workflow
+   finishing.
+4. **Move `main` past the release** in a pull request:
    - set the next snapshot, for example `0.2.0-SNAPSHOT`:
 
      ```sh

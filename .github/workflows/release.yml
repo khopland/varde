@@ -53,6 +53,15 @@ jobs:
         with:
           ref: refs/tags/${{ steps.version.outputs.tag }}
           persist-credentials: false
+      - name: Check CHANGELOG.md
+        if: ${{ !contains(steps.version.outputs.version, '-') }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! grep -qE "^## \[${VERSION//./\\.}\]" CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md has no '## [$VERSION]' section. Move what is under [Unreleased] to it before releasing."
+            exit 1
+          fi
       # Release builds never read the Maven cache that other workflows write to.
       - uses: actions/setup-java@v6
         with:

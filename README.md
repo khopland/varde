@@ -502,6 +502,26 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 
 `varde-bench` takes `--prepare-threshold=<n>` to compare settings.
 
+### Payload compression
+
+Large JSON or text payloads can be gzipped before they reach `task_body`, which also shrinks WAL, backups and
+replication traffic. Wrap the codecs you already use:
+
+```java
+Varde.builder(ds).codecs(CompressingPayloadCodecs.wrap(new JacksonPayloadCodecs(mapper)).minSize(1024).build())
+
+// Spring: order it ahead of the auto-configured Jackson codecs
+@Bean @Order(0)
+PayloadCodecs compressedJson(JsonMapper mapper) {
+    return CompressingPayloadCodecs.wrap(new JacksonPayloadCodecs(mapper)).build();
+}
+```
+
+Only payloads of at least `minSize` bytes (default 1 KiB) that gzip makes smaller are compressed. Decoding
+recognises the gzip header, so rows written before compression was turned on still decode. The stored content type
+gets a `+gzip` suffix (`json+gzip`); raw payloads from `admin().deadLetters(...)` go through
+`CompressingPayloadCodecs.decompress(bytes)`. `byte[]` and `Void` topics are left alone by default.
+
 ## Modules
 
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.

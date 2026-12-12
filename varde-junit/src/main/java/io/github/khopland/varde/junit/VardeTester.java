@@ -70,8 +70,8 @@ public final class VardeTester {
         this.clockAdvancer = clockAdvancer;
         this.clockResetter = clockResetter;
         for (VardeEngine engine : this.engines) {
-            engine.addPushCaptureListener(this::capture);
-            engine.setLoseCommitPredicate(this::shouldLoseCommit);
+            engine.testHooks().addPushCaptureListener(this::capture);
+            engine.testHooks().setLoseCommitPredicate(this::shouldLoseCommit);
         }
     }
 
@@ -187,12 +187,12 @@ public final class VardeTester {
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("Timed out draining " + topic.name() + ": " + stats);
                 }
-                primary.wakeAllWorkers();
+                primary.testHooks().wakeAllWorkers();
                 sleepQuietly(10);
                 continue;
             }
 
-            Optional<VardeEngine.NextScheduledRun> nextOpt = primary.nextScheduledRun(topic.name());
+            Optional<VardeEngine.NextScheduledRun> nextOpt = primary.testHooks().nextScheduledRun(topic.name());
             if (nextOpt.isEmpty()) {
                 continue;
             }
@@ -304,7 +304,7 @@ public final class VardeTester {
         Map<VardeEngine, @Nullable Predicate<String>> previous = new HashMap<>(engines.size() * 2);
         Hold hold = new Hold(() -> {
             for (VardeEngine engine : engines) {
-                engine.setTopicHold(previous.get(engine));
+                engine.testHooks().setTopicHold(previous.get(engine));
             }
             // A slot that passed its hold check while `allowed` was released may still be about to claim.
             // Wait for it before returning, so nothing claims `allowed` after the hold is back in place
@@ -322,7 +322,7 @@ public final class VardeTester {
         try {
             // First hold every topic until any in-flight work on other topics finishes, then release allowed
             for (VardeEngine engine : engines) {
-                previous.put(engine, engine.setTopicHold(_ -> true));
+                previous.put(engine, engine.testHooks().setTopicHold(_ -> true));
             }
             while (anyInFlightOtherThan(allowed)) {
                 if (System.nanoTime() > deadline) {
@@ -331,7 +331,7 @@ public final class VardeTester {
                 sleepQuietly(5);
             }
             for (VardeEngine engine : engines) {
-                engine.setTopicHold(name -> !name.equals(allowed));
+                engine.testHooks().setTopicHold(name -> !name.equals(allowed));
             }
             return hold;
         } catch (RuntimeException | Error e) {
@@ -450,7 +450,7 @@ public final class VardeTester {
     public VardeTester setManualProcessing(boolean enabled) {
         this.manualProcessing = enabled;
         for (VardeEngine engine : engines) {
-            engine.setTopicHold(baseHold());
+            engine.testHooks().setTopicHold(baseHold());
         }
         if (enabled) {
             long deadline = System.nanoTime() + DEFAULT_TIMEOUT.toNanos();
@@ -496,7 +496,7 @@ public final class VardeTester {
         long deadline = System.nanoTime() + timeout.toNanos();
         deliverTwiceTopics.clear();
         for (VardeEngine engine : engines) {
-            engine.setTopicHold(_ -> true);
+            engine.testHooks().setTopicHold(_ -> true);
         }
         try {
             while (!allQuiescent()) {
@@ -512,19 +512,19 @@ public final class VardeTester {
             for (Runnable hook : resetHooks) {
                 hook.run();
             }
-            engines.getFirst().purgeTaskStateForTests();
+            engines.getFirst().testHooks().purgeTaskStateForTests();
             alreadyLostTaskIds.clear();
             captured.clear();
         } finally {
             for (VardeEngine engine : engines) {
-                engine.setTopicHold(baseHold());
+                engine.testHooks().setTopicHold(baseHold());
             }
         }
     }
 
     private boolean allQuiescent() {
         for (VardeEngine engine : engines) {
-            if (!engine.isQuiescent()) {
+            if (!engine.testHooks().isQuiescent()) {
                 return false;
             }
         }
@@ -586,7 +586,7 @@ public final class VardeTester {
         for (VardeEngine engine : engines) {
             if (engine.processingTopicNames().contains(topicName) && !engine.isTopicHeld(topicName)) {
                 hasUnheld = true;
-                if (engine.claimGateDeferDelay(topicName).isEmpty()) {
+                if (engine.testHooks().claimGateDeferDelay(topicName).isEmpty()) {
                     return false;
                 }
             }
@@ -598,7 +598,7 @@ public final class VardeTester {
         Duration earliest = null;
         for (VardeEngine engine : engines) {
             if (engine.processingTopicNames().contains(topicName) && !engine.isTopicHeld(topicName)) {
-                Optional<Duration> delay = engine.claimGateDeferDelay(topicName);
+                Optional<Duration> delay = engine.testHooks().claimGateDeferDelay(topicName);
                 if (delay.isEmpty()) {
                     return Optional.empty();
                 }
@@ -639,7 +639,7 @@ public final class VardeTester {
 
     private boolean anyInFlight() {
         for (VardeEngine engine : engines) {
-            if (engine.hasInFlightWorkers()) {
+            if (engine.testHooks().hasInFlightWorkers()) {
                 return true;
             }
         }
@@ -648,7 +648,7 @@ public final class VardeTester {
 
     private boolean anyBusy(String topicName) {
         for (VardeEngine engine : engines) {
-            if (engine.hasBusyWorkers(topicName)) {
+            if (engine.testHooks().hasBusyWorkers(topicName)) {
                 return true;
             }
         }
@@ -657,7 +657,7 @@ public final class VardeTester {
 
     private boolean anyInFlightOtherThan(String allowedTopic) {
         for (VardeEngine engine : engines) {
-            if (engine.hasInFlightWorkersOtherThan(allowedTopic)) {
+            if (engine.testHooks().hasInFlightWorkersOtherThan(allowedTopic)) {
                 return true;
             }
         }
@@ -667,7 +667,7 @@ public final class VardeTester {
     private long totalClaims() {
         long sum = 0;
         for (VardeEngine engine : engines) {
-            sum += engine.totalClaimsCount();
+            sum += engine.testHooks().totalClaimsCount();
         }
         return sum;
     }
@@ -680,7 +680,7 @@ public final class VardeTester {
 
     private void wakeAll() {
         for (VardeEngine engine : engines) {
-            engine.wakeAllWorkers();
+            engine.testHooks().wakeAllWorkers();
         }
     }
 

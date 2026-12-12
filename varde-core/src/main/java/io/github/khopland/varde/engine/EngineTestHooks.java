@@ -1,0 +1,214 @@
+package io.github.khopland.varde.engine;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
+
+import io.github.khopland.varde.extension.ClaimGate;
+
+import org.jspecify.annotations.Nullable;
+
+/** Hooks for VardeTester and the engine's own tests: simulated clock, quiescence, holds and in-flight probes. Not part of the stable API. */
+public final class EngineTestHooks {
+
+    private final VardeEngine engine;
+
+    EngineTestHooks(VardeEngine engine) {
+        this.engine = engine;
+    }
+
+    /**
+     * Test hook: advances (or, with a negative {@code delta}, rewinds) a simulated DB clock offset and
+     * shifts this node's lease by the same amount while holding the heartbeat lock, so concurrent
+     * heartbeat ticks cannot overwrite {@code expires_at} with the old clock and fence the node.
+     */
+    public void advanceSimulatedClock(Duration delta, Runnable advanceClockOffset) {
+        Objects.requireNonNull(delta, "delta");
+        Objects.requireNonNull(advanceClockOffset, "advanceClockOffset");
+        // The heartbeat lock keeps heartbeat ticks out, but housekeeping on other threads judges this
+        // node's lease against the clock it read when its pass began, and marks the node stopped if the
+        // lease looks expired. Moving forward is safe when the lease is extended before the clock moves:
+        // a stale (earlier) clock only makes the lease look longer. Moving back is not: a pass that read
+        // the old, later clock and then sees the shrunken lease would stop the node. So a rewind also
+        // excludes housekeeping passes, and moves the clock before shrinking the lease.
+        boolean backwards = delta.isNegative();
+        if (backwards) {
+            engine.housekeepExecLock.lock();
+        }
+        engine.heartbeatLock.lock();
+        try {
+            if (backwards) {
+                advanceClockOffset.run();
+            }
+            long id = engine.nodeId.get();
+            if (id > 0 && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                engine.tx.inTransactionDirect(engine.heartbeatDataSource, conn -> {
+                    try (var ps = conn.prepareStatement(
+                        "UPDATE varde.node SET expires_at = expires_at + (? * interval '1 millisecond') "
+                            + "WHERE id = ? AND stopped_at IS NULL")) {
+                        ps.setLong(1, delta.toMillis());
+                        ps.setLong(2, id);
+                        return ps.executeUpdate();
+                    }
+                });
+                engine.lastHeartbeatSuccessNanos.set(System.nanoTime());
+            }
+            if (!backwards) {
+                advanceClockOffset.run();
+            }
+        } finally {
+            engine.heartbeatLock.unlock();
+            if (backwards) {
+                engine.housekeepExecLock.unlock();
+            }
+        }
+        engine.runHousekeepingOnce();
+        engine.wakeHousekeeper();
+    }
+
+    /**
+     * Test hook: true when no worker on this node is executing, committing, or inside its claim
+     * window, and no claimed or prefetched task is awaiting its completion commit.
+     */
+    public boolean isQuiescent() {
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            if (worker.busyCount() > 0) {
+                return false;
+            }
+        }
+        return engine.claimedInFlight.isEmpty();
+    }
+
+    /**
+     * Test hook: deletes every task in {@code run_queue}, {@code dead_letter}, {@code task_outcome}
+     * and {@code task_body}, and resumes paused topics. Topics and nodes are kept. Callers must hold
+     * every topic and wait for {@link #isQuiescent()} first so no worker is mid-claim or mid-commit.
+     */
+    public void purgeTaskStateForTests() {
+        engine.tx.inTransaction(engine.dataSource, conn -> {
+            try (var st = conn.createStatement()) {
+                st.execute("DELETE FROM varde.run_queue");
+                st.execute("DELETE FROM varde.dead_letter");
+                st.execute("DELETE FROM varde.task_outcome");
+                st.execute("DELETE FROM varde.task_attempt_error");
+                st.execute("DELETE FROM varde.task_body");
+                st.execute("DELETE FROM varde.batch");
+                return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
+            }
+        });
+        engine.pendingProgress.clear();
+        engine.orphanCandidates.clear();
+    }
+
+    /** Test hook: installs an in-memory claim hold predicate (true = hold topic) and returns the previous one. */
+    public @Nullable Predicate<String> setTopicHold(@Nullable Predicate<String> holdPredicate) {
+        Predicate<String> previous = engine.testHoldTopic.getAndSet(holdPredicate);
+        engine.wakeAllTopicsForGate();
+        return previous;
+    }
+
+    /** Test hook: installs a predicate that rolls back and requeues a batch's completion to simulate a pre-commit crash. */
+    public void setLoseCommitPredicate(@Nullable BiPredicate<String, List<Long>> predicate) {
+        engine.testLoseCommit.set(predicate);
+    }
+
+    /** Test hook: observes every committed push (both direct pushes and staged handler pushes). */
+    public void addPushCaptureListener(VardeEngine.PushCaptureListener listener) {
+        engine.pushCaptureListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    /** Test hook: true while any topic worker on this node is executing or committing a batch. */
+    public boolean hasInFlightWorkers() {
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            if (worker.inFlightCount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Test hook: true while any slot of {@code topicName}'s workers is claiming (past its hold check) or executing.
+     * Once this is false after a hold was installed, no slot can claim that topic until the hold lifts.
+     */
+    public boolean hasBusyWorkers(String topicName) {
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            if (worker.topicName().equals(topicName) && worker.busyCount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Test hook: true while any topic worker other than {@code allowedTopic} is executing or committing a batch,
+     * or is between its topic-hold check and starting a batch (so it may still claim despite a newly set hold).
+     */
+    public boolean hasInFlightWorkersOtherThan(String allowedTopic) {
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            if (!worker.topicName().equals(allowedTopic) && worker.busyCount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Test hook: cumulative number of claimed tasks across all workers on this node. */
+    public long totalClaimsCount() {
+        long sum = 0;
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            sum += worker.totalClaimsCount();
+        }
+        return sum;
+    }
+
+    /** Test hook: wakes all topic workers immediately (including workers deferred by a ClaimGate). */
+    public void wakeAllWorkers() {
+        engine.wakeAllTopicsForGate();
+    }
+
+    /**
+     * Test hook: returns how long all worker slots for {@code topicName} are currently deferred
+     * by a {@link ClaimGate} relative to this engine's clock, or empty if not deferred.
+     */
+    public Optional<Duration> claimGateDeferDelay(String topicName) {
+        Short tid = engine.topicIds.get(topicName);
+        if (tid == null) {
+            return Optional.empty();
+        }
+        TopicWorker<?> worker = engine.workersByTopicId.get(tid);
+        if (worker == null) {
+            return Optional.empty();
+        }
+        Instant now = engine.engineNow();
+        return worker.claimGateDeferredUntil()
+            .map(until -> Duration.between(now, until))
+            .filter(d -> !d.isNegative() && !d.isZero());
+    }
+
+    /** Test hook: returns the earliest scheduled run_at and DB clock for a topic, if any scheduled task exists. */
+    public Optional<VardeEngine.NextScheduledRun> nextScheduledRun(String topicName) {
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            Short tid = engine.protocol.findTopicId(conn, topicName);
+            if (tid == null) {
+                return Optional.empty();
+            }
+            return engine.protocol.nextScheduledRun(conn, tid)
+                .map(n -> new VardeEngine.NextScheduledRun(n.nextRunAt(), n.dbNow()));
+        });
+    }
+
+    /** Test hook: true while a topic worker for {@code topicName} on this node is executing or committing a batch. */
+    public boolean hasInFlightWorkers(String topicName) {
+        Short tid = engine.topicIds.get(topicName);
+        if (tid == null) {
+            return false;
+        }
+        TopicWorker<?> worker = engine.workersByTopicId.get(tid);
+        return worker != null && worker.inFlightCount() > 0;
+    }
+}

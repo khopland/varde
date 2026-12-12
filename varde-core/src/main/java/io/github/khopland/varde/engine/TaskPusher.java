@@ -35,142 +35,10 @@ import org.jspecify.annotations.Nullable;
 final class TaskPusher {
 
     /** Single-item plain append CTE: 1 RTT, zero {@code createArrayOf} allocations. */
-    static final String SQL_PUSH_SINGLE_APPEND = """
-        WITH ctx AS (
-            SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-                   COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
-        ),
-        p AS (
-            SELECT
-                ?::text        AS ident,
-                ?::text        AS ctype,
-                ?::bytea       AS payload,
-                ?::jsonb       AS hdrs,
-                ?::jsonb       AS smeta,
-                ?::bigint      AS parent_id,
-                ?::bigint      AS root_id,
-                ?::smallint    AS prio,
-                ?::timestamptz AS rat,
-                ?::bigint      AS delay_us,
-                ?::timestamptz AS eat,
-                ?::bigint      AS ttl_us
-        ),
-        item AS MATERIALIZED (
-            SELECT
-                nextval('varde.task_id_seq')                                                         AS id,
-                ctx.ts_now                                                                           AS created_at,
-                p.ident                                                                              AS identifier,
-                CASE WHEN ctx.is_singular THEN (hashtext(p.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
-                COALESCE(p.ctype, 'bin')                                                             AS content_type,
-                p.payload                                                                            AS payload,
-                COALESCE(p.hdrs, '{}'::jsonb)                                                        AS headers,
-                COALESCE(p.smeta, '{}'::jsonb)                                                       AS system_meta,
-                p.parent_id                                                                          AS parent_id,
-                p.root_id                                                                            AS root_id,
-                COALESCE(p.prio, 0::smallint)                                                        AS priority,
-                COALESCE(
-                    p.rat,
-                    CASE WHEN p.delay_us IS NOT NULL AND p.delay_us > 0
-                         THEN ctx.ts_now + (p.delay_us * interval '1 microsecond')
-                         ELSE ctx.ts_now END
-                )                                                                                    AS run_at,
-                COALESCE(
-                    p.eat,
-                    CASE WHEN p.ttl_us IS NOT NULL
-                         THEN ctx.ts_now + (p.ttl_us * interval '1 microsecond')
-                         ELSE NULL::timestamptz END
-                )                                                                                    AS expires_at
-            FROM ctx, p
-        ),
-        ins_body AS (
-            INSERT INTO varde.task_body (
-                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-                parent_id, root_id
-            )
-            SELECT id, created_at, ?, identifier, content_type, payload, headers, system_meta,
-                   parent_id, root_id
-            FROM item
-            RETURNING id
-        ),
-        ins_queue AS (
-            INSERT INTO varde.run_queue (
-                task_id, created_at, topic_id, lane_shard, identifier,
-                dedup_key, coalescable, state, priority, run_at, expires_at
-            )
-            SELECT
-                id, created_at, ?, lane_shard, identifier,
-                NULL, false,
-                CASE WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
-                priority, run_at, expires_at
-            FROM item
-            RETURNING task_id
-        )
-        SELECT id FROM item
-        """;
+    static final String SQL_PUSH_SINGLE_APPEND = Sql.load("push/push_single_append");
 
     /** Single-RTT multi-item plain append CTE with inline relative delay/TTL computation. */
-    static final String SQL_PUSH_SIMPLE_BATCH = """
-        WITH ctx AS (
-            SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-                   COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
-        ),
-        items AS MATERIALIZED (
-            SELECT
-                u.ord::int                                                                          AS idx,
-                nextval('varde.task_id_seq')                                                        AS id,
-                ctx.ts_now                                                                          AS created_at,
-                u.ident                                                                             AS identifier,
-                CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
-                COALESCE(u.ctype, 'bin')                                                            AS content_type,
-                u.payload                                                                           AS payload,
-                COALESCE(u.hdrs, '{}'::jsonb)                                                       AS headers,
-                COALESCE(u.smeta, '{}'::jsonb)                                                      AS system_meta,
-                u.parent_id                                                                         AS parent_id,
-                u.root_id                                                                           AS root_id,
-                COALESCE(u.prio, 0::smallint)                                                       AS priority,
-                COALESCE(
-                    u.rat,
-                    CASE WHEN u.delay_us IS NOT NULL AND u.delay_us > 0
-                         THEN ctx.ts_now + (u.delay_us * interval '1 microsecond')
-                         ELSE ctx.ts_now END
-                )                                                                                   AS run_at,
-                COALESCE(
-                    u.eat,
-                    CASE WHEN u.ttl_us IS NOT NULL
-                         THEN ctx.ts_now + (u.ttl_us * interval '1 microsecond')
-                         ELSE NULL::timestamptz END
-                )                                                                                   AS expires_at
-            FROM ctx,
-                 unnest(?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?, ?, ?)
-                 WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, ord)
-        ),
-        ins_body AS (
-            INSERT INTO varde.task_body (
-                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-                parent_id, root_id
-            )
-            SELECT id, created_at, ?, identifier, content_type, payload, headers, system_meta,
-                   parent_id, root_id
-            FROM items
-            RETURNING id
-        ),
-        ins_queue AS (
-            INSERT INTO varde.run_queue (
-                task_id, created_at, topic_id, lane_shard, identifier,
-                dedup_key, coalescable, state, priority, run_at, expires_at
-            )
-            SELECT
-                id, created_at, ?, lane_shard, identifier,
-                NULL, false,
-                CASE WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
-                priority, run_at, expires_at
-            FROM items
-            RETURNING task_id
-        )
-        SELECT items.idx, items.id
-        FROM items
-        ORDER BY items.idx
-        """;
+    static final String SQL_PUSH_SIMPLE_BATCH = Sql.load("push/push_simple_batch");
 
     /**
      * Single-RTT batched {@code dedupKey} push CTE (input {@code dedup_key}s are pre-deduplicated in Java).
@@ -178,81 +46,7 @@ final class TaskPusher {
      * inserts {@code task_body} only for newly inserted rows, and looks up pre-existing {@code task_id}s via
      * {@code run_queue_dedup_uq}.
      */
-    static final String SQL_PUSH_DEDUP_BATCH = """
-        WITH ctx AS (
-            SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-                   COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
-        ),
-        items AS MATERIALIZED (
-            SELECT
-                u.ord::int                                                                          AS idx,
-                nextval('varde.task_id_seq')                                                        AS id,
-                ctx.ts_now                                                                          AS created_at,
-                u.ident                                                                             AS identifier,
-                CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
-                u.dkey                                                                              AS dedup_key,
-                COALESCE(u.ctype, 'bin')                                                            AS content_type,
-                u.payload                                                                           AS payload,
-                COALESCE(u.hdrs, '{}'::jsonb)                                                       AS headers,
-                COALESCE(u.smeta, '{}'::jsonb)                                                      AS system_meta,
-                u.parent_id                                                                         AS parent_id,
-                u.root_id                                                                           AS root_id,
-                COALESCE(u.prio, 0::smallint)                                                       AS priority,
-                COALESCE(
-                    u.rat,
-                    CASE WHEN u.delay_us IS NOT NULL AND u.delay_us > 0
-                         THEN ctx.ts_now + (u.delay_us * interval '1 microsecond')
-                         ELSE ctx.ts_now END
-                )                                                                                   AS run_at,
-                COALESCE(
-                    u.eat,
-                    CASE WHEN u.ttl_us IS NOT NULL
-                         THEN ctx.ts_now + (u.ttl_us * interval '1 microsecond')
-                         ELSE NULL::timestamptz END
-                )                                                                                   AS expires_at
-            FROM ctx,
-                 unnest(?, ?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?, ?, ?)
-                 WITH ORDINALITY AS u(ident, dkey, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, ord)
-        ),
-        ins_queue AS (
-            INSERT INTO varde.run_queue (
-                task_id, created_at, topic_id, lane_shard, identifier,
-                dedup_key, coalescable, state, priority, run_at, expires_at
-            )
-            SELECT
-                id, created_at, ?, lane_shard, identifier,
-                dedup_key, false,
-                CASE WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
-                priority, run_at, expires_at
-            FROM items
-            ORDER BY dedup_key ASC
-            ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
-            RETURNING task_id, dedup_key
-        ),
-        ins_body AS (
-            INSERT INTO varde.task_body (
-                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-                parent_id, root_id
-            )
-            SELECT i.id, i.created_at, ?, i.identifier, i.content_type, i.payload, i.headers, i.system_meta,
-                   i.parent_id, i.root_id
-            FROM items i
-            JOIN ins_queue q ON q.task_id = i.id
-            RETURNING id
-        )
-        SELECT
-            i.idx,
-            COALESCE(iq.task_id, existing.task_id, 0::bigint) AS task_id,
-            (iq.task_id IS NOT NULL) AS inserted
-        FROM items i
-        LEFT JOIN ins_queue iq ON iq.task_id = i.id
-        LEFT JOIN varde.run_queue existing
-               ON iq.task_id IS NULL
-              AND existing.topic_id = ?
-              AND existing.dedup_key = i.dedup_key
-              AND existing.dedup_key IS NOT NULL
-        ORDER BY i.idx
-        """;
+    static final String SQL_PUSH_DEDUP_BATCH = Sql.load("push/push_dedup_batch");
 
     /**
      * Single-RTT batched {@code COALESCE} upsert CTE (input identifiers are pre-collapsed in Java).
@@ -260,94 +54,7 @@ final class TaskPusher {
      * deadlocks, inserts {@code task_body} for newly enqueued rows ({@code uq.task_id = i.id}), and updates
      * {@code task_body} via partition-pruned PK lookup for coalesced rows ({@code uq.task_id <> i.id}).
      */
-    static final String SQL_PUSH_COALESCE_BATCH = """
-        WITH ctx AS (
-            SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-                   COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
-        ),
-        items AS MATERIALIZED (
-            SELECT
-                u.ord::int                                                                          AS idx,
-                nextval('varde.task_id_seq')                                                        AS id,
-                ctx.ts_now                                                                          AS created_at,
-                u.ident                                                                             AS identifier,
-                CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
-                COALESCE(u.ctype, 'bin')                                                            AS content_type,
-                u.payload                                                                           AS payload,
-                COALESCE(u.hdrs, '{}'::jsonb)                                                       AS headers,
-                COALESCE(u.smeta, '{}'::jsonb)                                                      AS system_meta,
-                u.parent_id                                                                         AS parent_id,
-                u.root_id                                                                           AS root_id,
-                COALESCE(u.prio, 0::smallint)                                                       AS priority,
-                COALESCE(
-                    LEAST(
-                        u.rat,
-                        CASE WHEN u.delay_us IS NOT NULL
-                             THEN ctx.ts_now + (u.delay_us * interval '1 microsecond')
-                             ELSE NULL::timestamptz END
-                    ),
-                    ctx.ts_now
-                )                                                                                   AS run_at,
-                COALESCE(
-                    u.eat,
-                    CASE WHEN u.ttl_us IS NOT NULL
-                         THEN ctx.ts_now + (u.ttl_us * interval '1 microsecond')
-                         ELSE NULL::timestamptz END
-                )                                                                                   AS expires_at
-            FROM ctx,
-                 unnest(?, ?, ?, ?::jsonb[], ?::jsonb[], ?, ?, ?, ?, ?, ?, ?)
-                 WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, ord)
-        ),
-        upsert_queue AS (
-            INSERT INTO varde.run_queue AS q (
-                task_id, created_at, topic_id, lane_shard, identifier,
-                dedup_key, coalescable, state, priority, run_at, expires_at
-            )
-            SELECT
-                i.id, i.created_at, ?, i.lane_shard, i.identifier,
-                NULL, true,
-                CASE WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
-                i.priority, i.run_at, i.expires_at
-            FROM items i
-            ORDER BY i.identifier ASC
-            ON CONFLICT (topic_id, identifier) WHERE coalescable AND claims = 0 AND state IN (0, 2)
-            DO UPDATE SET
-                priority   = GREATEST(q.priority, EXCLUDED.priority),
-                run_at     = LEAST(q.run_at, EXCLUDED.run_at),
-                state      = CASE WHEN LEAST(q.run_at, EXCLUDED.run_at) <= EXCLUDED.created_at THEN 0::smallint ELSE 2::smallint END,
-                expires_at = EXCLUDED.expires_at
-            RETURNING q.task_id, q.created_at, q.identifier
-        ),
-        ins_body AS (
-            INSERT INTO varde.task_body (
-                id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-                parent_id, root_id
-            )
-            SELECT i.id, i.created_at, ?, i.identifier, i.content_type, i.payload, i.headers, i.system_meta,
-                   i.parent_id, i.root_id
-            FROM items i
-            JOIN upsert_queue uq ON uq.identifier = i.identifier AND uq.task_id = i.id
-            RETURNING id
-        ),
-        upd_body AS (
-            UPDATE varde.task_body b
-            SET content_type = i.content_type,
-                payload      = i.payload,
-                headers      = i.headers,
-                system_meta  = i.system_meta,
-                parent_id    = COALESCE(i.parent_id, b.parent_id),
-                root_id      = COALESCE(i.root_id, b.root_id)
-            FROM items i
-            JOIN upsert_queue uq ON uq.identifier = i.identifier AND uq.task_id <> i.id
-            WHERE b.created_at = uq.created_at
-              AND b.id = uq.task_id
-            RETURNING b.id
-        )
-        SELECT i.idx, uq.task_id, (uq.task_id = i.id) AS inserted
-        FROM items i
-        JOIN upsert_queue uq ON uq.identifier = i.identifier
-        ORDER BY i.idx
-        """;
+    static final String SQL_PUSH_COALESCE_BATCH = Sql.load("push/push_coalesce_batch");
 
     private static final int KIND_APPEND = 0;
     private static final int KIND_DEDUP = 1;
@@ -662,13 +369,7 @@ final class TaskPusher {
                 lookupKeys[i] = dedupKeys[missingLookupIndices.get(i)];
             }
             Map<String, Long> found = new HashMap<>();
-            String lookupSql = """
-                SELECT dedup_key, task_id
-                FROM varde.run_queue
-                WHERE topic_id = ?
-                  AND dedup_key = ANY(?)
-                  AND dedup_key IS NOT NULL
-                """;
+            String lookupSql = Sql.load("push/push_dedup_batch_lookup");
             try (PreparedStatement ps = conn.prepareStatement(lookupSql)) {
                 ps.setShort(1, topicId);
                 ps.setArray(2, conn.createArrayOf("text", lookupKeys));

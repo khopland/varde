@@ -40,7 +40,7 @@ import org.slf4j.LoggerFactory;
 final class WakeUpBus implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(WakeUpBus.class);
-    private static final String CHANNEL = "varde_ready";
+    private final String channel;
 
     /** Minimum spacing between two {@code NOTIFY}s from this node; announcements inside it coalesce. */
     static final Duration DEFAULT_COALESCE_WINDOW = Duration.ofMillis(10);
@@ -74,7 +74,7 @@ final class WakeUpBus implements AutoCloseable {
         Runnable onListenEstablished
     ) {
         this(dataSource, originNodeId, notifyEnabled, listenEnabled, scheduler, onTopicReady, onListenEstablished,
-            DEFAULT_COALESCE_WINDOW);
+            DEFAULT_COALESCE_WINDOW, SqlSchema.DEFAULT.notifyChannel());
     }
 
     WakeUpBus(
@@ -87,6 +87,22 @@ final class WakeUpBus implements AutoCloseable {
         Runnable onListenEstablished,
         Duration coalesceWindow
     ) {
+        this(dataSource, originNodeId, notifyEnabled, listenEnabled, scheduler, onTopicReady, onListenEstablished,
+            coalesceWindow, SqlSchema.DEFAULT.notifyChannel());
+    }
+
+    WakeUpBus(
+        DataSource dataSource,
+        long originNodeId,
+        boolean notifyEnabled,
+        boolean listenEnabled,
+        ScheduledExecutorService scheduler,
+        Consumer<Short> onTopicReady,
+        Runnable onListenEstablished,
+        Duration coalesceWindow,
+        String channel
+    ) {
+        this.channel = channel;
         if (coalesceWindow.isNegative()) {
             throw new IllegalArgumentException("coalesceWindow must not be negative: " + coalesceWindow);
         }
@@ -178,7 +194,7 @@ final class WakeUpBus implements AutoCloseable {
             if (!conn.getAutoCommit()) {
                 conn.setAutoCommit(true);
             }
-            ps.setString(1, CHANNEL);
+            ps.setString(1, channel);
             ps.setString(2, payload.toString());
             ps.execute();
         } catch (SQLException e) {
@@ -211,7 +227,7 @@ final class WakeUpBus implements AutoCloseable {
                 }
                 PGConnection pg = conn.unwrap(PGConnection.class);
                 try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("LISTEN " + CHANNEL);
+                    stmt.execute("LISTEN " + channel);
                 }
                 try {
                     listening = true;
@@ -229,7 +245,7 @@ final class WakeUpBus implements AutoCloseable {
                     listening = false;
                 }
                 try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("UNLISTEN " + CHANNEL);
+                    stmt.execute("UNLISTEN " + channel);
                 }
             } catch (SQLException e) {
                 if (!closed.get()) {

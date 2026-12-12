@@ -17,6 +17,7 @@ import javax.crypto.spec.SecretKeySpec;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.SqlSchema;
 
 /**
  * Postgres-backed per-subject key store using {@code varde.crypto_key}.
@@ -42,7 +43,12 @@ public final class PostgresKeyStore implements KeyProvider {
     private final byte[] subjectHashKey;
 
     public PostgresKeyStore(DataSource dataSource, KeyWrapper keyWrapper, byte[] subjectHashKey) {
-        this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        this(dataSource, keyWrapper, subjectHashKey, SqlSchema.DEFAULT_NAME);
+    }
+
+    /** Keys in {@code schema}'s {@code crypto_key} table: use the schema of the {@code Varde} engine. */
+    public PostgresKeyStore(DataSource dataSource, KeyWrapper keyWrapper, byte[] subjectHashKey, String schema) {
+        this.dataSource = SqlSchema.of(schema).wrap(Objects.requireNonNull(dataSource, "dataSource"));
         this.keyWrapper = Objects.requireNonNull(keyWrapper, "keyWrapper");
         Objects.requireNonNull(subjectHashKey, "subjectHashKey");
         if (subjectHashKey.length < 32) {
@@ -52,8 +58,13 @@ public final class PostgresKeyStore implements KeyProvider {
     }
 
     public static void migrate(DataSource dataSource) {
+        migrate(dataSource, SqlSchema.DEFAULT_NAME);
+    }
+
+    /** Creates the {@code crypto_key} table in {@code schema}. */
+    public static void migrate(DataSource dataSource, String schema) {
         String sql = loadResource();
-        try (Connection conn = dataSource.getConnection()) {
+        try (Connection conn = SqlSchema.of(schema).wrap(dataSource).getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try (Statement st = conn.createStatement()) {

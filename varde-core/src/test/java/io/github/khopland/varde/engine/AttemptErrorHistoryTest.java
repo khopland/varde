@@ -130,7 +130,7 @@ class AttemptErrorHistoryTest {
             await(() -> runs.get() > 25 && varde.admin().find(id).map(s -> s.state().equals("succeeded")).orElse(false));
 
             List<AttemptError> history = varde.admin().attemptErrors(id);
-            assertThat(history).hasSize(TaskCompleter.ATTEMPT_ERROR_CAP);
+            assertThat(history).hasSize(TaskFailer.ATTEMPT_ERROR_CAP);
             assertThat(history.getFirst().attempt()).isEqualTo(25);
             assertThat(history.getLast().attempt()).isEqualTo(6);
             assertThat(history).extracting(AttemptError::kind).containsOnly(AttemptKind.UNCOUNTED_RETRY);

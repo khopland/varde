@@ -44,48 +44,15 @@ final class IndexMaintenance {
     /** Usable bytes per btree leaf page: page minus header (24) and btree special space (16), at fillfactor 90. */
     private static final double LEAF_USABLE_BYTES = (PAGE_BYTES - 24 - 16) * 0.90;
 
-    static final String SQL_INDEX_STATS = """
-        SELECT c.relname,
-               pg_relation_size(c.oid) AS size_bytes,
-               i.indisvalid,
-               c.reltuples,
-               COALESCE((
-                   SELECT sum(COALESCE(s.avg_width, 8))
-                   FROM unnest(i.indkey::int2[]) AS k(attnum)
-                   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                   LEFT JOIN pg_stats s
-                     ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname = a.attname
-               ), 8) AS key_width
-        FROM pg_index i
-        JOIN pg_class c ON c.oid = i.indexrelid
-        JOIN pg_class t ON t.oid = i.indrelid
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        JOIN pg_am am ON am.oid = c.relam
-        WHERE n.nspname = 'varde'
-          AND t.relname = 'run_queue'
-          AND am.amname = 'btree'
-        ORDER BY c.relname
-        """;
+    static final String SQL_INDEX_STATS = Sql.load("index/index_stats");
 
     /**
      * Takes the named lease when nobody holds it and its last run finished at least {@code minInterval} ago,
      * or when the holder started more than {@code staleAfter} ago (presumed dead). Atomic in one statement.
      */
-    static final String SQL_ACQUIRE = """
-        INSERT INTO varde.maintenance_lock AS m (name, node_id, started_at, finished_at)
-        VALUES (?, ?, now(), NULL)
-        ON CONFLICT (name) DO UPDATE
-           SET node_id = EXCLUDED.node_id, started_at = now(), finished_at = NULL
-         WHERE (m.finished_at IS NOT NULL AND m.finished_at <= now() - (?::bigint * interval '1 millisecond'))
-            OR m.started_at < now() - (?::bigint * interval '1 millisecond')
-        RETURNING m.started_at
-        """;
+    static final String SQL_ACQUIRE = Sql.load("index/acquire");
 
-    static final String SQL_RELEASE = """
-        UPDATE varde.maintenance_lock
-           SET finished_at = now()
-         WHERE name = ? AND node_id = ? AND finished_at IS NULL
-        """;
+    static final String SQL_RELEASE = Sql.load("index/release");
 
     /** Size, estimated bloat and validity of one index. */
     record IndexStat(String name, long sizeBytes, double estimatedBloat, boolean valid) {

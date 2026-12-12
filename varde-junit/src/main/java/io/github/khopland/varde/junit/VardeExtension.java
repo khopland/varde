@@ -161,7 +161,7 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         VardeAdmin admin = varde().admin();
         while (System.nanoTime() < deadline) {
             VardeAdmin.TopicStats stats = admin.stats(topic);
-            boolean inFlight = varde instanceof VardeEngine engine && engine.hasInFlightWorkers(topic.name());
+            boolean inFlight = varde instanceof VardeEngine engine && engine.testHooks().hasInFlightWorkers(topic.name());
             if (stats.ready() == 0 && stats.active() == 0 && !inFlight) {
                 return;
             }

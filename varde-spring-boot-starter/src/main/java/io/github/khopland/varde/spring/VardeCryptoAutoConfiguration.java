@@ -102,9 +102,9 @@ public class VardeCryptoAutoConfiguration {
                 + " bytes once base64-decoded, not " + subjectHashKey.length);
         }
         if (crypto.resolveMigrateSchema(varde.isMigrateSchema())) {
-            PostgresKeyStore.migrate(dataSource);
+            PostgresKeyStore.migrate(dataSource, varde.getSchema());
         }
-        return new PostgresKeyStore(dataSource, keyWrapper, subjectHashKey);
+        return new PostgresKeyStore(dataSource, keyWrapper, subjectHashKey, varde.getSchema());
     }
 
     @Bean

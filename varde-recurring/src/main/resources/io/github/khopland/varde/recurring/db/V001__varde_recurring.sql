@@ -1,5 +1,10 @@
 -- Varde Recurring schema: real SQL table indexed by next_fire_at for FOR UPDATE SKIP LOCKED firing.
-CREATE SCHEMA IF NOT EXISTS varde;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'varde') THEN
+        CREATE SCHEMA varde;
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS varde.schedule (
     name           text PRIMARY KEY,

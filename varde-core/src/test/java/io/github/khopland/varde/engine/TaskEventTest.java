@@ -290,7 +290,7 @@ class TaskEventTest {
         Legacy legacy = new Legacy();
         try (Varde varde = withTopic("ev-lost-node", topic, fast(), t -> Decision.success(), rec, legacy)) {
             AtomicBoolean lostOnce = new AtomicBoolean();
-            ((VardeEngine) varde).setLoseCommitPredicate((name, ids) ->
+            ((VardeEngine) varde).testHooks().setLoseCommitPredicate((name, ids) ->
                 name.equals(topic.name()) && lostOnce.compareAndSet(false, true));
             varde.start();
             long id = varde.push(TaskDraft.of(topic, "k", "x")).taskId();

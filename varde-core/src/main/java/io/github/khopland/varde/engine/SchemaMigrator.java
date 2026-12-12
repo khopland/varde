@@ -31,7 +31,12 @@ public final class SchemaMigrator {
     private SchemaMigrator() {}
 
     public static void migrate(DataSource dataSource) {
-        try (Connection conn = dataSource.getConnection()) {
+        migrate(dataSource, SqlSchema.DEFAULT);
+    }
+
+    /** Applies the scripts to {@code schema} (created if missing). */
+    public static void migrate(DataSource dataSource, SqlSchema schema) {
+        try (Connection conn = SchemaJdbc.wrap(dataSource, schema).getConnection()) {
             boolean previousAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             boolean completed = false;
@@ -65,6 +70,18 @@ public final class SchemaMigrator {
         } catch (SQLException e) {
             throw new VardeException("Failed to migrate Varde schema", e);
         }
+    }
+
+    /**
+     * Every versioned script rendered for {@code schema}, in order, for applying the DDL with your own
+     * tooling. Flyway can also apply the bundled scripts as they are, for the default schema only.
+     */
+    public static List<String> script(SqlSchema schema) {
+        List<String> out = new java.util.ArrayList<>(VERSIONED.size());
+        for (Versioned v : VERSIONED) {
+            out.add(schema.render(loadResource(DB_DIR + v.resource())));
+        }
+        return List.copyOf(out);
     }
 
     private static Set<Integer> appliedVersions(Statement stmt) throws SQLException {

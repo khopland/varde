@@ -36,7 +36,7 @@ public final class VardeTestClock implements Supplier<Duration> {
         Objects.requireNonNull(delta, "delta");
         VardeEngine e = engine;
         if (e != null) {
-            e.advanceSimulatedClock(delta, () -> offset.updateAndGet(cur -> cur.plus(delta)));
+            e.testHooks().advanceSimulatedClock(delta, () -> offset.updateAndGet(cur -> cur.plus(delta)));
         } else {
             offset.updateAndGet(cur -> cur.plus(delta));
         }
@@ -61,7 +61,7 @@ public final class VardeTestClock implements Supplier<Duration> {
         }
         VardeEngine e = engine;
         if (e != null) {
-            e.advanceSimulatedClock(current.negated(), () -> offset.set(Duration.ZERO));
+            e.testHooks().advanceSimulatedClock(current.negated(), () -> offset.set(Duration.ZERO));
         } else {
             offset.set(Duration.ZERO);
         }

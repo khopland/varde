@@ -41,24 +41,7 @@ final class PartitionManager {
      * <p>A name counts as present when any relation by that name exists in schema {@code varde} (the same test as
      * {@code to_regclass}), so a partition whose detach is still pending is never re-created.
      */
-    private static final String MISSING_PARTITIONS_SQL = """
-        WITH base AS (
-            SELECT (COALESCE(?::timestamptz, now() + ?::bigint * interval '1 microsecond') AT TIME ZONE 'UTC')::date
-                AS today
-        )
-        SELECT par.parent, base.today + k AS day
-        FROM base
-        CROSS JOIN generate_series(-?::int, ?::int) AS k
-        CROSS JOIN (VALUES ('task_body'), ('task_outcome')) AS par(parent)
-        WHERE NOT EXISTS (
-            SELECT 1
-            FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'varde'
-              AND c.relname = par.parent || '_' || to_char(base.today + k, 'YYYYMMDD')
-        )
-        ORDER BY par.parent, day
-        """;
+    private static final String MISSING_PARTITIONS_SQL = Sql.load("partition/missing_partitions_sql");
 
     int ensurePartitions(Connection conn, int daysBack, int daysAhead) throws SQLException {
         return ensurePartitions(conn, null, daysBack, daysAhead);
@@ -178,17 +161,7 @@ final class PartitionManager {
 
     private static List<PartitionEntry> listPartitions(Connection conn, String parentRel, String regex)
             throws SQLException {
-        String sql = """
-            SELECT c.relname, i.inhdetachpending
-            FROM pg_inherits i
-            JOIN pg_class c ON c.oid = i.inhrelid
-            JOIN pg_class p ON p.oid = i.inhparent
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'varde'
-              AND p.relname = ?
-              AND c.relname ~ ?
-            ORDER BY c.relname
-            """;
+        String sql = Sql.load("partition/list_partitions");
         List<PartitionEntry> out = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, parentRel);
@@ -204,12 +177,7 @@ final class PartitionManager {
 
     private static boolean isTaskBodyDayInUse(Connection conn, Instant dayStart, Instant dayEnd, Instant cutoffTs)
             throws SQLException {
-        String queueSql = """
-            SELECT EXISTS(
-                SELECT 1 FROM varde.run_queue
-                WHERE created_at >= ? AND created_at < ?
-            )
-            """;
+        String queueSql = Sql.load("partition/is_task_body_day_in_use_queue");
         try (PreparedStatement ps = conn.prepareStatement(queueSql)) {
             ps.setTimestamp(1, Timestamp.from(dayStart));
             ps.setTimestamp(2, Timestamp.from(dayEnd));
@@ -220,14 +188,7 @@ final class PartitionManager {
                 }
             }
         }
-        String outcomeSql = """
-            SELECT EXISTS(
-                SELECT 1 FROM varde.task_outcome o
-                WHERE o.completed_at >= ?
-                  AND o.created_at >= ?
-                  AND o.created_at < ?
-            )
-            """;
+        String outcomeSql = Sql.load("partition/is_task_body_day_in_use_outcome");
         try (PreparedStatement ps = conn.prepareStatement(outcomeSql)) {
             ps.setTimestamp(1, Timestamp.from(cutoffTs));
             ps.setTimestamp(2, Timestamp.from(dayStart));

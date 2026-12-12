@@ -34,6 +34,7 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.PostgresProtocol;
+import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
@@ -75,8 +76,9 @@ public final class VardeScheduler implements AutoCloseable {
         Supplier<Duration> clockOffsetSupplier,
         boolean migrateSchema
     ) {
-        this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.varde = Objects.requireNonNull(varde, "varde");
+        // Same schema as the engine: schedules live next to its tables
+        this.dataSource = SqlSchema.of(varde.schema()).wrap(Objects.requireNonNull(dataSource, "dataSource"));
         this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
         this.protocol = PostgresProtocol.create(Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier"));
         this.migrateSchema = migrateSchema;

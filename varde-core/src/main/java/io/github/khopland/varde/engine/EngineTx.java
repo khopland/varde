@@ -1,0 +1,192 @@
+package io.github.khopland.varde.engine;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.CommitHook;
+import io.github.khopland.varde.VardeException;
+
+/** Connection and transaction helpers: retry on transient errors, roll back on any Throwable, and refuse new work while draining unless allowed. */
+final class EngineTx {
+
+    private final VardeEngine engine;
+
+    EngineTx(VardeEngine engine) {
+        this.engine = engine;
+    }
+
+    // -----------------------------------------------------------------------
+    // Transaction helpers (C1 rollback on Throwable, H3 allow commits during drain)
+    // -----------------------------------------------------------------------
+    <R> R inTransactionRetrying(DataSource ds, boolean allowDuringDrain, SqlWork<R> work) {
+        long backoffMs = 25L;
+        for (int attempt = 1; ; attempt++) {
+            if (engine.healthReporter.isFenced() || engine.closed.get() || (!allowDuringDrain && engine.draining.get())) {
+                throw new VardeException("Aborted DB retry because node is fenced or closing");
+            }
+            try {
+                return inTransaction(ds, work);
+            } catch (VardeException e) {
+                if (attempt >= 4 || !TransientSql.isTransient(e) || engine.healthReporter.isFenced() || engine.closed.get()
+                    || (!allowDuringDrain && engine.draining.get())) {
+                    throw e;
+                }
+                VardeEngine.log.debug("Transient DB error on attempt {}, backing off {}ms: {}", attempt, backoffMs, e.getMessage());
+                EngineSupport.sleepQuietly(backoffMs);
+                backoffMs = Math.min(backoffMs * 2, 500L);
+            }
+        }
+    }
+
+    /**
+     * Retrying single-statement variant of {@link #inTransactionRetrying}: runs {@code work} with
+     * {@code autoCommit = true}, so the statement's own implicit transaction commits with its result and
+     * no separate {@code COMMIT} round trip is paid.
+     *
+     * <p>Only for work that is atomic on its own: exactly one data-modifying SQL statement (optionally
+     * followed by read-only statements). Postgres rolls back a failed auto-committed statement as a whole,
+     * so a transient failure leaves nothing behind and the retry is as safe as for a full transaction.
+     */
+    <R> R inAutoCommitRetrying(DataSource ds, boolean allowDuringDrain, SqlWork<R> work) {
+        long backoffMs = 25L;
+        for (int attempt = 1; ; attempt++) {
+            if (engine.healthReporter.isFenced() || engine.closed.get() || (!allowDuringDrain && engine.draining.get())) {
+                throw new VardeException("Aborted DB retry because node is fenced or closing");
+            }
+            try {
+                return inAutoCommit(ds, work);
+            } catch (VardeException e) {
+                if (attempt >= 4 || !TransientSql.isTransient(e) || engine.healthReporter.isFenced() || engine.closed.get()
+                    || (!allowDuringDrain && engine.draining.get())) {
+                    throw e;
+                }
+                VardeEngine.log.debug("Transient DB error on attempt {}, backing off {}ms: {}", attempt, backoffMs, e.getMessage());
+                EngineSupport.sleepQuietly(backoffMs);
+                backoffMs = Math.min(backoffMs * 2, 500L);
+            }
+        }
+    }
+
+    void inTransactionVoidRetrying(DataSource ds, boolean allowDuringDrain, SqlAction action) {
+        inTransactionRetrying(ds, allowDuringDrain, conn -> {
+            action.run(conn);
+            return Boolean.TRUE;
+        });
+    }
+
+    void inTransactionVoid(DataSource ds, SqlAction action) {
+        inTransaction(ds, conn -> {
+            action.run(conn);
+            return Boolean.TRUE;
+        });
+    }
+
+    <R> R inTransaction(DataSource ds, SqlWork<R> work) {
+        boolean acquired = false;
+        try {
+            engine.dbInFlight.acquire();
+            acquired = true;
+            return inTransactionDirect(ds, work);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new VardeException("Interrupted waiting for DB slot", e);
+        } finally {
+            if (acquired) {
+                engine.dbInFlight.release();
+            }
+        }
+    }
+
+    <R> R inAutoCommit(DataSource ds, SqlWork<R> work) {
+        boolean acquired = false;
+        try {
+            engine.dbInFlight.acquire();
+            acquired = true;
+            return inAutoCommitDirect(ds, work);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new VardeException("Interrupted waiting for DB slot", e);
+        } finally {
+            if (acquired) {
+                engine.dbInFlight.release();
+            }
+        }
+    }
+
+    /**
+     * Runs {@code work} with {@code autoCommit = true}: every statement commits on its own, with no
+     * separate {@code BEGIN}/{@code COMMIT} round trip. Only for work whose statements are each atomic and
+     * safe to commit independently (the single-statement heartbeat, the fenced housekeeping phases, FIFO
+     * claim and E1 completeAndClaim, single-statement pushes).
+     */
+    <R> R inAutoCommitDirect(DataSource ds, SqlWork<R> work) {
+        try (Connection conn = ds.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            if (!prevAuto) {
+                conn.setAutoCommit(true);
+            }
+            try {
+                return work.run(conn);
+            } finally {
+                if (!prevAuto && !conn.isClosed()) {
+                    try {
+                        conn.setAutoCommit(false);
+                    } catch (SQLException ignored) {
+                        // Connection may already be broken
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Database statement failed: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * C1 fix: catches {@link Throwable} (not just {@link SQLException}) so any {@link RuntimeException}
+     * from a {@link CommitHook}, decoder, or observer rolls back cleanly BEFORE restoring autoCommit.
+     */
+    <R> R inTransactionDirect(DataSource ds, SqlWork<R> work) {
+        try (Connection conn = ds.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            boolean committed = false;
+            try {
+                R result = work.run(conn);
+                conn.commit();
+                committed = true;
+                return result;
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                if (t instanceof SQLException sql) {
+                    throw new VardeException("Database transaction failed: " + sql.getMessage(), sql);
+                }
+                throw t;
+            } finally {
+                if (committed || !conn.isClosed()) {
+                    try {
+                        conn.setAutoCommit(prevAuto);
+                    } catch (SQLException ignored) {
+                        // Connection may already be broken
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Database transaction failed: " + e.getMessage(), e);
+        }
+    }
+
+    @FunctionalInterface
+    interface SqlWork<R> {
+        R run(Connection conn) throws SQLException;
+    }
+
+    @FunctionalInterface
+    interface SqlAction {
+        void run(Connection conn) throws SQLException;
+    }
+}

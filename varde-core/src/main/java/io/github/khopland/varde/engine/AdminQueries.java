@@ -5,7 +5,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
-import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -384,30 +383,28 @@ final class AdminQueries {
         VardeAdmin.@Nullable OutcomeCursor before,
         int limit
     ) throws SQLException {
-        // Keyset on (completed_at, task_id) DESC; the range bound on completed_at prunes outcome partitions
-        String sql = Sql.load("admin/outcomes");
+        // Keyset on (completed_at, task_id) DESC; distinct SQL per optional predicate so generic plans narrow the index
+        StringBuilder extra = new StringBuilder();
+        if (outcome != null) {
+            extra.append("\n  AND outcome = ?::smallint");
+        }
+        if (before != null) {
+            extra.append("\n  AND (completed_at, task_id) < (?::timestamptz, ?::bigint)");
+        }
+        String sql = Sql.load("admin/outcomes").formatted(extra.toString());
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, topicId);
-            ps.setTimestamp(2, Timestamp.from(from));
-            ps.setTimestamp(3, Timestamp.from(to));
-            if (outcome == null) {
-                ps.setNull(4, Types.SMALLINT);
-                ps.setNull(5, Types.SMALLINT);
-            } else {
-                ps.setShort(4, outcome.code());
-                ps.setShort(5, outcome.code());
+            int idx = 1;
+            ps.setShort(idx++, topicId);
+            ps.setTimestamp(idx++, Timestamp.from(from));
+            ps.setTimestamp(idx++, Timestamp.from(to));
+            if (outcome != null) {
+                ps.setShort(idx++, outcome.code());
             }
-            if (before == null) {
-                ps.setNull(6, Types.TIMESTAMP_WITH_TIMEZONE);
-                ps.setNull(7, Types.TIMESTAMP_WITH_TIMEZONE);
-                ps.setNull(8, Types.BIGINT);
-            } else {
-                Timestamp at = Timestamp.from(before.completedAt());
-                ps.setTimestamp(6, at);
-                ps.setTimestamp(7, at);
-                ps.setLong(8, before.taskId());
+            if (before != null) {
+                ps.setTimestamp(idx++, Timestamp.from(before.completedAt()));
+                ps.setLong(idx++, before.taskId());
             }
-            ps.setInt(9, limit);
+            ps.setInt(idx, limit);
             List<VardeAdmin.CompletedTask> result = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -424,16 +421,13 @@ final class AdminQueries {
         Instant from,
         Instant to
     ) throws SQLException {
-        String sql = Sql.load("admin/outcome_counts");
+        String sql = Sql.load("admin/outcome_counts").formatted(
+            topicId != null ? "\n  AND o.topic_id = ?::smallint" : "");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, Timestamp.from(from));
             ps.setTimestamp(2, Timestamp.from(to));
-            if (topicId == null) {
-                ps.setNull(3, Types.SMALLINT);
-                ps.setNull(4, Types.SMALLINT);
-            } else {
+            if (topicId != null) {
                 ps.setShort(3, topicId);
-                ps.setShort(4, topicId);
             }
             Map<String, Map<VardeAdmin.Outcome, Long>> byTopic = new LinkedHashMap<>();
             try (ResultSet rs = ps.executeQuery()) {

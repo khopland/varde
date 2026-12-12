@@ -19,11 +19,12 @@ uniq AS (
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
 ),
 locked AS MATERIALIZED (
-    SELECT q.task_id
+    SELECT q.ctid AS tid
     FROM uniq u
     JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
     WHERE q.node_id = ?
       AND q.state   = 1
+    ORDER BY q.task_id ASC
     FOR UPDATE OF q
 ),
 gate AS (
@@ -31,10 +32,8 @@ gate AS (
 ),
 del AS (
     DELETE FROM varde.run_queue q
-    USING uniq u
     WHERE (SELECT g.ok FROM gate g)
-      AND q.task_id = u.id
-      AND q.claims  = u.claims
+      AND q.ctid = ANY (ARRAY(SELECT l.tid FROM locked l))
       AND q.node_id = ?
       AND q.state   = 1
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id

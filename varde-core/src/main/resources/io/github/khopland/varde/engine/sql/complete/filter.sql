@@ -3,14 +3,20 @@ WITH uniq AS (
     FROM unnest(?::bigint[], ?::int4[], ?::text[]) AS u(id, claims, reason)
     ORDER BY u.id
 ),
+locked AS MATERIALIZED (
+    SELECT q.ctid AS tid, u.reason
+    FROM uniq u
+    JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
+    WHERE q.node_id = ?
+      AND q.state   = 1
+    ORDER BY q.task_id ASC
+    FOR UPDATE OF q
+),
 del AS (
     DELETE FROM varde.run_queue q
-    USING uniq u
-    WHERE q.task_id = u.id
-      AND q.claims  = u.claims
-      AND q.node_id = ?
-      AND q.state   = 1
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, u.reason, q.batch_id
+    USING locked l
+    WHERE q.ctid = l.tid
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, l.reason, q.batch_id
 ),
 %s
 INSERT INTO varde.task_outcome (

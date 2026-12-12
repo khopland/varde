@@ -137,11 +137,9 @@ class BatchFanInTest {
 
             sleep(300);
             assertThat(callbacks.fired).containsExactly(new Fired("completed", result.batchId(), null));
-            // The callbacks that were not picked are gone, task body included
+            // The callbacks that were not picked are removed from run_queue (their write-once task_body rows age out with the daily partition)
             assertThat(count("SELECT count(*) FROM varde.run_queue WHERE topic_id = "
                 + "(SELECT id FROM varde.topic WHERE name = 'bt-ok-cb')")).isZero();
-            assertThat(count("SELECT count(*) FROM varde.task_body WHERE topic_id = "
-                + "(SELECT id FROM varde.topic WHERE name = 'bt-ok-cb')")).isEqualTo(1);
         }
     }
 
@@ -454,6 +452,35 @@ class BatchFanInTest {
         assertThatThrownBy(() -> BatchDraft.builder()
                 .onCompleted(TaskDraft.builder(a, "x").header(BatchDraft.BATCH_ID_HEADER, "1").build()))
             .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void releasedCallbackWakesWorkerImmediatelyViaNotify() {
+        TopicRef<String> a = TopicRef.of("bt-notify-a", String.class);
+        TopicRef<String> cb = TopicRef.of("bt-notify-cb", String.class);
+        Callbacks callbacks = new Callbacks();
+        TopicOptions slowPoll = TopicOptions.builder()
+            .concurrency(1)
+            .pollInterval(Duration.ofSeconds(30))
+            .listeningPollInterval(Duration.ofSeconds(30))
+            .build();
+        try (Varde varde = Varde.builder(ds).nodeName("bt-notify").migrateSchema(false).managePartitions(false)
+                .listenNotifications(true)
+                .topic(a, fast(), t -> Decision.success())
+                .topic(cb, slowPoll, callbacks)
+                .build()) {
+            varde.start();
+            // Give LISTEN connection a moment to attach before pushing
+            sleep(250);
+            BatchResult result = varde.pushBatch(BatchDraft.builder()
+                .add(TaskDraft.of(a, "c1", "1"))
+                .onCompleted(TaskDraft.of(cb, "done", "ok"))
+                .build());
+            awaitFinished(varde, result.batchId());
+            // With 30s poll interval, finishing well within 5s proves pg_notify woke the callback worker
+            await(Duration.ofSeconds(5), () -> !callbacks.fired.isEmpty());
+            assertThat(callbacks.fired).extracting(Fired::identifier).containsExactly("done");
+        }
     }
 
     private static VardeAdmin.BatchInfo awaitFinished(Varde varde, long batchId) {

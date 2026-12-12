@@ -50,6 +50,27 @@ class BenchHarnessTest {
     }
 
     @Test
+    void singularSweepMeasuresEveryCellWhileHoldersKeepRunning(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("sweep");
+        VardeBenchmark.main(new String[] {"--scenario=singular-sweep", "--tasks=300", "--sweep-keys=10,1k",
+            "--sweep-active=4,64", "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        assertThat(summary.get("scenario").asString()).isEqualTo("singular-sweep");
+        assertThat(summary.get("cells")).hasSize(4);
+        for (JsonNode cell : summary.get("cells")) {
+            assertThat(cell.get("executed").asLong()).isEqualTo(300);
+        }
+        JsonNode metrics = summary.get("metrics");
+        assertThat(metrics.get("k10.a4.roundTrips").asDouble()).isPositive();
+        assertThat(metrics.get("k1000.a64.roundTrips").asDouble()).isPositive();
+        if (summary.get("statements").asBoolean()) {
+            assertThat(metrics.get("k10.a64.buffersPerClaim").asDouble()).isPositive();
+            assertThat(metrics.get("k10.growth.buffersPerClaim").asDouble()).isPositive();
+        }
+    }
+
+    @Test
     void loadRunWritesTimeSeriesAndMeasuresLatencyFromIntendedPushTime(@TempDir Path tmp) throws Exception {
         Path out = tmp.resolve("smoke");
         VardeBenchmark.main(new String[] {"--scenario=smoke", "--duration=4s", "--rate=200", "--warmup=1s",
@@ -127,6 +148,12 @@ class BenchHarnessTest {
         VardeBenchmark.Config backlog = VardeBenchmark.parseArgs(new String[] {"--scenario=backlog-10m"});
         assertThat(backlog.seedReady()).isEqualTo(10_000_000L);
         assertThat(backlog.rate()).isZero();
+
+        VardeBenchmark.Config sweep = VardeBenchmark.parseArgs(new String[] {"--scenario=singular-sweep", "--sweep-keys=10,2k"});
+        SweepScenario.Options sweepOptions = SweepScenario.Options.from(sweep.args(), sweep.tasks());
+        assertThat(sweepOptions.keys()).containsExactly(10, 2_000);
+        assertThat(sweepOptions.active()).isEqualTo(SweepScenario.Options.DEFAULT_ACTIVE);
+        assertThat(sweepOptions.tasks()).isEqualTo(20_000);
 
         assertThat(VardeBenchmark.parseArgs(new String[0]).scenario()).isEqualTo("matrix");
         assertThat(VardeBenchmark.parseArgs(new String[] {"--duration=1m"}).scenario()).isEqualTo("sustained");

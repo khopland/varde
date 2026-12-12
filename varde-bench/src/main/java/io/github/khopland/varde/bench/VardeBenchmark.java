@@ -228,6 +228,15 @@ public final class VardeBenchmark {
                 bundle.summary(result);
                 writeJsonOut(cfg, BenchJson.pretty(result));
             }
+            case SWEEP -> {
+                SweepScenario.Result result = SweepScenario.run(cfg, SweepScenario.Options.from(cfg.args(), cfg.tasks()));
+                for (String note : result.notes()) {
+                    System.out.println("Note: " + note);
+                }
+                bundle.fingerprint(Fingerprint.collect(null, cfg.fingerprintExtras()));
+                bundle.summary(result);
+                writeJsonOut(cfg, BenchJson.pretty(result));
+            }
             case LOAD -> {
                 Duration duration = cfg.duration();
                 if (duration == null) {
@@ -749,6 +758,7 @@ public final class VardeBenchmark {
      *   <li>{@code --seed-ready=<n>}: push n ready tasks before any worker starts ({@code 10m}, {@code 500k} work)</li>
      *   <li>{@code --sample-interval=<duration>}: time-series resolution (default 10 s)</li>
      *   <li>{@code --fingerprint=<key>=<value>}: add a fact to the fingerprint (repeatable)</li>
+     *   <li>{@code --sweep-keys=<n,...>} and {@code --sweep-active=<n,...>}: the cells of {@code singular-sweep}</li>
      *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>
      *   <li>{@code --drop-after}: drop the {@code varde} and {@code varde_bench} schemas when done</li>
      *   <li>{@code --allow-any-database}: allow a database whose name doesn't contain {@code bench}</li>
@@ -830,7 +840,8 @@ public final class VardeBenchmark {
                 maxLoad = Double.parseDouble(value(arg));
             } else if (arg.equals("--allow-any-database")) {
                 allowAnyDatabase = true;
-            } else {
+            } else if (!arg.startsWith("--sweep-keys=") && !arg.startsWith("--sweep-active=")) {
+                // --sweep-* are read by SweepScenario.Options.from(Config.args())
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }

@@ -340,7 +340,7 @@ final class CostScenario {
             total(costs, CostProbe.Cost::heapInserts), total(costs, CostProbe.Cost::heapUpdates), roundTrips,
             total(costs, CostProbe.Cost::statementCalls), total(costs, CostProbe.Cost::sharedBuffers),
             total(costs, CostProbe.Cost::claimCalls), total(costs, CostProbe.Cost::claimBuffers),
-            total(costs, CostProbe.Cost::claimRows), List.of());
+            total(costs, CostProbe.Cost::claimRows), total(costs, CostProbe.Cost::claimMicros), List.of());
     }
 
     /** The sum, or null if any window lacks the metric. */

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Compares the database cost of two builds of varde-core under the same harness.
+# Compares the database cost of two builds of varde-core under the same harness: the `cost` mix by default, or
+# any scenario whose summary has per-unit metrics (`--scenario=singular-sweep`).
 #
 #   scripts/bench-ab.sh [options] <base-ref> [<head-ref>]
 #
@@ -10,7 +11,9 @@
 #
 # Options:
 #   --runs=N        runs per side (default 3; with 1 nothing is gated, as the noise is unknown)
-#   --tasks=N       tasks in the cost mix (default 20000)
+#   --scenario=S    cost (default) or singular-sweep
+#   --tasks=N       tasks in the cost mix, or measured tasks per sweep cell (default 20000)
+#   --arg=X         pass X on to the harness, e.g. --arg=--sweep-active=64,10k (repeatable)
 #   --out=DIR       where bundles and compare.md go (default target/bench-ab/<time>)
 #   --fail          exit 1 on a regression
 #   --markdown=F    also write the comparison to F (for $GITHUB_STEP_SUMMARY)
@@ -23,7 +26,9 @@
 set -euo pipefail
 
 runs=3
+scenario=cost
 tasks=20000
+extra=()
 out=""
 fail=""
 markdown=""
@@ -32,6 +37,8 @@ for arg in "$@"; do
   case "$arg" in
     --runs=*) runs="${arg#*=}" ;;
     --tasks=*) tasks="${arg#*=}" ;;
+    --scenario=*) scenario="${arg#*=}" ;;
+    --arg=*) extra+=("${arg#*=}") ;;
     --out=*) out="${arg#*=}" ;;
     --fail) fail="--fail" ;;
     --markdown=*) markdown="${arg#*=}" ;;
@@ -125,8 +132,8 @@ run_side() {
   echo "==> Run $i, side $(echo "$side" | tr "[:lower:]" "[:upper:]") ($(label "$ref"))"
   VARDE_BENCH_CORE_LABEL="$(label "$ref")" VARDE_BENCH_GIT_COMMIT="$(commit "$ref")" \
     java -cp "$classes:$libs$jar" io.github.khopland.varde.bench.VardeBenchmark \
-      --scenario=cost --tasks="$tasks" --jdbc-url="$BENCH_JDBC_URL" --user="${BENCH_USER:-}" \
-      --password="${BENCH_PASSWORD:-}" --out="$out/$side-$i" >"$out/$side-$i.log" 2>&1 \
+      --scenario="$scenario" --tasks="$tasks" --jdbc-url="$BENCH_JDBC_URL" --user="${BENCH_USER:-}" \
+      --password="${BENCH_PASSWORD:-}" --out="$out/$side-$i" "${extra[@]+"${extra[@]}"}" >"$out/$side-$i.log" 2>&1 \
     || { echo "run failed, see $out/$side-$i.log" >&2; tail -30 "$out/$side-$i.log" >&2; exit 1; }
 }
 

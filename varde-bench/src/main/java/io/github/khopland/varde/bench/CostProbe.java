@@ -56,6 +56,8 @@ final class CostProbe {
      * @param claimCalls claim statements executed; null without {@code pg_stat_statements}
      * @param claimBuffers shared buffers hit plus read by claim statements; null without {@code pg_stat_statements}
      * @param claimRows rows returned by claim statements; null without {@code pg_stat_statements}
+     * @param claimMicros time Postgres spent executing claim statements, in microseconds (depends on the machine,
+     *     so never gated); null without {@code pg_stat_statements}
      * @param topStatements the engine statements with the most buffers in the window
      */
     record Cost(
@@ -74,6 +76,7 @@ final class CostProbe {
         @Nullable Long claimCalls,
         @Nullable Long claimBuffers,
         @Nullable Long claimRows,
+        @Nullable Long claimMicros,
         List<StatementCost> topStatements
     ) {
 
@@ -93,6 +96,7 @@ final class CostProbe {
             if (claimCalls != null && claimCalls > 0) {
                 put(out, "buffersPerClaim", claimBuffers, claimCalls);
                 put(out, "rowsPerClaim", claimRows, claimCalls);
+                put(out, "msPerClaim", claimMicros, claimCalls * 1000.0);
             }
             put(out, "walBytes", walBytes, u);
             put(out, "walFpiBytes", walFpiBytes, u);
@@ -237,6 +241,7 @@ final class CostProbe {
         Long claimCalls = null;
         Long claimBuffers = null;
         Long claimRows = null;
+        Long claimMicros = null;
         List<StatementCost> top = new ArrayList<>();
         if (statements) {
             long c = 0;
@@ -244,6 +249,7 @@ final class CostProbe {
             long cc = 0;
             long cb = 0;
             long cr = 0;
+            double cms = 0;
             for (Map.Entry<Long, StatementRow> e : to.statements().entrySet()) {
                 StatementRow after = e.getValue();
                 StatementRow before = from.statements().get(e.getKey());
@@ -261,6 +267,7 @@ final class CostProbe {
                     cc += dCalls;
                     cb += dBuffers;
                     cr += dRows;
+                    cms += after.totalMs() - (before == null ? 0 : before.totalMs());
                 }
                 top.add(new StatementCost(after.query(), dCalls, dRows, dBuffers, claim));
             }
@@ -273,9 +280,11 @@ final class CostProbe {
             claimCalls = cc;
             claimBuffers = cb;
             claimRows = cr;
+            claimMicros = Math.round(cms * 1000);
         }
         return new Cost(units, walBytes, recordBytes, fpiBytes, records, commits, btree, heapIns, heapUpd,
-            to.roundTrips() - from.roundTrips(), calls, buffers, claimCalls, claimBuffers, claimRows, List.copyOf(top));
+            to.roundTrips() - from.roundTrips(), calls, buffers, claimCalls, claimBuffers, claimRows, claimMicros,
+            List.copyOf(top));
     }
 
     /**

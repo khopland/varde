@@ -13,7 +13,8 @@ import io.github.khopland.varde.feed.source.Delivery;
 
 /**
  * A queue in memory, for tests: what is received is hidden until it is acknowledged (deleted),
- * given back, or its visibility timeout passes, in real time, as SQS does.
+ * given back, or its visibility timeout passes, in real time, as SQS does. What is
+ * {@linkplain #reject rejected} leaves the queue for {@link #deadLetters()}.
  *
  * <pre>{@code
  * MemoryQueue<Order> orders = MemoryQueue.of(Duration.ofSeconds(30));
@@ -31,6 +32,7 @@ public final class MemoryQueue<E> implements AckSource<E, Long> {
     private final int lanes;
     private final Duration visibility;
     private final Map<Long, Message<E>> messages = new LinkedHashMap<>();
+    private final List<E> deadLetters = new ArrayList<>();
     private long sequence;
 
     private MemoryQueue(int lanes, Duration visibility) {
@@ -105,6 +107,22 @@ public final class MemoryQueue<E> implements AckSource<E, Long> {
     @Override
     public synchronized void nack(String lane, List<Long> receipts) {
         receipts.forEach(receipt -> messages.computeIfPresent(receipt, (key, message) -> new Message<>(message.entry(), 0)));
+    }
+
+    /** Moves the messages to {@link #deadLetters()}, as a broker's dead-lettering would. */
+    @Override
+    public synchronized void reject(String lane, List<Long> receipts) {
+        for (Long receipt : receipts) {
+            Message<E> message = messages.remove(receipt);
+            if (message != null) {
+                deadLetters.add(message.entry());
+            }
+        }
+    }
+
+    /** The messages rejected so far, in the order they were rejected. */
+    public synchronized List<E> deadLetters() {
+        return List.copyOf(deadLetters);
     }
 
     @Override

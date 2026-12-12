@@ -11,6 +11,8 @@ import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.BatchResultErrorEntry;
 import software.amazon.awssdk.services.sqs.model.ChangeMessageVisibilityBatchRequestEntry;
@@ -34,13 +36,19 @@ import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
  *     .build());
  * }</pre>
  *
- * <p>A receive asks for at most 10 messages, SQS's limit, and long-polls for up to
- * {@linkplain Builder#waitTime the wait time}. The queue's visibility timeout, or the one given
+ * <p>A receive gathers up to the feed's page size in calls of at most 10 messages, SQS's limit:
+ * the first long-polls for up to {@linkplain Builder#waitTime the wait time}, the rest don't wait
+ * and stop once the queue gives less than asked for. The queue's visibility timeout, or the one given
  * here, must be longer than a receive, its push and its commit take, or a message can be received
  * twice at once. A message whose deletion fails after its tasks committed is received again after
  * that timeout: give the tasks a dedup key from the message, and make handlers idempotent. On a
  * FIFO queue, SQS keeps a message group's messages from being received while one of them is, so
  * a group's messages are pushed in order whatever the lanes.
+ *
+ * <p>A message that can't be decoded, or whose filter or route throws, is left hidden rather than
+ * made visible again: it comes back after the visibility timeout, and the queue's redrive policy
+ * moves it to its dead-letter queue after {@code maxReceiveCount} receives. Without a redrive
+ * policy it keeps coming back.
  *
  * @param <E> what a message becomes
  */
@@ -48,6 +56,8 @@ public final class SqsSource<E> implements AckSource<E, String> {
 
     /** The most messages SQS gives in one receive, and takes in one batch. */
     public static final int MAX_BATCH = 10;
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(SqsSource.class);
 
     private final SqsClient client;
     private final String queueUrl;
@@ -86,22 +96,56 @@ public final class SqsSource<E> implements AckSource<E, String> {
         return IntStream.range(0, lanes).mapToObj(String::valueOf).toList();
     }
 
+    /**
+     * Receives up to {@code max} messages, ten per call: the first call long-polls, the rest
+     * don't wait and stop once SQS gives fewer than asked for, so a backlog drains a page at a time
+     * rather than ten messages per poll interval.
+     */
     @Override
     public List<Delivery<E, String>> receive(String lane, int max) {
-        ReceiveMessageRequest.Builder request = ReceiveMessageRequest.builder()
-            .queueUrl(queueUrl)
-            .maxNumberOfMessages(Math.max(1, Math.min(MAX_BATCH, max)))
-            .waitTimeSeconds((int) waitTime.toSeconds())
-            .messageAttributeNames("All")
-            .messageSystemAttributeNames(MessageSystemAttributeName.ALL);
-        if (visibilityTimeout != null) {
-            request.visibilityTimeout((int) visibilityTimeout.toSeconds());
-        }
+        int limit = Math.max(1, max);
         List<Delivery<E, String>> received = new ArrayList<>();
-        for (Message message : client.receiveMessage(request.build()).messages()) {
-            received.add(Delivery.of(Objects.requireNonNull(decode.apply(message), "decoded message"), message.receiptHandle()));
+        boolean first = true;
+        int fetched = 0;
+        while (fetched < limit) {
+            int want = Math.min(MAX_BATCH, limit - fetched);
+            ReceiveMessageRequest.Builder request = ReceiveMessageRequest.builder()
+                .queueUrl(queueUrl)
+                .maxNumberOfMessages(want)
+                .waitTimeSeconds(first ? (int) waitTime.toSeconds() : 0)
+                .messageAttributeNames("All")
+                .messageSystemAttributeNames(MessageSystemAttributeName.ALL);
+            if (visibilityTimeout != null) {
+                request.visibilityTimeout((int) visibilityTimeout.toSeconds());
+            }
+            first = false;
+            List<Message> messages = client.receiveMessage(request.build()).messages();
+            fetched += messages.size();
+            for (Message message : messages) {
+                E entry;
+                try {
+                    entry = Objects.requireNonNull(decode.apply(message), "decoded message");
+                } catch (RuntimeException e) {
+                    LOGGER.error("Can't decode message {} of SQS queue {}; leaving it hidden for the redrive policy",
+                        message.messageId(), queueUrl, e);
+                    continue;
+                }
+                received.add(Delivery.of(entry, message.receiptHandle()));
+            }
+            if (messages.size() < want) {
+                break;
+            }
         }
         return received;
+    }
+
+    /**
+     * Leaves the messages hidden until their visibility timeout runs out, so the queue's redrive
+     * policy counts the receive and dead-letters a message that keeps failing.
+     */
+    @Override
+    public void reject(String lane, List<String> receipts) {
+        // Nothing to do: making them visible at once would only hand them straight back.
     }
 
     /**
@@ -179,7 +223,7 @@ public final class SqsSource<E> implements AckSource<E, String> {
             this.decode = Objects.requireNonNull(decode, "decode");
         }
 
-        /** What each message becomes: its body parsed, say. A message that can't be decoded fails its batch, which comes back. */
+        /** What each message becomes: its body parsed, say. A message that can't be decoded is left hidden for the redrive policy. */
         public <T> Builder<T> decode(Function<Message, T> decode) {
             Builder<T> decoding = new Builder<>(client, queueUrl, decode);
             decoding.lanes = lanes;

@@ -23,6 +23,10 @@ import org.jspecify.annotations.Nullable;
  * Micrometer {@link MeterBinder} exposing cached per-partition gauges for {@link VardeFeeds}:
  * {@code varde.feed.lag}, {@code varde.feed.paused}, {@code varde.feed.items.ingested}, and
  * {@code varde.feed.cursor.age.seconds}.
+ *
+ * <p>Partition gauges are registered as partitions are found: on each scrape of
+ * {@code varde.feed.count} the cached snapshot is refreshed when stale, so a binder bound before
+ * the feeds start (as under Spring Boot) still picks their partitions up once they run.
  */
 public final class VardeFeedMetrics implements MeterBinder {
 
@@ -52,10 +56,20 @@ public final class VardeFeedMetrics implements MeterBinder {
     @Override
     public void bindTo(MeterRegistry registry) {
         this.boundRegistry = Objects.requireNonNull(registry, "registry");
-        Gauge.builder("varde.feed.count", feeds, f -> f.feeds().size())
+        Gauge.builder("varde.feed.count", this, m -> {
+                m.refreshIfStale();
+                return m.feeds.feeds().size();
+            })
             .description("Number of registered Varde feeds")
             .register(registry);
         refresh();
+    }
+
+    private void refreshIfStale() {
+        Snapshot snap = cache.get();
+        if (snap.fetchedNanos() == 0L || (System.nanoTime() - snap.fetchedNanos()) >= refreshIntervalNanos) {
+            refresh();
+        }
     }
 
     /** Forces a snapshot refresh and registers gauges for any newly discovered partitions. */
@@ -121,12 +135,7 @@ public final class VardeFeedMetrics implements MeterBinder {
     }
 
     private @Nullable PartitionStatus status(Key key) {
-        Snapshot snap = cache.get();
-        long now = System.nanoTime();
-        if (snap.fetchedNanos() == 0L || (now - snap.fetchedNanos()) >= refreshIntervalNanos) {
-            refresh();
-            snap = cache.get();
-        }
-        return snap.statuses().get(key);
+        refreshIfStale();
+        return cache.get().statuses().get(key);
     }
 }

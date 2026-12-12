@@ -22,8 +22,8 @@ import io.github.khopland.varde.engine.SqlSchema;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Plain-SQL Postgres persistence for {@code varde.feed_partition}, {@code varde.feed_replay}, and
- * {@code varde.feed_history}.
+ * Plain-SQL Postgres persistence for {@code varde.feed_partition}, {@code varde.feed_state},
+ * {@code varde.feed_replay}, and {@code varde.feed_history}.
  */
 final class FeedStore {
 
@@ -76,13 +76,14 @@ final class FeedStore {
             try {
                 try (PreparedStatement ins = conn.prepareStatement("""
                     INSERT INTO varde.feed_partition (feed_name, partition_name, cursor_value, version, paused, updated_at)
-                    VALUES (?, ?, ?, 0, false, ?)
+                    VALUES (?, ?, ?, 0, COALESCE((SELECT fs.paused FROM varde.feed_state fs WHERE fs.feed_name = ?), false), ?)
                     ON CONFLICT (feed_name, partition_name) DO NOTHING
                     """)) {
                     ins.setString(1, feed);
                     ins.setString(2, partition);
                     ins.setString(3, initialCursor);
-                    ins.setTimestamp(4, Timestamp.from(now));
+                    ins.setString(4, feed);
+                    ins.setTimestamp(5, Timestamp.from(now));
                     ins.executeUpdate();
                 }
                 PartitionRow row = readPartition(conn, feed, partition)
@@ -192,6 +193,17 @@ final class FeedStore {
             conn.setAutoCommit(false);
             try {
                 if (partition == null) {
+                    try (PreparedStatement ps = conn.prepareStatement("""
+                        INSERT INTO varde.feed_state (feed_name, paused, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT (feed_name) DO UPDATE
+                        SET paused = EXCLUDED.paused, updated_at = EXCLUDED.updated_at
+                        """)) {
+                        ps.setString(1, feed);
+                        ps.setBoolean(2, paused);
+                        ps.setTimestamp(3, Timestamp.from(now));
+                        ps.executeUpdate();
+                    }
                     try (PreparedStatement ps = conn.prepareStatement("""
                         UPDATE varde.feed_partition
                         SET paused = ?, version = version + 1, updated_at = ?
@@ -452,7 +464,7 @@ final class FeedStore {
     private void upsertSeek(Connection conn, String feed, String partition, String cursor, Instant now) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
             INSERT INTO varde.feed_partition (feed_name, partition_name, cursor_value, version, paused, updated_at)
-            VALUES (?, ?, ?, 1, false, ?)
+            VALUES (?, ?, ?, 1, COALESCE((SELECT fs.paused FROM varde.feed_state fs WHERE fs.feed_name = ?), false), ?)
             ON CONFLICT (feed_name, partition_name) DO UPDATE
             SET cursor_value = EXCLUDED.cursor_value,
                 version = varde.feed_partition.version + 1,
@@ -461,7 +473,8 @@ final class FeedStore {
             ps.setString(1, feed);
             ps.setString(2, partition);
             ps.setString(3, cursor);
-            ps.setTimestamp(4, Timestamp.from(now));
+            ps.setString(4, feed);
+            ps.setTimestamp(5, Timestamp.from(now));
             ps.executeUpdate();
         }
     }

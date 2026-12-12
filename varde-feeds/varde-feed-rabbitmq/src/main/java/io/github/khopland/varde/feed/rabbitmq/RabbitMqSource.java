@@ -23,7 +23,12 @@ import org.slf4j.LoggerFactory;
 /**
  * A RabbitMQ queue read as an {@link AckSource}: messages are pulled with manual acknowledgement,
  * acknowledged strictly after Varde commits downstream tasks/DB writes, and nacked (requeued by
- * default) on routing or commit failure.
+ * default) on commit failure.
+ *
+ * <p>A message that can't be decoded, or whose filter or route throws, is rejected without
+ * requeue whatever {@link Builder#requeueOnNack} says, since it would fail again on every
+ * redelivery and block its lane: give the queue a dead-letter exchange to keep such messages,
+ * or the broker drops them.
  *
  * <pre>{@code
  * Feed<String> orders = Feed.of("orders", RabbitFeeds.text(connection, "orders.q"))
@@ -119,8 +124,15 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
                         break;
                     }
                     long tag = resp.getEnvelope().getDeliveryTag();
+                    E entry;
+                    try {
+                        entry = Objects.requireNonNull(decoder.decode(RabbitMessage.from(resp)), "decoded entry");
+                    } catch (Exception e) {
+                        log.error("Can't decode message {} of RabbitMQ queue {}; rejecting it without requeue", tag, queue, e);
+                        channel.basicNack(tag, false, false);
+                        continue;
+                    }
                     tagsSoFar.add(tag);
-                    E entry = Objects.requireNonNull(decoder.decode(RabbitMessage.from(resp)), "decoded entry");
                     out.add(Delivery.of(entry, tag));
                 }
                 return out;
@@ -174,6 +186,26 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
             Channel channel = slot.channel();
             for (long tag : receipts) {
                 channel.basicNack(tag, false, requeueOnNack);
+            }
+        }
+    }
+
+    /** Nacks the messages without requeue, so the queue's dead-letter exchange gets them. */
+    @Override
+    public void reject(String lane, List<Long> receipts) throws Exception {
+        Objects.requireNonNull(lane, "lane");
+        Objects.requireNonNull(receipts, "receipts");
+        if (receipts.isEmpty()) {
+            return;
+        }
+        ChannelSlot slot = slots.get(lane);
+        if (slot == null) {
+            return;
+        }
+        synchronized (slot) {
+            Channel channel = slot.channel();
+            for (long tag : receipts) {
+                channel.basicNack(tag, false, false);
             }
         }
     }

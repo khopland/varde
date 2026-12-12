@@ -45,7 +45,7 @@ class VardeFeedsIntegrationTest {
     private final BoundedListSource boundedSource = new BoundedListSource();
     private final MemoryQueue<String> queueSource = MemoryQueue.of(Duration.ofSeconds(30));
     private final MemoryPubSub<String> pubSubSource = MemoryPubSub.of();
-    private final AtomicBoolean failQueueRouting = new AtomicBoolean();
+    private final AtomicBoolean failQueueCommit = new AtomicBoolean();
 
     private final VardeFeeds feeds = VardeFeeds.of(
         Feed.of("orders", boundedSource)
@@ -55,10 +55,15 @@ class VardeFeedsIntegrationTest {
             .pollInterval(Duration.ofSeconds(10)),
         Feed.of("broker", queueSource)
             .toDraft(QUEUE_EVENTS, e -> {
-                if (failQueueRouting.get()) {
+                if (e.startsWith("poison")) {
                     throw new IllegalStateException("routing boom");
                 }
                 return TaskDraft.of(QUEUE_EVENTS, e, e);
+            })
+            .onEntry((e, conn) -> {
+                if (failQueueCommit.get()) {
+                    throw new java.sql.SQLException("commit boom");
+                }
             })
             .pageSize(10)
             .pollInterval(Duration.ofSeconds(5)),
@@ -157,19 +162,30 @@ class VardeFeedsIntegrationTest {
     }
 
     @Test
-    void ackSourceAcksAfterCommitAndNacksOnRoutingFailure() {
+    void ackSourceAcksAfterCommitAndNacksOnCommitFailure() {
         queueSource.send("q1").send("q2");
-        failQueueRouting.set(true);
+        failQueueCommit.set(true);
 
         pollReady(TopicRef.of("feed.broker", String.class));
         assertThat(queueSource.size()).isEqualTo(2);
         assertThat(receivedQueueEvents).isEmpty();
 
-        failQueueRouting.set(false);
+        failQueueCommit.set(false);
         ext.tester().advanceClock(Duration.ofSeconds(10));
         pollReady(TopicRef.of("feed.broker", String.class));
         ext.tester().drainOnly(QUEUE_EVENTS);
         assertThat(receivedQueueEvents).containsExactly("q1", "q2");
+        assertThat(queueSource.size()).isZero();
+    }
+
+    @Test
+    void poisonDeliveryIsRejectedWithoutBlockingTheRestOfTheLane() {
+        queueSource.send("q1").send("poison-1").send("q2");
+
+        pollReady(TopicRef.of("feed.broker", String.class));
+        ext.tester().drainOnly(QUEUE_EVENTS);
+        assertThat(receivedQueueEvents).containsExactly("q1", "q2");
+        assertThat(queueSource.deadLetters()).containsExactly("poison-1");
         assertThat(queueSource.size()).isZero();
     }
 

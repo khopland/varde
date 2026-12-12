@@ -11,7 +11,7 @@ public final class SqlFeeds {
 
     private SqlFeeds() {}
 
-    /** Polls {@code table} ordered by monotonic {@code cursorColumn}. */
+    /** Polls {@code table} ordered by {@code cursorColumn}, which must grow in commit order (see {@link JdbcFeedSource}). */
     public static <E> JdbcFeedSource<E> table(
         DataSource dataSource,
         String table,
@@ -21,7 +21,7 @@ public final class SqlFeeds {
         return JdbcFeedSource.builder(dataSource, table, cursorColumn, mapper).build();
     }
 
-    /** Polls {@code table} ordered by monotonic {@code cursorColumn} with custom builder settings. */
+    /** Polls {@code table} ordered by {@code cursorColumn}, which must grow in commit order (see {@link JdbcFeedSource}) with custom builder settings. */
     public static <E> JdbcFeedSource<E> table(
         DataSource dataSource,
         String table,

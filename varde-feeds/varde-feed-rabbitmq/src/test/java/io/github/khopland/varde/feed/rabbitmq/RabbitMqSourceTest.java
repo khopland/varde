@@ -64,6 +64,45 @@ class RabbitMqSourceTest {
         assertThat(open.get()).isFalse();
     }
 
+    @Test
+    void rejectsUndecodableMessagesWithoutRequeueAndKeepsTheRest() throws Exception {
+        Deque<GetResponse> queue = new ArrayDeque<>();
+        queue.add(response(1L, "good-1"));
+        queue.add(response(2L, "bad"));
+        queue.add(response(3L, "good-2"));
+        List<String> nacks = new ArrayList<>();
+
+        Channel fakeChannel = (Channel) Proxy.newProxyInstance(
+            Channel.class.getClassLoader(),
+            new Class<?>[] { Channel.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "isOpen" -> true;
+                case "close" -> null;
+                case "basicGet" -> queue.poll();
+                case "basicNack" -> { nacks.add(args[0] + ":requeue=" + args[2]); yield null; }
+                default -> throw new UnsupportedOperationException(method.getName());
+            }
+        );
+
+        try (RabbitMqSource<String> source = RabbitMqSource.builder(() -> fakeChannel, "orders.q")
+            .decode(msg -> {
+                String body = msg.bodyAsString();
+                if (body.equals("bad")) {
+                    throw new IllegalArgumentException("not json");
+                }
+                return body;
+            })
+            .build()) {
+            source.open();
+            List<Delivery<String, Long>> batch = source.receive("0", 10);
+            assertThat(batch).extracting(Delivery::entry).containsExactly("good-1", "good-2");
+            assertThat(nacks).containsExactly("2:requeue=false");
+
+            source.reject("0", List.of(3L));
+            assertThat(nacks).containsExactly("2:requeue=false", "3:requeue=false");
+        }
+    }
+
     private static GetResponse response(long tag, String text) {
         return new GetResponse(
             new Envelope(tag, false, "ex", "rk"),

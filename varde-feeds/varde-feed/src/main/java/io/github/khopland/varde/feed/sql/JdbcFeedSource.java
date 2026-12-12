@@ -20,8 +20,19 @@ import io.github.khopland.varde.feed.source.SeeksToLatest;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Polls a SQL table by a monotonic {@code bigint} cursor column (e.g. an auto-increment id or
- * sequence column). Implements {@link Bounded}, {@link SeeksToLatest}, and {@link Lag}.
+ * Polls a SQL table by a {@code bigint} cursor column that grows in <em>commit</em> order.
+ * Implements {@link Bounded}, {@link SeeksToLatest}, and {@link Lag}.
+ *
+ * <p><strong>The cursor column must never commit out of order.</strong> Each read takes the rows
+ * after the cursor ({@code WHERE col > ?}) and moves the cursor past the last one, so a row that
+ * commits with a value below the cursor is never read. A plain auto-increment, identity or
+ * sequence column does <em>not</em> qualify when several transactions insert at once: a sequence
+ * hands out values when a transaction asks, not when it commits, so transaction A can take 41,
+ * transaction B take 42 and commit first, the feed read 42, and A's row 41 is skipped for good.
+ * Use a column that is assigned in commit order, for example by a single writer, or by writers
+ * that take a lock on the table (or on a counter row) before assigning the value and hold it
+ * until they commit. For a transactional outbox, pushing Varde tasks in the writing transaction
+ * avoids the problem altogether.
  *
  * <pre>{@code
  * Feed<JdbcRow<String>> outbox = Feed.of("legacy-outbox",

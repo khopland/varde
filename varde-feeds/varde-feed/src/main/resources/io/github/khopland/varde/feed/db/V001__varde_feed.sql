@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS varde.feed_partition (
     PRIMARY KEY (feed_name, partition_name)
 );
 
+-- Feed-wide state: a feed paused as a whole stays paused for partitions discovered later.
+CREATE TABLE IF NOT EXISTS varde.feed_state (
+    feed_name       text PRIMARY KEY,
+    paused          boolean NOT NULL DEFAULT false,
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS varde.feed_replay (
     id              text PRIMARY KEY,
     feed_name       text NOT NULL,

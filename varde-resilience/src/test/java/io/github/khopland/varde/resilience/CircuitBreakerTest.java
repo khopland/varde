@@ -1,4 +1,4 @@
-package io.github.khopland.varde.junit;
+package io.github.khopland.varde.resilience;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -16,8 +16,11 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.extension.CircuitBreaker;
-import io.github.khopland.varde.extension.CircuitBreaker.State;
+import io.github.khopland.varde.junit.ExtensionHarness;
+import io.github.khopland.varde.junit.TestTask;
+import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.varde.resilience.CircuitBreaker.State;
+import io.github.khopland.varde.resilience.CircuitBreaker;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;

@@ -1,4 +1,4 @@
-package io.github.khopland.varde.extension;
+package io.github.khopland.varde.resilience;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -18,6 +18,11 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.extension.BatchInterceptor;
+import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.TaskInterceptor;
+import io.github.khopland.varde.extension.TopicExtension;
 
 import org.jspecify.annotations.Nullable;
 

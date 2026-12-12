@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
@@ -64,6 +65,7 @@ public final class ExtensionHarness implements AutoCloseable {
     private final InstantSource clock = now::get;
     private final List<String> woken = new CopyOnWriteArrayList<>();
     private final Map<String, List<ClaimGate>> gates = new LinkedHashMap<>();
+    private final AtomicInteger liveNodes = new AtomicInteger(1);
     private @Nullable DataSource dataSource;
     private boolean started;
     private boolean closed;
@@ -93,6 +95,18 @@ public final class ExtensionHarness implements AutoCloseable {
     public ExtensionHarness dataSource(DataSource dataSource) {
         requireNotStarted();
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        return this;
+    }
+
+    /**
+     * How many live nodes {@code admin().nodes()} reports (default 1, this node). Can change after
+     * {@link #start()}, to simulate nodes joining and leaving.
+     */
+    public ExtensionHarness liveNodes(int count) {
+        if (count < 1) {
+            throw new IllegalArgumentException("count must be >= 1 (this node is alive)");
+        }
+        liveNodes.set(count);
         return this;
     }
 
@@ -346,9 +360,28 @@ public final class ExtensionHarness implements AutoCloseable {
             return false;
         }
 
+        /** Answers {@code nodes()} with {@link ExtensionHarness#liveNodes(int)} alive nodes; every other method throws. */
+        @SuppressWarnings("ReferenceEquality") // a proxy is equal only to itself
         @Override
         public VardeAdmin admin() {
-            throw new UnsupportedOperationException("ExtensionHarness has no VardeAdmin; test admin use against VardeExtension");
+            return (VardeAdmin) java.lang.reflect.Proxy.newProxyInstance(VardeAdmin.class.getClassLoader(),
+                new Class<?>[] {VardeAdmin.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "nodes" -> nodes();
+                    case "toString" -> "ExtensionHarness admin";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    default -> throw new UnsupportedOperationException("ExtensionHarness's admin() only answers nodes();"
+                        + " test " + method.getName() + "() against VardeExtension");
+                });
+        }
+
+        private List<VardeAdmin.NodeInfo> nodes() {
+            Instant t = now.get();
+            List<VardeAdmin.NodeInfo> out = new ArrayList<>();
+            for (int i = liveNodes.get(); i >= 1; i--) {
+                out.add(new VardeAdmin.NodeInfo(i, "harness-node-" + i, t, t, t.plus(Duration.ofSeconds(30)), null, true));
+            }
+            return out;
         }
 
         @Override

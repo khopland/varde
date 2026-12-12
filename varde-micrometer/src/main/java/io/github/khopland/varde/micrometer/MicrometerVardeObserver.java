@@ -1,4 +1,4 @@
-package io.github.khopland.varde.spring;
+package io.github.khopland.varde.micrometer;
 
 import java.time.Duration;
 import java.util.List;

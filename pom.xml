@@ -41,6 +41,7 @@
     <module>varde-spring-boot-starter</module>
     <module>varde-crypto</module>
     <module>varde-recurring</module>
+    <module>varde-micrometer</module>
     <module>varde-ui</module>
     <module>varde-bench</module>
   </modules>
@@ -64,6 +65,7 @@
     <flyway.version>13.13.0</flyway.version>
     <errorprone.version>2.53.0</errorprone.version>
     <nullaway.version>0.14.4</nullaway.version>
+    <micrometer.version>1.18.0</micrometer.version>
   </properties>
 
   <dependencyManagement>
@@ -79,6 +81,13 @@
         <groupId>tools.jackson</groupId>
         <artifactId>jackson-bom</artifactId>
         <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.micrometer</groupId>
+        <artifactId>micrometer-bom</artifactId>
+        <version>${micrometer.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -112,6 +121,11 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-recurring</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-micrometer</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

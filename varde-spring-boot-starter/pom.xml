@@ -80,6 +80,18 @@
       <artifactId>spring-boot-health</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- The Micrometer integration's classes, without Micrometer itself: it stays optional, and the
+         auto-configurations only load them when the application has Micrometer on the classpath -->
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-micrometer</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>io.micrometer</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
     <dependency>
       <groupId>io.micrometer</groupId>
       <artifactId>micrometer-core</artifactId>

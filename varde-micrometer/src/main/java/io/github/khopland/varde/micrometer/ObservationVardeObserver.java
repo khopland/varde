@@ -1,4 +1,4 @@
-package io.github.khopland.varde.spring;
+package io.github.khopland.varde.micrometer;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;

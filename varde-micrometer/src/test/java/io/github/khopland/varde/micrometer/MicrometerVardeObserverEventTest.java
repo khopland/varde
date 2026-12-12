@@ -1,4 +1,4 @@
-package io.github.khopland.varde.spring;
+package io.github.khopland.varde.micrometer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

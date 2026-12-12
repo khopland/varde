@@ -23,6 +23,7 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -416,6 +417,11 @@ public final class VardeCrypto {
         @Override
         public Map<String, String> headers() {
             return wire.headers();
+        }
+
+        @Override
+        public VardeObserver.Scope openScope() {
+            return wire.openScope();
         }
 
         @Override

@@ -14,6 +14,7 @@ import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor;
 
 import org.jspecify.annotations.Nullable;
@@ -30,6 +31,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     final BatchDeadline batchDeadline;
     final boolean interruptOnCancel;
     final AtomicBoolean cancelRequested = new AtomicBoolean();
+    private final AtomicBoolean scopeOpen = new AtomicBoolean();
     final AtomicReference<@Nullable Thread> runningThread = new AtomicReference<>();
     final List<CommitHook> hooks = new CopyOnWriteArrayList<>();
     final List<PushPath.StagedPush<?>> staged = new CopyOnWriteArrayList<>();
@@ -106,6 +108,32 @@ final class ActiveTaskHandle<T> implements Task<T> {
 
     Map<String, String> systemMeta() {
         return row.systemMeta();
+    }
+
+    /**
+     * Opens this task's observer scope unless it is already open (the engine opens it around a
+     * single-task handler and a batch of one, so a {@code Pipeline} step inside must not open a
+     * second span for the same task).
+     */
+    @Override
+    public VardeObserver.Scope openScope() {
+        if (!scopeOpen.compareAndSet(false, true)) {
+            return VardeObserver.Scope.NOOP;
+        }
+        VardeObserver.Scope scope;
+        try {
+            scope = engine.safeOpenScope(this);
+        } catch (Throwable t) {
+            scopeOpen.set(false);
+            throw t;
+        }
+        return () -> {
+            try {
+                scope.close();
+            } finally {
+                scopeOpen.set(false);
+            }
+        };
     }
 
     @Override

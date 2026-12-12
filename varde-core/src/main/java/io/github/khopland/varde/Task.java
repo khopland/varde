@@ -97,4 +97,18 @@ public interface Task<T> {
     default <C> void coalesce(TopicRef<C> topic, String identifier, @Nullable C payload) {
         push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
     }
+
+    /**
+     * Opens this task's observer scope (trace span, MDC, ...) on the current thread, the same scope
+     * the engine opens around a single-task handler. A {@link BatchHandler} that works on its tasks
+     * one by one, possibly on threads of its own, can open it around each task's work so logs and
+     * spans carry that task's context. {@link io.github.khopland.varde.steps.Pipeline} does this for
+     * every {@code withEach} step.
+     *
+     * <p>Tasks the engine did not claim (test doubles, wrappers) return {@link VardeObserver.Scope#NOOP}.
+     * Close the scope on the thread that opened it.
+     */
+    default VardeObserver.Scope openScope() {
+        return VardeObserver.Scope.NOOP;
+    }
 }

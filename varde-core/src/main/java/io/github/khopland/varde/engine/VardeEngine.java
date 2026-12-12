@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -649,6 +650,28 @@ public final class VardeEngine implements Varde {
                 throw (Error) t;
             }
             log.debug("Observer openExecutionScope failed: {}", t.getMessage());
+            return VardeObserver.Scope.NOOP;
+        }
+    }
+
+    VardeObserver.Scope safeOpenBatchScope(String topic, List<? extends ActiveTaskHandle<?>> handles) {
+        if (handles.size() == 1) {
+            return handles.getFirst().openScope();
+        }
+        if (!eventsEnabled) {
+            return VardeObserver.Scope.NOOP;
+        }
+        try {
+            List<Map<String, String>> metas = new ArrayList<>(handles.size());
+            for (ActiveTaskHandle<?> h : handles) {
+                metas.add(h.systemMeta());
+            }
+            return observer.openBatchExecutionScope(topic, List.copyOf(handles), Collections.unmodifiableList(metas));
+        } catch (Throwable t) {
+            if (EngineSupport.isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.debug("Observer openBatchExecutionScope failed: {}", t.getMessage());
             return VardeObserver.Scope.NOOP;
         }
     }

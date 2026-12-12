@@ -483,9 +483,7 @@ final class TopicWorker<T> {
                         for (ActiveTaskHandle<T> h : handles) {
                             h.attachThread(current);
                         }
-                        VardeObserver.Scope scope = handles.size() == 1
-                            ? engine.safeOpenScope(handles.getFirst())
-                            : VardeObserver.Scope.NOOP;
+                        VardeObserver.Scope scope = engine.safeOpenBatchScope(topicRef.name(), handles);
                         try (scope) {
                             Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
                             for (ActiveTaskHandle<T> h : handles) {
@@ -613,7 +611,7 @@ final class TopicWorker<T> {
         long t0 = System.nanoTime();
         Thread current = Thread.currentThread();
         handle.attachThread(current);
-        try (VardeObserver.Scope _ = engine.safeOpenScope(handle)) {
+        try (VardeObserver.Scope _ = handle.openScope()) {
             Decision d = Objects.requireNonNull(handler.handle(handle), "handler returned null Decision");
             decisions.put(handle.id(), d);
             return null;

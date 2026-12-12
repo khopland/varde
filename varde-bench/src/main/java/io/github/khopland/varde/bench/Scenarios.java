@@ -41,6 +41,9 @@ final class Scenarios {
             "30 s at 200/s: checks the load path end to end"));
         p.put("sustained", new Preset(Kind.LOAD, List.of("--duration=10m", "--rate=1000", "--nodes=2"),
             "10 min at 1,000/s, 70/30 FIFO/SINGULAR with 2% retries"));
+        p.put("ramp", new Preset(Kind.LOAD,
+            List.of("--rate=250", "--ramp-step=250", "--ramp-every=5m", "--duration=3h", "--warmup=1m", "--nodes=2"),
+            "Step from 250/s by 250/s every 5 min until p99 or the backlog gives out; reports the knee"));
         p.put("soak-1h", new Preset(Kind.LOAD, List.of("--duration=1h", "--warmup=2m", "--rate=1000", "--nodes=2"),
             "1 h at a fixed rate after 2 min of warmup; set --rate to a share of the knee"));
         p.put("soak-24h", new Preset(Kind.LOAD, List.of("--duration=24h", "--warmup=2m", "--rate=1000", "--nodes=2"),

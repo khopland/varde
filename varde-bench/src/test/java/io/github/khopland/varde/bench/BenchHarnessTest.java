@@ -89,6 +89,34 @@ class BenchHarnessTest {
     }
 
     @Test
+    void rampStepsTheRateAndReportsTheLastHealthyStep(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("ramp");
+        VardeBenchmark.main(new String[] {"--scenario=ramp", "--rate=100", "--ramp-step=100", "--ramp-every=2s",
+            "--duration=6s", "--warmup=1s", "--nodes=1", "--sample-interval=1s", "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        JsonNode steps = summary.get("steps");
+        assertThat(steps).hasSize(3);
+        assertThat(steps.get(0).get("rate").asInt()).isEqualTo(100);
+        assertThat(steps.get(2).get("rate").asInt()).isEqualTo(300);
+        for (JsonNode step : steps) {
+            assertThat(step.get("pushed").asLong()).isPositive();
+            assertThat(step.get("p99Ms").asDouble()).isPositive();
+        }
+        assertThat(summary.get("kneeRate").asInt()).isEqualTo(300);
+        assertThat(summary.get("rampStop").asString()).contains("--duration");
+        assertThat(summary.get("executed").asLong()).isEqualTo(summary.get("pushed").asLong());
+    }
+
+    @Test
+    void rampRunsOnlyWhereTheWorkersAre() {
+        assertThatThrownBy(() -> VardeBenchmark.main(new String[] {"--scenario=smoke", "--role=producer",
+            "--ramp-step=100"}))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--ramp-step");
+    }
+
+    @Test
     void producerAndWorkerJvmsCoordinateThroughTheDatabaseAndMerge(@TempDir Path tmp) throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             String url = db.dataSource().getJdbcUrl();

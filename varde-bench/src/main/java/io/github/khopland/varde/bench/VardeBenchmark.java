@@ -759,6 +759,8 @@ public final class VardeBenchmark {
      *   <li>{@code --sample-interval=<duration>}: time-series resolution (default 10 s)</li>
      *   <li>{@code --fingerprint=<key>=<value>}: add a fact to the fingerprint (repeatable)</li>
      *   <li>{@code --sweep-keys=<n,...>} and {@code --sweep-active=<n,...>}: the cells of {@code singular-sweep}</li>
+     *   <li>{@code --ramp-step=<n>}, {@code --ramp-every=<duration>} (5m) and {@code --ramp-max-p99=<ms>} (1000): step
+     *       the rate up from {@code --rate} until it stops being healthy, and report the knee</li>
      *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>
      *   <li>{@code --drop-after}: drop the {@code varde} and {@code varde_bench} schemas when done</li>
      *   <li>{@code --allow-any-database}: allow a database whose name doesn't contain {@code bench}</li>
@@ -840,8 +842,9 @@ public final class VardeBenchmark {
                 maxLoad = Double.parseDouble(value(arg));
             } else if (arg.equals("--allow-any-database")) {
                 allowAnyDatabase = true;
-            } else if (!arg.startsWith("--sweep-keys=") && !arg.startsWith("--sweep-active=")) {
-                // --sweep-* are read by SweepScenario.Options.from(Config.args())
+            } else if (!arg.startsWith("--sweep-keys=") && !arg.startsWith("--sweep-active=")
+                && !arg.startsWith("--ramp-")) {
+                // --sweep-* and --ramp-* are read from Config.args() by SweepScenario and SustainedBenchmark.Ramp
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }

@@ -44,6 +44,9 @@ import org.slf4j.LoggerFactory;
  * <p>By default every topic it applies to has a bucket of its own; {@link Builder#shared()} puts them all
  * on one bucket, for example several topics that call the same API.
  *
+ * <p>{@link #update(int, Duration)} changes the rate at runtime, on the node it is called on, for example from
+ * a configuration change listener or an admin endpoint of your own.
+ *
  * <p>Buckets are held in memory on each node. By default the limit is per node: with N nodes the cluster
  * runs up to N times the rate. {@link Builder#acrossNodes()} makes it a cluster-wide limit: each node takes
  * {@code 1/N} of the rate and burst, where N is the number of live nodes in {@code varde.node}, counted again
@@ -59,11 +62,11 @@ public final class RateLimit implements TopicExtension {
 
     private final String name;
     private final BiPredicate<String, TopicOptions> appliesTo;
-    private final double tokensPerNano;
-    private final int burst;
     private final boolean shared;
     private final @Nullable Duration recountEvery;
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+    private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
+    private volatile Settings settings;
     private final AtomicBoolean recounting = new AtomicBoolean();
     private volatile InstantSource clock = InstantSource.system();
     private volatile @Nullable ExtensionContext context;
@@ -73,8 +76,7 @@ public final class RateLimit implements TopicExtension {
     private RateLimit(Builder builder) {
         this.name = builder.name;
         this.appliesTo = builder.appliesTo;
-        this.tokensPerNano = builder.permits / (double) builder.per.toNanos();
-        this.burst = builder.burst > 0 ? builder.burst : builder.permits;
+        this.settings = new Settings(builder.permits, builder.per, builder.burst);
         this.shared = builder.shared;
         this.recountEvery = builder.recountEvery;
     }
@@ -111,6 +113,7 @@ public final class RateLimit implements TopicExtension {
 
     @Override
     public ClaimGate claimGate(String topic, TopicOptions options) {
+        gatedTopics.add(topic);
         String key = shared ? SHARED : topic;
         return new ClaimGate() {
             @Override
@@ -128,6 +131,58 @@ public final class RateLimit implements TopicExtension {
         };
     }
 
+    /**
+     * Changes the rate on this node, keeping an explicit {@link Builder#burst}; without one the burst follows
+     * {@code permits}. It takes effect at the next claim: tokens earned so far count at the old rate, the
+     * bucket is cut to a smaller burst, and the limited topics are woken so a worker waiting under the old
+     * rate claims under the new one at once. Other nodes are not told: call it on each node (for example
+     * from your configuration's change listener), or the cluster runs at a mix of old and new rates.
+     */
+    public void update(int permits, Duration per) {
+        Settings current = settings;
+        apply(new Settings(permits, per, current.burstSet() ? current.burst() : 0));
+    }
+
+    /** Like {@link #update(int, Duration)}, also setting the burst. */
+    public void update(int permits, Duration per, int burst) {
+        if (burst < 1) {
+            throw new IllegalArgumentException("burst must be >= 1");
+        }
+        apply(new Settings(permits, per, burst));
+    }
+
+    /** Tasks allowed per {@link #per()}, across the cluster with {@link Builder#acrossNodes()}. */
+    public int permits() {
+        return settings.permits();
+    }
+
+    /** The period {@link #permits()} applies to. */
+    public Duration per() {
+        return settings.per();
+    }
+
+    /** Most tasks that may start at once after an idle period, before any split across nodes. */
+    public int burst() {
+        return settings.burst();
+    }
+
+    private void apply(Settings next) {
+        synchronized (this) {
+            // Credit the time up to now at the old rate before switching
+            for (Bucket bucket : buckets.values()) {
+                bucket.available();
+            }
+            settings = next;
+        }
+        log.info("Rate limit '{}' changed to {}", name, next.describe());
+        ExtensionContext ctx = context;
+        if (ctx != null) {
+            for (String topic : gatedTopics) {
+                ctx.wakeTopic(topic);
+            }
+        }
+    }
+
     /** Live nodes the rate is split across: always 1 unless {@link Builder#acrossNodes()} is set. */
     public int liveNodes() {
         return liveNodes;
@@ -141,6 +196,7 @@ public final class RateLimit implements TopicExtension {
     @Override
     public Map<String, String> diagnostics() {
         Map<String, String> out = new LinkedHashMap<>();
+        out.put("rate", settings.describe());
         if (recountEvery != null) {
             out.put("nodes", liveNodes + " live; this node takes 1/" + liveNodes + " of the rate");
         }
@@ -185,16 +241,61 @@ public final class RateLimit implements TopicExtension {
 
     /** This node's refill rate: the whole rate, or its share of it. */
     private double rate() {
-        return tokensPerNano / liveNodes;
+        return settings.tokensPerNano() / liveNodes;
     }
 
     /** This node's bucket size: the whole burst, or its share of it (at least one task). */
     private double capacity() {
-        return Math.max(1.0, burst / (double) liveNodes);
+        return Math.max(1.0, settings.burst() / (double) liveNodes);
     }
 
     private Bucket bucket(String key) {
         return buckets.computeIfAbsent(key, _ -> new Bucket(clock.instant()));
+    }
+
+    /** The configured rate; {@code burst} 0 on input means "follow permits". */
+    private record Settings(int permits, Duration per, int burst, boolean burstSet) {
+
+        Settings(int permits, Duration per, int burst) {
+            this(checkPermits(permits), checkPer(per), burst > 0 ? burst : permits, burst > 0);
+        }
+
+        double tokensPerNano() {
+            return permits / (double) per.toNanos();
+        }
+
+        String describe() {
+            return permits + " per " + format(per) + ", burst " + burst;
+        }
+
+        private static String format(Duration d) {
+            long ms = d.toMillis();
+            if (d.toNanos() % 1_000_000L != 0) {
+                return d.toString();
+            }
+            if (ms % 3_600_000L == 0) {
+                return ms / 3_600_000L + "h";
+            }
+            if (ms % 60_000L == 0) {
+                return ms / 60_000L + "m";
+            }
+            return ms % 1_000L == 0 ? ms / 1_000L + "s" : ms + "ms";
+        }
+    }
+
+    private static int checkPermits(int permits) {
+        if (permits < 1) {
+            throw new IllegalArgumentException("permits must be >= 1");
+        }
+        return permits;
+    }
+
+    private static Duration checkPer(Duration per) {
+        Objects.requireNonNull(per, "per");
+        if (per.isNegative() || per.isZero()) {
+            throw new IllegalArgumentException("per must be > 0");
+        }
+        return per;
     }
 
     private final class Bucket {
@@ -249,15 +350,8 @@ public final class RateLimit implements TopicExtension {
         private @Nullable Duration recountEvery;
 
         private Builder(int permits, Duration per) {
-            if (permits < 1) {
-                throw new IllegalArgumentException("permits must be >= 1");
-            }
-            Objects.requireNonNull(per, "per");
-            if (per.isNegative() || per.isZero()) {
-                throw new IllegalArgumentException("per must be > 0");
-            }
-            this.permits = permits;
-            this.per = per;
+            this.permits = checkPermits(permits);
+            this.per = checkPer(per);
         }
 
         /** Name in logs and diagnostics (default {@code rate-limit}); give each instance its own. */

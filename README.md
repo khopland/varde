@@ -331,7 +331,9 @@ These are deliberate choices, not omissions:
     `concurrency` still applies.
   - `RateLimit` (`varde-resilience`) is a token bucket in front of the claim, so tasks over the rate stay queued
     instead of being claimed and held: `RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EMAILS).build()`.
-    Add `.shared()` to put several topics on one bucket.
+    Add `.shared()` to put several topics on one bucket. `limit.update(200, Duration.ofSeconds(1))` changes the rate
+    at runtime on the node it's called on, for example from your configuration's change listener. Call it on every
+    node.
     - **Default:** the limit is per node, so N nodes run up to N times the rate.
     - **`.acrossNodes()`:** makes it a cluster-wide limit. Each node takes `1/N` of the rate and burst, where N is
       the number of live nodes in `varde.node`. Nodes are counted again every 5 seconds, so the split follows

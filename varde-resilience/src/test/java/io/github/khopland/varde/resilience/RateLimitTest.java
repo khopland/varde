@@ -97,6 +97,57 @@ class RateLimitTest {
     }
 
     @Test
+    void updateChangesTheRateAtTheNextClaimAndWakesTheTopics() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").topic("sms").start()) {
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
+            h.claim("sms", 1, 1);
+            h.clearWoken();
+            h.advanceClock(Duration.ofMillis(500));
+
+            limit.update(100, Duration.ofSeconds(1));
+
+            assertThat(h.woken()).containsExactlyInAnyOrder("emails", "sms");
+            assertThat(limit.permits()).isEqualTo(100);
+            assertThat(limit.burst()).isEqualTo(100);  // no explicit burst: it follows permits
+            assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "100 per 1s, burst 100");
+            // the half second before the change earned tokens at the old rate
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(5);
+            h.advanceClock(Duration.ofMillis(100));
+            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void updateKeepsAnExplicitBurstAndALowerBurstCutsTheBucket() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(8).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            assertThat(limit.available("emails")).isEqualTo(8);
+
+            limit.update(20, Duration.ofMinutes(1));
+            assertThat(limit.burst()).isEqualTo(8);
+            assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "20 per 1m, burst 8");
+
+            limit.update(20, Duration.ofMinutes(1), 3);
+            assertThat(limit.available("emails")).isEqualTo(3);
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(3);
+            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofSeconds(3));  // 20 a minute
+        }
+    }
+
+    @Test
+    void updateRejectsBadValuesAndKeepsTheOldRate() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
+
+        assertThatThrownBy(() -> limit.update(0, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> limit.update(5, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> limit.update(5, Duration.ofSeconds(1), 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(limit.permits()).isEqualTo(10);
+        assertThat(limit.per()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(limit.burst()).isEqualTo(10);
+    }
+
+    @Test
     void refundsTokensTheClaimDidNotUse() {
         RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
         try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
@@ -132,7 +183,7 @@ class RateLimitTest {
             assertThat(h.claim("a", 2, 2).claimed()).isEqualTo(2);
             assertThat(h.claim("b", 10, 10).claimed()).isEqualTo(1);
             assertThat(h.claim("a", 10, 10).deferred()).isTrue();
-            assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("shared");
+            assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("rate", "shared");
         }
     }
 

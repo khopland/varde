@@ -3,7 +3,8 @@
 #
 # The job checks the tag and sets the poms to its version. It runs every test, signs every artifact
 # and uploads one bundle to the Central Portal, which publishes it once it validates, so publishing
-# the GitHub release is the only approval.
+# the GitHub release is the only approval. A pre-release tag such as v1.2.0-rc.1 runs everything
+# except the upload.
 name: release
 
 on:
@@ -68,12 +69,21 @@ jobs:
         run: >-
           mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set
           -DnewVersion="$VERSION" -DprocessAllModules -DgenerateBackupPoms=false
+      # A pre-release version such as 1.2.0-rc.1 is built, tested and signed but not uploaded, so
+      # trying a release doesn't spend the namespace's monthly Maven Central file limit.
       - name: Build, test, sign and publish
-        run: mvn -B -ntp -Prelease deploy
         env:
+          VERSION: ${{ steps.version.outputs.version }}
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [[ "$VERSION" == *-* ]]; then
+            echo "::notice::$VERSION is a pre-release version: built and signed, not uploaded to Maven Central."
+            mvn -B -ntp -Prelease verify
+          else
+            mvn -B -ntp -Prelease deploy
+          fi
       - name: Keep test reports
         if: failure()
         uses: actions/upload-artifact@v4

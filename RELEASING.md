@@ -30,9 +30,10 @@ The poms on `main` always carry the next snapshot.
 
 ## A release
 
-1. **Publish a GitHub release** on `main` with a tag such as `v0.1.0` (or `v0.2.0-rc.1`), with
-   release notes. Before 1.0, mark it as a pre-release. Before 1.0, a break or a new feature raises
-   the minor version and a fix the patch version.
+1. **Publish a GitHub release** on `main` with a tag such as `v0.1.0`, with release notes. Before
+   1.0, mark it as a GitHub pre-release, and raise the minor version for a break or a new feature
+   and the patch version for a fix. A tag with a suffix, such as `v0.2.0-rc.1`, runs the whole
+   release build (tests, Javadoc, signing) but uploads nothing, so it is a free dry run.
 2. **Wait for the release workflow.** It fails on a tag that isn't `v` plus a release version, on a
    snapshot dependency, and on any failing test or Javadoc error. Central usually serves the
    release within half an hour of the workflow finishing.
@@ -50,6 +51,19 @@ The poms on `main` always carry the next snapshot.
 release → Run workflow* with the tag, or delete the release and its tag and publish it again. Maven
 Central never accepts the same version twice, so if the upload went through, release a new patch
 version instead.
+
+## The monthly file limit
+
+The Central Portal limits how many files a namespace publishes each month (1,000 for
+`io.github.khopland`, shared with everything else published under it). Every artifact goes up as
+four files: the file, its `.asc` signature, and its MD5 and SHA-1 checksums. The `release` profile
+leaves out the optional SHA-256 and SHA-512 checksums, which would make it six. A Varde release has
+59 artifacts (a jar, sources jar, Javadoc jar and pom for each of the 14 library modules, plus the
+`varde-parent`, `varde-feed-parent` and `varde-bom` poms), so it costs about 236 files: four
+releases a month fit. A new library module adds 16 files to every release.
+
+To stay under it, try a release with a `-rc` tag first, which uploads nothing, and batch fixes
+into fewer releases.
 
 ## Checking the release build locally
 

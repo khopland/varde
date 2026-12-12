@@ -477,6 +477,11 @@
               <waitUntil>published</waitUntil>
               <waitMaxTime>3600</waitMaxTime>
               <skipPublishing>${central.skipPublishing}</skipPublishing>
+              <!--
+                Only the MD5 and SHA-1 checksums Central requires, not SHA-256 and SHA-512 too: four
+                files per artifact instead of six, against the namespace's monthly file limit.
+              -->
+              <checksums>required</checksums>
               <excludeArtifacts>
                 <artifact>varde-bench</artifact>
               </excludeArtifacts>

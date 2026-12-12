@@ -1,5 +1,7 @@
 # Varde
 
+[![build](https://github.com/khopland/varde/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/khopland/varde/actions/workflows/build.yml)
+
 A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Spring Boot 4**, and **Jackson 3**.
 
 ## Architecture
@@ -17,6 +19,23 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 ## Quick Start (Spring Boot 4)
 
 Import `varde-bom` and add `varde-spring-boot-starter` (see [examples/quickstart](examples/quickstart)):
+
+```xml
+<dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-bom</artifactId>
+      <version>0.1.0-SNAPSHOT</version>
+      <type>pom</type>
+      <scope>import</scope>
+    </dependency>
+  </dependencies>
+</dependencyManagement>
+```
+
+Varde is not on Maven Central yet. Until it is, run `mvn install` in this repository to put the `0.1.0-SNAPSHOT`
+artifacts in your local Maven repository.
 
 ```java
 // 1. Define a typed topic

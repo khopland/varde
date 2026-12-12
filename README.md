@@ -241,6 +241,30 @@ The wrappers decide tasks so that nothing written back to Postgres can carry per
 - `PayloadCodecs.builtIn()` is always appended after the codecs you pass, so `String`, `byte[]`, and `Void` topics
   work alongside Jackson.
 
+## Durable Feeds (`varde-feed`)
+
+`varde-feed` reads external streams and queues into Varde with Postgres-backed cursors (`varde.feed`,
+`varde.feed_partition`, `varde.feed_replay`, `varde.feed_history`), per-partition `SINGULAR` polling, fast in-memory
+`.filter(...)`, atomic direct DB writes (`.onEntry` / `.onPage`), task routing (`.to(...)`), pause/resume per feed or
+partition, cursor seeks, and bounded range replays:
+
+```java
+VardeFeeds feeds = VardeFeeds.of(
+    Feed.of("releases", WebFeeds.atom("https://example.com/releases.atom"))
+        .filter(item -> item.title() != null)
+        .to(RELEASES, FeedItem::id, FeedItem::title));
+
+Varde varde = Varde.builder(dataSource)
+    .configure(feeds)
+    .topic(RELEASES, TopicOptions.defaults(), handler)
+    .build();
+```
+
+Sources implement `CursorSource` (seekable/replayable), `AckSource` (broker ack after Postgres commit, halting on
+poison deliveries by default with operator `skipFailing(...)`), or `LiveSource`. Add the source module you need:
+`varde-feed-web` (Atom, RSS, JSON Feed, JSON-Seq, NDJSON, SSE, HTTP API), `varde-feed-kafka`, `varde-feed-rabbitmq`,
+`varde-feed-sqs`, or `SqlFeeds` in `varde-feed` itself; use `varde-feed-test` for in-memory sources and TCKs.
+
 ## Operations (`VardeAdmin` and `varde-ui`)
 
 `varde.admin()` covers day-one operator work. Every action that makes work runnable announces the affected
@@ -327,7 +351,8 @@ These are deliberate choices, not omissions:
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
 - **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the
-  only orderings in the state machine; there are no groups, lanes, flows/feeds, or `suspendedUntil`. Topic-level traffic
+  only orderings in the core state machine; there are no groups, lanes, or `suspendedUntil` (durable feed ingestion
+  lives in `varde-feed` on top of `SINGULAR` topics). Topic-level traffic
   controls are built on top via the JVM `TopicExtension` API (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`)
   without modifying SQL claiming. `varde-core` ships one, and `varde-resilience` adds two more:
   - `NodeTaskLimit` (core) caps how many tasks the node runs at once across topics, and free capacity goes to
@@ -484,7 +509,7 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.recurring.prune-unregistered` | `false` | Delete DB schedules not present as Spring `RecurringSchedule` beans |
 | `varde.feed.enabled` | `true` | Auto-configure `VardeFeeds` (plus Micrometer feed gauges & Actuator health) when `varde-feed` is on classpath |
 | `varde.feed.auto-start` | `true` | Automatically start feed polling on `Varde.start()` (set `false` to start manually via `VardeFeeds.start()`) |
-| `varde.feed.migrate-schema` | inherits `varde.migrate-schema` | Auto-migrate `varde.feed_partition`, `varde.feed_replay`, and `varde.feed_history` |
+| `varde.feed.migrate-schema` | inherits `varde.migrate-schema` | Auto-migrate `varde.feed`, `varde.feed_partition`, `varde.feed_replay`, and `varde.feed_history` |
 | `varde.feed.keeper-interval` | `1m` | How often to seed poll tasks for newly discovered partitions |
 | `varde.ui.enabled` | `false` | Enable JDK 25 virtual-thread admin UI server (`varde-ui`) |
 | `varde.ui.host` / `varde.ui.port` | `127.0.0.1` / `8085` | Bind host & port (non-loopback requires `bearer-token` or custom authorizer) |
@@ -503,7 +528,7 @@ view in that schema instead of `varde`. The name is applied in one place: the en
 statements as they go to the driver, so there is nothing to configure per statement. Two engines with different
 schemas in one database are fully isolated. They have separate tables, separate advisory locks (the lock class is
 salted with a hash of the schema name), and separate `LISTEN/NOTIFY` channels (`<schema>_ready`), so neither one
-claims, wakes, fences or housekeeps the other's tasks. `varde-recurring` and `varde-ui` follow the engine's schema.
+claims, wakes, fences or housekeeps the other's tasks. `varde-recurring`, `varde-feed`, and `varde-ui` follow the engine's schema.
 The Spring starter passes it to `varde-crypto` too; in plain Java, pass it to `PostgresKeyStore` and
 `PostgresKeyStore.migrate`.
 
@@ -536,11 +561,11 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
 - `varde-core` — Public API, Postgres DDL schema, Java + plain-SQL state machine, virtual-thread engine, batch-step `Pipeline`, `TopicExtension` / `NodeTaskLimit`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-micrometer` — Micrometer task counters and timers (`MicrometerVardeObserver`), Observation tracing continued from push to execution (`ObservationVardeObserver`), and queue-depth gauges (`VardeQueueMetrics`), usable without Spring: `Varde.builder(ds).observer(new MicrometerVardeObserver(registry))`, then `new VardeQueueMetrics(varde, Duration.ofSeconds(10)).bindTo(registry)`.
-- `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics (`varde-micrometer`, registered when Micrometer is on the classpath), Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui`/`varde-crypto` auto-wiring, and `SmartLifecycle`.
+- `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics (`varde-micrometer`, registered when Micrometer is on the classpath), Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-feed`/`varde-ui`/`varde-crypto` auto-wiring, and `SmartLifecycle`.
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
-- `varde-feeds` — Durable feed reading aggregator (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
+- `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

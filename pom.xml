@@ -41,7 +41,7 @@
     <module>varde-spring-boot-starter</module>
     <module>varde-crypto</module>
     <module>varde-recurring</module>
-    <module>varde-feeds</module>
+    <module>varde-feed</module>
     <module>varde-micrometer</module>
     <module>varde-resilience</module>
     <module>varde-ui</module>

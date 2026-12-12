@@ -30,10 +30,10 @@ if [ "$include_working_tree" = "true" ]; then
 fi
 
 test_files="$(printf '%s\n' "$changed" \
-  | grep -E '^varde-[a-z-]+/src/test/java/.+Test\.java$' \
+  | grep -E '^(varde-[a-z-]+/)?varde-[a-z-]+/src/test/java/.+Test\.java$' \
   | grep -v '^varde-bench/' || true)"
 
-modules_list="$(printf '%s\n' "$test_files" | cut -d/ -f1 | sed '/^$/d')"
+modules_list="$(printf '%s\n' "$test_files" | sed -n 's#/src/test/java/.*##p' | sed '/^$/d')"
 classes_list="$(printf '%s\n' "$test_files" | sed -n 's#.*/\([^/]*\)\.java$#\1#p')"
 
 add_module() {

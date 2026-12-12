@@ -10,10 +10,10 @@
     <version>0.1.0-SNAPSHOT</version>
   </parent>
 
-  <artifactId>varde-feeds</artifactId>
+  <artifactId>varde-feed-parent</artifactId>
   <packaging>pom</packaging>
 
-  <name>Varde Feeds</name>
+  <name>Varde Feed Parent</name>
   <description>Aggregator POM for Varde Feed core, sources (Web, Kafka, RabbitMQ, SQS), and test kit.</description>
 
   <modules>

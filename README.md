@@ -430,6 +430,43 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 `reset()` runs. Prefer intervals of minutes or longer and drive them with `advanceClock`.
 `examples/quickstart/src/test/java/com/example/quickstart/QuickstartTest.java` shows the whole setup.
 
+### Without a database (`InMemoryVarde`)
+
+`InMemoryVarde` is a `Varde` that keeps the queue in memory and runs handlers on the test thread, on a clock the
+test moves. Use it for unit tests of a topology of topics, where each test should take milliseconds:
+
+```java
+InMemoryVarde varde = InMemoryVarde.builder()
+    .topic(ORDERS, orderOptions, orders::handle)         // handlers task.push(...) to the next topic
+    .topic(PAYMENTS, singularOptions, payments::handle)
+    .producerTopic(SHIPMENTS)                             // pushed to, not processed here
+    .build();
+
+varde.push(TaskDraft.of(ORDERS, "order-1", order));
+varde.drain();                                            // jumps the clock past delays and retry backoffs
+
+varde.assertSucceeded(PAYMENTS, "customer-7");
+assertThat(varde.pushedIdentifiers(SHIPMENTS)).containsExactly("customer-7");
+```
+
+It applies the rules Postgres enforces:
+
+- priority and push order
+- `COALESCE` merging and `dedupKey`
+- `SINGULAR` lanes, including the hold behind a task waiting to retry and `blockLaneOnDeadLetter`
+- TTL expiry, `cancelPending` and every `Decision`
+- the topic's `RetryPolicy`: attempts, budget, backoff without jitter, and failure classification
+- child pushes on success, with `parentId`/`rootId`
+
+`drain(topic)`, `runNext(topic)`, `runReady()` and `advanceClock` step through a flow. `task`, `assert*`, `lineage`,
+`pushed` and the main `admin()` calls (stats, dead letters, revive, discard, run now, cancel, pause) inspect it.
+`InMemoryVardeParityTest` runs one multi-topic scenario on both InMemoryVarde and Postgres and checks the outcomes
+match.
+
+It does not support transactions: `onCommit` hooks are counted but not run, and `on(connection)` pushes are never
+rolled back. It also has no concurrency, fan-in batches, extensions, observers or deadlines. Use `VardeExtension`
+for those.
+
 ## Spring Boot Configuration (`varde.*`)
 
 | Property | Default | Description |
@@ -507,7 +544,7 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
 - `varde-core` — Public API, Postgres DDL schema, Java + plain-SQL state machine, virtual-thread engine, batch-step `Pipeline`, `TopicExtension` / `NodeTaskLimit`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics, Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-ui`/`varde-crypto` auto-wiring, and `SmartLifecycle`.
-- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
+- `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); `InMemoryVarde`, a database-free `Varde` with a test-driven clock for fast tests of multi-topic flows; and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).

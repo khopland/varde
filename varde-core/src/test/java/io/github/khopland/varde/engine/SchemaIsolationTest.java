@@ -106,6 +106,9 @@ class SchemaIsolationTest {
             assertThat(seenA).contains("iso-done:a");
             assertThat(a.schema()).isEqualTo("iso_tenant_a");
 
+            // The handler records before the engine commits the outcome row, so wait for the commits.
+            await(() -> count("SELECT count(*) FROM iso_tenant_a.task_outcome") >= 42
+                && count("SELECT count(*) FROM iso_tenant_b.task_outcome") >= 40);
             assertThat(count("SELECT count(*) FROM iso_tenant_a.task_outcome")).isEqualTo(42);
             assertThat(count("SELECT count(*) FROM iso_tenant_b.task_outcome")).isEqualTo(40);
             assertThat(count("SELECT count(*) FROM pg_namespace WHERE nspname = 'varde'")).isZero();

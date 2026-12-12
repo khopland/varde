@@ -245,6 +245,60 @@ final class PushPath {
     }
 
     /**
+     * Runs every child and distinct callback in {@code batch} through its topic's {@link PushInterceptor}s,
+     * preserving callback instance identity (so a shared {@code onFinished} callback is only intercepted
+     * and inserted once) and re-validating batch invariants via {@link BatchDraft.Builder}.
+     */
+    BatchDraft interceptBatch(BatchDraft batch, PushInterceptor.PushContext context) {
+        if (engine.extensions.isEmpty()) {
+            return batch;
+        }
+        BatchDraft.Builder rebuilt = BatchDraft.builder();
+        for (TaskDraft<?> child : batch.children()) {
+            rebuilt.add(interceptSingle(child, context));
+        }
+        IdentityHashMap<TaskDraft<?>, TaskDraft<?>> interceptedCallbacks = new IdentityHashMap<>();
+        TaskDraft<?> onCompleted = interceptCallback(batch.callback(BatchDraft.Result.COMPLETED), context, interceptedCallbacks);
+        TaskDraft<?> onExhausted = interceptCallback(batch.callback(BatchDraft.Result.EXHAUSTED), context, interceptedCallbacks);
+        TaskDraft<?> onDiscarded = interceptCallback(batch.callback(BatchDraft.Result.DISCARDED), context, interceptedCallbacks);
+        TaskDraft<?> onCancelled = interceptCallback(batch.callback(BatchDraft.Result.CANCELLED), context, interceptedCallbacks);
+        if (onCompleted != null) {
+            rebuilt.onCompleted(onCompleted);
+        }
+        if (onExhausted != null) {
+            rebuilt.onExhausted(onExhausted);
+        }
+        if (onDiscarded != null) {
+            rebuilt.onDiscarded(onDiscarded);
+        }
+        if (onCancelled != null) {
+            rebuilt.onCancelled(onCancelled);
+        }
+        return rebuilt.build();
+    }
+
+    private <T> TaskDraft<T> interceptSingle(TaskDraft<T> draft, PushInterceptor.PushContext context) {
+        return interceptPush(List.of(draft), context).getFirst();
+    }
+
+    private @Nullable TaskDraft<?> interceptCallback(
+        @Nullable TaskDraft<?> callback,
+        PushInterceptor.PushContext context,
+        IdentityHashMap<TaskDraft<?>, TaskDraft<?>> cache
+    ) {
+        if (callback == null) {
+            return null;
+        }
+        TaskDraft<?> existing = cache.get(callback);
+        if (existing != null) {
+            return existing;
+        }
+        TaskDraft<?> intercepted = interceptSingle(callback, context);
+        cache.put(callback, intercepted);
+        return intercepted;
+    }
+
+    /**
      * Pushes a batch's children (grouped by topic, in one statement per topic and chunk) and its
      * callbacks, then links and holds them in {@code varde.batch}. Must run inside a transaction:
      * children would otherwise be claimable before they count. Children's push outcomes are added to

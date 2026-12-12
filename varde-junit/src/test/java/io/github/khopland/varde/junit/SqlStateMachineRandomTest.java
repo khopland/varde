@@ -618,10 +618,9 @@ class SqlStateMachineRandomTest {
             Row row = matching(tok);
             int expected = 0;
             if (row != null) {
-                row.runAt = now + delay;
+                row.runAt = row.cancelRequested ? now : now + delay;
                 row.state = row.runAt <= now ? 0 : 2;
                 row.node = null;
-                row.cancelRequested = false;
                 expected = 1;
                 hit("later");
             }

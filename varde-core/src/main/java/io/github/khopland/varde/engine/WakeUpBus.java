@@ -189,14 +189,24 @@ final class WakeUpBus implements AutoCloseable {
         if (!any) {
             return;
         }
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT pg_notify(?, ?)")) {
-            if (!conn.getAutoCommit()) {
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            if (!prevAuto) {
                 conn.setAutoCommit(true);
             }
-            ps.setString(1, channel);
-            ps.setString(2, payload.toString());
-            ps.execute();
+            try (PreparedStatement ps = conn.prepareStatement("SELECT pg_notify(?, ?)")) {
+                ps.setString(1, channel);
+                ps.setString(2, payload.toString());
+                ps.execute();
+            } finally {
+                if (!prevAuto) {
+                    try {
+                        conn.setAutoCommit(false);
+                    } catch (SQLException ignored) {
+                        // Connection is closing; pool will discard if broken
+                    }
+                }
+            }
         } catch (SQLException e) {
             log.debug("Post-commit wake-up NOTIFY failed (workers will still poll): {}", e.getMessage());
         }
@@ -222,32 +232,49 @@ final class WakeUpBus implements AutoCloseable {
     private void listenLoop() {
         while (!closed.get()) {
             try (Connection conn = openListenConnection()) {
-                if (!conn.getAutoCommit()) {
+                boolean prevAuto = conn.getAutoCommit();
+                if (!prevAuto) {
                     conn.setAutoCommit(true);
                 }
-                PGConnection pg = conn.unwrap(PGConnection.class);
-                try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("LISTEN " + channel);
-                }
                 try {
-                    listening = true;
-                    // Anything announced while LISTEN was down was missed: let every local worker poll once
-                    onListenEstablished.run();
-                    while (!closed.get()) {
-                        PGNotification[] notes = pg.getNotifications(100);
-                        if (notes != null) {
-                            for (PGNotification note : notes) {
-                                handlePayload(note.getParameter());
+                    PGConnection pg = conn.unwrap(PGConnection.class);
+                    try (Statement stmt = conn.createStatement()) {
+                        stmt.execute("LISTEN " + channel);
+                    }
+                    boolean wasListening = false;
+                    try {
+                        listening = true;
+                        wasListening = true;
+                        // Anything announced while LISTEN was down was missed: let every local worker poll once
+                        onListenEstablished.run();
+                        while (!closed.get()) {
+                            PGNotification[] notes = pg.getNotifications(100);
+                            if (notes != null) {
+                                for (PGNotification note : notes) {
+                                    handlePayload(note.getParameter());
+                                }
                             }
                         }
+                    } finally {
+                        listening = false;
+                        if (wasListening && !closed.get()) {
+                            // Wake idle pollers so they switch from listeningPollInterval back to pollInterval
+                            onListenEstablished.run();
+                        }
+                    }
+                    try (Statement stmt = conn.createStatement()) {
+                        stmt.execute("UNLISTEN " + channel);
                     }
                 } finally {
-                    listening = false;
+                    if (!prevAuto) {
+                        try {
+                            conn.setAutoCommit(false);
+                        } catch (SQLException ignored) {
+                            // Connection is closing; pool will discard if broken
+                        }
+                    }
                 }
-                try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("UNLISTEN " + channel);
-                }
-            } catch (SQLException e) {
+            } catch (SQLException | RuntimeException e) {
                 if (!closed.get()) {
                     log.debug("LISTEN connection lost, reconnecting: {}", e.getMessage());
                     try {

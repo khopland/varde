@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 
@@ -76,8 +78,7 @@ final class EngineLifecycle {
             engine.lastHeartbeatAt.set(Instant.now());
             engine.lastHeartbeatSuccessNanos.set(engine.processingEnabled ? regStartNanos : 0L);
 
-            this.engine.notifyScheduler = Executors.newSingleThreadScheduledExecutor(r ->
-                Thread.ofPlatform().daemon(true).name("varde-notify-" + id).unstarted(r));
+            this.engine.notifyScheduler = singleThreadScheduler("varde-notify-" + id, true);
             boolean shouldListen = engine.processingEnabled && engine.listenNotifications && !engine.enabledWorkerTopics.isEmpty();
             this.engine.wakeUpBus = new WakeUpBus(engine.rawDataSource, id, engine.listenNotifications, shouldListen, engine.notifyScheduler,
                 engine::wakeTopic, engine::wakeOnePerTopic, WakeUpBus.DEFAULT_COALESCE_WINDOW, engine.schema.notifyChannel());
@@ -95,8 +96,7 @@ final class EngineLifecycle {
                 Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
             this.engine.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
-            this.engine.deadlineScheduler = Executors.newSingleThreadScheduledExecutor(r ->
-                Thread.ofPlatform().daemon(true).name("varde-deadline-" + id).unstarted(r));
+            this.engine.deadlineScheduler = singleThreadScheduler("varde-deadline-" + id, true);
             this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
             long hbMs = engine.heartbeatInterval.toMillis();
@@ -320,10 +320,12 @@ final class EngineLifecycle {
             engine.workerExecutor.shutdown();
             try {
                 if (!engine.workerExecutor.awaitTermination(engine.shutdownDrainTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                    engine.forceShutdown.set(true);
                     engine.workerExecutor.shutdownNow();
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                engine.forceShutdown.set(true);
                 engine.workerExecutor.shutdownNow();
             }
         }
@@ -360,5 +362,12 @@ final class EngineLifecycle {
                 VardeEngine.log.debug("Failed to unregister node {} on shutdown: {}", id, e.getMessage());
             }
         }
+    }
+
+    private static ScheduledExecutorService singleThreadScheduler(String name, boolean removeOnCancel) {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, r ->
+            Thread.ofPlatform().daemon(true).name(name).unstarted(r));
+        executor.setRemoveOnCancelPolicy(removeOnCancel);
+        return executor;
     }
 }

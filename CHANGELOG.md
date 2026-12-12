@@ -7,6 +7,24 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- `varde-flow`: checkpointed tasks. `VardeFlows.checkpointed((task, cp) -> ...)` wraps a task handler
+  so each step's result is stored in `varde.flow_checkpoint`; retries, other nodes and revived dead
+  letters resume after the last completed step, and the checkpoints are deleted in the task's success
+  transaction. Steps are proxied collaborator calls (`cp.use(service).method(...)`, typed by the
+  method's generic return type) or lambdas (`step`, `run`, `call`, `callVoid`), each with a
+  deterministic idempotency key (`Flow.currentIdempotencyKey()`). Renamed or reordered steps
+  dead-letter the task instead of replaying the wrong result; `typeAlias` keeps renamed classes
+  replayable. The module registers no topics, threads or listeners for this. Its schema also holds
+  the tables for the durable workflows that come next.
+- `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
+  transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived
+  task came from.
+- `varde-crypto`: `decryptingTaskHandler` hands a plain `TaskHandler` a decrypted `Task` view, and
+  `sealingCodecs(subjectId, context)` encrypts other stored values (such as flow checkpoints) under a
+  subject's key.
+
 ## [0.1.0] - 2026-12-12
 
 The first release. Varde is a Postgres-native durable task queue for Java 25, Postgres 17+,

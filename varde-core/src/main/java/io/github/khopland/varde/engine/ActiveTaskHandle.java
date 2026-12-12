@@ -120,6 +120,19 @@ final class ActiveTaskHandle<T> implements Task<T> {
         return row.systemMeta();
     }
 
+    @Override
+    public @Nullable Long revivedFrom() {
+        String raw = row.systemMeta().get("revived_from");
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return Long.valueOf(raw);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     /**
      * Opens this task's observer scope unless it is already open on the current thread (the engine
      * opens it around a single-task handler and a batch of one, so a {@code Pipeline} step on the

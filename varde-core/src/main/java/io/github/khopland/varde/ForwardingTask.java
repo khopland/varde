@@ -54,6 +54,11 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public @Nullable Long revivedFrom() {
+        return delegate().revivedFrom();
+    }
+
+    @Override
     public int claimToken() {
         return delegate().claimToken();
     }

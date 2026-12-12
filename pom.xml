@@ -41,6 +41,7 @@
     <module>varde-spring-boot-starter</module>
     <module>varde-crypto</module>
     <module>varde-recurring</module>
+    <module>varde-feeds</module>
     <module>varde-micrometer</module>
     <module>varde-resilience</module>
     <module>varde-ui</module>
@@ -67,6 +68,9 @@
     <errorprone.version>2.53.0</errorprone.version>
     <nullaway.version>0.14.4</nullaway.version>
     <micrometer.version>1.18.0</micrometer.version>
+    <kafka.version>4.4.0</kafka.version>
+    <rabbitmq.version>5.25.0</rabbitmq.version>
+    <awssdk.version>2.59.16</awssdk.version>
   </properties>
 
   <dependencyManagement>
@@ -122,6 +126,51 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-recurring</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed-web</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed-kafka</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed-rabbitmq</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed-sqs</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.kafka</groupId>
+        <artifactId>kafka-clients</artifactId>
+        <version>${kafka.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.rabbitmq</groupId>
+        <artifactId>amqp-client</artifactId>
+        <version>${rabbitmq.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>software.amazon.awssdk</groupId>
+        <artifactId>sqs</artifactId>
+        <version>${awssdk.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed-test</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

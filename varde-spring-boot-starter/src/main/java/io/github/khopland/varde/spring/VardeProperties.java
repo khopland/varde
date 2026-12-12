@@ -44,6 +44,7 @@ public class VardeProperties {
     private final Metrics metrics = new Metrics();
     private final Ui ui = new Ui();
     private final Recurring recurring = new Recurring();
+    private final Feed feed = new Feed();
 
     public boolean isDedicatedHeartbeatPool() {
         return dedicatedHeartbeatPool;
@@ -79,6 +80,54 @@ public class VardeProperties {
 
     public Recurring getRecurring() {
         return recurring;
+    }
+
+    public Feed getFeed() {
+        return feed;
+    }
+
+    /** Configuration properties for {@code varde-feed} under {@code varde.feed.*}. */
+    public static final class Feed {
+        private boolean enabled = true;
+        private boolean autoStart = true;
+        private @Nullable Boolean migrateSchema;
+        private Duration keeperInterval = Duration.ofMinutes(1);
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isAutoStart() {
+            return autoStart;
+        }
+
+        public void setAutoStart(boolean autoStart) {
+            this.autoStart = autoStart;
+        }
+
+        public @Nullable Boolean getMigrateSchema() {
+            return migrateSchema;
+        }
+
+        public void setMigrateSchema(@Nullable Boolean migrateSchema) {
+            this.migrateSchema = migrateSchema;
+        }
+
+        public boolean resolveMigrateSchema(boolean fallback) {
+            return migrateSchema != null ? migrateSchema : fallback;
+        }
+
+        public Duration getKeeperInterval() {
+            return keeperInterval;
+        }
+
+        public void setKeeperInterval(Duration keeperInterval) {
+            this.keeperInterval = keeperInterval;
+        }
     }
 
     /** Controls which registered topics this node actively processes (push-only and include/exclude routing). */

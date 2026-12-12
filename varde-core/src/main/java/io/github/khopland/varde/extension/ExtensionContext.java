@@ -6,6 +6,7 @@ import java.util.Map;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 
 /**
@@ -39,6 +40,14 @@ public interface ExtensionContext {
 
     /** Administrative and inspection API (e.g. queue stats, pause/resume, cancel). */
     VardeAdmin admin();
+
+    /**
+     * The owning {@link Varde} engine, for extensions that enqueue tasks or bind to the engine's
+     * schema and lifecycle.
+     */
+    default Varde varde() {
+        throw new UnsupportedOperationException("varde() is not available in this ExtensionContext");
+    }
 
     /** Unmodifiable view of topics actively processed by local workers on this node and their effective options. */
     Map<String, TopicOptions> workerTopics();

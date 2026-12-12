@@ -482,6 +482,10 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.recurring.enabled` | `true` | Auto-configure `VardeScheduler` when `varde-recurring` is on classpath |
 | `varde.recurring.migrate-schema` | inherits `varde.migrate-schema` | Auto-migrate `varde.schedule` table |
 | `varde.recurring.prune-unregistered` | `false` | Delete DB schedules not present as Spring `RecurringSchedule` beans |
+| `varde.feed.enabled` | `true` | Auto-configure `VardeFeeds` (plus Micrometer feed gauges & Actuator health) when `varde-feed` is on classpath |
+| `varde.feed.auto-start` | `true` | Automatically start feed polling on `Varde.start()` (set `false` to start manually via `VardeFeeds.start()`) |
+| `varde.feed.migrate-schema` | inherits `varde.migrate-schema` | Auto-migrate `varde.feed_partition`, `varde.feed_replay`, and `varde.feed_history` |
+| `varde.feed.keeper-interval` | `1m` | How often to seed poll tasks for newly discovered partitions |
 | `varde.ui.enabled` | `false` | Enable JDK 25 virtual-thread admin UI server (`varde-ui`) |
 | `varde.ui.host` / `varde.ui.port` | `127.0.0.1` / `8085` | Bind host & port (non-loopback requires `bearer-token` or custom authorizer) |
 | `varde.ui.bearer-token` | unset | Constant-time Bearer token enforced on all `/api/*` reads and writes |
@@ -536,6 +540,7 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
+- `varde-feeds` — Durable feed reading aggregator (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

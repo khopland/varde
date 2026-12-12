@@ -198,6 +198,11 @@ final class EngineLifecycle {
             }
 
                     @Override
+                    public Varde varde() {
+                return engine;
+            }
+
+                    @Override
                     public Map<String, TopicOptions> workerTopics() {
                 return unmodifiableTopics;
             }

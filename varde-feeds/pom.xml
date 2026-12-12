@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.khopland.varde</groupId>
+    <artifactId>varde-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>varde-feeds</artifactId>
+  <packaging>pom</packaging>
+
+  <name>Varde Feeds</name>
+  <description>Aggregator POM for Varde Feed core, sources (Web, Kafka, RabbitMQ, SQS), and test kit.</description>
+
+  <modules>
+    <module>varde-feed</module>
+    <module>varde-feed-web</module>
+    <module>varde-feed-kafka</module>
+    <module>varde-feed-rabbitmq</module>
+    <module>varde-feed-sqs</module>
+    <module>varde-feed-test</module>
+  </modules>
+</project>

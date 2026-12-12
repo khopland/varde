@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -390,6 +391,12 @@ public interface Varde extends AutoCloseable {
                 throw new IllegalArgumentException("TopicExtension name must not be blank");
             }
             this.extensions.add(extension);
+            return this;
+        }
+
+        /** Applies a reusable module or topic configurer (e.g. {@code VardeFeeds}) to this builder. */
+        public Builder configure(Consumer<? super Builder> configurer) {
+            Objects.requireNonNull(configurer, "configurer").accept(this);
             return this;
         }
 

@@ -1,0 +1,489 @@
+package io.github.khopland.varde.engine;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.PostgresProtocol.NextScheduled;
+
+import org.jspecify.annotations.Nullable;
+
+/** Read-only inspection queries behind {@code VardeAdmin}: topic stats, queue snapshots, task lookups, outcomes. */
+final class AdminQueries {
+
+    private final DbClock clock;
+
+    AdminQueries(DbClock clock) {
+        this.clock = clock;
+    }
+
+    /** A task's recorded failed attempts, newest first. */
+    List<VardeAdmin.AttemptError> attemptErrors(Connection conn, long taskId) throws SQLException {
+        String sql = Sql.load("admin/attempt_errors");
+        List<VardeAdmin.AttemptError> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new VardeAdmin.AttemptError(
+                        rs.getInt(1),
+                        rs.getTimestamp(2).toInstant(),
+                        rs.getString(3),
+                        VardeAdmin.AttemptKind.fromCode(rs.getShort(4)),
+                        rs.getString(5)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Ordering code of a topic (0 = FIFO, 1 = SINGULAR), or empty if unknown. */
+    Optional<Short> topicOrdering(Connection conn, short topicId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT ordering FROM varde.topic WHERE id = ?")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(rs.getShort(1)) : Optional.empty();
+            }
+        }
+    }
+
+    VardeAdmin.TopicStats topicStats(Connection conn, short topicId) throws SQLException {
+        long ready = 0;
+        long active = 0;
+        long scheduled = 0;
+        long dead = 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT state, count(*) FROM varde.run_queue WHERE topic_id = ? GROUP BY state")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    switch (rs.getShort(1)) {
+                        case 0 -> ready = rs.getLong(2);
+                        case 1 -> active = rs.getLong(2);
+                        case 2 -> scheduled = rs.getLong(2);
+                        default -> {}
+                    }
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT count(*) FROM varde.dead_letter WHERE topic_id = ?")) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    dead = rs.getLong(1);
+                }
+            }
+        }
+        return new VardeAdmin.TopicStats(ready, active, scheduled, dead);
+    }
+
+    Optional<NextScheduled> nextScheduledRun(Connection conn, short topicId) throws SQLException {
+        Instant now = clock.txNow(conn);
+        String sql = "SELECT min(run_at) FROM varde.run_queue WHERE topic_id = ? AND state = 2";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    Timestamp next = rs.getTimestamp(1);
+                    if (next != null) {
+                        return Optional.of(new NextScheduled(next.toInstant(), now));
+                    }
+                }
+                return Optional.empty();
+            }
+        }
+    }
+
+    List<VardeAdmin.TopicQueueSnapshot> queueSnapshots(Connection conn) throws SQLException {
+        Instant takenAt = clock.txNow(conn);
+        String sql = Sql.load("admin/queue_snapshots");
+        List<VardeAdmin.TopicQueueSnapshot> result = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Timestamp oldestReady = rs.getTimestamp(7);
+                Timestamp oldestFailing = rs.getTimestamp(8);
+                result.add(new VardeAdmin.TopicQueueSnapshot(
+                    rs.getString(1),
+                    rs.getLong(2),
+                    rs.getLong(3),
+                    rs.getLong(4),
+                    rs.getLong(5),
+                    rs.getLong(6),
+                    oldestReady != null ? oldestReady.toInstant() : null,
+                    oldestFailing != null ? oldestFailing.toInstant() : null,
+                    takenAt
+                ));
+            }
+        }
+        return result;
+    }
+
+    List<VardeAdmin.DeadLetterTask> deadLetters(Connection conn, short topicId, String topicName, int limit)
+            throws SQLException {
+        String sql = Sql.load("admin/dead_letters");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setInt(2, limit);
+            return readDeadLetters(ps, topicName);
+        }
+    }
+
+    List<VardeAdmin.DeadLetterTask> deadLetters(
+        Connection conn, short topicId, String topicName, long afterTaskId, int limit
+    ) throws SQLException {
+        String sql = Sql.load("admin/dead_letters_after");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setLong(2, afterTaskId);
+            ps.setInt(3, limit);
+            return readDeadLetters(ps, topicName);
+        }
+    }
+
+    private static List<VardeAdmin.DeadLetterTask> readDeadLetters(PreparedStatement ps, String topicName)
+            throws SQLException {
+        List<VardeAdmin.DeadLetterTask> result = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                result.add(new VardeAdmin.DeadLetterTask(
+                    rs.getLong(1),
+                    topicName,
+                    rs.getString(2),
+                    rs.getInt(3),
+                    rs.getInt(4),
+                    rs.getTimestamp(5).toInstant(),
+                    rs.getTimestamp(6).toInstant(),
+                    rs.getString(7),
+                    rs.getBytes(8),
+                    HeadersJson.decode(rs.getString(9)),
+                    rs.getString(10)
+                ));
+            }
+        }
+        return result;
+    }
+
+    Optional<VardeAdmin.TaskSummary> findTask(Connection conn, long taskId) throws SQLException {
+        String sql = Sql.load("admin/find_task");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, taskId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(readTaskSummary(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    List<VardeAdmin.TaskSummary> searchByIdentifier(Connection conn, String identifier, int limit) throws SQLException {
+        String sql = Sql.load("admin/search_by_identifier");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, identifier);
+            ps.setInt(2, limit);
+            List<VardeAdmin.TaskSummary> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(readTaskSummary(rs));
+                }
+            }
+            return out;
+        }
+    }
+
+    List<VardeAdmin.TopicInfo> listTopics(Connection conn, Set<String> processingLocally) throws SQLException {
+        String sql = Sql.load("admin/list_topics").formatted(TopicStore.RETENTION_COLUMNS);
+        List<VardeAdmin.TopicInfo> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String name = rs.getString(1);
+                Timestamp pausedTs = rs.getTimestamp(4);
+                out.add(new VardeAdmin.TopicInfo(
+                    name,
+                    rs.getShort(2) == 1 ? Ordering.SINGULAR : Ordering.FIFO,
+                    rs.getBoolean(3),
+                    TopicStore.readRetention(rs, 5),
+                    pausedTs != null ? pausedTs.toInstant() : null,
+                    processingLocally.contains(name)
+                ));
+            }
+        }
+        return out;
+    }
+
+    List<VardeAdmin.NodeInfo> listNodes(Connection conn) throws SQLException {
+        Instant clockNow = clock.clockNow(conn);
+        String sql = Sql.load("admin/list_nodes");
+        List<VardeAdmin.NodeInfo> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(clockNow));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp stoppedTs = rs.getTimestamp(6);
+                    out.add(new VardeAdmin.NodeInfo(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        rs.getTimestamp(3).toInstant(),
+                        rs.getTimestamp(4).toInstant(),
+                        rs.getTimestamp(5).toInstant(),
+                        stoppedTs != null ? stoppedTs.toInstant() : null,
+                        rs.getBoolean(7)
+                    ));
+                }
+            }
+        }
+        return out;
+    }
+
+    List<VardeAdmin.ActiveTaskInfo> activeTasks(Connection conn, short topicId, String topicName, int limit)
+            throws SQLException {
+        String sql = Sql.load("admin/active_tasks");
+        List<VardeAdmin.ActiveTaskInfo> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    short rawProg = rs.getShort(7);
+                    Integer progress = rs.wasNull() ? null : (int) rawProg;
+                    Timestamp progTs = rs.getTimestamp(9);
+                    Timestamp cancelTs = rs.getTimestamp(10);
+                    out.add(new VardeAdmin.ActiveTaskInfo(
+                        rs.getLong(1),
+                        topicName,
+                        rs.getString(2),
+                        rs.getInt(3),
+                        rs.getInt(4),
+                        rs.getString(5),
+                        rs.getTimestamp(6).toInstant(),
+                        progress,
+                        rs.getString(8),
+                        progTs != null ? progTs.toInstant() : null,
+                        cancelTs != null ? cancelTs.toInstant() : null
+                    ));
+                }
+            }
+        }
+        return out;
+    }
+
+    List<VardeAdmin.QueuedTask> queuedTasks(
+        Connection conn,
+        short topicId,
+        String topicName,
+        VardeAdmin.@Nullable QueueState state,
+        long afterTaskId,
+        int limit
+    ) throws SQLException {
+        String sql = state != null
+            ? """
+              SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures,
+                     q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
+              FROM varde.run_queue q
+              LEFT JOIN varde.node n ON n.id = q.node_id
+              WHERE q.topic_id = ? AND q.state = ? AND q.task_id > ?
+              ORDER BY q.task_id ASC
+              LIMIT ?
+              """
+            : """
+              SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures,
+                     q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
+              FROM (
+                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 0 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  UNION ALL
+                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 1 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  UNION ALL
+                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 2 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+              ) q
+              LEFT JOIN varde.node n ON n.id = q.node_id
+              ORDER BY q.task_id ASC
+              LIMIT ?
+              """;
+        List<VardeAdmin.QueuedTask> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            if (state != null) {
+                ps.setShort(1, topicId);
+                ps.setShort(2, state.code());
+                ps.setLong(3, afterTaskId);
+                ps.setInt(4, limit);
+            } else {
+                ps.setShort(1, topicId);
+                ps.setLong(2, afterTaskId);
+                ps.setInt(3, limit);
+                ps.setShort(4, topicId);
+                ps.setLong(5, afterTaskId);
+                ps.setInt(6, limit);
+                ps.setShort(7, topicId);
+                ps.setLong(8, afterTaskId);
+                ps.setInt(9, limit);
+                ps.setInt(10, limit);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp expiresTs = rs.getTimestamp(9);
+                    short rawProg = rs.getShort(11);
+                    Integer progress = rs.wasNull() ? null : (int) rawProg;
+                    Timestamp cancelTs = rs.getTimestamp(12);
+                    out.add(new VardeAdmin.QueuedTask(
+                        rs.getLong(1),
+                        topicName,
+                        rs.getString(2),
+                        VardeAdmin.QueueState.fromCode(rs.getShort(3)),
+                        rs.getShort(4),
+                        rs.getInt(5),
+                        rs.getInt(6),
+                        rs.getTimestamp(7).toInstant(),
+                        rs.getTimestamp(8).toInstant(),
+                        expiresTs != null ? expiresTs.toInstant() : null,
+                        rs.getString(10),
+                        progress,
+                        cancelTs != null ? cancelTs.toInstant() : null
+                    ));
+                }
+            }
+        }
+        return out;
+    }
+
+    List<VardeAdmin.CompletedTask> recentOutcomes(Connection conn, short topicId, String topicName, int limit)
+            throws SQLException {
+        String sql = Sql.load("admin/recent_outcomes");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setInt(2, limit);
+            List<VardeAdmin.CompletedTask> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(readCompletedTask(rs, topicName));
+                }
+            }
+            return result;
+        }
+    }
+
+    List<VardeAdmin.CompletedTask> outcomes(
+        Connection conn,
+        short topicId,
+        String topicName,
+        Instant from,
+        Instant to,
+        VardeAdmin.@Nullable Outcome outcome,
+        VardeAdmin.@Nullable OutcomeCursor before,
+        int limit
+    ) throws SQLException {
+        // Keyset on (completed_at, task_id) DESC; the range bound on completed_at prunes outcome partitions
+        String sql = Sql.load("admin/outcomes");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setTimestamp(2, Timestamp.from(from));
+            ps.setTimestamp(3, Timestamp.from(to));
+            if (outcome == null) {
+                ps.setNull(4, Types.SMALLINT);
+                ps.setNull(5, Types.SMALLINT);
+            } else {
+                ps.setShort(4, outcome.code());
+                ps.setShort(5, outcome.code());
+            }
+            if (before == null) {
+                ps.setNull(6, Types.TIMESTAMP_WITH_TIMEZONE);
+                ps.setNull(7, Types.TIMESTAMP_WITH_TIMEZONE);
+                ps.setNull(8, Types.BIGINT);
+            } else {
+                Timestamp at = Timestamp.from(before.completedAt());
+                ps.setTimestamp(6, at);
+                ps.setTimestamp(7, at);
+                ps.setLong(8, before.taskId());
+            }
+            ps.setInt(9, limit);
+            List<VardeAdmin.CompletedTask> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(readCompletedTask(rs, topicName));
+                }
+            }
+            return result;
+        }
+    }
+
+    List<VardeAdmin.OutcomeCounts> outcomeCounts(
+        Connection conn,
+        @Nullable Short topicId,
+        Instant from,
+        Instant to
+    ) throws SQLException {
+        String sql = Sql.load("admin/outcome_counts");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(from));
+            ps.setTimestamp(2, Timestamp.from(to));
+            if (topicId == null) {
+                ps.setNull(3, Types.SMALLINT);
+                ps.setNull(4, Types.SMALLINT);
+            } else {
+                ps.setShort(3, topicId);
+                ps.setShort(4, topicId);
+            }
+            Map<String, Map<VardeAdmin.Outcome, Long>> byTopic = new LinkedHashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    byTopic.computeIfAbsent(rs.getString(1), _ -> new EnumMap<>(VardeAdmin.Outcome.class))
+                        .put(VardeAdmin.Outcome.fromCode(rs.getShort(2)), rs.getLong(3));
+                }
+            }
+            List<VardeAdmin.OutcomeCounts> result = new ArrayList<>(byTopic.size());
+            byTopic.forEach((name, counts) -> result.add(new VardeAdmin.OutcomeCounts(name, from, to, counts)));
+            return result;
+        }
+    }
+
+    private static VardeAdmin.CompletedTask readCompletedTask(ResultSet rs, String topicName) throws SQLException {
+        return new VardeAdmin.CompletedTask(
+            rs.getLong(1),
+            topicName,
+            rs.getString(2),
+            VardeAdmin.Outcome.fromCode(rs.getShort(3)),
+            rs.getInt(4),
+            rs.getInt(5),
+            rs.getTimestamp(6).toInstant(),
+            rs.getTimestamp(7).toInstant(),
+            rs.getString(8)
+        );
+    }
+
+    private static VardeAdmin.TaskSummary readTaskSummary(ResultSet rs) throws SQLException {
+        long rawParent = rs.getLong(7);
+        Long parentId = rs.wasNull() ? null : rawParent;
+        long rawRoot = rs.getLong(8);
+        Long rootId = rs.wasNull() ? null : rawRoot;
+        Timestamp completedTs = rs.getTimestamp(10);
+        short rawProg = rs.getShort(12);
+        Integer progress = rs.wasNull() ? null : (int) rawProg;
+        return new VardeAdmin.TaskSummary(
+            rs.getLong(1),
+            rs.getString(2),
+            rs.getString(3),
+            rs.getString(4),
+            rs.getInt(5),
+            rs.getInt(6),
+            parentId,
+            rootId,
+            rs.getTimestamp(9).toInstant(),
+            completedTs != null ? completedTs.toInstant() : null,
+            rs.getString(11),
+            progress,
+            rs.getString(13)
+        );
+    }
+}

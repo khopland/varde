@@ -4,7 +4,7 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 
 ## Architecture
 
-- **Java + plain SQL state machine (zero PL/pgSQL functions):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live in small, readable Java classes (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `NodeLeaseStore`, `TopicStore`, `HousekeepingStore`, `PartitionManager`, `AdminStore`) executing plain SQL against Postgres. The schema ([V001__varde_schema.sql](varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql)) is pure DDL—tables, indexes, constraints, a sequence, and `varde.task_view`, with zero stored procedures.
+- **Java + plain SQL state machine (zero PL/pgSQL functions):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live in small, readable Java classes (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `TaskFailer`, `NodeLeaseStore`, `TopicStore`, `HousekeepingStore`, `PartitionManager`, `AdminStore`, `AdminQueries`) executing plain SQL against Postgres. Each statement lives once, in [`engine/sql/<family>/*.sql`](varde-core/src/main/resources/io/github/khopland/varde/engine/sql), and `HotStatementPlanTest` checks the generic plan of the hot ones against a seeded million-row queue. The schema ([V001__varde_schema.sql](varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql)) is pure DDL—tables, indexes, constraints, a sequence, and `varde.task_view`, with zero stored procedures.
 - **Vertical + horizontal table split:**
   - `varde.run_queue`: narrow hot scheduling rows with minimal partial indexes (zero planner GUC hacks).
   - `varde.task_body`: write-once partitioned `bytea` payload/headers store — never rewritten on claim, retry, or completion, joined via partition-pruned `(created_at, id)`.
@@ -437,6 +437,7 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.enabled` | `true` | Enable Varde auto-configuration |
 | `varde.auto-start` | `true` | Auto-start workers, scheduler, and UI via `SmartLifecycle` |
 | `varde.node-name` | hostname + PID | Identifier recorded in `varde.node` |
+| `varde.schema` | `varde` | Postgres schema holding Varde's tables; engines with different schemas share a database without seeing each other (see below) |
 | `varde.migrate-schema` | `true` | Apply built-in SQL schema on startup (`false` for Flyway/DML-only) |
 | `varde.manage-partitions` | `true` | Auto-create/detach daily partitions (`false` when DBA/`pg_partman` manages DDL) |
 | `varde.listen-notifications` | `true` | Cross-node debounced `LISTEN/NOTIFY` wake-ups |
@@ -465,6 +466,21 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.crypto.on-shredded` | `cancel` | `cancel` or `dead-letter` tasks whose subject has been shredded |
 | `varde.crypto.migrate-schema` | inherits `varde.migrate-schema` | Auto-create the `varde.crypto_key` table |
 | `varde.crypto.enabled` | `true` | Set `false` to skip the crypto auto-configuration |
+
+## Several Queues in One Database (`schema`)
+
+`Varde.builder(ds).schema("orders_q")` (or `varde.schema=orders_q` in Spring) puts every Varde table, sequence and
+view in that schema instead of `varde`. The name is applied in one place: the engine rewrites `varde.` in its
+statements as they go to the driver, so there is nothing to configure per statement. Two engines with different
+schemas in one database are fully isolated. They have separate tables, separate advisory locks (the lock class is
+salted with a hash of the schema name), and separate `LISTEN/NOTIFY` channels (`<schema>_ready`), so neither one
+claims, wakes, fences or housekeeps the other's tasks. `varde-recurring` and `varde-ui` follow the engine's schema.
+The Spring starter passes it to `varde-crypto` too; in plain Java, pass it to `PostgresKeyStore` and
+`PostgresKeyStore.migrate`.
+
+With `migrate-schema=true` Varde creates the schema on startup. To migrate it yourself, use
+`SchemaMigrator.script(SqlSchema.of("orders_q"))` for the rendered DDL. The bundled Flyway scripts name `varde`
+directly, so applying them through Flyway as they are only works for the default schema.
 
 ## Partitions & JDBC Settings
 

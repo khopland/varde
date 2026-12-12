@@ -134,7 +134,7 @@ class PushFailOptimizationTest {
 
                 // 2) failBatch RTT 1 lock + policy load must use run_queue_pkey, no Seq Scan on run_queue
                 String failLockPlan;
-                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_FAIL_LOCK_AND_LOAD_POLICY)) {
+                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskFailer.SQL_FAIL_LOCK_AND_LOAD_POLICY)) {
                     ps.setLong(1, 0L);
                     ps.setArray(2, conn.createArrayOf("bigint", new Long[] { 1L, 2L }));
                     ps.setArray(3, conn.createArrayOf("int4", new Integer[] { 1, 1 }));
@@ -147,13 +147,13 @@ class PushFailOptimizationTest {
 
                 // 3) failBatch RTT 2 retry / dead-letter / cancel / mixed apply must use run_queue_pkey
                 String retryPlan;
-                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_FAIL_APPLY_RETRIES)) {
+                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskFailer.SQL_FAIL_APPLY_RETRIES)) {
                     bindNoAttemptErrors(conn, ps);
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 1, conn.createArrayOf("bigint", new Long[] { 1L }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 2, conn.createArrayOf("int2", new Short[] { 2 }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 3, conn.createArrayOf("int4", new Integer[] { 1 }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 4, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 5, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 1, conn.createArrayOf("bigint", new Long[] { 1L }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 2, conn.createArrayOf("int2", new Short[] { 2 }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 3, conn.createArrayOf("int4", new Integer[] { 1 }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 4, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 5, conn.createArrayOf("timestamptz", new Timestamp[] { Timestamp.from(Instant.now()) }));
                     retryPlan = readPlan(ps);
                 }
                 assertThat(retryPlan)
@@ -161,21 +161,21 @@ class PushFailOptimizationTest {
                     .doesNotContain("Seq Scan on run_queue");
 
                 String mixedPlan;
-                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_FAIL_APPLY_MIXED)) {
+                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskFailer.SQL_FAIL_APPLY_MIXED)) {
                     bindNoAttemptErrors(conn, ps);
                     Timestamp ts = Timestamp.from(Instant.now());
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 1, conn.createArrayOf("bigint", new Long[] { 1L }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 2, conn.createArrayOf("text", new String[] { "c" }));
-                    ps.setTimestamp(TaskCompleter.ERR_PARAMS + 3, ts);
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 4, conn.createArrayOf("bigint", new Long[] { 2L }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 5, conn.createArrayOf("int4", new Integer[] { 3 }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 6, conn.createArrayOf("text", new String[] { "d" }));
-                    ps.setTimestamp(TaskCompleter.ERR_PARAMS + 7, ts);
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 8, conn.createArrayOf("bigint", new Long[] { 3L }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 9, conn.createArrayOf("int2", new Short[] { 2 }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 10, conn.createArrayOf("int4", new Integer[] { 1 }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 11, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
-                    ps.setArray(TaskCompleter.ERR_PARAMS + 12, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 1, conn.createArrayOf("bigint", new Long[] { 1L }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 2, conn.createArrayOf("text", new String[] { "c" }));
+                    ps.setTimestamp(TaskFailer.ERR_PARAMS + 3, ts);
+                    ps.setArray(TaskFailer.ERR_PARAMS + 4, conn.createArrayOf("bigint", new Long[] { 2L }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 5, conn.createArrayOf("int4", new Integer[] { 3 }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 6, conn.createArrayOf("text", new String[] { "d" }));
+                    ps.setTimestamp(TaskFailer.ERR_PARAMS + 7, ts);
+                    ps.setArray(TaskFailer.ERR_PARAMS + 8, conn.createArrayOf("bigint", new Long[] { 3L }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 9, conn.createArrayOf("int2", new Short[] { 2 }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 10, conn.createArrayOf("int4", new Integer[] { 1 }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 11, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
+                    ps.setArray(TaskFailer.ERR_PARAMS + 12, conn.createArrayOf("timestamptz", new Timestamp[] { ts }));
                     mixedPlan = readPlan(ps);
                 }
                 assertThat(mixedPlan)
@@ -589,7 +589,7 @@ class PushFailOptimizationTest {
             })
             .build();
 
-        ((VardeEngine) engine).addPushCaptureListener((topicRef, drafts, results) -> {
+        ((VardeEngine) engine).testHooks().addPushCaptureListener((topicRef, drafts, results) -> {
             if (topicRef.name().equals(childTopic.name())) {
                 for (PushResult r : results) {
                     capturedChildIds.add(r.taskId());

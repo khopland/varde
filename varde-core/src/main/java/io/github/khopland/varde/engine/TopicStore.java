@@ -46,11 +46,7 @@ final class TopicStore {
             return existing;
         }
         Instant now = clock.txNow(conn);
-        String insertSql = """
-            INSERT INTO varde.topic (name, created_at)
-            VALUES (?, ?)
-            ON CONFLICT (name) DO NOTHING
-            """;
+        String insertSql = Sql.load("topic/get_or_create_topic_insert");
         try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
             ps.setString(1, name);
             ps.setTimestamp(2, Timestamp.from(now));
@@ -86,25 +82,7 @@ final class TopicStore {
 
         // Adopt initial settings onto a producer-created stub (settings_version IS NULL) or upgrade to a higher version.
         if (existing.settingsVersion() == null || settingsVersion > existing.settingsVersion()) {
-            String updateSql = """
-                UPDATE varde.topic
-                SET ordering                  = ?,
-                    block_lane_on_dead_letter = ?,
-                    retry_initial_ms          = ?,
-                    retry_multiplier          = ?,
-                    retry_max_ms              = ?,
-                    retry_jitter              = ?,
-                    retry_max_attempts        = ?,
-                    retry_budget_ms           = ?,
-                    succeeded_retention_days  = ?,
-                    filtered_retention_days   = ?,
-                    cancelled_retention_days  = ?,
-                    expired_retention_days    = ?,
-                    discarded_retention_days  = ?,
-                    dead_letter_retention_days = ?,
-                    settings_version          = ?
-                WHERE id = ?
-                """;
+            String updateSql = Sql.load("topic/ensure_topic_update");
             try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
                 ps.setShort(1, options.ordering().code());
                 ps.setBoolean(2, options.blockLaneOnDeadLetter());
@@ -154,13 +132,7 @@ final class TopicStore {
 
     List<String> findTopicConfigDrifts(Connection conn, List<Varde.TopicRegistration<?>> regs) throws SQLException {
         List<String> drifts = new ArrayList<>();
-        String sql = """
-            SELECT ordering, block_lane_on_dead_letter,
-                   retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-                   retry_max_attempts, retry_budget_ms, settings_version, %s
-            FROM varde.topic
-            WHERE name = ?
-            """.formatted(RETENTION_COLUMNS);
+        String sql = Sql.load("topic/find_topic_config_drifts").formatted(RETENTION_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (Varde.TopicRegistration<?> reg : regs) {
                 TopicOptions opts = reg.options();
@@ -188,14 +160,7 @@ final class TopicStore {
     }
 
     private static @Nullable TopicRow lockTopicRow(Connection conn, String name) throws SQLException {
-        String sql = """
-            SELECT id, ordering, block_lane_on_dead_letter,
-                   retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-                   retry_max_attempts, retry_budget_ms, settings_version, %s
-            FROM varde.topic
-            WHERE name = ?
-            FOR UPDATE
-            """.formatted(RETENTION_COLUMNS);
+        String sql = Sql.load("topic/lock_topic_row").formatted(RETENTION_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
@@ -244,16 +209,7 @@ final class TopicStore {
         @Nullable Long budgetMs,
         Instant now
     ) throws SQLException {
-        String sql = """
-            INSERT INTO varde.topic (
-                name, ordering, block_lane_on_dead_letter,
-                retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter,
-                retry_max_attempts, retry_budget_ms, %s,
-                settings_version, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (name) DO NOTHING
-            RETURNING id
-            """.formatted(RETENTION_COLUMNS);
+        String sql = Sql.load("topic/try_insert_topic").formatted(RETENTION_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             ps.setShort(2, options.ordering().code());

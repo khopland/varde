@@ -1,0 +1,750 @@
+package io.github.khopland.varde.engine;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ClaimGate;
+
+import org.jspecify.annotations.Nullable;
+
+// -----------------------------------------------------------------------
+// Virtual-thread topic worker (zero DB connection held during handler!)
+// -----------------------------------------------------------------------
+final class TopicWorker<T> {
+
+    private final VardeEngine engine;
+    private final DecisionCommitter<T> committer;
+    final short topicId;
+    final TopicRef<T> topicRef;
+    final TopicOptions options;
+    final @Nullable TaskHandler<T> singleHandler;
+    final @Nullable BatchHandler<T> batchHandler;
+    final PayloadCodec<T> codec;
+    final List<ClaimGate> claimGates;
+    final AtomicReferenceArray<@Nullable Instant> slotDeferredUntil;
+    final java.util.concurrent.ThreadFactory handlerThreads;
+    final AtomicInteger shardCursor = new AtomicInteger();
+    final AtomicInteger inFlight = new AtomicInteger();
+    // Slots between the topic-hold check and the inFlight increment (claiming, gating, releasing prefetch).
+    // Incremented BEFORE the hold check so a test hold installer that sees zero here and in inFlight
+    // knows every slot will observe the hold before its next claim.
+    final AtomicInteger claimWindow = new AtomicInteger();
+    final AtomicLong totalClaims = new AtomicLong();
+    final ReentrantLock wakeLock = new ReentrantLock();
+    final Condition wakeCond = wakeLock.newCondition();
+    final Condition gateWakeCond = wakeLock.newCondition();
+    final AtomicLong wakeEpoch = new AtomicLong();
+    final AtomicLong gateWakeEpoch = new AtomicLong();
+    // Guarded by wakeLock for mutations; AtomicInteger lets the busy hot path check for zero idle slots lock-free.
+    final AtomicInteger idleWaiters = new AtomicInteger();
+    boolean idlePollerAssigned;
+    int wakePermits;
+
+    TopicWorker(
+        VardeEngine engine,
+        short topicId,
+        TopicRef<T> topicRef,
+        TopicOptions options,
+        @Nullable TaskHandler<T> singleHandler,
+        @Nullable BatchHandler<T> batchHandler,
+        PayloadCodec<T> codec,
+        List<ClaimGate> claimGates
+    ) {
+        this.engine = engine;
+        this.committer = new DecisionCommitter<>(this, engine);
+        this.topicId = topicId;
+        this.topicRef = topicRef;
+        this.options = options;
+        this.singleHandler = singleHandler;
+        this.batchHandler = batchHandler;
+        this.codec = codec;
+        this.claimGates = claimGates;
+        int slotCount = batchHandler != null
+            ? options.concurrency()
+            : (options.concurrency() + options.batchSize() - 1) / options.batchSize();
+        this.slotDeferredUntil = new AtomicReferenceArray<>(slotCount);
+        this.handlerThreads = Thread.ofVirtual().name("varde-" + topicRef.name() + "-task-", 0).factory();
+    }
+
+    void start() {
+        ExecutorService exec = Objects.requireNonNull(engine.workerExecutor);
+        if (batchHandler != null) {
+            // Batch handlers: concurrency = batch invocations at once, each with up to batchSize tasks
+            for (int i = 0; i < options.concurrency(); i++) {
+                final int slot = i;
+                var _ = exec.submit(() -> workerLoop(slot, options.batchSize()));
+            }
+            return;
+        }
+        // Single-task handlers: concurrency = handlers running at once. Each loop claims up to
+        // batchSize tasks and runs them in parallel, so we need ceil(concurrency / batchSize) loops,
+        // the last one claiming only the remainder.
+        int remaining = options.concurrency();
+        for (int i = 0; remaining > 0; i++) {
+            final int slot = i;
+            final int claimLimit = Math.min(options.batchSize(), remaining);
+            var _ = exec.submit(() -> workerLoop(slot, claimLimit));
+            remaining -= claimLimit;
+        }
+    }
+
+    String topicName() {
+        return topicRef.name();
+    }
+
+    int inFlightCount() {
+        return inFlight.get();
+    }
+
+    /** Executing/committing batches plus slots that passed (or are about to pass) the topic-hold check. */
+    int busyCount() {
+        return inFlight.get() + claimWindow.get();
+    }
+
+    boolean leaveClaimWindow() {
+        claimWindow.decrementAndGet();
+        return false;
+    }
+
+    long totalClaimsCount() {
+        return totalClaims.get();
+    }
+
+    /** Wakes a single idle slot when new work may be available (cascades if a full batch is claimed). */
+    void wake() {
+        wakeEpoch.incrementAndGet();
+        wakeLock.lock();
+        try {
+            int waiters = idleWaiters.get();
+            if (waiters > 0 && wakePermits < waiters) {
+                wakePermits++;
+                wakeCond.signal();
+            }
+        } finally {
+            wakeLock.unlock();
+        }
+    }
+
+    /** Wakes every parked slot (used for shutdown/drain, fencing, hold toggles, and explicit test hooks). */
+    void wakeAll() {
+        wakeEpoch.incrementAndGet();
+        wakeLock.lock();
+        try {
+            wakePermits = idleWaiters.get();
+            wakeCond.signalAll();
+            gateWakeCond.signalAll();
+        } finally {
+            wakeLock.unlock();
+        }
+    }
+
+    void wakeForGate() {
+        wakeEpoch.incrementAndGet();
+        gateWakeEpoch.incrementAndGet();
+        wakeLock.lock();
+        try {
+            wakePermits = idleWaiters.get();
+            wakeCond.signalAll();
+            gateWakeCond.signalAll();
+        } finally {
+            wakeLock.unlock();
+        }
+    }
+
+    void wakeOneIdleIfAvailable() {
+        if (idleWaiters.get() == 0) {
+            return;
+        }
+        wakeLock.lock();
+        try {
+            int waiters = idleWaiters.get();
+            if (waiters > 0 && wakePermits < waiters) {
+                wakePermits++;
+                wakeCond.signal();
+            }
+        } finally {
+            wakeLock.unlock();
+        }
+    }
+
+    Optional<Instant> claimGateDeferredUntil() {
+        if (claimGates.isEmpty() || inFlight.get() > 0) {
+            return Optional.empty();
+        }
+        Instant now = engine.engineNow();
+        Instant earliest = null;
+        for (int i = 0; i < slotDeferredUntil.length(); i++) {
+            Instant until = slotDeferredUntil.get(i);
+            if (until == null || !until.isAfter(now)) {
+                return Optional.empty();
+            }
+            if (earliest == null || until.isBefore(earliest)) {
+                earliest = until;
+            }
+        }
+        return Optional.ofNullable(earliest);
+    }
+    void trackClaimed(List<PostgresProtocol.ClaimedRow> rows) {
+        for (PostgresProtocol.ClaimedRow row : rows) {
+            engine.claimedInFlight.add(row.taskId());
+            engine.orphanCandidates.remove(row.taskId());
+        }
+    }
+
+    void untrackClaimed(List<PostgresProtocol.ClaimedRow> rows) {
+        for (PostgresProtocol.ClaimedRow row : rows) {
+            engine.claimedInFlight.remove(row.taskId());
+        }
+    }
+
+    void releasePrefetchedOnDrain(List<PostgresProtocol.ClaimedRow> prefetched) {
+        if (prefetched.isEmpty()) {
+            return;
+        }
+        try {
+            if (!engine.healthReporter.isFenced() && !engine.closed.get()) {
+                Map<Long, Decision> decisions = new LinkedHashMap<>(prefetched.size());
+                Decision retry = Decision.retryUncounted(Duration.ZERO, new VardeException("Worker draining before execution"));
+                for (PostgresProtocol.ClaimedRow row : prefetched) {
+                    decisions.put(row.taskId(), retry);
+                }
+                // claimLimit 0: never complete-and-claim while releasing
+                committer.commitDecisionsWithFallback(prefetched, List.of(), decisions, 0, Map.of(), Map.of());
+            }
+        } catch (RuntimeException e) {
+            VardeEngine.log.debug("Failed to release {} prefetched row(s) on drain for topic {}: {}",
+                prefetched.size(), topicRef.name(), e.getMessage());
+        } finally {
+            untrackClaimed(prefetched);
+        }
+    }
+
+    void workerLoop(int slot, int claimLimit) {
+        Thread.currentThread().setName("varde-" + topicRef.name() + "-" + slot);
+        List<PostgresProtocol.ClaimedRow> prefetched = List.of();
+        try {
+            while (!engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                boolean inClaimWindow = false;
+                try {
+                    // Read the wake epochs BEFORE claiming: a push or gate wake arriving while
+                    // claiming or evaluating gates must still cut the following wait short.
+                    long wakeSeen = wakeEpoch.get();
+                    long gateWakeSeen = gateWakeEpoch.get();
+                    claimWindow.incrementAndGet();
+                    inClaimWindow = true;
+                    if (engine.isTopicHeld(topicRef.name())) {
+                        slotDeferredUntil.set(slot, null);
+                        if (!prefetched.isEmpty()) {
+                            releasePrefetchedOnDrain(prefetched);
+                            prefetched = List.of();
+                        }
+                        inClaimWindow = leaveClaimWindow();
+                        awaitWake(wakeSeen, options.pollInterval().toMillis());
+                        continue;
+                    }
+                    List<PostgresProtocol.ClaimedRow> rows;
+                    if (!prefetched.isEmpty()) {
+                        slotDeferredUntil.set(slot, null);
+                        rows = prefetched;
+                        prefetched = List.of();
+                    } else if (claimGates.isEmpty()) {
+                        rows = claimBatch(claimLimit);
+                        trackClaimed(rows);
+                    } else {
+                        int gateCount = claimGates.size();
+                        int[] granted = new int[gateCount];
+                        int acquiredCount = 0;
+                        int effectiveLimit = claimLimit;
+                        Duration deferDelay = null;
+                        try {
+                            for (int i = 0; i < gateCount; i++) {
+                                ClaimGate.ClaimPermit permit = Objects.requireNonNull(
+                                    claimGates.get(i).beforeClaim(effectiveLimit),
+                                    "ClaimGate.beforeClaim returned null"
+                                );
+                                switch (permit) {
+                                    case ClaimGate.ClaimPermit.Allow a -> {
+                                        int clamped = Math.min(a.maxTasks(), effectiveLimit);
+                                        granted[i] = clamped;
+                                        acquiredCount = i + 1;
+                                        effectiveLimit = clamped;
+                                    }
+                                    case ClaimGate.ClaimPermit.Defer d -> deferDelay = d.delay();
+                                }
+                                if (deferDelay != null) {
+                                    break;
+                                }
+                            }
+                        } catch (Throwable t) {
+                            unwindGates(granted, acquiredCount, 0);
+                            throw t;
+                        }
+
+                        if (deferDelay != null) {
+                            unwindGates(granted, acquiredCount, 0);
+                            inClaimWindow = leaveClaimWindow();
+                            if (deferDelay.isZero()) {
+                                slotDeferredUntil.set(slot, null);
+                                awaitGateWakeNanos(gateWakeSeen, TimeUnit.MILLISECONDS.toNanos(1L));
+                            } else {
+                                Duration clamped = EngineSupport.clampDelay(deferDelay);
+                                slotDeferredUntil.set(slot, engine.engineNow().plus(clamped));
+                                Duration sleepDur = clamped.compareTo(VardeEngine.MAX_GATE_SLEEP) > 0 ? VardeEngine.MAX_GATE_SLEEP : clamped;
+                                awaitGateWakeNanos(gateWakeSeen, sleepDur.toNanos());
+                            }
+                            continue;
+                        }
+
+                        slotDeferredUntil.set(slot, null);
+                        final int limitToClaim = effectiveLimit;
+                        int claimed = 0;
+                        try {
+                            rows = claimBatch(limitToClaim);
+                            claimed = rows.size();
+                            trackClaimed(rows);
+                        } finally {
+                            unwindGates(granted, acquiredCount, claimed);
+                        }
+                    }
+
+                    if (rows.isEmpty()) {
+                        inClaimWindow = leaveClaimWindow();
+                        awaitIdle(wakeSeen, idlePollMillis());
+                        continue;
+                    }
+
+                    // A full batch hints that more work may be waiting; wake one idle sibling to cascade.
+                    if (rows.size() >= claimLimit) {
+                        wakeOneIdleIfAvailable();
+                    }
+
+                    totalClaims.addAndGet(rows.size());
+                    inFlight.incrementAndGet();
+                    inClaimWindow = leaveClaimWindow();
+                    // Read before the batch commits: a push landing after E1's claim snapshot bumps the
+                    // epoch past this value, so idling on a drained E1 below can never miss it.
+                    long preCommitWake = wakeEpoch.get();
+                    DecisionCommitter.NextBatch next;
+                    try {
+                        next = executeAndFinish(rows, claimLimit);
+                    } finally {
+                        inFlight.decrementAndGet();
+                    }
+                    prefetched = next.rows();
+                    if (next.drained() && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                        // E1 already claimed and found the queue empty: idle instead of claiming again
+                        awaitIdle(preCommitWake, idlePollMillis());
+                    }
+                } catch (Throwable t) {
+                    if (inClaimWindow) {
+                        inClaimWindow = leaveClaimWindow();
+                    }
+                    if (EngineSupport.isFatalError(t)) {
+                        throw (Error) t;
+                    }
+                    if (engine.draining.get() || engine.closed.get() || engine.healthReporter.isFenced()) {
+                        return;
+                    }
+                    VardeEngine.log.warn("Worker loop error on topic {}: {}", topicRef.name(), t.getMessage());
+                    EngineSupport.sleepQuietly(Math.min(options.pollInterval().toMillis(), 500L));
+                }
+            }
+        } finally {
+            slotDeferredUntil.set(slot, null);
+            if (!prefetched.isEmpty()) {
+                releasePrefetchedOnDrain(prefetched);
+            }
+        }
+    }
+
+    /**
+     * Claims up to {@code limit} tasks. FIFO claims are one atomic statement and run auto-committed (no
+     * separate COMMIT round trip); SINGULAR claims hold transaction-scoped shard locks across two
+     * statements and run in an explicit transaction, as does a FIFO claim that discovers a SINGULAR topic.
+     */
+    List<PostgresProtocol.ClaimedRow> claimBatch(int limit) {
+        if (engine.protocol.isFifoHint(topicId)) {
+            Optional<List<PostgresProtocol.ClaimedRow>> fifo = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
+                Optional.ofNullable(engine.protocol.claimFifoSingleStatement(conn, topicId, engine.nodeId.get(), limit)));
+            if (fifo.isPresent()) {
+                return fifo.get();
+            }
+        }
+        int shard = shardCursor.getAndIncrement() & 63;
+        return engine.tx.inTransactionRetrying(
+            engine.dataSource,
+            false,
+            conn -> engine.protocol.claim(conn, topicId, engine.nodeId.get(), limit, shard)
+        );
+    }
+
+    void unwindGates(int[] granted, int acquiredCount, int claimed) {
+        for (int i = acquiredCount - 1; i >= 0; i--) {
+            try {
+                claimGates.get(i).afterClaim(granted[i], claimed);
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                VardeEngine.log.warn("ClaimGate.afterClaim failed on topic {}: {}", topicRef.name(), t.getMessage());
+            }
+        }
+    }
+
+    DecisionCommitter.NextBatch executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
+        try {
+            Map<Long, TaskEvent.Run> runs = emitClaimed(rows);
+            BatchDeadline batchDeadline = new BatchDeadline(options.batchDeadline(), InstantSource.system());
+            boolean interruptOnCancel = singleHandler != null || rows.size() == 1;
+            List<ActiveTaskHandle<T>> handles = new ArrayList<>(rows.size());
+            List<Task<T>> publicTasks = new ArrayList<>(rows.size());
+            Map<Long, Decision> decodeFailures = new LinkedHashMap<>();
+
+            for (PostgresProtocol.ClaimedRow row : rows) {
+                try {
+                    T payload = row.payload() != null ? codec.decode(row.payload()) : null;
+                    ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(
+                        engine, row, topicRef.name(), payload, batchDeadline, interruptOnCancel);
+                    handles.add(handle);
+                    publicTasks.add(handle);
+                    engine.activeTasks.put(row.taskId(), handle);
+                } catch (Throwable t) {
+                    if (EngineSupport.isFatalError(t)) {
+                        throw (Error) t;
+                    }
+                    decodeFailures.put(row.taskId(), Decision.deadLetter(t));
+                }
+            }
+
+            Map<Long, Decision> decisions = new LinkedHashMap<>(decodeFailures);
+            Map<Long, Duration> durations = new LinkedHashMap<>(rows.size());
+            Error fatal = null;
+
+            if (!publicTasks.isEmpty()) {
+                DeadlineGuard deadlineGuard = armDeadline(batchDeadline, handles);
+                try {
+                    if (singleHandler != null) {
+                        if (handles.size() == 1) {
+                            fatal = runOne(singleHandler, handles.getFirst(), batchDeadline, decisions, durations);
+                        } else {
+                            // Run the claimed batch in parallel, one virtual thread per task. close() waits for
+                            // all of them; if this worker is interrupted (shutdown past the drain timeout) it
+                            // interrupts the handlers and still waits for them to return.
+                            Map<Long, Decision> parallelDecisions = new ConcurrentHashMap<>();
+                            Map<Long, Duration> parallelDurations = new ConcurrentHashMap<>();
+                            AtomicReference<@Nullable Error> parallelFatal = new AtomicReference<>();
+                            TaskHandler<T> handler = singleHandler;
+                            try (ExecutorService batchExec = Executors.newThreadPerTaskExecutor(handlerThreads)) {
+                                for (ActiveTaskHandle<T> handle : handles) {
+                                    batchExec.execute(() -> {
+                                        Error e = runOne(handler, handle, batchDeadline, parallelDecisions, parallelDurations);
+                                        if (e != null) {
+                                            parallelFatal.compareAndSet(null, e);
+                                        }
+                                    });
+                                }
+                            }
+                            decisions.putAll(parallelDecisions);
+                            durations.putAll(parallelDurations);
+                            fatal = parallelFatal.get();
+                        }
+                    } else if (batchHandler != null) {
+                        long t0 = System.nanoTime();
+                        Thread current = Thread.currentThread();
+                        for (ActiveTaskHandle<T> h : handles) {
+                            h.attachThread(current);
+                        }
+                        VardeObserver.Scope scope = handles.size() == 1
+                            ? engine.safeOpenScope(handles.getFirst())
+                            : VardeObserver.Scope.NOOP;
+                        try (scope) {
+                            Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
+                            for (ActiveTaskHandle<T> h : handles) {
+                                Decision d = returned.get(h.id());
+                                if (d instanceof Decision.Retry r && r.cause() instanceof InterruptedException) {
+                                    if (h.isCancelRequested()) {
+                                        d = Decision.cancelled();
+                                    } else if (batchDeadline.isPassed()) {
+                                        d = classifyFailure(new VardeException(batchDeadline.exceededMessage(), r.cause()));
+                                    }
+                                }
+                                decisions.put(h.id(), d != null ? d : Decision.success());
+                            }
+                        } catch (Throwable t) {
+                            boolean deadlineHit = batchDeadline.isPassed() && (t instanceof InterruptedException || current.isInterrupted());
+                            for (ActiveTaskHandle<T> h : handles) {
+                                Decision d;
+                                if (h.isCancelRequested() && (t instanceof InterruptedException || current.isInterrupted())) {
+                                    d = Decision.cancelled();
+                                } else if (deadlineHit) {
+                                    d = classifyFailure(new VardeException(batchDeadline.exceededMessage(), t));
+                                } else {
+                                    d = classifyFailure(t);
+                                }
+                                decisions.putIfAbsent(h.id(), d);
+                            }
+                            if (EngineSupport.isFatalError(t)) {
+                                fatal = (Error) t;
+                            }
+                        } finally {
+                            for (ActiveTaskHandle<T> h : handles) {
+                                h.detachThread();
+                            }
+                            Duration batchDur = Duration.ofNanos(System.nanoTime() - t0);
+                            for (ActiveTaskHandle<T> h : handles) {
+                                durations.put(h.id(), batchDur);
+                            }
+                        }
+                    }
+                } finally {
+                    deadlineGuard.close();
+                    for (ActiveTaskHandle<T> h : handles) {
+                        engine.activeTasks.remove(h.id());
+                    }
+                    if (!engine.draining.get() && !engine.closed.get()) {
+                        // Clear any deadline/cancel interrupt before committing decisions to Postgres
+                        Thread.interrupted();
+                    }
+                }
+            }
+
+            // H-A: Any task without an explicit decision (e.g., skipped after a fatal sibling error) MUST retry, never succeed!
+            if (fatal != null) {
+                Decision abortRetry = Decision.retryUncounted(Duration.ZERO, new VardeException("Aborted due to fatal error on sibling task"));
+                for (PostgresProtocol.ClaimedRow row : rows) {
+                    decisions.putIfAbsent(row.taskId(), abortRetry);
+                }
+            }
+
+            // If fenced while executing, drop immediately — do NOT hammer an unreachable DB
+            if (engine.healthReporter.isFenced() || engine.closed.get()) {
+                if (fatal != null) {
+                    throw fatal;
+                }
+                return DecisionCommitter.NextBatch.NONE;
+            }
+
+            // Apply RetryPolicy exception classification to default counted retries (e.g. from Pipeline steps)
+            for (PostgresProtocol.ClaimedRow row : rows) {
+                Decision raw = decisions.get(row.taskId());
+                if (raw != null) {
+                    decisions.put(row.taskId(), classifyDecision(raw));
+                }
+            }
+
+            DecisionCommitter.NextBatch next = committer.commitDecisionsWithFallback(rows, handles, decisions, claimLimit, runs, durations);
+            if (fatal != null) {
+                if (!next.rows().isEmpty()) {
+                    releasePrefetchedOnDrain(next.rows());
+                }
+                throw fatal;
+            }
+            return next;
+        } finally {
+            // M-10: Keep claimed rows tracked until AFTER DB commit returns so orphan reconciliation never races slow commits
+            untrackClaimed(rows);
+        }
+    }
+
+    Decision classifyFailure(Throwable cause) {
+        return switch (options.retryPolicy().classify(cause)) {
+            case DEAD_LETTER -> Decision.deadLetter(cause);
+            case NOT_COUNTED -> Decision.retryUncounted(cause);
+            case COUNTED -> Decision.retry(cause);
+        };
+    }
+
+    Decision classifyDecision(Decision decision) {
+        if (decision instanceof Decision.Retry r && r.counted() && r.retryAfter() == null) {
+            return classifyFailure(r.cause());
+        }
+        return decision;
+    }
+
+    DeadlineGuard armDeadline(BatchDeadline deadline, List<ActiveTaskHandle<T>> handles) {
+        ScheduledExecutorService sched = engine.deadlineScheduler;
+        if (sched == null || sched.isShutdown()) {
+            return DeadlineGuard.NOOP;
+        }
+        return new DeadlineGuard(sched, deadline, handles);
+    }
+
+    /**
+     * Runs one task's handler on the current thread, recording its decision and duration.
+     * H2 & M-11: catches Throwable (AssertionError, StackOverflowError, ...) so the worker survives;
+     * returns the error only if it is fatal.
+     */
+    @Nullable Error runOne(
+        TaskHandler<T> handler,
+        ActiveTaskHandle<T> handle,
+        BatchDeadline batchDeadline,
+        Map<Long, Decision> decisions,
+        Map<Long, Duration> durations
+    ) {
+        long t0 = System.nanoTime();
+        Thread current = Thread.currentThread();
+        handle.attachThread(current);
+        try (VardeObserver.Scope _ = engine.safeOpenScope(handle)) {
+            Decision d = Objects.requireNonNull(handler.handle(handle), "handler returned null Decision");
+            decisions.put(handle.id(), d);
+            return null;
+        } catch (Throwable t) {
+            Decision decision;
+            if (handle.isCancelRequested() && (t instanceof InterruptedException || current.isInterrupted())) {
+                decision = Decision.cancelled();
+            } else if (batchDeadline.isPassed() && (t instanceof InterruptedException || current.isInterrupted())) {
+                decision = classifyFailure(new VardeException(batchDeadline.exceededMessage(), t));
+            } else {
+                decision = classifyFailure(t);
+            }
+            decisions.put(handle.id(), decision);
+            return EngineSupport.isFatalError(t) ? (Error) t : null;
+        } finally {
+            handle.detachThread();
+            durations.put(handle.id(), Duration.ofNanos(System.nanoTime() - t0));
+        }
+    }
+
+    /** Snapshots each claimed row for telemetry and reports one {@link TaskEvent.Claimed}; empty when nobody observes. */
+    Map<Long, TaskEvent.Run> emitClaimed(List<PostgresProtocol.ClaimedRow> rows) {
+        if (!engine.eventsEnabled) {
+            return Map.of();
+        }
+        Instant claimedAt = Instant.now();
+        Map<Long, TaskEvent.Run> runs = new LinkedHashMap<>(rows.size() * 2);
+        for (PostgresProtocol.ClaimedRow row : rows) {
+            runs.put(row.taskId(), new TaskEvent.Run(
+                topicRef.name(), row.taskId(), row.identifier(), row.claimToken(), row.failures(),
+                row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), row.systemMeta()));
+        }
+        engine.emit(new TaskEvent.Claimed(topicRef.name(), List.copyOf(runs.values())));
+        return runs;
+    }
+
+    /** Idle wait: longer while LISTEN is up, since other nodes' pushes and admin actions arrive as wake-ups. */
+    long idlePollMillis() {
+        WakeUpBus bus = engine.wakeUpBus;
+        if (bus != null && bus.isListening()) {
+            return options.effectiveListeningPollInterval().toMillis();
+        }
+        return options.pollInterval().toMillis();
+    }
+
+    /**
+     * Parks an idle slot until a wake-up arrives or (for the single elected idle poller per topic)
+     * {@code timeoutMs} elapses. Keeping one idle poller per topic avoids scaling idle DB load with
+     * {@code concurrency} while handing off the poller role whenever the leader wakes or becomes busy.
+     */
+    void awaitIdle(long seen, long timeoutMs) {
+        long remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        boolean isPoller = false;
+        wakeLock.lock();
+        try {
+            if (wakeEpoch.get() != seen) {
+                return;
+            }
+            idleWaiters.incrementAndGet();
+            try {
+                if (!idlePollerAssigned) {
+                    idlePollerAssigned = true;
+                    isPoller = true;
+                }
+                while (!engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                    if (wakePermits > 0) {
+                        wakePermits--;
+                        return;
+                    }
+                    if (isPoller) {
+                        if (remainingNanos <= 0) {
+                            return;
+                        }
+                        remainingNanos = wakeCond.awaitNanos(remainingNanos);
+                    } else {
+                        wakeCond.await();
+                        if (!idlePollerAssigned && wakePermits == 0 && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                            idlePollerAssigned = true;
+                            isPoller = true;
+                        }
+                    }
+                }
+            } finally {
+                int remainingWaiters = idleWaiters.decrementAndGet();
+                if (wakePermits > remainingWaiters) {
+                    wakePermits = remainingWaiters;
+                }
+                if (isPoller) {
+                    idlePollerAssigned = false;
+                    if (remainingWaiters > 0) {
+                        wakeCond.signal();
+                    }
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            wakeLock.unlock();
+        }
+    }
+
+    /** Waits up to {@code timeoutMs} unless a wake-up arrived since {@code seen} was read. */
+    void awaitWake(long seen, long timeoutMs) {
+        long remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        wakeLock.lock();
+        try {
+            while (remainingNanos > 0 && wakeEpoch.get() == seen && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                remainingNanos = wakeCond.awaitNanos(remainingNanos);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            wakeLock.unlock();
+        }
+    }
+
+    /**
+     * Waits up to {@code timeoutNanos} during a {@link ClaimGate.ClaimPermit.Defer}, ignoring
+     * normal push wake-ups so incoming traffic never causes hot-looping while deferred.
+     */
+    void awaitGateWakeNanos(long seenGateEpoch, long timeoutNanos) {
+        long remainingNanos = timeoutNanos;
+        wakeLock.lock();
+        try {
+            while (remainingNanos > 0 && gateWakeEpoch.get() == seenGateEpoch && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                remainingNanos = gateWakeCond.awaitNanos(remainingNanos);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            wakeLock.unlock();
+        }
+    }
+}

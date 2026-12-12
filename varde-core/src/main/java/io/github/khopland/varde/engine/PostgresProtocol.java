@@ -38,9 +38,11 @@ public final class PostgresProtocol {
     private final TaskPusher pusher;
     private final TaskClaimer claimer;
     private final TaskCompleter completer;
+    private final TaskFailer failer;
     private final HousekeepingStore housekeepingStore;
     private final PartitionManager partitionManager;
     private final AdminStore adminStore;
+    private final AdminQueries adminQueries;
 
     PostgresProtocol(Supplier<Duration> clockOffsetSupplier) {
         this.clock = new DbClock(clockOffsetSupplier);
@@ -49,9 +51,11 @@ public final class PostgresProtocol {
         this.pusher = new TaskPusher(clock);
         this.claimer = new TaskClaimer(clock);
         this.completer = new TaskCompleter(clock, claimer);
+        this.failer = new TaskFailer(clock);
         this.housekeepingStore = new HousekeepingStore(clock);
         this.partitionManager = new PartitionManager(clock);
         this.adminStore = new AdminStore(clock);
+        this.adminQueries = new AdminQueries(clock);
     }
 
     /** Public factory for tests that exercise the state machine directly against a JDBC connection. */
@@ -171,7 +175,7 @@ public final class PostgresProtocol {
         @Nullable String[] errors,
         @Nullable Long[] retryInMs
     ) throws SQLException {
-        return completer.failBatch(conn, nodeId, taskIds, claims, kinds, errors, retryInMs).size();
+        return failer.failBatch(conn, nodeId, taskIds, claims, kinds, errors, retryInMs).size();
     }
 
     public List<FailOutcome> failBatchDetailed(
@@ -183,13 +187,13 @@ public final class PostgresProtocol {
         @Nullable String[] errors,
         @Nullable Long[] retryInMs
     ) throws SQLException {
-        return completer.failBatch(conn, nodeId, taskIds, claims, kinds, errors, retryInMs);
+        return failer.failBatch(conn, nodeId, taskIds, claims, kinds, errors, retryInMs);
     }
 
     /** Reschedules owned active tasks to run {@code delayMicros[i]} after the database's current time. */
     public int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros)
             throws SQLException {
-        return completer.laterBatch(conn, nodeId, taskIds, claims, delayMicros);
+        return failer.laterBatch(conn, nodeId, taskIds, claims, delayMicros);
     }
 
     // --- Housekeeping & Partitions ---
@@ -232,7 +236,7 @@ public final class PostgresProtocol {
     }
 
     public List<VardeAdmin.AttemptError> attemptErrors(Connection conn, long taskId) throws SQLException {
-        return adminStore.attemptErrors(conn, taskId);
+        return adminQueries.attemptErrors(conn, taskId);
     }
 
     public int pruneStoppedNodes(Connection conn, Duration retention, int limit) throws SQLException {
@@ -259,26 +263,26 @@ public final class PostgresProtocol {
     }
 
     VardeAdmin.TopicStats topicStats(Connection conn, short topicId) throws SQLException {
-        return adminStore.topicStats(conn, topicId);
+        return adminQueries.topicStats(conn, topicId);
     }
 
     Optional<NextScheduled> nextScheduledRun(Connection conn, short topicId) throws SQLException {
-        return adminStore.nextScheduledRun(conn, topicId);
+        return adminQueries.nextScheduledRun(conn, topicId);
     }
 
     List<VardeAdmin.TopicQueueSnapshot> queueSnapshots(Connection conn) throws SQLException {
-        return adminStore.queueSnapshots(conn);
+        return adminQueries.queueSnapshots(conn);
     }
 
     List<VardeAdmin.DeadLetterTask> deadLetters(Connection conn, short topicId, String topicName, int limit)
             throws SQLException {
-        return adminStore.deadLetters(conn, topicId, topicName, limit);
+        return adminQueries.deadLetters(conn, topicId, topicName, limit);
     }
 
     List<VardeAdmin.DeadLetterTask> deadLetters(
         Connection conn, short topicId, String topicName, long afterTaskId, int limit
     ) throws SQLException {
-        return adminStore.deadLetters(conn, topicId, topicName, afterTaskId, limit);
+        return adminQueries.deadLetters(conn, topicId, topicName, afterTaskId, limit);
     }
 
     public TopicEffect reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
@@ -331,7 +335,7 @@ public final class PostgresProtocol {
     }
 
     Optional<Short> topicOrdering(Connection conn, short topicId) throws SQLException {
-        return adminStore.topicOrdering(conn, topicId);
+        return adminQueries.topicOrdering(conn, topicId);
     }
 
     public boolean pauseTopic(Connection conn, short topicId) throws SQLException {
@@ -351,24 +355,24 @@ public final class PostgresProtocol {
     }
 
     Optional<VardeAdmin.TaskSummary> findTask(Connection conn, long taskId) throws SQLException {
-        return adminStore.findTask(conn, taskId);
+        return adminQueries.findTask(conn, taskId);
     }
 
     List<VardeAdmin.TaskSummary> searchByIdentifier(Connection conn, String identifier, int limit) throws SQLException {
-        return adminStore.searchByIdentifier(conn, identifier, limit);
+        return adminQueries.searchByIdentifier(conn, identifier, limit);
     }
 
     List<VardeAdmin.TopicInfo> listTopics(Connection conn, Set<String> processingLocally) throws SQLException {
-        return adminStore.listTopics(conn, processingLocally);
+        return adminQueries.listTopics(conn, processingLocally);
     }
 
     List<VardeAdmin.NodeInfo> listNodes(Connection conn) throws SQLException {
-        return adminStore.listNodes(conn);
+        return adminQueries.listNodes(conn);
     }
 
     List<VardeAdmin.ActiveTaskInfo> activeTasks(Connection conn, short topicId, String topicName, int limit)
             throws SQLException {
-        return adminStore.activeTasks(conn, topicId, topicName, limit);
+        return adminQueries.activeTasks(conn, topicId, topicName, limit);
     }
 
     List<VardeAdmin.QueuedTask> queuedTasks(
@@ -379,7 +383,7 @@ public final class PostgresProtocol {
         long afterTaskId,
         int limit
     ) throws SQLException {
-        return adminStore.queuedTasks(conn, topicId, topicName, state, afterTaskId, limit);
+        return adminQueries.queuedTasks(conn, topicId, topicName, state, afterTaskId, limit);
     }
 
     public TopicEffect cancelTasks(Connection conn, long[] taskIds) throws SQLException {
@@ -400,7 +404,7 @@ public final class PostgresProtocol {
 
     List<VardeAdmin.CompletedTask> recentOutcomes(Connection conn, short topicId, String topicName, int limit)
             throws SQLException {
-        return adminStore.recentOutcomes(conn, topicId, topicName, limit);
+        return adminQueries.recentOutcomes(conn, topicId, topicName, limit);
     }
 
     List<VardeAdmin.CompletedTask> outcomes(
@@ -413,12 +417,12 @@ public final class PostgresProtocol {
         VardeAdmin.@Nullable OutcomeCursor before,
         int limit
     ) throws SQLException {
-        return adminStore.outcomes(conn, topicId, topicName, from, to, outcome, before, limit);
+        return adminQueries.outcomes(conn, topicId, topicName, from, to, outcome, before, limit);
     }
 
     List<VardeAdmin.OutcomeCounts> outcomeCounts(Connection conn, @Nullable Short topicId, Instant from, Instant to)
             throws SQLException {
-        return adminStore.outcomeCounts(conn, topicId, from, to);
+        return adminQueries.outcomeCounts(conn, topicId, from, to);
     }
 
     // --- Shared helpers & records ---

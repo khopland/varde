@@ -1,0 +1,154 @@
+WITH clk AS MATERIALIZED (
+    SELECT (now() + (?::bigint * interval '1 microsecond'))             AS tx_now,
+           (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS clock_now
+),
+due AS (
+    SELECT q.ctid AS tid, q.task_id
+    FROM varde.run_queue q
+    WHERE q.state = 2
+      AND q.run_at <= (SELECT c.tx_now FROM clk c)
+    ORDER BY q.run_at ASC
+    LIMIT ?
+    FOR UPDATE OF q SKIP LOCKED
+),
+ttl AS (
+    SELECT q.ctid AS tid
+    FROM varde.run_queue q
+    WHERE q.state IN (0, 2)
+      AND q.expires_at IS NOT NULL
+      AND q.expires_at <= (SELECT c.tx_now FROM clk c)
+    ORDER BY q.expires_at ASC
+    LIMIT ?
+    FOR UPDATE OF q SKIP LOCKED
+),
+promoted AS (
+    UPDATE varde.run_queue q
+    SET state      = 0,
+        lane_shard = CASE WHEN t.ordering = 1 THEN (hashtext(q.identifier) & 63)::smallint ELSE NULL::smallint END
+    FROM varde.topic t
+    WHERE q.ctid = ANY (ARRAY(SELECT d.tid FROM due d))
+      AND q.ctid <> ALL (ARRAY(SELECT x.tid FROM ttl x))
+      AND t.id = q.topic_id
+    RETURNING q.task_id, q.topic_id
+),
+expired AS (
+    DELETE FROM varde.run_queue q
+    WHERE q.ctid = ANY (ARRAY(SELECT x.tid FROM ttl x))
+      AND q.state IN (0, 2)
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
+),
+expired_out AS (
+    INSERT INTO varde.task_outcome (
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+    )
+    SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, 3, e.claims, e.failures
+    FROM expired e
+    RETURNING topic_id
+),
+%s,
+stopped AS (
+    UPDATE varde.node n
+    SET stopped_at = c.clock_now
+    FROM clk c
+    WHERE n.stopped_at IS NULL
+      AND n.expires_at <= c.clock_now
+      AND NOT EXISTS (
+          SELECT 1 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = 1
+      )
+),
+misaligned_singular AS (
+    SELECT m.tid
+    FROM varde.topic t
+    CROSS JOIN LATERAL (
+        SELECT q.ctid AS tid
+        FROM varde.run_queue q
+        WHERE q.topic_id = t.id
+          AND q.state = 0
+          AND q.lane_shard IS NULL
+          AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c))
+        ORDER BY q.priority DESC, q.task_id ASC
+        LIMIT ?
+        FOR UPDATE SKIP LOCKED
+    ) m
+    WHERE t.ordering = 1
+    LIMIT ?
+),
+misaligned_fifo AS (
+    SELECT m.tid
+    FROM varde.topic t
+    CROSS JOIN LATERAL (
+        SELECT q.ctid AS tid
+        FROM varde.run_queue q
+        WHERE q.topic_id = t.id
+          AND q.state = 0
+          AND q.lane_shard IS NOT NULL
+          AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c))
+        ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC
+        LIMIT ?
+        FOR UPDATE SKIP LOCKED
+    ) m
+    WHERE t.ordering = 0
+    LIMIT ?
+),
+repaired_singular AS (
+    UPDATE varde.run_queue q
+    SET lane_shard = (hashtext(q.identifier) & 63)::smallint
+    WHERE q.ctid = ANY (ARRAY(SELECT m.tid FROM misaligned_singular m))
+      AND q.state = 0
+      AND q.lane_shard IS NULL
+    RETURNING q.topic_id
+),
+repaired_fifo AS (
+    UPDATE varde.run_queue q
+    SET lane_shard = NULL
+    WHERE q.ctid = ANY (ARRAY(SELECT m.tid FROM misaligned_fifo m))
+      AND q.state = 0
+      AND q.lane_shard IS NOT NULL
+    RETURNING q.topic_id
+),
+dead AS (
+    SELECT
+        q.task_id,
+        q.claims,
+        (q.lease_requeues >= GREATEST(5, t.retry_max_attempts)) AS crash_loop
+    FROM varde.run_queue q
+    JOIN varde.topic t ON t.id = q.topic_id
+    LEFT JOIN varde.node n ON n.id = q.node_id
+    WHERE q.state = 1
+      AND (n.id IS NULL OR n.stopped_at IS NOT NULL OR n.expires_at <= (SELECT c.clock_now FROM clk c))
+    LIMIT ?
+),
+dead_agg AS (
+    SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash
+    FROM dead d
+)
+SELECT
+    ((SELECT count(*) FROM promoted)
+     + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int
+                                            AS promoted,
+    (SELECT count(*) FROM expired_out)::int AS expired,
+    ARRAY(
+        SELECT p.topic_id FROM promoted p
+        UNION SELECT e.topic_id FROM expired_out e
+        UNION SELECT r.topic_id FROM repaired_singular r
+        UNION SELECT r.topic_id FROM repaired_fifo r
+    )                                       AS woken,
+    da.ids                                  AS dead_ids,
+    da.claims                               AS dead_claims,
+    da.crash                                AS dead_crash,
+    LEAST(
+        (SELECT min(q.run_at) FROM varde.run_queue q
+         WHERE q.state = 2
+           AND q.task_id <> ALL (ARRAY(
+               SELECT p.task_id FROM promoted p
+               UNION ALL
+               SELECT e.task_id FROM expired e
+           ))),
+        (SELECT min(q.expires_at) FROM varde.run_queue q
+         WHERE q.state IN (0, 2) AND q.expires_at IS NOT NULL
+           AND q.task_id <> ALL (ARRAY(SELECT e.task_id FROM expired e))),
+        (SELECT min(n.expires_at) FROM varde.node n
+         WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2))
+    )                                       AS next_wake_at,
+    c.clock_now                             AS server_now
+FROM clk c, dead_agg da

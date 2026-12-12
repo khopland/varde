@@ -677,7 +677,7 @@ class TopicExtensionTest {
             Duration delta
         ) {
             if (varde instanceof VardeEngine engine) {
-                engine.advanceSimulatedClock(delta, () -> clockOffset.updateAndGet(cur -> cur.plus(delta)));
+                engine.testHooks().advanceSimulatedClock(delta, () -> clockOffset.updateAndGet(cur -> cur.plus(delta)));
             } else {
                 clockOffset.updateAndGet(cur -> cur.plus(delta));
             }

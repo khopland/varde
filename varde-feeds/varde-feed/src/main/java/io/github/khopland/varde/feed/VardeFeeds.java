@@ -1,0 +1,923 @@
+package io.github.khopland.varde.feed;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.SqlSchema;
+import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.TopicExtension;
+import io.github.khopland.varde.feed.source.AckSource;
+import io.github.khopland.varde.feed.source.Bounded;
+import io.github.khopland.varde.feed.source.CursorCodec;
+import io.github.khopland.varde.feed.source.CursorSource;
+import io.github.khopland.varde.feed.source.Delivery;
+import io.github.khopland.varde.feed.source.Lag;
+import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.varde.feed.source.SeeksToLatest;
+import io.github.khopland.varde.feed.source.TimeSeekable;
+
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Durable feed reader for {@link Varde}.
+ *
+ * <p>Implements {@code Consumer<Varde.Builder>} for one-line registration and starts automatically
+ * with {@link Varde#start()} (unless {@link Builder#autoStart(boolean) autoStart(false)} is set):
+ * <pre>{@code
+ * VardeFeeds feeds = VardeFeeds.of(
+ *     Feed.of("releases", WebFeeds.atom("https://example.com/releases.atom"))
+ *         .filter(item -> item.title() != null)
+ *         .to(RELEASES, FeedItem::id, FeedItem::title));
+ *
+ * Varde varde = Varde.builder(dataSource)
+ *     .configure(feeds)
+ *     .topic(RELEASES, TopicOptions.defaults(), handler)
+ *     .build();
+ * varde.start();
+ * }</pre>
+ */
+public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable {
+
+    /** Header attached to every task enqueued by a bounded range replay. */
+    public static final String REPLAY_HEADER = "varde-feed-replay";
+
+    static final String REPLAY_LANE_PREFIX = "~replay/";
+    static final Duration DEFAULT_KEEPER_INTERVAL = Duration.ofMinutes(1);
+    private static final RetryPolicy FEED_RETRY = RetryPolicy.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5))
+        .forever()
+        .notCounting(FeedChangedException.class);
+
+    private static final Logger log = LoggerFactory.getLogger(VardeFeeds.class);
+
+    private final Map<String, Feed<?>> feeds;
+    private final Duration keeperInterval;
+    private final boolean autoStart;
+    private final boolean migrateSchema;
+
+    private final AtomicBoolean sourcesOpened = new AtomicBoolean();
+    private final AtomicBoolean migrated = new AtomicBoolean();
+    private final AtomicBoolean started = new AtomicBoolean();
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final ReentrantLock wakeLock = new ReentrantLock();
+    private final Condition wakeCond = wakeLock.newCondition();
+
+    private volatile @Nullable Varde varde;
+    private volatile @Nullable DataSource wrappedDataSource;
+    private volatile @Nullable FeedStore store;
+    private volatile InstantSource clock = InstantSource.system();
+    private volatile @Nullable Thread keeperThread;
+
+    private VardeFeeds(Builder builder) {
+        this.feeds = Collections.unmodifiableMap(new LinkedHashMap<>(builder.feeds));
+        this.keeperInterval = builder.keeperInterval;
+        this.autoStart = builder.autoStart;
+        this.migrateSchema = builder.migrateSchema;
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    public static VardeFeeds of(Feed<?>... feeds) {
+        Builder b = builder();
+        for (Feed<?> f : feeds) {
+            b.feed(f);
+        }
+        return b.build();
+    }
+
+    public static VardeFeeds of(Collection<? extends Feed<?>> feeds) {
+        Builder b = builder();
+        for (Feed<?> f : feeds) {
+            b.feed(f);
+        }
+        return b.build();
+    }
+
+    public List<Feed<?>> feeds() {
+        return List.copyOf(feeds.values());
+    }
+
+    /** True once feeds have started (automatically via {@link Varde#start()} or explicitly via {@link #start()}). */
+    public boolean isRunning() {
+        return started.get() && !closed.get();
+    }
+
+    /**
+     * Registers each feed's {@code feed.<name>} {@code SINGULAR} topic and lifecycle extension on
+     * {@code builder}. Use via {@code Varde.builder(ds).configure(feeds)}.
+     */
+    @Override
+    public void accept(Varde.Builder builder) {
+        configure(builder);
+    }
+
+    /**
+     * Registers each feed's {@code feed.<name>} {@code SINGULAR} topic and lifecycle extension on
+     * {@code builder}. Call before {@link Varde.Builder#build()}.
+     */
+    public Varde.Builder configure(Varde.Builder builder) {
+        Objects.requireNonNull(builder, "builder");
+        for (Feed<?> feed : feeds.values()) {
+            TopicOptions options = TopicOptions.builder()
+                .ordering(Ordering.SINGULAR)
+                .batchSize(1)
+                .concurrency(feed.concurrency())
+                .retryPolicy(FEED_RETRY)
+                .build();
+            builder.topic(feed.topic(), options, task -> handlePoll(feed, task));
+        }
+        builder.extension(new LifecycleExtension());
+        return builder;
+    }
+
+    /**
+     * Starts feed reading when {@link Builder#autoStart(boolean) autoStart(false)} was configured.
+     * Safe to call multiple times (idempotent).
+     */
+    public void start() {
+        Varde engine = this.varde;
+        DataSource ds = this.wrappedDataSource;
+        if (engine == null || ds == null) {
+            throw new IllegalStateException(
+                "VardeFeeds must be registered via Varde.builder(ds).configure(feeds) and varde.start() called first");
+        }
+        if (!started.compareAndSet(false, true)) {
+            return;
+        }
+        closed.set(false);
+        SqlSchema schema = SqlSchema.of(engine.schema());
+        DataSource schemaDs = schema.wrap(ds);
+        this.store = new FeedStore(schemaDs, schema);
+        if (migrateSchema && migrated.compareAndSet(false, true)) {
+            FeedStore.migrate(schemaDs);
+        }
+        openSourcesOnce();
+        seedAllPartitions();
+        startKeeper();
+    }
+
+    /** Seeds poll tasks for all current partitions of all feeds immediately. */
+    public void seedAllPartitions() {
+        Varde engine = requireVarde();
+        FeedStore s = requireStore();
+        Instant now = clock.instant();
+        for (Feed<?> feed : feeds.values()) {
+            seedFeedPartitions(feed, engine, s, now);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Operator actions
+    // -------------------------------------------------------------------------
+
+    public void pause(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        requireStore().setPaused(feed.name(), null, true, clock.instant());
+    }
+
+    public void pause(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        requireStore().setPaused(feed.name(), partition, true, clock.instant());
+    }
+
+    public void resume(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        requireStore().setPaused(feed.name(), null, false, clock.instant());
+        seedFeedPartitions(feed, requireVarde(), requireStore(), clock.instant());
+        pollNow(feedName);
+    }
+
+    public void resume(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        requireStore().setPaused(feed.name(), partition, false, clock.instant());
+        requireVarde().push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
+        pollNow(feedName, partition);
+    }
+
+    public void seek(String feedName, String partition, String cursorText) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        Objects.requireNonNull(cursorText, "cursorText");
+        validateCursorText(feed, cursorText);
+        requireStore().seekPartition(feed.name(), partition, cursorText, "SEEK", clock.instant());
+        wakePartition(feed, partition);
+    }
+
+    public void resetToBeginning(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        String beginning = encodeBeginning(feed, partition);
+        requireStore().seekPartition(feed.name(), partition, beginning, "RESET_BEGINNING", clock.instant());
+        wakePartition(feed, partition);
+    }
+
+    public void resetToLatest(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        String latest = encodeLatest(feed, partition);
+        requireStore().seekPartition(feed.name(), partition, latest, "RESET_LATEST", clock.instant());
+        wakePartition(feed, partition);
+    }
+
+    public void seekToTime(String feedName, String partition, Instant time) {
+        Objects.requireNonNull(time, "time");
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        String cursor = encodeAtTime(feed, partition, time);
+        requireStore().seekPartition(feed.name(), partition, cursor, "SEEK_TIME", clock.instant());
+        wakePartition(feed, partition);
+    }
+
+    /** Atomically moves every partition of {@code feedName} to {@code time} in a single transaction. */
+    public void seekToTime(String feedName, Instant time) {
+        Objects.requireNonNull(time, "time");
+        Feed<?> feed = requireFeed(feedName);
+        List<String> partitions = readPartitions(feed);
+        List<FeedStore.PartitionSeek> seeks = new ArrayList<>(partitions.size());
+        for (String p : partitions) {
+            Feed.checkPartition(p);
+            seeks.add(new FeedStore.PartitionSeek(p, encodeAtTime(feed, p, time)));
+        }
+        requireStore().seekAllPartitions(feed.name(), seeks, "SEEK_TIME_ALL", time.toString(), clock.instant());
+        for (String p : partitions) {
+            wakePartition(feed, p);
+        }
+    }
+
+    public void pollNow(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        requireVarde().admin().runNow(VardeAdmin.Selector.builder(feed.topic()).limit(10_000).build());
+    }
+
+    public void pollNow(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        Varde engine = requireVarde();
+        int woke = engine.admin().runNow(VardeAdmin.Selector.builder(feed.topic()).identifier(partition).limit(100).build());
+        if (woke == 0) {
+            engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
+        }
+    }
+
+    public String replay(String feedName, String partition, String fromCursor, String toCursor) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        Objects.requireNonNull(fromCursor, "fromCursor");
+        Objects.requireNonNull(toCursor, "toCursor");
+        validateReplayBounds(feed, partition, fromCursor, toCursor);
+        String id = UUID.randomUUID().toString();
+        requireStore().createReplay(id, feed.name(), partition, fromCursor, toCursor, clock.instant());
+        requireVarde().push(TaskDraft.builder(feed.topic(), REPLAY_LANE_PREFIX + id).coalesce().build());
+        return id;
+    }
+
+    public String replay(String feedName, String partition, Instant fromTime, Instant toTime) {
+        Objects.requireNonNull(fromTime, "fromTime");
+        Objects.requireNonNull(toTime, "toTime");
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        String from = encodeAtTime(feed, partition, fromTime);
+        String to = encodeAtTime(feed, partition, toTime);
+        return replay(feedName, partition, from, to);
+    }
+
+    public boolean cancelReplay(String feedName, String replayId) {
+        Feed<?> feed = requireFeed(feedName);
+        Objects.requireNonNull(replayId, "replayId");
+        return requireStore().cancelReplay(feed.name(), replayId, clock.instant());
+    }
+
+    public List<PartitionStatus> status(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        List<FeedStore.PartitionRow> rows = requireStore().listPartitions(feed.name());
+        List<PartitionStatus> out = new ArrayList<>(rows.size());
+        for (FeedStore.PartitionRow r : rows) {
+            Long lag = computeLag(feed, r.partition(), r.cursor());
+            out.add(new PartitionStatus(
+                r.feed(), r.partition(), r.cursor(), r.paused(),
+                r.itemsIngested(), r.lastPolledAt(), r.lastMovedAt(), lag
+            ));
+        }
+        return out;
+    }
+
+    public List<ReplayStatus> replays(String feedName) {
+        return replays(feedName, false);
+    }
+
+    public List<ReplayStatus> replays(String feedName, boolean includeFinished) {
+        Feed<?> feed = requireFeed(feedName);
+        return requireStore().listReplays(feed.name(), includeFinished);
+    }
+
+    public List<FeedHistoryEntry> history(String feedName, int limit) {
+        Feed<?> feed = requireFeed(feedName);
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1, not " + limit);
+        }
+        return requireStore().history(feed.name(), limit);
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        started.set(false);
+        wakeLock.lock();
+        try {
+            wakeCond.signalAll();
+        } finally {
+            wakeLock.unlock();
+        }
+        Thread t = keeperThread;
+        keeperThread = null;
+        if (t != null) {
+            t.interrupt();
+            try {
+                t.join(5_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        closeSourcesOnce();
+    }
+
+    // -------------------------------------------------------------------------
+    // Poll execution
+    // -------------------------------------------------------------------------
+
+    private <E> Decision handlePoll(Feed<E> feed, Task<String> task) throws Exception {
+        if (!started.get()) {
+            return Decision.later(feed.pollInterval());
+        }
+        String identifier = task.identifier();
+        if (identifier.startsWith(REPLAY_LANE_PREFIX)) {
+            return handleReplayPoll(feed, identifier.substring(REPLAY_LANE_PREFIX.length()), task);
+        }
+        if (feed.acknowledged()) {
+            return handleAckPoll(feed, identifier, task);
+        }
+        return handleCursorPoll(feed, identifier, task);
+    }
+
+    private <E, C> Decision handleCursorPoll(Feed<E> feed, String partition, Task<String> task) throws Exception {
+        FeedStore s = requireStore();
+        CursorSource<E, C> source = feed.cursorSource();
+        Instant now = clock.instant();
+
+        FeedStore.PartitionRow row = s.findPartition(feed.name(), partition).orElse(null);
+        if (row == null || row.cursor() == null) {
+            String initial = encodeChecked(source.cursors(), source.beginning(partition));
+            row = s.ensurePartition(feed.name(), partition, initial, now);
+            if (row.cursor() == null) {
+                s.seekPartition(feed.name(), partition, initial, "INIT", now);
+                row = s.findPartition(feed.name(), partition)
+                    .orElseThrow(() -> new VardeException("Partition disappeared: " + feed.name() + "/" + partition));
+            }
+        }
+        if (row.paused()) {
+            return Decision.success();
+        }
+
+        String currentText = Objects.requireNonNull(row.cursor(), "cursor");
+        C cursor = source.cursors().decode(currentText);
+        Page<E, C> page = source.read(partition, cursor, feed.pageSize());
+        String nextText = encodeChecked(source.cursors(), page.next());
+
+        if (page.isEmpty() && nextText.equals(currentText)) {
+            s.recordEmptyPoll(feed.name(), partition, row.version(), clock.instant());
+            return Decision.later(feed.pollInterval());
+        }
+
+        // Fast in-memory filtering before any TaskDraft creation or DB writes
+        List<E> accepted = feed.applyFilter(page.entries());
+        List<TaskDraft<?>> drafts = feed.routeEntries(accepted);
+        for (TaskDraft<?> draft : drafts) {
+            task.push(draft);
+        }
+
+        TaskDraft.Builder<String> nextPoll = TaskDraft.builder(feed.topic(), partition).coalesce();
+        if (!page.more()) {
+            nextPoll.delay(feed.pollInterval());
+        }
+        task.push(nextPoll.build());
+
+        final long expectedVersion = row.version();
+        final int acceptedCount = accepted.size();
+        task.onCommit(conn -> {
+            if (!accepted.isEmpty() && feed.hasWriters()) {
+                try {
+                    feed.writeDirect(accepted, conn);
+                } catch (SQLException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new VardeException("Direct feed writer failed on " + feed.name() + "/" + partition, e);
+                }
+            }
+            if (!s.advancePartition(conn, feed.name(), partition, expectedVersion, nextText, acceptedCount, clock.instant())) {
+                throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+            }
+        });
+        return Decision.success();
+    }
+
+    private <E, R> Decision handleAckPoll(Feed<E> feed, String lane, Task<String> task) throws Exception {
+        FeedStore s = requireStore();
+        Varde engine = requireVarde();
+        DataSource ds = requireDataSource();
+        AckSource<E, R> source = feed.ackSource();
+        Instant now = clock.instant();
+
+        FeedStore.PartitionRow row = s.ensurePartition(feed.name(), lane, null, now);
+        if (row.paused()) {
+            return Decision.success();
+        }
+
+        List<Delivery<E, R>> deliveries = source.receive(lane, feed.pageSize());
+        if (deliveries.isEmpty()) {
+            s.recordEmptyPoll(feed.name(), lane, row.version(), clock.instant());
+            return Decision.later(feed.pollInterval());
+        }
+
+        List<R> receipts = new ArrayList<>(deliveries.size());
+        List<E> rawEntries = new ArrayList<>(deliveries.size());
+        for (Delivery<E, R> d : deliveries) {
+            receipts.add(d.receipt());
+            rawEntries.add(d.entry());
+        }
+
+        List<E> accepted;
+        List<TaskDraft<?>> drafts;
+        try {
+            accepted = feed.applyFilter(rawEntries);
+            drafts = feed.routeEntries(accepted);
+        } catch (Throwable t) {
+            nackQuietly(source, lane, receipts, t);
+            throw t;
+        }
+
+        // Commit direct DB writes + downstream pushes + partition fence in one transaction, then ack post-commit.
+        try (Connection conn = ds.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            Varde.Pusher pusher = engine.on(conn);
+            try {
+                if (!accepted.isEmpty() && feed.hasWriters()) {
+                    feed.writeDirect(accepted, conn);
+                }
+                for (TaskDraft<?> draft : drafts) {
+                    pusher.push(draft);
+                }
+                if (!s.advancePartition(conn, feed.name(), lane, row.version(), null, accepted.size(), clock.instant())) {
+                    throw new FeedChangedException("Ack lane changed concurrently: " + feed.name() + "/" + lane);
+                }
+                conn.commit();
+                pusher.afterCommit();
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                nackQuietly(source, lane, receipts, t);
+                throw t;
+            } finally {
+                if (!conn.isClosed()) {
+                    conn.setAutoCommit(prevAuto);
+                }
+            }
+        }
+
+        try {
+            source.ack(lane, receipts);
+        } catch (Exception e) {
+            log.warn("Failed to ack {} deliveries on feed {}/{} after commit; broker may redeliver",
+                receipts.size(), feed.name(), lane, e);
+        }
+
+        TaskDraft.Builder<String> nextPoll = TaskDraft.builder(feed.topic(), lane).coalesce();
+        if (deliveries.size() < feed.pageSize()) {
+            nextPoll.delay(feed.pollInterval());
+        }
+        task.push(nextPoll.build());
+        return Decision.success();
+    }
+
+    @SuppressWarnings("unchecked")
+    private <E, C> Decision handleReplayPoll(Feed<E> feed, String replayId, Task<String> task) throws Exception {
+        FeedStore s = requireStore();
+        Optional<FeedStore.ReplayRow> opt = s.findReplay(replayId);
+        if (opt.isEmpty() || opt.get().state() != ReplayStatus.State.RUNNING) {
+            return Decision.success();
+        }
+        FeedStore.ReplayRow row = opt.get();
+        CursorSource<E, C> source = feed.cursorSource();
+        if (!(source instanceof Bounded<?, ?> rawBounded)) {
+            throw new UnsupportedOperationException("Feed '" + feed.name() + "' does not implement Bounded");
+        }
+        Bounded<E, C> bounded = (Bounded<E, C>) rawBounded;
+
+        C current = source.cursors().decode(row.currentCursor());
+        C to = source.cursors().decode(row.toCursor());
+        if (bounded.compare(row.partition(), current, to) >= 0) {
+            task.onCommit(conn -> s.advanceReplay(conn, replayId, row.version(), row.currentCursor(), 0, true, clock.instant()));
+            return Decision.success();
+        }
+
+        Page<E, C> page = source.read(row.partition(), current, feed.pageSize());
+        List<E> inBounds = new ArrayList<>(page.entries().size());
+        boolean hitEnd = false;
+        C lastKeptCursor = current;
+
+        for (E entry : page.entries()) {
+            C after = bounded.after(row.partition(), entry);
+            if (bounded.compare(row.partition(), after, to) <= 0) {
+                inBounds.add(entry);
+                lastKeptCursor = after;
+            } else {
+                hitEnd = true;
+                break;
+            }
+        }
+
+        C nextCursor = hitEnd ? to : (bounded.compare(row.partition(), page.next(), to) >= 0 ? to : page.next());
+        if (inBounds.size() == page.entries().size() && !hitEnd && bounded.compare(row.partition(), page.next(), to) <= 0) {
+            nextCursor = page.next();
+        } else if (hitEnd) {
+            nextCursor = to;
+        } else if (inBounds.isEmpty()) {
+            nextCursor = lastKeptCursor;
+        }
+
+        boolean finished = hitEnd
+            || page.isEmpty()
+            || !page.more()
+            || bounded.compare(row.partition(), nextCursor, to) >= 0;
+
+        String nextText = encodeChecked(source.cursors(), nextCursor);
+        List<E> accepted = feed.applyFilter(inBounds);
+
+        for (TaskDraft<?> draft : feed.routeEntries(accepted)) {
+            task.push(tagReplayDraft(draft, replayId));
+        }
+        if (!finished) {
+            task.push(TaskDraft.builder(feed.topic(), REPLAY_LANE_PREFIX + replayId).coalesce().build());
+        }
+
+        final long expectedVersion = row.version();
+        final int acceptedCount = accepted.size();
+        task.onCommit(conn -> {
+            if (!accepted.isEmpty() && feed.hasWriters()) {
+                try {
+                    feed.writeDirect(accepted, conn);
+                } catch (SQLException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new VardeException("Direct feed writer failed during replay " + replayId, e);
+                }
+            }
+            if (!s.advanceReplay(conn, replayId, expectedVersion, nextText, acceptedCount, finished, clock.instant())) {
+                throw new FeedChangedException("Replay changed concurrently: " + replayId);
+            }
+        });
+        return Decision.success();
+    }
+
+    private static <T> TaskDraft<T> tagReplayDraft(TaskDraft<T> draft, String replayId) {
+        TaskDraft.Builder<T> b = draft.toBuilder().header(REPLAY_HEADER, replayId);
+        if (draft.dedupKey() != null) {
+            b.dedupKey(replayId + ":" + draft.dedupKey());
+        }
+        return b.build();
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private void seedFeedPartitions(Feed<?> feed, Varde engine, FeedStore s, Instant now) {
+        List<String> partitions = readPartitions(feed);
+        for (String partition : partitions) {
+            Feed.checkPartition(partition);
+            if (feed.acknowledged()) {
+                s.ensurePartition(feed.name(), partition, null, now);
+            } else {
+                Optional<FeedStore.PartitionRow> existing = s.findPartition(feed.name(), partition);
+                if (existing.isEmpty()) {
+                    String initial = encodeBeginning(feed, partition);
+                    s.ensurePartition(feed.name(), partition, initial, now);
+                }
+            }
+            FeedStore.PartitionRow row = s.findPartition(feed.name(), partition).orElse(null);
+            if (row != null && !row.paused()) {
+                engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
+            }
+        }
+    }
+
+    private void wakePartition(Feed<?> feed, String partition) {
+        Varde engine = this.varde;
+        if (engine == null) {
+            return;
+        }
+        int woke = engine.admin().runNow(VardeAdmin.Selector.builder(feed.topic()).identifier(partition).limit(100).build());
+        if (woke == 0) {
+            engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
+        }
+    }
+
+    private void openSourcesOnce() {
+        if (!sourcesOpened.compareAndSet(false, true)) {
+            return;
+        }
+        for (Feed<?> feed : feeds.values()) {
+            try {
+                feed.source().open();
+            } catch (Exception e) {
+                throw new VardeException("Failed to open feed source for '" + feed.name() + "'", e);
+            }
+        }
+    }
+
+    private void closeSourcesOnce() {
+        if (!sourcesOpened.compareAndSet(true, false)) {
+            return;
+        }
+        for (Feed<?> feed : feeds.values()) {
+            try {
+                feed.source().close();
+            } catch (Exception e) {
+                log.warn("Failed to close feed source for '{}'", feed.name(), e);
+            }
+        }
+    }
+
+    private void startKeeper() {
+        this.keeperThread = Thread.ofVirtual().name("varde-feed-keeper").start(this::runKeeperLoop);
+    }
+
+    private void runKeeperLoop() {
+        while (!closed.get() && started.get()) {
+            wakeLock.lock();
+            try {
+                wakeCond.await(keeperInterval.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                if (closed.get()) {
+                    return;
+                }
+            } finally {
+                wakeLock.unlock();
+            }
+            if (closed.get() || !started.get()) {
+                return;
+            }
+            try {
+                seedAllPartitions();
+            } catch (Exception e) {
+                log.warn("Feed partition keeper failed; will retry next interval", e);
+            }
+        }
+    }
+
+    private static <E, R> void nackQuietly(AckSource<E, R> source, String lane, List<R> receipts, Throwable primary) {
+        try {
+            source.nack(lane, receipts);
+        } catch (Throwable suppressed) {
+            primary.addSuppressed(suppressed);
+        }
+    }
+
+    private static <C> String encodeChecked(CursorCodec<C> codec, C cursor) {
+        String encoded = codec.encode(cursor);
+        if (encoded.length() > CursorCodec.MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                "Encoded cursor exceeds max length " + CursorCodec.MAX_LENGTH + " (" + encoded.length() + ")");
+        }
+        return encoded;
+    }
+
+    private static <E, C> void validateCursorText(Feed<E> feed, String text) {
+        if (text.length() > CursorCodec.MAX_LENGTH) {
+            throw new IllegalArgumentException("Cursor exceeds max length " + CursorCodec.MAX_LENGTH);
+        }
+        CursorSource<E, C> source = feed.cursorSource();
+        source.cursors().decode(text);
+    }
+
+    private static <E, C> String encodeBeginning(Feed<E> feed, String partition) {
+        CursorSource<E, C> source = feed.cursorSource();
+        try {
+            return encodeChecked(source.cursors(), source.beginning(partition));
+        } catch (Exception e) {
+            throw new VardeException("Failed to get beginning cursor for " + feed.name() + "/" + partition, e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E, C> String encodeLatest(Feed<E> feed, String partition) {
+        CursorSource<E, C> source = feed.cursorSource();
+        if (!(source instanceof SeeksToLatest<?> latest)) {
+            throw new UnsupportedOperationException("Feed '" + feed.name() + "' does not support resetToLatest");
+        }
+        try {
+            return encodeChecked(source.cursors(), ((SeeksToLatest<C>) latest).latest(partition));
+        } catch (Exception e) {
+            throw new VardeException("Failed to get latest cursor for " + feed.name() + "/" + partition, e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E, C> String encodeAtTime(Feed<E> feed, String partition, Instant time) {
+        CursorSource<E, C> source = feed.cursorSource();
+        if (!(source instanceof TimeSeekable<?> seekable)) {
+            throw new UnsupportedOperationException("Feed '" + feed.name() + "' does not support seekToTime");
+        }
+        try {
+            return encodeChecked(source.cursors(), ((TimeSeekable<C>) seekable).at(partition, time));
+        } catch (Exception e) {
+            throw new VardeException("Failed to resolve cursor at " + time + " for " + feed.name() + "/" + partition, e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E, C> void validateReplayBounds(Feed<E> feed, String partition, String fromText, String toText) {
+        CursorSource<E, C> source = feed.cursorSource();
+        if (!(source instanceof Bounded<?, ?> rawBounded)) {
+            throw new UnsupportedOperationException("Feed '" + feed.name() + "' does not implement Bounded");
+        }
+        Bounded<E, C> bounded = (Bounded<E, C>) rawBounded;
+        C from = source.cursors().decode(fromText);
+        C to = source.cursors().decode(toText);
+        if (bounded.compare(partition, from, to) > 0) {
+            throw new IllegalArgumentException("Replay fromCursor must be <= toCursor");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E, C> @Nullable Long computeLag(Feed<E> feed, String partition, @Nullable String cursorText) {
+        if (cursorText == null || feed.acknowledged()) {
+            return null;
+        }
+        CursorSource<E, C> source = feed.cursorSource();
+        if (!(source instanceof Lag<?> rawLag)) {
+            return null;
+        }
+        try {
+            C cursor = source.cursors().decode(cursorText);
+            return ((Lag<C>) rawLag).behind(partition, cursor);
+        } catch (Exception e) {
+            log.debug("Failed to compute lag for {}/{}", feed.name(), partition, e);
+            return null;
+        }
+    }
+
+    private static List<String> readPartitions(Feed<?> feed) {
+        try {
+            return feed.source().partitions();
+        } catch (Exception e) {
+            throw new VardeException("Failed to list partitions for feed '" + feed.name() + "'", e);
+        }
+    }
+
+    private Feed<?> requireFeed(String name) {
+        Feed<?> feed = feeds.get(Objects.requireNonNull(name, "feedName"));
+        if (feed == null) {
+            throw new IllegalArgumentException("Unknown feed: '" + name + "'");
+        }
+        return feed;
+    }
+
+    private Varde requireVarde() {
+        Varde engine = this.varde;
+        if (engine == null) {
+            throw new IllegalStateException("VardeFeeds is not attached to a started Varde engine");
+        }
+        return engine;
+    }
+
+    private FeedStore requireStore() {
+        FeedStore s = this.store;
+        if (s == null) {
+            throw new IllegalStateException("VardeFeeds has not been started");
+        }
+        return s;
+    }
+
+    private DataSource requireDataSource() {
+        DataSource ds = this.wrappedDataSource;
+        if (ds == null) {
+            throw new IllegalStateException("VardeFeeds has not been started");
+        }
+        return ds;
+    }
+
+    private final class LifecycleExtension implements TopicExtension {
+        @Override
+        public String name() {
+            return "varde-feed";
+        }
+
+        @Override
+        public void onStart(ExtensionContext context) {
+            varde = context.varde();
+            wrappedDataSource = context.dataSource();
+            clock = context.clock();
+            if (autoStart) {
+                VardeFeeds.this.start();
+            }
+        }
+
+        @Override
+        public void onClose() {
+            VardeFeeds.this.close();
+        }
+    }
+
+    public static final class Builder {
+        private final Map<String, Feed<?>> feeds = new LinkedHashMap<>();
+        private Duration keeperInterval = DEFAULT_KEEPER_INTERVAL;
+        private boolean autoStart = true;
+        private boolean migrateSchema = true;
+
+        private Builder() {}
+
+        public Builder feed(Feed<?> feed) {
+            Objects.requireNonNull(feed, "feed");
+            if (!feed.hasSink()) {
+                throw new IllegalStateException(
+                    "Feed '" + feed.name() + "' must declare at least one sink via to(...), toDraft(...), route(...), onEntry(...), or onPage(...)");
+            }
+            if (feeds.putIfAbsent(feed.name(), feed) != null) {
+                throw new IllegalArgumentException("Duplicate feed name: '" + feed.name() + "'");
+            }
+            return this;
+        }
+
+        public Builder feeds(Collection<? extends Feed<?>> feeds) {
+            for (Feed<?> f : Objects.requireNonNull(feeds, "feeds")) {
+                feed(f);
+            }
+            return this;
+        }
+
+        /**
+         * Whether {@link Varde#start()} starts feed reading automatically (default {@code true}).
+         * Set to {@code false} to defer migration, source opening, and polling until {@link VardeFeeds#start()} is called.
+         */
+        public Builder autoStart(boolean autoStart) {
+            this.autoStart = autoStart;
+            return this;
+        }
+
+        public Builder keeperInterval(Duration keeperInterval) {
+            Objects.requireNonNull(keeperInterval, "keeperInterval");
+            if (keeperInterval.isNegative() || keeperInterval.isZero()) {
+                throw new IllegalArgumentException("keeperInterval must be > 0");
+            }
+            this.keeperInterval = keeperInterval;
+            return this;
+        }
+
+        public Builder migrateSchema(boolean migrateSchema) {
+            this.migrateSchema = migrateSchema;
+            return this;
+        }
+
+        public VardeFeeds build() {
+            return new VardeFeeds(this);
+        }
+    }
+}

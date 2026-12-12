@@ -83,7 +83,9 @@ final class SustainedBenchmark {
         Duration statementsInterval,
         int concurrency,
         int batchSize,
-        Duration drainTimeout
+        Duration drainTimeout,
+        double deadLetterShare,
+        boolean listen
     ) {
         Options {
             if (duration.isNegative() || duration.isZero()) {
@@ -101,16 +103,49 @@ final class SustainedBenchmark {
             if (warmup.isNegative() || seedReady < 0) {
                 throw new IllegalArgumentException("warmup and seed-ready must not be negative");
             }
+            if (!(singularShare >= 0 && singularShare <= 1) || retryShare < 0 || deadLetterShare < 0
+                || retryShare + deadLetterShare > 1) {
+                throw new IllegalArgumentException("--singular-share must be in 0..1, and --retry-share plus "
+                    + "--dead-letter-share at most 1");
+            }
         }
 
         Options withRate(int newRate) {
             return new Options(duration, newRate, nodes, singularShare, singularKeys, retryShare, payloadBytes, warmup,
-                seedReady, role, runId, sampleInterval, statementsInterval, concurrency, batchSize, drainTimeout);
+                seedReady, role, runId, sampleInterval, statementsInterval, concurrency, batchSize, drainTimeout,
+                deadLetterShare, listen);
         }
 
         static Options of(Duration duration, int rate, int nodes) {
             return new Options(duration, rate, Math.max(1, nodes), 0.3, 1_000, 0.02, 256, Duration.ZERO, 0, Role.ALL,
-                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10));
+                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true);
+        }
+
+        /**
+         * The load options from the command line: {@code --singular-share} (0.3), {@code --retry-share} (0.02, fail
+         * the first attempt and retry after 1 s), {@code --dead-letter-share} (0: fail twice, then dead-letter) and
+         * {@code --listen=false} (workers poll instead of holding a {@code LISTEN} connection).
+         */
+        static Options from(VardeBenchmark.Config cfg, Duration duration) {
+            double singular = 0.3;
+            double retry = 0.02;
+            double deadLetter = 0;
+            boolean listen = true;
+            for (String arg : cfg.args()) {
+                String value = arg.substring(arg.indexOf('=') + 1).trim();
+                if (arg.startsWith("--singular-share=")) {
+                    singular = Double.parseDouble(value);
+                } else if (arg.startsWith("--retry-share=")) {
+                    retry = Double.parseDouble(value);
+                } else if (arg.startsWith("--dead-letter-share=")) {
+                    deadLetter = Double.parseDouble(value);
+                } else if (arg.startsWith("--listen=")) {
+                    listen = Boolean.parseBoolean(value);
+                }
+            }
+            return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
+                cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5), 64, 16,
+                Duration.ofMinutes(10), deadLetter, listen);
         }
     }
 
@@ -257,6 +292,7 @@ final class SustainedBenchmark {
         long pushed,
         long executed,
         long retried,
+        long deadLettered,
         double drainSecondsAfterStop,
         double p50Ms,
         double p95Ms,
@@ -300,6 +336,7 @@ final class SustainedBenchmark {
         double seconds,
         long executed,
         long retried,
+        long deadLettered,
         int singularOverlaps,
         double p50Ms,
         double p99Ms,
@@ -417,8 +454,10 @@ final class SustainedBenchmark {
                 }
                 long stopNs = System.nanoTime();
                 monitor.phase("drain");
+                // A ramp ends past the knee, and a seeded run with live pushes may still hold most of its seed
                 Duration drainLimit = opt.rate() <= 0 ? opt.duration()
-                    : ramp != null ? Duration.ofMinutes(30) : opt.drainTimeout();
+                    : ramp != null ? Duration.ofMinutes(30)
+                    : opt.seedReady() > 0 ? opt.drainTimeout().plus(opt.duration()) : opt.drainTimeout();
                 awaitDrained(ds, drainLimit);
                 double drainSeconds = (System.nanoTime() - stopNs) / 1e9;
                 double seconds = (opt.rate() > 0 ? stopNs : System.nanoTime()) - startNs;
@@ -471,6 +510,7 @@ final class SustainedBenchmark {
                     pushed,
                     executed,
                     workers.retried.get(),
+                    workers.deadLettered.get(),
                     drainSeconds,
                     LatencyRecorder.ms(latency, 50),
                     LatencyRecorder.ms(latency, 95),
@@ -546,7 +586,7 @@ final class SustainedBenchmark {
             }
             Histogram latency = workers.latency.total();
             return new WorkerReport(scenario, "worker", opt.runId(), nodes.size(), (System.nanoTime() - startNs) / 1e9,
-                workers.executed.get(), workers.retried.get(), workers.overlaps.get(), LatencyRecorder.ms(latency, 50),
+                workers.executed.get(), workers.retried.get(), workers.deadLettered.get(), workers.overlaps.get(), LatencyRecorder.ms(latency, 50),
                 LatencyRecorder.ms(latency, 99), LatencyRecorder.maxMs(latency),
                 latency.getTotalCount() > 0 ? LatencyRecorder.encode(latency) : null, db.roundTrips() - roundTripsBefore,
                 List.copyOf(notes));
@@ -559,6 +599,7 @@ final class SustainedBenchmark {
         final LatencyRecorder latency = new LatencyRecorder();
         final AtomicLong executed = new AtomicLong();
         final AtomicLong retried = new AtomicLong();
+        final AtomicLong deadLettered = new AtomicLong();
         final AtomicInteger overlaps = new AtomicInteger();
         final Set<String> activeKeys = ConcurrentHashMap.newKeySet();
 
@@ -568,13 +609,15 @@ final class SustainedBenchmark {
 
         List<Varde> startNodes(DataSource engineDs, String namePrefix) {
             long retryThreshold = Math.round(opt.retryShare() * 10_000);
-            TaskHandler<byte[]> handler = task -> handle(task, retryThreshold, null);
-            TaskHandler<byte[]> singularHandler = task -> handle(task, retryThreshold, activeKeys);
+            long deadLetterThreshold = retryThreshold + Math.round(opt.deadLetterShare() * 10_000);
+            TaskHandler<byte[]> handler = task -> handle(task, retryThreshold, deadLetterThreshold, null);
+            TaskHandler<byte[]> singularHandler = task -> handle(task, retryThreshold, deadLetterThreshold, activeKeys);
             List<Varde> nodes = new ArrayList<>();
             for (int n = 0; n < opt.nodes(); n++) {
                 Varde node = Varde.builder(engineDs)
                     .nodeName(namePrefix + n)
                     .migrateSchema(false)
+                    .listenNotifications(opt.listen())
                     .topic(FIFO, TopicOptions.builder().concurrency(opt.concurrency()).batchSize(opt.batchSize()).build(),
                         handler)
                     .topic(SINGULAR, TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(opt.concurrency())
@@ -586,21 +629,37 @@ final class SustainedBenchmark {
             return nodes;
         }
 
-        private Decision handle(Task<byte[]> task, long retryThreshold, @Nullable Set<String> keys) {
+        /**
+         * Tasks are bucketed by a hash of their id: below {@code retryThreshold} (of 10,000) the first attempt fails
+         * and retries after a second; from there to {@code deadLetterThreshold} the first two attempts fail and the
+         * third goes to dead letters. Either way the task counts as executed once, when it is finished.
+         */
+        private Decision handle(
+            Task<byte[]> task, long retryThreshold, long deadLetterThreshold, @Nullable Set<String> keys
+        ) {
             if (keys != null && !keys.add(task.identifier())) {
                 overlaps.incrementAndGet();
             }
             try {
                 byte[] payload = task.payload();
                 byte kind = payload != null && payload.length >= PAYLOAD_HEADER ? payload[8] : WARMUP;
+                long bucket = Math.floorMod(task.id() * 0x9E3779B97F4A7C15L, 10_000L);
                 if (task.failures() == 0 && payload != null && kind != WARMUP) {
                     if (kind == MEASURED) {
                         latency.recordSince(ByteBuffer.wrap(payload).getLong());
                     }
-                    if (Math.floorMod(task.id() * 0x9E3779B97F4A7C15L, 10_000L) < retryThreshold) {
+                    if (bucket < deadLetterThreshold) {
                         retried.incrementAndGet();
                         return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
                     }
+                } else if (kind != WARMUP && bucket >= retryThreshold && bucket < deadLetterThreshold) {
+                    if (task.failures() < 2) {
+                        retried.incrementAndGet();
+                        return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
+                    }
+                    deadLettered.incrementAndGet();
+                    executed.incrementAndGet();
+                    return Decision.deadLetter(new IllegalStateException("varde-bench dead letter"));
                 }
                 if (kind != WARMUP) {
                     executed.incrementAndGet();
@@ -1396,8 +1455,9 @@ final class SustainedBenchmark {
             System.out.printf(Locale.ROOT, "Warmed up for %.1f s (not measured)%n", r.warmupSeconds());
         }
         System.out.printf(Locale.ROOT,
-            "Pushed %,d, executed %,d (%.0f/s), retried %,d, drained %.1f s after the producer stopped%n",
-            r.pushed(), r.executed(), r.executed() / Math.max(0.001, r.seconds()), r.retried(), r.drainSecondsAfterStop());
+            "Pushed %,d, executed %,d (%.0f/s), retried %,d, dead-lettered %,d, drained %.1f s after the producer stopped%n",
+            r.pushed(), r.executed(), r.executed() / Math.max(0.001, r.seconds()), r.retried(), r.deadLettered(),
+            r.drainSecondsAfterStop());
         System.out.printf(Locale.ROOT,
             "Push-to-start latency (from intended push time): p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, p99.9 %.1f ms, max %.1f ms%n",
             r.p50Ms(), r.p95Ms(), r.p99Ms(), r.p999Ms(), r.maxMs());

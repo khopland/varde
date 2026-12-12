@@ -242,9 +242,7 @@ public final class VardeBenchmark {
                 if (duration == null) {
                     throw new IllegalArgumentException("scenario " + cfg.scenario() + " needs --duration");
                 }
-                SustainedBenchmark.Options opt = new SustainedBenchmark.Options(duration, cfg.rate(), cfg.nodes(), 0.3,
-                    1_000, 0.02, 256, cfg.warmup(), cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(),
-                    Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10));
+                SustainedBenchmark.Options opt = SustainedBenchmark.Options.from(cfg, duration);
                 if (cfg.role() == SustainedBenchmark.Role.WORKER) {
                     SustainedBenchmark.WorkerReport report = SustainedBenchmark.runWorker(cfg, opt, bundle, cfg.scenario());
                     SustainedBenchmark.print(report);
@@ -759,6 +757,8 @@ public final class VardeBenchmark {
      *   <li>{@code --sample-interval=<duration>}: time-series resolution (default 10 s)</li>
      *   <li>{@code --fingerprint=<key>=<value>}: add a fact to the fingerprint (repeatable)</li>
      *   <li>{@code --sweep-keys=<n,...>} and {@code --sweep-active=<n,...>}: the cells of {@code singular-sweep}</li>
+     *   <li>{@code --singular-share=<0..1>} (0.3), {@code --retry-share=<0..1>} (0.02), {@code --dead-letter-share}
+     *       (0) and {@code --listen=false}: the load mix, and whether workers hold a {@code LISTEN} connection</li>
      *   <li>{@code --ramp-step=<n>}, {@code --ramp-every=<duration>} (5m) and {@code --ramp-max-p99=<ms>} (1000): step
      *       the rate up from {@code --rate} until it stops being healthy, and report the knee</li>
      *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>
@@ -766,6 +766,9 @@ public final class VardeBenchmark {
      *   <li>{@code --allow-any-database}: allow a database whose name doesn't contain {@code bench}</li>
      * </ul>
      */
+    private static final java.util.regex.Pattern LOAD_MIX_FLAGS =
+        java.util.regex.Pattern.compile("--(singular-share|retry-share|dead-letter-share|listen)=");
+
     static Config parseArgs(String[] rawArgs) {
         List<String> args = Scenarios.expand(Arrays.asList(rawArgs));
         int tasks = 5_000;
@@ -843,8 +846,8 @@ public final class VardeBenchmark {
             } else if (arg.equals("--allow-any-database")) {
                 allowAnyDatabase = true;
             } else if (!arg.startsWith("--sweep-keys=") && !arg.startsWith("--sweep-active=")
-                && !arg.startsWith("--ramp-")) {
-                // --sweep-* and --ramp-* are read from Config.args() by SweepScenario and SustainedBenchmark.Ramp
+                && !arg.startsWith("--ramp-") && !LOAD_MIX_FLAGS.matcher(arg).lookingAt()) {
+                // Read from Config.args() by SweepScenario, SustainedBenchmark.Ramp and SustainedBenchmark.Options.from
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }

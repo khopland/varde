@@ -109,6 +109,22 @@ class BenchHarnessTest {
     }
 
     @Test
+    void retryHeavyMixDeadLettersItsShareAndRunsWithoutListen(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("retry");
+        VardeBenchmark.main(new String[] {"--scenario=retry-heavy", "--duration=4s", "--warmup=1s", "--rate=250",
+            "--nodes=1", "--retry-share=0.2", "--dead-letter-share=0.1", "--listen=false", "--sample-interval=1s",
+            "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        long pushed = summary.get("pushed").asLong();
+        assertThat(summary.get("executed").asLong()).isEqualTo(pushed);
+        assertThat(summary.get("options").get("listen").asBoolean()).isFalse();
+        // 10% dead-letter after two failed attempts, 20% retry once: 0.2 + 2 × 0.1 = 0.4 retries per task
+        assertThat(summary.get("deadLettered").asDouble() / pushed).isCloseTo(0.1, within(0.05));
+        assertThat(summary.get("retried").asDouble() / pushed).isCloseTo(0.4, within(0.1));
+    }
+
+    @Test
     void rampRunsOnlyWhereTheWorkersAre() {
         assertThatThrownBy(() -> VardeBenchmark.main(new String[] {"--scenario=smoke", "--role=producer",
             "--ramp-step=100"}))

@@ -74,6 +74,7 @@ final class Merge {
         Histogram latency = new Histogram(3);
         long executed = 0;
         long retried = 0;
+        long deadLettered = 0;
         long overlaps = 0;
         ArrayNode workers = producer.putArray("workers");
         for (Path dir : bundles.subList(1, bundles.size())) {
@@ -86,6 +87,7 @@ final class Merge {
             }
             executed += worker.get("executed").asLong();
             retried += worker.get("retried").asLong();
+            deadLettered += worker.path("deadLettered").asLong();
             overlaps += worker.get("singularOverlaps").asLong();
             JsonNode encoded = worker.get("latencyHistogram");
             if (encoded != null && !encoded.isNull()) {
@@ -100,6 +102,7 @@ final class Merge {
         producer.put("role", "merged");
         producer.put("executed", executed);
         producer.put("retried", retried);
+        producer.put("deadLettered", deadLettered);
         producer.put("singularOverlaps", overlaps);
         producer.put("p50Ms", LatencyRecorder.ms(latency, 50));
         producer.put("p95Ms", LatencyRecorder.ms(latency, 95));

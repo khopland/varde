@@ -93,6 +93,33 @@ class SingularLaneAndRetentionTest {
     }
 
     @Test
+    void laterBatchPreservesPendingCancelAndMakesTaskReadyToDrain() throws SQLException {
+        try (Connection conn = ds.getConnection()) {
+            short topic = ensureTopic(conn, "lane-later-cancel", Ordering.FIFO, 7);
+            long node = registerNode(conn, "lane-later-cancel-node");
+            long t1 = push(conn, topic, "cancel-me", false);
+
+            assertThat(claim(conn, topic, node, 1)).containsExactly(t1);
+            // Operator requests cancellation while task is active
+            assertThat(PROTOCOL.cancelTasks(conn, new long[] { t1 }).affected()).isEqualTo(1);
+            // Handler returns Decision.later(1h) without noticing cancel
+            assertThat(PROTOCOL.laterBatch(conn, node, new long[] { t1 }, new int[] { 1 },
+                new long[] { Duration.ofHours(1).toNanos() / 1_000L })).isEqualTo(1);
+
+            // Next claim must drain t1 as CANCELLED immediately rather than delaying it for 1h or re-running it
+            assertThat(claim(conn, topic, node, 10)).isEmpty();
+            try (PreparedStatement ps = conn.prepareStatement(
+                     "SELECT outcome FROM varde.task_outcome WHERE task_id = ?")) {
+                ps.setLong(1, t1);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getShort(1)).isEqualTo((short) 2); // CANCELLED
+                }
+            }
+        }
+    }
+
+    @Test
     void lockedHeadBlocksItsKeyInsteadOfBeingSkipped() throws Exception {
         try (Connection conn = ds.getConnection();
              Connection app = ds.getConnection()) {

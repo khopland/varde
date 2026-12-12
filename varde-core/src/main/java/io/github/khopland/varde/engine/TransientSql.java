@@ -1,6 +1,8 @@
 package io.github.khopland.varde.engine;
 
 import java.sql.SQLException;
+import java.sql.SQLTransactionRollbackException;
+import java.sql.SQLTransientConnectionException;
 
 import org.jspecify.annotations.Nullable;
 
@@ -13,9 +15,19 @@ final class TransientSql {
 
     static boolean isTransient(@Nullable Throwable throwable) {
         Throwable cur = throwable;
-        while (cur != null) {
-            if (cur instanceof SQLException sql && isTransientState(sql.getSQLState())) {
-                return true;
+        int depth = 0;
+        while (cur != null && depth++ < 32) {
+            if (cur instanceof SQLException sql) {
+                SQLException next = sql;
+                int chain = 0;
+                while (next != null && chain++ < 32) {
+                    if (next instanceof SQLTransientConnectionException
+                            || next instanceof SQLTransactionRollbackException
+                            || isTransientState(next.getSQLState())) {
+                        return true;
+                    }
+                    next = next.getNextException();
+                }
             }
             cur = cur.getCause();
         }

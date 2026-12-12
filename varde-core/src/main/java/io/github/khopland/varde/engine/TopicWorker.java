@@ -580,7 +580,7 @@ final class TopicWorker<T> {
                     for (ActiveTaskHandle<T> h : handles) {
                         engine.activeTasks.remove(h.id());
                     }
-                    if (!engine.draining.get() && !engine.closed.get()) {
+                    if (!engine.forceShutdown.get() && !engine.closed.get()) {
                         // Clear any deadline/cancel interrupt before committing decisions to Postgres
                         Thread.interrupted();
                     }

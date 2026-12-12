@@ -95,7 +95,7 @@ final class Housekeeper {
                 engine.orphanCandidates.remove(taskId);
                 continue;
             }
-            Integer prevClaims = engine.orphanCandidates.putIfAbsent(taskId, claims);
+            Integer prevClaims = engine.orphanCandidates.put(taskId, claims);
             if (prevClaims != null && prevClaims == claims) {
                 if (toRequeueIds == null || toRequeueClaims == null) {
                     toRequeueIds = new ArrayList<>();

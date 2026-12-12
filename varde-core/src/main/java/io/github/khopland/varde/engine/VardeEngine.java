@@ -121,6 +121,8 @@ public final class VardeEngine implements Varde {
     final AtomicBoolean started = new AtomicBoolean();
     /** Stops claiming new tasks while still allowing in-flight handlers to finish & commit (H3). */
     final AtomicBoolean draining = new AtomicBoolean();
+    /** Set when graceful drain times out or is interrupted, right before interrupting workers. */
+    final AtomicBoolean forceShutdown = new AtomicBoolean();
     /** Set only after in-flight handlers have drained (or timed out) to tear down heartbeats & pools. */
     final AtomicBoolean closed = new AtomicBoolean();
     final AtomicBoolean fenced = new AtomicBoolean();
@@ -332,13 +334,14 @@ public final class VardeEngine implements Varde {
     @Override
     public BatchResult pushBatch(BatchDraft batch) {
         Objects.requireNonNull(batch, "batch");
+        BatchDraft intercepted = pushes.interceptBatch(batch, PushInterceptor.PushContext.producer());
         Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
         if (activeTx.isPresent()) {
             TransactionBinding.ActiveTransaction tx = activeTx.get();
             Optional<Connection> boundConn = tx.connection();
             if (boundConn.isPresent()) {
                 List<PushPath.PushOutcome> outcomes = new ArrayList<>();
-                BatchResult result = pushes.pushBatchOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), batch, null, null, null, outcomes);
+                BatchResult result = pushes.pushBatchOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), intercepted, null, null, null, outcomes);
                 tx.afterCommit(() -> outcomes.forEach(pushes::announceCommitted));
                 return result;
             }
@@ -347,7 +350,7 @@ public final class VardeEngine implements Varde {
         List<PushPath.PushOutcome> outcomes = new ArrayList<>();
         BatchResult result = tx.inTransaction(dataSource, conn -> {
             outcomes.clear();
-            return pushes.pushBatchOnConnection(conn, batch, null, null, null, outcomes);
+            return pushes.pushBatchOnConnection(conn, intercepted, null, null, null, outcomes);
         });
         outcomes.forEach(pushes::announceCommitted);
         return result;
@@ -400,9 +403,10 @@ public final class VardeEngine implements Varde {
             @Override
             public BatchResult pushBatch(BatchDraft batch) {
                 Objects.requireNonNull(batch, "batch");
+                BatchDraft intercepted = pushes.interceptBatch(batch, PushInterceptor.PushContext.producer());
                 List<PushPath.PushOutcome> outcomes = new ArrayList<>();
                 if (!PushPath.isAutoCommit(connection)) {
-                    BatchResult result = pushes.pushBatchOnConnection(connection, batch, null, null, null, outcomes);
+                    BatchResult result = pushes.pushBatchOnConnection(connection, intercepted, null, null, null, outcomes);
                     pending.addAll(outcomes);
                     return result;
                 }
@@ -411,13 +415,21 @@ public final class VardeEngine implements Varde {
                 try {
                     connection.setAutoCommit(false);
                     try {
-                        result = pushes.pushBatchOnConnection(connection, batch, null, null, null, outcomes);
+                        result = pushes.pushBatchOnConnection(connection, intercepted, null, null, null, outcomes);
                         connection.commit();
-                    } catch (RuntimeException | SQLException e) {
-                        connection.rollback();
-                        throw e;
+                    } catch (Throwable t) {
+                        try {
+                            connection.rollback();
+                        } catch (SQLException rb) {
+                            t.addSuppressed(rb);
+                        }
+                        throw t;
                     } finally {
-                        connection.setAutoCommit(true);
+                        try {
+                            connection.setAutoCommit(true);
+                        } catch (SQLException ignored) {
+                            // Connection may be broken after rollback; do not mask original failure
+                        }
                     }
                 } catch (SQLException e) {
                     throw new VardeException("Failed to push batch", e);

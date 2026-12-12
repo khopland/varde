@@ -16,6 +16,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -1084,21 +1086,35 @@ public final class Pipeline<T> implements BatchHandler<T> {
      */
     private static <R> List<R> concurrently(List<Callable<R>> calls, int maxParallel) throws Exception {
         Semaphore permits = maxParallel < calls.size() ? new Semaphore(maxParallel) : null;
+        AtomicBoolean failed = new AtomicBoolean();
+        AtomicReference<@Nullable Throwable> firstFailure = new AtomicReference<>();
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<R>> futures = new ArrayList<>(calls.size());
             List<R> results = new ArrayList<>(calls.size());
             try {
                 for (Callable<R> call : calls) {
-                    if (permits == null) {
-                        futures.add(executor.submit(call));
-                        continue;
+                    if (failed.get()) {
+                        break;
                     }
-                    permits.acquire();
+                    if (permits != null) {
+                        permits.acquire();
+                        if (failed.get()) {
+                            permits.release();
+                            break;
+                        }
+                    }
                     futures.add(executor.submit(() -> {
                         try {
                             return call.call();
+                        } catch (Throwable t) {
+                            firstFailure.compareAndSet(null, t);
+                            failed.set(true);
+                            executor.shutdownNow();
+                            throw t;
                         } finally {
-                            permits.release();
+                            if (permits != null) {
+                                permits.release();
+                            }
                         }
                     }));
                 }
@@ -1109,11 +1125,25 @@ public final class Pipeline<T> implements BatchHandler<T> {
                 executor.shutdownNow();
                 throw e;
             } catch (ExecutionException e) {
-                Throwable cause = e.getCause();
+                executor.shutdownNow();
+                Throwable cause = firstFailure.get() != null ? firstFailure.get() : e.getCause();
                 if (cause instanceof Error error) {
                     throw error;
                 }
                 throw cause instanceof Exception ex ? ex : e;
+            } catch (Throwable t) {
+                executor.shutdownNow();
+                throw t;
+            }
+            Throwable failure = firstFailure.get();
+            if (failure != null) {
+                if (failure instanceof Error error) {
+                    throw error;
+                }
+                if (failure instanceof Exception ex) {
+                    throw ex;
+                }
+                throw new AssertionError(failure);
             }
             return results;
         }

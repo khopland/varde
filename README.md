@@ -216,16 +216,16 @@ either a single-task handler or any batch handler, including a `Pipeline` writte
 
 ```java
 @Bean
-VardeConfigurer taxTopics(VardeCrypto crypto, Pipeline<TaxReturn> assess) {
+VardeConfigurer customerTopics(VardeCrypto crypto, Pipeline<Application> assess) {
     return b -> b
         .topic(VardeCrypto.wireTopic(NOTICES), options, crypto.decryptingHandler(NOTICES, task -> {
             mailer.send(task.sensitiveHeaders().get("email"), task.payload());
             return Decision.success();
         }))
-        .topicBatch(VardeCrypto.wireTopic(RETURNS), options, crypto.decryptingBatchHandler(RETURNS, assess));
+        .topicBatch(VardeCrypto.wireTopic(APPLICATIONS), options, crypto.decryptingBatchHandler(APPLICATIONS, assess));
 }
 
-varde.push(crypto.encryptDraft(RETURNS, subjectId, rawIdentifier, taxReturn, Map.of("email", email)));
+varde.push(crypto.encryptDraft(APPLICATIONS, subjectId, rawIdentifier, application, Map.of("email", email)));
 ```
 
 Inside a batch handler, `VardeCrypto.decrypted(task)` gives a step the subject, raw identifier, and sensitive headers.

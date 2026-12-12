@@ -244,6 +244,7 @@ public final class VardeEngine implements Varde {
     }
 
     /** True from {@link #start()} until {@link #close()}, even if fenced (L7: ensures Spring always calls stop()). */
+    @Override
     public boolean isLifecycleActive() {
         return started.get() && !closed.get();
     }

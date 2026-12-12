@@ -139,11 +139,19 @@ final class ActiveTaskHandle<T> implements Task<T> {
             scopeOpenThreads.remove(current);
             throw t;
         }
-        return () -> {
-            try {
-                scope.close();
-            } finally {
-                scopeOpenThreads.remove(current);
+        return new VardeObserver.Scope() {
+            @Override
+            public void onError(Throwable error) {
+                scope.onError(error);
+            }
+
+            @Override
+            public void close() {
+                try {
+                    scope.close();
+                } finally {
+                    scopeOpenThreads.remove(current);
+                }
             }
         };
     }

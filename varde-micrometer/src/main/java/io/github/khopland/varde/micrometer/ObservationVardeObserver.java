@@ -52,11 +52,19 @@ public final class ObservationVardeObserver implements VardeObserver {
             .highCardinalityKeyValue("task.id", Long.toString(task.id()));
         obs.start();
         Observation.Scope scope = obs.openScope();
-        return () -> {
-            try {
-                scope.close();
-            } finally {
-                obs.stop();
+        return new Scope() {
+            @Override
+            public void onError(Throwable error) {
+                obs.error(error);
+            }
+
+            @Override
+            public void close() {
+                try {
+                    scope.close();
+                } finally {
+                    obs.stop();
+                }
             }
         };
     }
@@ -76,11 +84,19 @@ public final class ObservationVardeObserver implements VardeObserver {
             .highCardinalityKeyValue("batch.size", Integer.toString(tasks.size()));
         obs.start();
         Observation.Scope scope = obs.openScope();
-        return () -> {
-            try {
-                scope.close();
-            } finally {
-                obs.stop();
+        return new Scope() {
+            @Override
+            public void onError(Throwable error) {
+                obs.error(error);
+            }
+
+            @Override
+            public void close() {
+                try {
+                    scope.close();
+                } finally {
+                    obs.stop();
+                }
             }
         };
     }

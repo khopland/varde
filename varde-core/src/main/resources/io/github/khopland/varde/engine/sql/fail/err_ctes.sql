@@ -13,5 +13,6 @@ trim_err AS (
     DELETE FROM varde.task_attempt_error x
     USING err_in e
     WHERE x.task_id = e.id
-      AND x.attempt <= e.attempt - %d
+      AND e.attempt > %1$d
+      AND x.attempt <= e.attempt - %1$d
 )

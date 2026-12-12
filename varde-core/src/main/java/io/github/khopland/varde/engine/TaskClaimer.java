@@ -82,6 +82,7 @@ final class TaskClaimer {
                 SELECT a.identifier
                 FROM varde.run_queue a
                 WHERE a.topic_id = ?
+                  AND a.lane_shard = ANY(?::smallint[])
                   AND a.state = 1
                   AND a.lane_shard IS NOT NULL
             ),
@@ -460,7 +461,7 @@ final class TaskClaimer {
             }
 
             int nextOffset = lastOff + 1;
-            budget = shardBudget(limit - claimedSoFar);
+            budget = batch.isEmpty() ? Math.min(64, Math.max(budget * 2, shardBudget(limit - claimedSoFar))) : shardBudget(limit - claimedSoFar);
             ShardLockResult next = lockReadyShardsRange(conn, topicId, start, nextOffset, budget);
             if (next.shards().length == 0) {
                 break;
@@ -508,10 +509,12 @@ final class TaskClaimer {
         String sql = blockDeadLetter ? SQL_CLAIM_SINGULAR_BATCH_WITH_DL : SQL_CLAIM_SINGULAR_BATCH_NO_DL;
         int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.length - 1) / lockedShards.length);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            Array shardsArray = conn.createArrayOf("smallint", lockedShards);
             int idx = 1;
             ps.setShort(idx++, topicId);
+            ps.setArray(idx++, shardsArray);
             ps.setShort(idx++, topicId);
-            ps.setArray(idx++, conn.createArrayOf("smallint", lockedShards));
+            ps.setArray(idx++, shardsArray);
             ps.setShort(idx++, topicId);
             ps.setShort(idx++, topicId);
             if (blockDeadLetter) {

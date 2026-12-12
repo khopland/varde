@@ -161,7 +161,7 @@ CREATE INDEX IF NOT EXISTS run_queue_active_node_idx
     WHERE state = 1;
 
 CREATE INDEX IF NOT EXISTS run_queue_active_ident_idx
-    ON varde.run_queue (topic_id, identifier, task_id)
+    ON varde.run_queue (topic_id, lane_shard, identifier)
     WHERE state = 1 AND lane_shard IS NOT NULL;
 
 -- Admin keyset paging (queuedTasks, activeTasks) and topic/state counts
@@ -248,6 +248,9 @@ CREATE INDEX IF NOT EXISTS dead_letter_topic_ident_idx
 CREATE INDEX IF NOT EXISTS dead_letter_topic_dead_idx
     ON varde.dead_letter (topic_id, dead_at DESC);
 
+CREATE INDEX IF NOT EXISTS dead_letter_topic_id_idx
+    ON varde.dead_letter (topic_id, task_id ASC);
+
 -- ---------------------------------------------------------------------------
 -- Append-only error history: one row per failed attempt, written only by the failure statement
 -- (never on success), so run_queue rows stay narrow and retry storms add no TOAST churn there.
@@ -270,6 +273,9 @@ CREATE TABLE IF NOT EXISTS varde.task_attempt_error (
 CREATE INDEX IF NOT EXISTS task_attempt_error_failed_idx
     ON varde.task_attempt_error (failed_at);
 
+CREATE INDEX IF NOT EXISTS task_attempt_error_topic_idx
+    ON varde.task_attempt_error (topic_id);
+
 -- ---------------------------------------------------------------------------
 -- Partitioned completion outcome log (no payload copy; joins task_body on replay)
 -- outcome: 1=succeeded, 2=cancelled, 3=expired, 4=discarded, 5=filtered
@@ -289,7 +295,10 @@ CREATE TABLE IF NOT EXISTS varde.task_outcome (
 ) PARTITION BY RANGE (completed_at);
 
 CREATE INDEX IF NOT EXISTS task_outcome_topic_idx
-    ON varde.task_outcome (topic_id, completed_at DESC);
+    ON varde.task_outcome (topic_id, completed_at DESC, task_id DESC);
+
+CREATE INDEX IF NOT EXISTS task_outcome_task_id_idx
+    ON varde.task_outcome (task_id);
 
 CREATE INDEX IF NOT EXISTS task_outcome_ident_idx
     ON varde.task_outcome (topic_id, identifier, completed_at DESC);

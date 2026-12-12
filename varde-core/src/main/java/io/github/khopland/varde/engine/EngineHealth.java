@@ -71,9 +71,10 @@ final class EngineHealth {
             });
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, false, hbAt, List.of(), List.of(), extDiag);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), List.of(), extDiag);
         } catch (RuntimeException e) {
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, false, hbAt, List.of(), List.of(), extDiag);
+            VardeEngine.log.debug("Varde health probe failed for node {}: {}", id, e.getMessage(), e);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), List.of(), extDiag);
         } finally {
             if (acquired) {
                 engine.dbInFlight.release();

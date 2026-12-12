@@ -44,6 +44,7 @@ class VardeFeedsRobustnessTest {
     private final UnreachableSource unreachable = new UnreachableSource();
     private final MemoryFeed<String> brokenSource = MemoryFeed.of();
     private final AtomicBoolean broken = new AtomicBoolean();
+    private final HookedSource hooked = new HookedSource();
 
     private final VardeFeeds feeds = VardeFeeds.builder()
         .keeperInterval(Duration.ofMillis(25))
@@ -51,6 +52,7 @@ class VardeFeedsRobustnessTest {
         .feed(Feed.of("multi", multiSource).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
         .feed(Feed.of("replayable", replaySource).to(OUT, e -> e).pageSize(10).pollInterval(Duration.ofSeconds(10)))
         .feed(Feed.of("unreachable", unreachable).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
+        .feed(Feed.of("hooked", hooked).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
         .feed(Feed.of("broken", brokenSource)
             .to(OUT, e -> {
                 if (broken.get()) {
@@ -160,10 +162,58 @@ class VardeFeedsRobustnessTest {
                 org.assertj.core.groups.Tuple.tuple("a", true),
                 org.assertj.core.groups.Tuple.tuple("b", true));
 
+        // Pausing the feed doesn't touch the partitions' own flags
+        assertThat(feeds.status("multi")).extracting(PartitionStatus::partitionPaused).containsOnly(false);
+        assertThat(feeds.status("multi")).extracting(PartitionStatus::feedPaused).containsOnly(true);
+
         feeds.resume("multi");
         multiSource.addPartition("c");
         feeds.seedAllPartitions();
         assertThat(feeds.status("multi")).extracting(PartitionStatus::paused).containsOnly(false);
+    }
+
+    @Test
+    void resumingAFeedLeavesPartitionsPausedOnTheirOwnPaused() {
+        unreachable.reachable.set(true);
+        multiSource.addPartition("b");
+        feeds.seedAllPartitions();
+
+        feeds.pause("multi", "b");
+        feeds.pause("multi");
+        feeds.resume("multi");
+        assertThat(feeds.status("multi")).extracting(PartitionStatus::partition, PartitionStatus::paused)
+            .containsExactly(
+                org.assertj.core.groups.Tuple.tuple("a", false),
+                org.assertj.core.groups.Tuple.tuple("b", true));
+
+        // Resuming a partition while its feed is paused keeps it paused by the feed
+        feeds.pause("multi");
+        feeds.resume("multi", "b");
+        PartitionStatus b = feeds.status("multi").get(1);
+        assertThat(b.partitionPaused()).isFalse();
+        assertThat(b.feedPaused()).isTrue();
+        assertThat(b.paused()).isTrue();
+    }
+
+    @Test
+    void pausingAFeedFencesAPollAlreadyRunning() {
+        TopicRef<String> polls = TopicRef.of("feed.hooked", String.class);
+        hooked.items.add("m1");
+        // The feed is paused while the poll is between its read and its commit
+        hooked.onRead = () -> feeds.pause("hooked");
+        pollReady(polls);
+        ext.tester().drainOnly(OUT);
+        assertThat(received).isEmpty();
+        PartitionStatus fenced = feeds.status("hooked").getFirst();
+        assertThat(fenced.cursor()).isEqualTo("0");
+        assertThat(fenced.failing()).isFalse();
+
+        hooked.onRead = () -> { };
+        feeds.resume("hooked");
+        pollReady(polls);
+        ext.tester().drainOnly(OUT);
+        assertThat(received).containsExactly("m1");
+        assertThat(feeds.status("hooked").getFirst().cursor()).isEqualTo("1");
     }
 
     @Test
@@ -234,6 +284,32 @@ class VardeFeedsRobustnessTest {
         @Override
         public long behind(String partition, Long cursor) {
             return Math.max(0, items.size() - cursor);
+        }
+    }
+
+    /** A source that runs a hook during each read. */
+    private static final class HookedSource implements CursorSource<String, Long> {
+        final List<String> items = new CopyOnWriteArrayList<>();
+        volatile Runnable onRead = () -> { };
+
+        @Override
+        public CursorCodec<Long> cursors() {
+            return CursorCodec.number();
+        }
+
+        @Override
+        public Long beginning(String partition) {
+            return 0L;
+        }
+
+        @Override
+        public Page<String, Long> read(String partition, Long cursor, int max) {
+            onRead.run();
+            int start = Math.toIntExact(cursor);
+            if (start >= items.size()) {
+                return Page.empty(cursor);
+            }
+            return Page.of(List.copyOf(items.subList(start, items.size())), (long) items.size(), false);
         }
     }
 

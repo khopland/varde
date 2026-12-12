@@ -1,8 +1,21 @@
 -- Varde Feed schema V001: durable partition cursors, range replays, and operator history.
 -- Pure DDL (zero PL/pgSQL functions); rewritten to the engine's schema by SqlSchema.
 
+-- One row per configured feed (created when the feeds start): operator intent for the whole feed.
+-- paused pauses every partition, including ones found later, without touching their own flags;
+-- skip_failing is how many failing deliveries an operator allowed to be rejected (skipFailing).
+CREATE TABLE IF NOT EXISTS varde.feed (
+    feed_name       text PRIMARY KEY,
+    paused          boolean NOT NULL DEFAULT false,
+    skip_failing    integer NOT NULL DEFAULT 0,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+-- One row per feed partition (or queue lane): its runtime state. paused is the partition's own
+-- pause; a partition is polled only when neither it nor its feed is paused.
 CREATE TABLE IF NOT EXISTS varde.feed_partition (
-    feed_name       text NOT NULL,
+    feed_name       text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
     partition_name  text NOT NULL,
     cursor_value    text,
     version         bigint NOT NULL DEFAULT 0,
@@ -18,18 +31,9 @@ CREATE TABLE IF NOT EXISTS varde.feed_partition (
     PRIMARY KEY (feed_name, partition_name)
 );
 
--- Feed-wide state: a feed paused as a whole stays paused for partitions discovered later;
--- skip_failing is how many failing deliveries an operator allowed to be rejected (skipFailing).
-CREATE TABLE IF NOT EXISTS varde.feed_state (
-    feed_name       text PRIMARY KEY,
-    paused          boolean NOT NULL DEFAULT false,
-    skip_failing    integer NOT NULL DEFAULT 0,
-    updated_at      timestamptz NOT NULL DEFAULT now()
-);
-
 CREATE TABLE IF NOT EXISTS varde.feed_replay (
     id              text PRIMARY KEY,
-    feed_name       text NOT NULL,
+    feed_name       text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
     partition_name  text NOT NULL,
     from_cursor     text NOT NULL,
     to_cursor       text NOT NULL,

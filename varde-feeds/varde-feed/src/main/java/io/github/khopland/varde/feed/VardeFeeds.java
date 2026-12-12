@@ -183,11 +183,13 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         try {
             SqlSchema schema = SqlSchema.of(engine.schema());
             DataSource schemaDs = schema.wrap(ds);
-            this.store = new FeedStore(schemaDs, schema);
+            FeedStore created = new FeedStore(schemaDs, schema);
+            this.store = created;
             if (migrateSchema && !migrated.get()) {
                 FeedStore.migrate(schemaDs);
                 migrated.set(true);
             }
+            created.ensureFeeds(feeds.keySet(), clock.instant());
             openSourcesOnce();
         } catch (RuntimeException | Error e) {
             // Leave VardeFeeds startable again: a later start() retries from scratch.
@@ -249,17 +251,26 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     // Operator actions
     // -------------------------------------------------------------------------
 
+    /**
+     * Pauses the whole feed, partitions found later included. Partitions keep their own pause
+     * flags, so a later {@link #resume(String)} leaves the ones paused on their own paused.
+     */
     public void pause(String feedName) {
         Feed<?> feed = requireFeed(feedName);
         requireStore().setPaused(feed.name(), null, true, clock.instant());
     }
 
+    /** Pauses one partition, whatever its feed does; undo with {@link #resume(String, String)}. */
     public void pause(String feedName, String partition) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
         requireStore().setPaused(feed.name(), partition, true, clock.instant());
     }
 
+    /**
+     * Resumes the whole feed. Partitions paused on their own stay paused: resume them with
+     * {@link #resume(String, String)}.
+     */
     public void resume(String feedName) {
         Feed<?> feed = requireFeed(feedName);
         requireStore().setPaused(feed.name(), null, false, clock.instant());
@@ -267,6 +278,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         pollNow(feedName);
     }
 
+    /** Resumes one partition. It is polled again only if its feed isn't paused as a whole. */
     public void resume(String feedName, String partition) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
@@ -400,7 +412,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         for (FeedStore.PartitionRow r : rows) {
             Long lag = computeLag(feed, r.partition(), r.cursor());
             out.add(new PartitionStatus(
-                r.feed(), r.partition(), r.cursor(), r.paused(),
+                r.feed(), r.partition(), r.cursor(), r.partitionPaused(), r.feedPaused(),
                 r.itemsIngested(), r.itemsRejected(), r.lastPolledAt(), r.lastMovedAt(), lag,
                 r.failures(), r.failingSince(), r.lastError()
             ));

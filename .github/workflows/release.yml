@@ -19,6 +19,15 @@ on:
 
 permissions: {}
 
+# Retry Maven Central downloads that are rate limited (429) or fail on the server, as build.yml does.
+env:
+  MAVEN_OPTS: >-
+    -Daether.transport.http.retryHandler.count=6
+    -Daether.transport.http.retryHandler.interval=2000
+    -Daether.transport.http.retryHandler.intervalMax=30000
+    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
+    -Dmaven.artifact.threads=3
+
 concurrency:
   group: release-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false

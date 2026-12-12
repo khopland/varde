@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -20,6 +21,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
@@ -251,6 +253,66 @@ class PushInterceptorTest {
             varde.push(TaskDraft.of(foreign, "k2", "x"));
             assertThat(optionsWereNull).containsExactly(Map.entry("pi-foreign", true));
         }
+    }
+
+    @Test
+    void pushOnlyNodesStartAndCloseExtensionsAroundTheirPushInterceptors() throws Exception {
+        TopicRef<String> topic = TopicRef.of("pi-push-only-lifecycle", String.class);
+        List<String> events = new CopyOnWriteArrayList<>();
+        AtomicReference<@Nullable ExtensionContext> started = new AtomicReference<>();
+        TopicExtension ext = new TopicExtension() {
+            private volatile String stamp = "unset";
+
+            @Override
+            public String name() {
+                return "stamper";
+            }
+
+            @Override
+            public void onStart(ExtensionContext context) {
+                started.set(context);
+                stamp = "node-" + context.nodeId();
+                events.add("start");
+            }
+
+            @Override
+            public void onClose() {
+                events.add("close");
+            }
+
+            @Override
+            public PushInterceptor pushInterceptor(String t, @Nullable TopicOptions options) {
+                return (draft, ctx) -> draft.toBuilder().header("stamp", stamp).build();
+            }
+
+            @Override
+            public Map<String, String> diagnostics() {
+                return Map.of("stamp", stamp);
+            }
+        };
+
+        try (Varde varde = builder("pi-push-only-lifecycle").processingEnabled(false).extension(ext).build()) {
+            varde.start();
+
+            ExtensionContext ctx = started.get();
+            assertThat(ctx).isNotNull();
+            assertThat(ctx.nodeId()).isZero();
+            assertThat(ctx.workerTopics()).isEmpty();
+            assertThat(ctx.admin()).isNotNull();
+
+            long id = varde.push(TaskDraft.of(topic, "k", "x")).taskId();
+            try (Connection conn = ds.getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT headers->>'stamp' FROM varde.task_body WHERE id = ?")) {
+                ps.setLong(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString(1)).isEqualTo("node-0");
+                }
+            }
+            assertThat(varde.health().extensionDiagnostics()).containsEntry("stamper", Map.of("stamp", "node-0"));
+            assertThat(events).containsExactly("start");
+        }
+        assertThat(events).containsExactly("start", "close");
     }
 
     private static long countTasks(String topicName) throws Exception {

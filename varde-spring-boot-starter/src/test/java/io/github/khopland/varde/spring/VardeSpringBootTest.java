@@ -49,13 +49,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DirtiesContext
 class VardeSpringBootTest {
 
-    record TaxFiling(String fnr, int year) {}
+    record Invoice(String customerId, int year) {}
     record CustomPayload(String value) {}
 
-    static final TopicRef<TaxFiling> FILINGS = TopicRef.of("tax-filings", TaxFiling.class);
+    static final TopicRef<Invoice> INVOICES = TopicRef.of("invoices", Invoice.class);
     static final TopicRef<CustomPayload> CUSTOM = TopicRef.of("custom-codec", CustomPayload.class);
 
-    static final List<TaxFiling> PROCESSED = new CopyOnWriteArrayList<>();
+    static final List<Invoice> PROCESSED = new CopyOnWriteArrayList<>();
     static final List<CustomPayload> PROCESSED_CUSTOM = new CopyOnWriteArrayList<>();
     static final List<String> CAPTURED_TRACEPARENTS = new CopyOnWriteArrayList<>();
     static final List<Map<String, String>> HANDLER_HEADERS = new CopyOnWriteArrayList<>();
@@ -74,14 +74,14 @@ class VardeSpringBootTest {
     VardeHealthIndicator healthIndicator;
 
     @Autowired
-    FilingService filingService;
+    InvoiceService invoiceService;
 
     @Test
     void transactionalPushRollsBackOnExceptionAndCommitsOnSuccessWithMetricsAndTracing() throws Exception {
         assertThat(varde.isHealthy()).isTrue();
         assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
 
-        assertThatThrownBy(() -> filingService.submitAndFail("12345678901", 2026))
+        assertThatThrownBy(() -> invoiceService.submitAndFail("12345678901", 2026))
             .isInstanceOf(IllegalStateException.class);
 
         // Rolled back: nothing was enqueued or processed
@@ -89,13 +89,13 @@ class VardeSpringBootTest {
         assertThat(PROCESSED).isEmpty();
 
         // Committed: enqueued in same tx and woken after commit
-        filingService.submit("12345678901", 2026);
+        invoiceService.submit("12345678901", 2026);
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {
             var handledCounter = meterRegistry.find("varde.tasks.handled")
-                .tag("topic", "tax-filings").tag("outcome", "succeeded").counter();
+                .tag("topic", "invoices").tag("outcome", "succeeded").counter();
             var durationTimer = meterRegistry.find("varde.task.duration")
-                .tag("topic", "tax-filings").tag("outcome", "succeeded").timer();
+                .tag("topic", "invoices").tag("outcome", "succeeded").timer();
             if (!PROCESSED.isEmpty()
                 && handledCounter != null && handledCounter.count() >= 1.0
                 && durationTimer != null && durationTimer.count() >= 1L) {
@@ -103,18 +103,18 @@ class VardeSpringBootTest {
             }
             Thread.sleep(20);
         }
-        assertThat(PROCESSED).containsExactly(new TaxFiling("12345678901", 2026));
+        assertThat(PROCESSED).containsExactly(new Invoice("12345678901", 2026));
 
         // Trace context propagated through system_meta while user headers stayed pure
         assertThat(CAPTURED_TRACEPARENTS).contains("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
         assertThat(HANDLER_HEADERS).allSatisfy(h -> assertThat(h).doesNotContainKey("traceparent"));
 
         // Micrometer counters & timers populated automatically
-        assertThat(meterRegistry.get("varde.tasks.pushed").tag("topic", "tax-filings").counter().count())
+        assertThat(meterRegistry.get("varde.tasks.pushed").tag("topic", "invoices").counter().count())
             .isGreaterThanOrEqualTo(1.0);
-        assertThat(meterRegistry.get("varde.tasks.handled").tag("topic", "tax-filings").tag("outcome", "succeeded").counter().count())
+        assertThat(meterRegistry.get("varde.tasks.handled").tag("topic", "invoices").tag("outcome", "succeeded").counter().count())
             .isGreaterThanOrEqualTo(1.0);
-        assertThat(meterRegistry.get("varde.task.duration").tag("topic", "tax-filings").tag("outcome", "succeeded").timer().count())
+        assertThat(meterRegistry.get("varde.task.duration").tag("topic", "invoices").tag("outcome", "succeeded").timer().count())
             .isGreaterThanOrEqualTo(1L);
     }
 
@@ -136,9 +136,9 @@ class VardeSpringBootTest {
     void healthIndicatorReportsDegradedOnTopicConfigDrift() throws Exception {
         assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
 
-        // Simulate a rolling deploy where another node changed tax-filings ordering in DB
+        // Simulate a rolling deploy where another node changed the invoices topic ordering in DB
         try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-            st.execute("UPDATE varde.topic SET ordering = 1 WHERE name = 'tax-filings'");
+            st.execute("UPDATE varde.topic SET ordering = 1 WHERE name = 'invoices'");
         }
         try {
             var health = healthIndicator.health();
@@ -147,14 +147,14 @@ class VardeSpringBootTest {
             assertThat(health.getDetails()).containsKey("topicConfigDrifts");
         } finally {
             try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-                st.execute("UPDATE varde.topic SET ordering = 0 WHERE name = 'tax-filings'");
+                st.execute("UPDATE varde.topic SET ordering = 0 WHERE name = 'invoices'");
             }
         }
         assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
     }
 
     @SpringBootApplication
-    @Import(FilingService.class)
+    @Import(InvoiceService.class)
     static class TestApp {
         @Bean(destroyMethod = "close")
         EmbeddedVardePostgres.TestDatabase testDatabase() {
@@ -270,7 +270,7 @@ class VardeSpringBootTest {
         @Bean
         VardeConfigurer topics() {
             return builder -> builder
-                .topic(FILINGS, TopicOptions.builder().pollInterval(Duration.ofMillis(30)).build(), task -> {
+                .topic(INVOICES, TopicOptions.builder().pollInterval(Duration.ofMillis(30)).build(), task -> {
                     HANDLER_HEADERS.add(task.headers());
                     PROCESSED.add(task.payload());
                     return Decision.success();
@@ -283,21 +283,21 @@ class VardeSpringBootTest {
     }
 
     @Service
-    static class FilingService {
+    static class InvoiceService {
         private final Varde varde;
 
-        FilingService(Varde varde) {
+        InvoiceService(Varde varde) {
             this.varde = varde;
         }
 
         @Transactional
-        public void submit(String fnr, int year) {
-            varde.push(TaskDraft.of(FILINGS, fnr, new TaxFiling(fnr, year)));
+        public void submit(String customerId, int year) {
+            varde.push(TaskDraft.of(INVOICES, customerId, new Invoice(customerId, year)));
         }
 
         @Transactional
-        public void submitAndFail(String fnr, int year) {
-            varde.push(TaskDraft.of(FILINGS, fnr, new TaxFiling(fnr, year)));
+        public void submitAndFail(String customerId, int year) {
+            varde.push(TaskDraft.of(INVOICES, customerId, new Invoice(customerId, year)));
             throw new IllegalStateException("rollback!");
         }
     }

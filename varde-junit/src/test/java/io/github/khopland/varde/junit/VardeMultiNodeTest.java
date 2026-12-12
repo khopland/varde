@@ -75,7 +75,7 @@ class VardeMultiNodeTest {
                 // Push 240 tasks across 40 distinct identifiers via node 1
                 List<TaskDraft<String>> batch = new ArrayList<>(240);
                 for (int i = 0; i < 240; i++) {
-                    batch.add(TaskDraft.of(CLUSTER_SINGULAR, "fnr-" + (i % 40), "payload-" + i));
+                    batch.add(TaskDraft.of(CLUSTER_SINGULAR, "customer-" + (i % 40), "payload-" + i));
                 }
                 nodes.getFirst().pushAll(batch);
 

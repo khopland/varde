@@ -36,9 +36,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeCryptoTest {
 
-    record TaxPayload(String fnr, String fullName, int amountNok) {}
+    record CustomerPayload(String nationalId, String fullName, int amountCents) {}
 
-    private static final TopicRef<TaxPayload> TAX_TOPIC = TopicRef.of("tax-pii", TaxPayload.class);
+    private static final TopicRef<CustomerPayload> CUSTOMER_TOPIC = TopicRef.of("customer-pii", CustomerPayload.class);
     private static final TopicRef<String> FAIL_TOPIC = TopicRef.of("pii-fail", String.class);
     private static final byte[] KEK_1 = "kek-1-0123456789abcdef0123456789".getBytes(StandardCharsets.UTF_8);
     private static final byte[] KEK_2 = "kek-2-fedcba9876543210fedcba9876".getBytes(StandardCharsets.UTF_8);
@@ -54,7 +54,7 @@ class VardeCryptoTest {
             // Bare JacksonPayloadCodecs — VardeCrypto must automatically chain builtIn() for String/byte[]/Void
             VardeCrypto crypto = new VardeCrypto(keyStore, new JacksonPayloadCodecs(JsonMapper.builder().build()));
 
-            List<VardeCrypto.DecryptedTask<TaxPayload>> received = new CopyOnWriteArrayList<>();
+            List<VardeCrypto.DecryptedTask<CustomerPayload>> received = new CopyOnWriteArrayList<>();
             Set<String> activeRawIds = ConcurrentHashMap.newKeySet();
             AtomicInteger singularOverlaps = new AtomicInteger();
 
@@ -63,12 +63,12 @@ class VardeCryptoTest {
                 .managePartitions(false)
                 .heartbeatInterval(Duration.ofMillis(100))
                 .nodeLease(Duration.ofSeconds(2))
-                .topic(VardeCrypto.wireTopic(TAX_TOPIC), TopicOptions.builder()
+                .topic(VardeCrypto.wireTopic(CUSTOMER_TOPIC), TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
                     .concurrency(4)
                     .batchSize(2)
                     .pollInterval(Duration.ofMillis(20))
-                    .build(), crypto.decryptingHandler(TAX_TOPIC, task -> {
+                    .build(), crypto.decryptingHandler(CUSTOMER_TOPIC, task -> {
                     if (!activeRawIds.add(task.rawIdentifier())) {
                         singularOverlaps.incrementAndGet();
                     }
@@ -89,34 +89,34 @@ class VardeCryptoTest {
                     if ("assertion-err".equals(task.payload())) {
                         throw new AssertionError("Secret PII 11223344556 leaked in assertion");
                     }
-                    return Decision.deadLetter(new IllegalArgumentException("Invalid fnr 11223344556 for Ola Nordmann"));
+                    return Decision.deadLetter(new IllegalArgumentException("Invalid national id 11223344556 for Jane Doe"));
                 }))
                 .build();
 
             varde.start();
             try {
                 // 1) Push 3 tasks with v1 key, rotate subject key to v2, push 3 more tasks -> same deterministic tok: & zero overlap
-                String tokBeforeRotate = crypto.tokenizeIdentifier("subj-ola-11223344556", "11223344556");
+                String tokBeforeRotate = crypto.tokenizeIdentifier("subj-jane-11223344556", "11223344556");
                 for (int i = 0; i < 3; i++) {
                     varde.push(crypto.encryptDraft(
-                        TAX_TOPIC,
-                        "subj-ola-11223344556",
+                        CUSTOMER_TOPIC,
+                        "subj-jane-11223344556",
                         "11223344556",
-                        new TaxPayload("11223344556", "Ola Nordmann", 1000 + i),
-                        Map.of("email", "ola.nordmann@example.no")
+                        new CustomerPayload("11223344556", "Jane Doe", 1000 + i),
+                        Map.of("email", "jane.doe@example.com")
                     ));
                 }
-                KeyProvider.SubjectKey rotated = keyStore.rotate("subj-ola-11223344556");
+                KeyProvider.SubjectKey rotated = keyStore.rotate("subj-jane-11223344556");
                 assertThat(rotated.keyVersion()).isEqualTo(2);
-                assertThat(crypto.tokenizeIdentifier("subj-ola-11223344556", "11223344556")).isEqualTo(tokBeforeRotate);
+                assertThat(crypto.tokenizeIdentifier("subj-jane-11223344556", "11223344556")).isEqualTo(tokBeforeRotate);
 
                 for (int i = 3; i < 6; i++) {
                     varde.push(crypto.encryptDraft(
-                        TAX_TOPIC,
-                        "subj-ola-11223344556",
+                        CUSTOMER_TOPIC,
+                        "subj-jane-11223344556",
                         "11223344556",
-                        new TaxPayload("11223344556", "Ola Nordmann", 1000 + i),
-                        Map.of("email", "ola.nordmann@example.no")
+                        new CustomerPayload("11223344556", "Jane Doe", 1000 + i),
+                        Map.of("email", "jane.doe@example.com")
                     ));
                 }
 
@@ -126,10 +126,10 @@ class VardeCryptoTest {
                 }
                 assertThat(received).hasSize(6);
                 assertThat(singularOverlaps.get()).isZero();
-                assertThat(received.getFirst().subjectId()).isEqualTo("subj-ola-11223344556");
+                assertThat(received.getFirst().subjectId()).isEqualTo("subj-jane-11223344556");
                 assertThat(received.getFirst().rawIdentifier()).isEqualTo("11223344556");
-                assertThat(received.getFirst().payload().fullName()).isEqualTo("Ola Nordmann");
-                assertThat(received.getFirst().sensitiveHeaders()).containsEntry("email", "ola.nordmann@example.no");
+                assertThat(received.getFirst().payload().fullName()).isEqualTo("Jane Doe");
+                assertThat(received.getFirst().sensitiveHeaders()).containsEntry("email", "jane.doe@example.com");
 
                 // Verify ZERO plaintext PII (including subjectId!) exists in varde.task_body OR varde.crypto_key
                 try (Connection conn = db.dataSource().getConnection();
@@ -140,11 +140,11 @@ class VardeCryptoTest {
                             rows++;
                             assertThat(rs.getString(1)).startsWith("tok:").doesNotContain("11223344556");
                             assertThat(rs.getString(2))
-                                .doesNotContain("subj-ola")
-                                .doesNotContain("Ola Nordmann")
+                                .doesNotContain("subj-jane")
+                                .doesNotContain("Jane Doe")
                                 .doesNotContain("11223344556")
-                                .doesNotContain("example.no");
-                            assertThat(rs.getString(3)).doesNotContain("example.no");
+                                .doesNotContain("example.com");
+                            assertThat(rs.getString(3)).doesNotContain("example.com");
                         }
                         assertThat(rows).isEqualTo(6);
                     }
@@ -152,7 +152,7 @@ class VardeCryptoTest {
                         int keys = 0;
                         while (rs.next()) {
                             keys++;
-                            assertThat(rs.getString(1)).doesNotContain("subj-ola").doesNotContain("11223344556");
+                            assertThat(rs.getString(1)).doesNotContain("subj-jane").doesNotContain("11223344556");
                             assertThat(rs.getString(2)).isEqualTo("kek-2");
                             // Wrapped 32-byte DEK = 12B IV + 32B CT + 16B GCM tag = 60 bytes
                             assertThat(rs.getInt(3)).isEqualTo(60);
@@ -162,22 +162,22 @@ class VardeCryptoTest {
                 }
 
                 // 2) Verify PII in both Exception and AssertionError messages is scrubbed from dead_letter.last_error
-                varde.push(crypto.encryptDraft(FAIL_TOPIC, "subj-ola-11223344556", "11223344556", "secret", Map.of()));
-                varde.push(crypto.encryptDraft(FAIL_TOPIC, "subj-ola-11223344556", "11223344556", "assertion-err", Map.of()));
+                varde.push(crypto.encryptDraft(FAIL_TOPIC, "subj-jane-11223344556", "11223344556", "secret", Map.of()));
+                varde.push(crypto.encryptDraft(FAIL_TOPIC, "subj-jane-11223344556", "11223344556", "assertion-err", Map.of()));
                 // Also verify M-1: malformed JSON payload decode failure scrubs offending PII value!
-                TopicRef<String> rawStringTopic = TopicRef.of(TAX_TOPIC.name(), String.class);
+                TopicRef<String> rawStringTopic = TopicRef.of(CUSTOMER_TOPIC.name(), String.class);
                 varde.push(crypto.encryptDraft(
                     rawStringTopic,
-                    "subj-ola-11223344556",
+                    "subj-jane-11223344556",
                     "decode-err-id",
-                    "not-json-ola@secret.no",
+                    "not-json-jane@secret.example",
                     Map.of()
                 ));
 
                 deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
                 while (System.nanoTime() < deadline
                     && (varde.admin().deadLetters(VardeCrypto.wireTopic(FAIL_TOPIC), 5).size() < 2
-                        || varde.admin().deadLetters(VardeCrypto.wireTopic(TAX_TOPIC), 5).isEmpty())) {
+                        || varde.admin().deadLetters(VardeCrypto.wireTopic(CUSTOMER_TOPIC), 5).isEmpty())) {
                     Thread.sleep(20);
                 }
                 var failDls = varde.admin().deadLetters(VardeCrypto.wireTopic(FAIL_TOPIC), 5);
@@ -185,48 +185,48 @@ class VardeCryptoTest {
                 for (var dl : failDls) {
                     assertThat(dl.lastError())
                         .doesNotContain("11223344556")
-                        .doesNotContain("Ola Nordmann");
+                        .doesNotContain("Jane Doe");
                     // Per-attempt history is fed from the same scrubbed error, so it never holds PII either
                     var attempts = varde.admin().attemptErrors(dl.taskId());
                     assertThat(attempts).isNotEmpty();
                     for (var attempt : attempts) {
                         assertThat(attempt.error())
                             .doesNotContain("11223344556")
-                            .doesNotContain("Ola Nordmann");
+                            .doesNotContain("Jane Doe");
                     }
                 }
-                var taxDls = varde.admin().deadLetters(VardeCrypto.wireTopic(TAX_TOPIC), 5);
-                assertThat(taxDls).hasSize(1);
-                assertThat(taxDls.getFirst().lastError()).doesNotContain("ola@secret.no");
+                var customerDls = varde.admin().deadLetters(VardeCrypto.wireTopic(CUSTOMER_TOPIC), 5);
+                assertThat(customerDls).hasSize(1);
+                assertThat(customerDls.getFirst().lastError()).doesNotContain("jane@secret.example");
 
                 // 3) GDPR crypto-shredding: pause topic, enqueue task, shred key, resume -> auto-cancelled AND tokenization key destroyed!
-                varde.admin().pause(VardeCrypto.wireTopic(TAX_TOPIC));
+                varde.admin().pause(VardeCrypto.wireTopic(CUSTOMER_TOPIC));
                 varde.push(crypto.encryptDraft(
-                    TAX_TOPIC,
-                    "subj-kari",
+                    CUSTOMER_TOPIC,
+                    "subj-john",
                     "99887766554",
-                    new TaxPayload("99887766554", "Kari Nordmann", 500),
-                    Map.of("email", "kari@example.no"),
+                    new CustomerPayload("99887766554", "John Doe", 500),
+                    Map.of("email", "john@example.com"),
                     io.github.khopland.varde.Insertion.APPEND,
                     Duration.ZERO
                 ));
-                keyStore.shred("subj-kari");
-                varde.admin().resume(VardeCrypto.wireTopic(TAX_TOPIC));
+                keyStore.shred("subj-john");
+                varde.admin().resume(VardeCrypto.wireTopic(CUSTOMER_TOPIC));
 
-                assertThatThrownBy(() -> crypto.tokenizeIdentifier("subj-kari", "99887766554"))
+                assertThatThrownBy(() -> crypto.tokenizeIdentifier("subj-john", "99887766554"))
                     .isInstanceOf(SubjectShreddedException.class);
 
                 deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
                 boolean sawCancelled = false;
                 while (System.nanoTime() < deadline && !sawCancelled) {
-                    var outcomes = varde.admin().recentOutcomes(VardeCrypto.wireTopic(TAX_TOPIC), 20);
+                    var outcomes = varde.admin().recentOutcomes(VardeCrypto.wireTopic(CUSTOMER_TOPIC), 20);
                     sawCancelled = outcomes.stream().anyMatch(o -> o.outcome() == VardeAdmin.Outcome.CANCELLED);
                     if (!sawCancelled) {
                         Thread.sleep(25);
                     }
                 }
                 assertThat(sawCancelled).isTrue();
-                assertThat(received).noneMatch(t -> "subj-kari".equals(t.subjectId()));
+                assertThat(received).noneMatch(t -> "subj-john".equals(t.subjectId()));
             } finally {
                 varde.close();
             }
@@ -235,7 +235,7 @@ class VardeCryptoTest {
 
     @Test
     void batchHandlerRunsAPlaintextPipelineOnAnEncryptedTopicAndDecidesTasksItCannotOpen() throws Exception {
-        TopicRef<TaxPayload> taxBatch = TopicRef.of("tax-batch", TaxPayload.class);
+        TopicRef<CustomerPayload> customerBatch = TopicRef.of("customer-batch", CustomerPayload.class);
         TaskKey<String> subject = TaskKey.of("subject");
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             PostgresKeyStore keyStore = new PostgresKeyStore(db.dataSource(), KeyWrapper.aesGcm(KEK_1), SUBJECT_HASH_KEY);
@@ -245,23 +245,23 @@ class VardeCryptoTest {
             List<String> seen = new CopyOnWriteArrayList<>();
             List<Integer> batchSizes = new CopyOnWriteArrayList<>();
             // Written against the logical payload type, exactly as it would be for a plaintext topic.
-            Pipeline<TaxPayload> pipeline = Pipeline.<TaxPayload>builder()
+            Pipeline<CustomerPayload> pipeline = Pipeline.<CustomerPayload>builder()
                 .withBatch((tasks, supplement) -> {
                     batchSizes.add(tasks.size());
                     return Map.of();
                 })
                 .provideEach(subject, task -> VardeCrypto.decrypted(task).subjectId())
                 .requireEach(subject, (task, subjectId) -> {
-                    TaxPayload payload = Objects.requireNonNull(task.payload());
-                    if (payload.amountNok() < 0) {
-                        throw new IllegalStateException("Negative amount for " + payload.fnr() + " " + payload.fullName());
+                    CustomerPayload payload = Objects.requireNonNull(task.payload());
+                    if (payload.amountCents() < 0) {
+                        throw new IllegalStateException("Negative amount for " + payload.nationalId() + " " + payload.fullName());
                     }
-                    if (payload.amountNok() == 0) {
-                        return Decision.deadLetter(new IllegalArgumentException("Invalid fnr " + payload.fnr()));
+                    if (payload.amountCents() == 0) {
+                        return Decision.deadLetter(new IllegalArgumentException("Invalid national id " + payload.nationalId()));
                     }
-                    VardeCrypto.DecryptedTask<TaxPayload> decrypted = VardeCrypto.decrypted(task);
+                    VardeCrypto.DecryptedTask<CustomerPayload> decrypted = VardeCrypto.decrypted(task);
                     assertThat(task.identifier()).startsWith("tok:");
-                    seen.add(subjectId + "|" + decrypted.rawIdentifier() + "|" + payload.amountNok()
+                    seen.add(subjectId + "|" + decrypted.rawIdentifier() + "|" + payload.amountCents()
                         + "|" + decrypted.sensitiveHeaders().get("email"));
                     return Decision.success();
                 })
@@ -272,52 +272,52 @@ class VardeCryptoTest {
                 .managePartitions(false)
                 .heartbeatInterval(Duration.ofMillis(100))
                 .nodeLease(Duration.ofSeconds(2))
-                .topicBatch(VardeCrypto.wireTopic(taxBatch), TopicOptions.builder()
+                .topicBatch(VardeCrypto.wireTopic(customerBatch), TopicOptions.builder()
                     .retryPolicy(RetryPolicy.none())
                     .concurrency(1)
                     .batchSize(16)
                     .pollInterval(Duration.ofMillis(20))
-                    .build(), crypto.decryptingBatchHandler(taxBatch, pipeline))
+                    .build(), crypto.decryptingBatchHandler(customerBatch, pipeline))
                 .build();
 
             // Everything is queued before the node starts so it arrives as one batch.
             for (int amount : new int[] {100, 101, 102, 0, -1}) {
-                varde.push(crypto.encryptDraft(taxBatch, "subj-ola", "11223344556",
-                    new TaxPayload("11223344556", "Ola Nordmann", amount), Map.of("email", "ola@example.no")));
+                varde.push(crypto.encryptDraft(customerBatch, "subj-jane", "11223344556",
+                    new CustomerPayload("11223344556", "Jane Doe", amount), Map.of("email", "jane@example.com")));
             }
-            varde.push(crypto.encryptDraft(taxBatch, "subj-kari", "99887766554",
-                new TaxPayload("99887766554", "Kari Nordmann", 7), Map.of()));
-            keyStore.shred("subj-kari");
-            varde.push(TaskDraft.of(VardeCrypto.wireTopic(taxBatch), "tok:forged", new byte[] {1, 2, 3}));
+            varde.push(crypto.encryptDraft(customerBatch, "subj-john", "99887766554",
+                new CustomerPayload("99887766554", "John Doe", 7), Map.of()));
+            keyStore.shred("subj-john");
+            varde.push(TaskDraft.of(VardeCrypto.wireTopic(customerBatch), "tok:forged", new byte[] {1, 2, 3}));
 
             varde.start();
             try {
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
                 while (System.nanoTime() < deadline
-                    && (varde.admin().deadLetters(VardeCrypto.wireTopic(taxBatch), 10).size() < 3
-                        || varde.admin().recentOutcomes(VardeCrypto.wireTopic(taxBatch), 10).size() < 4)) {
+                    && (varde.admin().deadLetters(VardeCrypto.wireTopic(customerBatch), 10).size() < 3
+                        || varde.admin().recentOutcomes(VardeCrypto.wireTopic(customerBatch), 10).size() < 4)) {
                     Thread.sleep(20);
                 }
 
                 assertThat(batchSizes).containsExactly(5);
                 assertThat(seen).containsExactlyInAnyOrder(
-                    "subj-ola|11223344556|100|ola@example.no",
-                    "subj-ola|11223344556|101|ola@example.no",
-                    "subj-ola|11223344556|102|ola@example.no");
-                assertThat(varde.admin().recentOutcomes(VardeCrypto.wireTopic(taxBatch), 10))
+                    "subj-jane|11223344556|100|jane@example.com",
+                    "subj-jane|11223344556|101|jane@example.com",
+                    "subj-jane|11223344556|102|jane@example.com");
+                assertThat(varde.admin().recentOutcomes(VardeCrypto.wireTopic(customerBatch), 10))
                     .extracting(VardeAdmin.CompletedTask::outcome)
                     .containsExactlyInAnyOrder(
                         VardeAdmin.Outcome.SUCCEEDED,
                         VardeAdmin.Outcome.SUCCEEDED,
                         VardeAdmin.Outcome.SUCCEEDED,
                         VardeAdmin.Outcome.CANCELLED);
-                var deadLetters = varde.admin().deadLetters(VardeCrypto.wireTopic(taxBatch), 10);
+                var deadLetters = varde.admin().deadLetters(VardeCrypto.wireTopic(customerBatch), 10);
                 assertThat(deadLetters).hasSize(3);
                 for (var dl : deadLetters) {
                     assertThat(dl.lastError())
                         .isNotBlank()
                         .doesNotContain("11223344556")
-                        .doesNotContain("Nordmann");
+                        .doesNotContain("Doe");
                 }
             } finally {
                 varde.close();
@@ -331,7 +331,7 @@ class VardeCryptoTest {
 
     @Test
     void scrubsFilteredReasonsProgressMessagesNullBatchResultsAndRetriesTransientKeyErrors() throws Exception {
-        TopicRef<String> filteredTopic = TopicRef.of("tax-filtered", String.class);
+        TopicRef<String> filteredTopic = TopicRef.of("customer-filtered", String.class);
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             PostgresKeyStore keyStore = new PostgresKeyStore(db.dataSource(), KeyWrapper.aesGcm(KEK_1), SUBJECT_HASH_KEY);
             PostgresKeyStore.migrate(db.dataSource());
@@ -340,7 +340,7 @@ class VardeCryptoTest {
             // 1) Decision.filtered reason is redacted so PII never reaches task_outcome.last_error,
             //    and DecryptedView.reportProgress omits free-form messages.
             var singleHandler = crypto.decryptingHandler(filteredTopic, task ->
-                Decision.filtered("Customer 11223344556 Ola Nordmann inactive"));
+                Decision.filtered("Customer 11223344556 Jane Doe inactive"));
             TaskDraft<byte[]> draft = crypto.encryptDraft(filteredTopic, "subj-1", "11223344556", "hello", Map.of());
             TestTask<byte[]> wire = TestTask.of(VardeCrypto.wireTopic(filteredTopic), draft.identifier(), draft.payload());
             Decision filteredDecision = singleHandler.handle(wire);
@@ -348,7 +348,7 @@ class VardeCryptoTest {
                 assertThat(f.reason()).isEqualTo("Redacted"));
 
             var batchProgressAndFilter = crypto.decryptingBatchHandler(filteredTopic, batch -> {
-                batch.getFirst().reportProgress(50, "Processing Ola Nordmann 11223344556");
+                batch.getFirst().reportProgress(50, "Processing Jane Doe 11223344556");
                 return Map.of(batch.getFirst().id(), Decision.filtered("Skip 11223344556"));
             });
             Map<Long, Decision> batchOut = batchProgressAndFilter.handle(List.of(wire));
@@ -409,7 +409,7 @@ class VardeCryptoTest {
             VardeCrypto nullScrubber = new VardeCrypto(keyStore, PayloadCodecs.builtIn(), VardeCrypto.OnShredded.CANCEL,
                 t -> null);
             Decision scrubbedByDefault = nullScrubber.decryptingHandler(filteredTopic, t -> {
-                throw new IllegalStateException("Ola Nordmann 11223344556");
+                throw new IllegalStateException("Jane Doe 11223344556");
             }).handle(wire);
             assertThat(scrubbedByDefault).isInstanceOfSatisfying(Decision.Retry.class, r -> {
                 assertThat(r.cause()).isInstanceOf(VardeCrypto.RedactedException.class);

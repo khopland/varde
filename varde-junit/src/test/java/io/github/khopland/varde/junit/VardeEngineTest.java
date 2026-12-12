@@ -228,7 +228,7 @@ class VardeEngineTest {
     void singularShardedClaimNeverOverlapsSameIdentifier() {
         List<TaskDraft<String>> drafts = new java.util.ArrayList<>();
         for (int i = 0; i < 60; i++) {
-            drafts.add(TaskDraft.of(SINGULAR_EVENTS, "fnr-" + (i % 5), "ev-" + i));
+            drafts.add(TaskDraft.of(SINGULAR_EVENTS, "customer-" + (i % 5), "ev-" + i));
         }
         varde.varde().pushAll(drafts);
 

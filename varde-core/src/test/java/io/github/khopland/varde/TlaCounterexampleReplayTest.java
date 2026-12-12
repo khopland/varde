@@ -108,10 +108,10 @@ class TlaCounterexampleReplayTest {
             short topicId = ensureTopic(conn, "tla-coalesce-mixed", Ordering.SINGULAR);
             long nodeId = registerNode(conn, "coal-node", 60_000);
 
-            long appendId = pushSimple(conn, topicId, "fnr-77", "append-1", false);
-            long coal1 = pushSimple(conn, topicId, "fnr-77", "coal-1", true);
-            long coal2 = pushSimple(conn, topicId, "fnr-77", "coal-2", true);
-            long append2 = pushSimple(conn, topicId, "fnr-77", "append-2", false);
+            long appendId = pushSimple(conn, topicId, "customer-77", "append-1", false);
+            long coal1 = pushSimple(conn, topicId, "customer-77", "coal-1", true);
+            long coal2 = pushSimple(conn, topicId, "customer-77", "coal-2", true);
+            long append2 = pushSimple(conn, topicId, "customer-77", "append-2", false);
 
             assertThat(coal1).isNotEqualTo(appendId);
             assertThat(coal2).isEqualTo(coal1);
@@ -123,7 +123,7 @@ class TlaCounterexampleReplayTest {
                 new short[] { 0 }, new String[] { "retry" }, new Long[] { 60_000L });
 
             // Another COALESCE merges cleanly into the still-never-claimed coal1 row (not appendId!)
-            long coal3 = pushSimple(conn, topicId, "fnr-77", "coal-3", true);
+            long coal3 = pushSimple(conn, topicId, "customer-77", "coal-3", true);
             assertThat(coal3).isEqualTo(coal1);
         }
     }

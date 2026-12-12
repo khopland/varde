@@ -88,7 +88,7 @@ class VardeBenchmarkSmokeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"0", "-1", "", "fast", "1.5"})
+    @ValueSource(strings = {"-1", "", "fast", "1.5"})
     void rejectsInvalidRates(String text) {
         assertThatThrownBy(() -> VardeBenchmark.parseArgs(new String[] {"--duration=1m", "--rate=" + text}))
             .isInstanceOf(IllegalArgumentException.class)
@@ -99,7 +99,9 @@ class VardeBenchmarkSmokeTest {
     void sustainedOptionsRejectNonPositiveValues() {
         assertThatThrownBy(() -> SustainedBenchmark.Options.of(Duration.ZERO, 10, 1))
             .isInstanceOf(IllegalArgumentException.class);
+        // A rate of 0 is a drain-only backlog run, which needs something to drain
         assertThatThrownBy(() -> SustainedBenchmark.Options.of(Duration.ofSeconds(1), 0, 1))
-            .isInstanceOf(IllegalArgumentException.class);
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--seed-ready");
     }
 }

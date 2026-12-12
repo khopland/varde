@@ -1,0 +1,8 @@
+# Only the packaged harness goes into the image
+*
+!target/varde-bench.jar
+!target/lib/
+# Embedded Postgres binaries for other platforms (the image is linux/amd64)
+target/lib/embedded-postgres-binaries-darwin-*
+target/lib/embedded-postgres-binaries-windows-*
+target/lib/embedded-postgres-binaries-linux-amd64-alpine-*

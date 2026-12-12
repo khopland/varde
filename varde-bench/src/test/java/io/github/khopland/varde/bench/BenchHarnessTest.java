@@ -1,0 +1,243 @@
+package io.github.khopland.varde.bench;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+
+import org.HdrHistogram.Histogram;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
+
+class BenchHarnessTest {
+
+    @Test
+    void costScenarioMeasuresEveryPhaseAndWritesABundle(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("cost");
+        VardeBenchmark.main(new String[] {"--scenario=cost", "--tasks=1000", "--out=" + out, "--fingerprint=environment=test"});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        assertThat(summary.get("scenario").asString()).isEqualTo("cost");
+        assertThat(summary.get("phases")).hasSize(5);
+        for (JsonNode phase : summary.get("phases")) {
+            assertThat(phase.get("executed").asLong()).as(phase.get("name").asString()).isEqualTo(phase.get("enqueued").asLong());
+            assertThat(phase.get("drain").get("roundTrips").asLong()).isPositive();
+        }
+        JsonNode metrics = summary.get("metrics");
+        assertThat(metrics.get("all.drain.roundTrips").asDouble()).isPositive();
+        assertThat(metrics.get("all.push.walBytes").asDouble()).isPositive();
+        // Pushing everything before the worker starts means coalesce pushes mostly merge
+        JsonNode coalesce = summary.get("phases").get(3);
+        assertThat(coalesce.get("enqueued").asLong()).isLessThan(coalesce.get("pushed").asLong());
+
+        assertThat(BenchJson.read(out.resolve("fingerprint.json")).get("environment").asString()).isEqualTo("test");
+        JsonNode meta = BenchJson.read(out.resolve("meta.json"));
+        assertThat(meta.get("scenario").asString()).isEqualTo("cost");
+        assertThat(meta.get("endedAt").isNull()).isFalse();
+        assertThat(meta.get("vardeCore").asString()).isNotBlank();
+    }
+
+    @Test
+    void singularSweepMeasuresEveryCellWhileHoldersKeepRunning(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("sweep");
+        VardeBenchmark.main(new String[] {"--scenario=singular-sweep", "--tasks=300", "--sweep-keys=10,1k",
+            "--sweep-active=4,64", "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        assertThat(summary.get("scenario").asString()).isEqualTo("singular-sweep");
+        assertThat(summary.get("cells")).hasSize(4);
+        for (JsonNode cell : summary.get("cells")) {
+            assertThat(cell.get("executed").asLong()).isEqualTo(300);
+        }
+        JsonNode metrics = summary.get("metrics");
+        assertThat(metrics.get("k10.a4.roundTrips").asDouble()).isPositive();
+        assertThat(metrics.get("k1000.a64.roundTrips").asDouble()).isPositive();
+        if (summary.get("statements").asBoolean()) {
+            assertThat(metrics.get("k10.a64.buffersPerClaim").asDouble()).isPositive();
+            assertThat(metrics.get("k10.growth.buffersPerClaim").asDouble()).isPositive();
+        }
+    }
+
+    @Test
+    void loadRunWritesTimeSeriesAndMeasuresLatencyFromIntendedPushTime(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("smoke");
+        VardeBenchmark.main(new String[] {"--scenario=smoke", "--duration=4s", "--rate=200", "--warmup=1s",
+            "--sample-interval=1s", "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        assertThat(summary.get("executed").asLong()).isEqualTo(summary.get("pushed").asLong()).isGreaterThan(500);
+        assertThat(summary.get("warmupSeconds").asDouble()).isGreaterThan(0.9);
+        assertThat(summary.get("p50Ms").asDouble()).isPositive();
+        assertThat(summary.get("latencyHistogram").asString()).isNotBlank();
+        assertThat(summary.get("singularOverlaps").asInt()).isZero();
+
+        List<String> series = Files.readAllLines(out.resolve("series.jsonl"), StandardCharsets.UTF_8);
+        assertThat(series).hasSizeGreaterThanOrEqualTo(4);
+        assertThat(series).anyMatch(l -> l.contains("\"phase\":\"warmup\"")).anyMatch(l -> l.contains("\"phase\":\"run\""));
+    }
+
+    @Test
+    void producerAndWorkerJvmsCoordinateThroughTheDatabaseAndMerge(@TempDir Path tmp) throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            String url = db.dataSource().getJdbcUrl();
+            List<String> common = List.of("--jdbc-url=" + url, "--user=postgres", "--password=", "--allow-any-database",
+                "--run-id=split-1", "--scenario=smoke", "--duration=3s", "--rate=150", "--sample-interval=1s");
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<?> worker = pool.submit(() -> {
+                    VardeBenchmark.main(args(common, "--role=worker", "--nodes=2", "--out=" + tmp.resolve("worker")));
+                    return null;
+                });
+                Future<?> producer = pool.submit(() -> {
+                    VardeBenchmark.main(args(common, "--role=producer", "--out=" + tmp.resolve("producer")));
+                    return null;
+                });
+                producer.get(2, TimeUnit.MINUTES);
+                worker.get(1, TimeUnit.MINUTES);
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+
+        JsonNode producer = BenchJson.read(tmp.resolve("producer/summary.json"));
+        JsonNode worker = BenchJson.read(tmp.resolve("worker/summary.json"));
+        assertThat(producer.get("role").asString()).isEqualTo("producer");
+        assertThat(worker.get("role").asString()).isEqualTo("worker");
+        assertThat(worker.get("executed").asLong()).isEqualTo(producer.get("pushed").asLong());
+
+        Merge.run(new String[] {"--out=" + tmp.resolve("merged"), tmp.resolve("producer").toString(),
+            tmp.resolve("worker").toString()});
+        JsonNode merged = BenchJson.read(tmp.resolve("merged/summary.json"));
+        assertThat(merged.get("role").asString()).isEqualTo("merged");
+        assertThat(merged.get("executed").asLong()).isEqualTo(producer.get("pushed").asLong());
+        assertThat(merged.get("p99Ms").asDouble()).isPositive();
+        assertThat(merged.get("workers")).hasSize(1);
+        assertThat(tmp.resolve("merged/workers/0.series.jsonl")).exists();
+    }
+
+    @Test
+    void refusesExternalDatabasesWithoutBenchInTheName() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            assertThatThrownBy(() -> VardeBenchmark.main(new String[] {"--jdbc-url=" + db.dataSource().getJdbcUrl(),
+                "--user=postgres", "--password=", "--scenario=cost", "--tasks=100"}))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("--allow-any-database");
+        }
+    }
+
+    @Test
+    void scenarioPresetsGoFirstSoArgumentsOverrideThem() {
+        VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(new String[] {"--scenario=soak-1h", "--rate=600"});
+        assertThat(cfg.scenario()).isEqualTo("soak-1h");
+        assertThat(cfg.rate()).isEqualTo(600);
+        assertThat(cfg.duration()).hasHours(1);
+        assertThat(cfg.warmup()).hasMinutes(2);
+
+        VardeBenchmark.Config backlog = VardeBenchmark.parseArgs(new String[] {"--scenario=backlog-10m"});
+        assertThat(backlog.seedReady()).isEqualTo(10_000_000L);
+        assertThat(backlog.rate()).isZero();
+
+        VardeBenchmark.Config sweep = VardeBenchmark.parseArgs(new String[] {"--scenario=singular-sweep", "--sweep-keys=10,2k"});
+        SweepScenario.Options sweepOptions = SweepScenario.Options.from(sweep.args(), sweep.tasks());
+        assertThat(sweepOptions.keys()).containsExactly(10, 2_000);
+        assertThat(sweepOptions.active()).isEqualTo(SweepScenario.Options.DEFAULT_ACTIVE);
+        assertThat(sweepOptions.tasks()).isEqualTo(20_000);
+
+        assertThat(VardeBenchmark.parseArgs(new String[0]).scenario()).isEqualTo("matrix");
+        assertThat(VardeBenchmark.parseArgs(new String[] {"--duration=1m"}).scenario()).isEqualTo("sustained");
+        assertThatThrownBy(() -> VardeBenchmark.parseArgs(new String[] {"--scenario=nope"}))
+            .hasMessageContaining("Known:");
+        assertThatThrownBy(() -> VardeBenchmark.parseArgs(new String[] {"--role=worker"}))
+            .hasMessageContaining("--run-id");
+        assertThat(VardeBenchmark.parseArgs(new String[] {"--password=secret"}).args()).containsExactly("--password=***");
+        assertThat(VardeBenchmark.parseArgs(new String[] {"--fingerprint=Disk=NV3"}).fingerprintExtras())
+            .containsEntry("disk", "NV3");
+    }
+
+    @Test
+    void parsesCounts() {
+        assertThat(VardeBenchmark.parseCount("1000")).isEqualTo(1_000);
+        assertThat(VardeBenchmark.parseCount("500k")).isEqualTo(500_000);
+        assertThat(VardeBenchmark.parseCount("10M")).isEqualTo(10_000_000);
+        assertThat(VardeBenchmark.parseCount("1_000_000")).isEqualTo(1_000_000);
+        assertThatThrownBy(() -> VardeBenchmark.parseCount("lots")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void latencyCountsFromTheIntendedTimeSoAStalledPusherShows() {
+        LatencyRecorder recorder = new LatencyRecorder();
+        long intended = LatencyRecorder.epochNanos() - 50_000_000L;
+        recorder.recordSince(intended);
+        Histogram total = recorder.total();
+        assertThat(LatencyRecorder.ms(total, 50)).isCloseTo(50.0, within(5.0));
+
+        Histogram decoded = LatencyRecorder.decode(LatencyRecorder.encode(total));
+        assertThat(decoded.getTotalCount()).isEqualTo(1);
+        assertThat(LatencyRecorder.ms(decoded, 99)).isEqualTo(LatencyRecorder.ms(total, 99));
+
+        recorder.enabled(false);
+        recorder.recordSince(intended);
+        assertThat(recorder.total().getTotalCount()).isEqualTo(1);
+    }
+
+    @Test
+    void compareFlagsOnlyIncreasesBeyondBothThresholdAndNoise() {
+        List<Map<String, Double>> a = List.of(
+            Map.of("all.drain.roundTrips", 1.00, "all.drain.walRecordBytes", 1000.0, "all.drain.walBytes", 2000.0),
+            Map.of("all.drain.roundTrips", 1.00, "all.drain.walRecordBytes", 1010.0, "all.drain.walBytes", 2100.0));
+        List<Map<String, Double>> b = List.of(
+            Map.of("all.drain.roundTrips", 1.20, "all.drain.walRecordBytes", 1012.0, "all.drain.walBytes", 9000.0),
+            Map.of("all.drain.roundTrips", 1.20, "all.drain.walRecordBytes", 1013.0, "all.drain.walBytes", 9000.0));
+        Compare.Result r = Compare.compare("main", a, "head", b, Compare.DEFAULT_THRESHOLDS);
+
+        assertThat(verdict(r, "all.drain.roundTrips")).isEqualTo("regressed");
+        // +0.7%: under the 2% threshold
+        assertThat(verdict(r, "all.drain.walRecordBytes")).isEqualTo("same");
+        // walBytes includes full-page images, so it is shown but never fails
+        assertThat(verdict(r, "all.drain.walBytes")).isEqualTo("info");
+        assertThat(r.regressed()).isTrue();
+
+        Compare.Result aa = Compare.compare("main", a, "main", a, Compare.DEFAULT_THRESHOLDS);
+        assertThat(aa.regressed()).isFalse();
+        assertThat(Compare.markdown(r, List.of(), List.of())).contains("all.drain.roundTrips", "worse");
+    }
+
+    @Test
+    void compareTreatsChangesInsideTheNoiseAsUnchanged() {
+        // A's own runs spread 30%: a 20% rise in B is inside that noise
+        List<Map<String, Double>> a = List.of(Map.of("all.drain.statements", 1.0), Map.of("all.drain.statements", 1.3));
+        List<Map<String, Double>> b = List.of(Map.of("all.drain.statements", 1.38), Map.of("all.drain.statements", 1.38));
+        assertThat(verdict(Compare.compare("a", a, "b", b, Compare.DEFAULT_THRESHOLDS), "all.drain.statements"))
+            .isEqualTo("same");
+    }
+
+    @Test
+    void compareGatesNothingWithASingleRunPerSide() {
+        List<Map<String, Double>> a = List.of(Map.of("all.drain.roundTrips", 1.0));
+        List<Map<String, Double>> b = List.of(Map.of("all.drain.roundTrips", 1.5));
+        Compare.Result r = Compare.compare("a", a, "b", b, Compare.DEFAULT_THRESHOLDS);
+        assertThat(r.regressed()).isFalse();
+        assertThat(verdict(r, "all.drain.roundTrips")).isEqualTo("info");
+        assertThat(r.warnings()).anyMatch(w -> w.contains("nothing is gated"));
+    }
+
+    private static String verdict(Compare.Result r, String metric) {
+        return r.rows().stream().filter(x -> x.metric().equals(metric)).findFirst().orElseThrow().verdict();
+    }
+
+    private static String[] args(List<String> common, String... more) {
+        return java.util.stream.Stream.concat(common.stream(), java.util.Arrays.stream(more)).toArray(String[]::new);
+    }
+}

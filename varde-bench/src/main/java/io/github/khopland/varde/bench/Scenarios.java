@@ -1,0 +1,83 @@
+package io.github.khopland.varde.bench;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Named presets for {@code --scenario}. A preset is a list of arguments put in front of the ones given, so
+ * anything on the command line overrides it: {@code --scenario=soak-1h --rate=600} runs the 1-hour soak at
+ * 600 tasks/s.
+ */
+final class Scenarios {
+
+    enum Kind {
+        /** The original end-to-end matrix: six short scenarios on fresh databases. */
+        MATRIX,
+        /** {@link CostScenario}: per-task database cost of a fixed mix, for A/B comparisons. */
+        COST,
+        /** {@link SustainedBenchmark}: a fixed-rate or drain-only load run with a time series. */
+        LOAD,
+        /** {@link SweepScenario}: SINGULAR claim cost against running-task and key counts. */
+        SWEEP
+    }
+
+    record Preset(Kind kind, List<String> args, String description) {}
+
+    static final Map<String, Preset> PRESETS = presets();
+
+    private Scenarios() {}
+
+    private static Map<String, Preset> presets() {
+        Map<String, Preset> p = new LinkedHashMap<>();
+        p.put("matrix", new Preset(Kind.MATRIX, List.of(),
+            "FIFO, SINGULAR, COALESCE and wake-up latency on small fresh databases"));
+        p.put("cost", new Preset(Kind.COST, List.of("--tasks=20000"),
+            "Per-task WAL, round trips, statements and buffers for a fixed 20k-task mix (A/B gate)"));
+        p.put("singular-sweep", new Preset(Kind.SWEEP, List.of("--tasks=20000"),
+            "SINGULAR claim cost with 64 to 10k tasks running, over 100 to 100k keys (--sweep-active, --sweep-keys)"));
+        p.put("smoke", new Preset(Kind.LOAD, List.of("--duration=30s", "--rate=200", "--nodes=1"),
+            "30 s at 200/s: checks the load path end to end"));
+        p.put("sustained", new Preset(Kind.LOAD, List.of("--duration=10m", "--rate=1000", "--nodes=2"),
+            "10 min at 1,000/s, 70/30 FIFO/SINGULAR with 2% retries"));
+        p.put("soak-1h", new Preset(Kind.LOAD, List.of("--duration=1h", "--warmup=2m", "--rate=1000", "--nodes=2"),
+            "1 h at a fixed rate after 2 min of warmup; set --rate to a share of the knee"));
+        p.put("soak-24h", new Preset(Kind.LOAD, List.of("--duration=24h", "--warmup=2m", "--rate=1000", "--nodes=2"),
+            "24 h at a fixed rate: bloat, autovacuum and partition rollover over a day"));
+        p.put("backlog", new Preset(Kind.LOAD,
+            List.of("--seed-ready=1m", "--rate=0", "--nodes=4", "--duration=6h"),
+            "Seed 1M ready tasks, then drain them with 4 nodes (--duration caps the drain)"));
+        p.put("backlog-10m", new Preset(Kind.LOAD,
+            List.of("--seed-ready=10m", "--rate=0", "--nodes=4", "--duration=12h"),
+            "Seed 10M ready tasks, then drain them with 4 nodes"));
+        return Map.copyOf(p);
+    }
+
+    static Kind kind(String scenario) {
+        Preset preset = PRESETS.get(scenario);
+        if (preset == null) {
+            throw new IllegalArgumentException("Unknown --scenario=" + scenario + ". Known: "
+                + String.join(", ", new java.util.TreeSet<>(PRESETS.keySet())));
+        }
+        return preset.kind();
+    }
+
+    /** The arguments with the {@code --scenario} preset's in front (the last {@code --scenario} wins). */
+    static List<String> expand(List<String> args) {
+        String scenario = null;
+        for (String arg : args) {
+            if (arg.startsWith("--scenario=")) {
+                scenario = arg.substring("--scenario=".length());
+            }
+        }
+        if (scenario == null) {
+            return List.copyOf(args);
+        }
+        kind(scenario);
+        Preset preset = PRESETS.get(scenario);
+        List<String> out = new ArrayList<>(preset == null ? List.of() : preset.args());
+        out.addAll(args);
+        return out;
+    }
+}

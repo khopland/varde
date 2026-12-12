@@ -14,8 +14,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -68,6 +70,10 @@ public final class VardeBenchmark {
 
     private VardeBenchmark() {}
 
+    /**
+     * Everything the command line sets. The short constructors keep older callers and tests working; the
+     * load-run settings ({@code role} onwards) are described on {@link #parseArgs}.
+     */
     public record Config(
         int tasks,
         int latencySamples,
@@ -79,12 +85,44 @@ public final class VardeBenchmark {
         @Nullable Duration duration,
         int rate,
         @Nullable Integer prepareThreshold,
-        double simulatedRttMs
+        double simulatedRttMs,
+        String scenario,
+        @Nullable Path outDir,
+        SustainedBenchmark.Role role,
+        String runId,
+        Duration warmup,
+        long seedReady,
+        Duration sampleInterval,
+        Map<String, String> fingerprintExtras,
+        boolean dropAfter,
+        double maxLoad,
+        boolean allowAnyDatabase,
+        List<String> args
     ) {
         public Config {
             if (simulatedRttMs < 0) {
                 throw new IllegalArgumentException("--simulated-rtt-ms must be >= 0");
             }
+            fingerprintExtras = Map.copyOf(fingerprintExtras);
+            args = List.copyOf(args);
+        }
+
+        public Config(
+            int tasks,
+            int latencySamples,
+            int nodes,
+            @Nullable String jdbcUrl,
+            @Nullable String user,
+            @Nullable String password,
+            @Nullable Path jsonOut,
+            @Nullable Duration duration,
+            int rate,
+            @Nullable Integer prepareThreshold,
+            double simulatedRttMs
+        ) {
+            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold,
+                simulatedRttMs, duration == null ? "matrix" : "sustained", null, SustainedBenchmark.Role.ALL, "local",
+                Duration.ZERO, 0, Duration.ofSeconds(10), Map.of(), false, -1, false, List.of());
         }
 
         public Config(
@@ -127,6 +165,11 @@ public final class VardeBenchmark {
         ) {
             this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, null, 1_000);
         }
+
+        /** Whether this run owns the database: it resets the schema on start. Workers join someone else's. */
+        boolean resetsSchema() {
+            return role != SustainedBenchmark.Role.WORKER;
+        }
     }
 
     public record ScenarioResult(
@@ -149,24 +192,147 @@ public final class VardeBenchmark {
     ) {}
 
     public static void main(String[] args) throws Exception {
-        Config cfg = parseArgs(args);
-        Duration duration = cfg.duration();
-        if (duration != null) {
-            SustainedBenchmark.Report report =
-                SustainedBenchmark.run(cfg, SustainedBenchmark.Options.of(duration, cfg.rate(), cfg.nodes()));
-            SustainedBenchmark.print(report);
-            if (cfg.jsonOut() != null) {
-                Files.writeString(cfg.jsonOut(), SustainedBenchmark.toJson(report), StandardCharsets.UTF_8);
-                System.out.println("Wrote JSON sustained report to: " + cfg.jsonOut().toAbsolutePath());
+        if (args.length > 0 && !args[0].startsWith("--")) {
+            String[] rest = Arrays.copyOfRange(args, 1, args.length);
+            switch (args[0]) {
+                case "run" -> run(rest);
+                case "compare" -> System.exit(Compare.run(rest));
+                case "merge" -> Merge.run(rest);
+                case "fingerprint" -> fingerprint(rest);
+                default -> throw new IllegalArgumentException(
+                    "Unknown command: " + args[0] + " (run, compare, merge or fingerprint)");
             }
             return;
         }
-        List<ScenarioResult> results = runAll(cfg);
-        printTable(results);
-        if (cfg.jsonOut() != null) {
-            Files.writeString(cfg.jsonOut(), toJson(results), StandardCharsets.UTF_8);
-            System.out.println("Wrote JSON benchmark report to: " + cfg.jsonOut().toAbsolutePath());
+        run(args);
+    }
+
+    private static void run(String[] args) throws Exception {
+        Config cfg = parseArgs(args);
+        checkIdle(cfg);
+        Scenarios.Kind kind = Scenarios.kind(cfg.scenario());
+        Bundle bundle = Bundle.open(cfg.outDir(), cfg.runId(), cfg.scenario(),
+            cfg.role().name().toLowerCase(Locale.ROOT), cfg.args());
+        switch (kind) {
+            case MATRIX -> {
+                List<ScenarioResult> results = runAll(cfg);
+                printTable(results);
+                bundle.fingerprint(Fingerprint.collect(null, cfg.fingerprintExtras()));
+                bundle.summary(results);
+                writeJsonOut(cfg, BenchJson.pretty(results));
+            }
+            case COST -> {
+                CostScenario.Result result = CostScenario.run(cfg, CostScenario.Options.of(cfg.tasks()));
+                printCost(result);
+                bundle.fingerprint(Fingerprint.collect(null, cfg.fingerprintExtras()));
+                bundle.summary(result);
+                writeJsonOut(cfg, BenchJson.pretty(result));
+            }
+            case SWEEP -> {
+                SweepScenario.Result result = SweepScenario.run(cfg, SweepScenario.Options.from(cfg.args(), cfg.tasks()));
+                for (String note : result.notes()) {
+                    System.out.println("Note: " + note);
+                }
+                bundle.fingerprint(Fingerprint.collect(null, cfg.fingerprintExtras()));
+                bundle.summary(result);
+                writeJsonOut(cfg, BenchJson.pretty(result));
+            }
+            case LOAD -> {
+                Duration duration = cfg.duration();
+                if (duration == null) {
+                    throw new IllegalArgumentException("scenario " + cfg.scenario() + " needs --duration");
+                }
+                SustainedBenchmark.Options opt = new SustainedBenchmark.Options(duration, cfg.rate(), cfg.nodes(), 0.3,
+                    1_000, 0.02, 256, cfg.warmup(), cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(),
+                    Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10));
+                if (cfg.role() == SustainedBenchmark.Role.WORKER) {
+                    SustainedBenchmark.WorkerReport report = SustainedBenchmark.runWorker(cfg, opt, bundle, cfg.scenario());
+                    SustainedBenchmark.print(report);
+                    bundle.summary(report);
+                    writeJsonOut(cfg, BenchJson.pretty(report));
+                } else {
+                    SustainedBenchmark.Report report = SustainedBenchmark.run(cfg, opt, bundle, cfg.scenario());
+                    SustainedBenchmark.print(report);
+                    bundle.summary(report);
+                    writeJsonOut(cfg, SustainedBenchmark.toJson(report));
+                }
+            }
         }
+        Path out = bundle.dir();
+        if (out != null) {
+            System.out.println("Wrote bundle to: " + out.toAbsolutePath());
+        }
+    }
+
+    private static void writeJsonOut(Config cfg, String json) throws IOException {
+        Path jsonOut = cfg.jsonOut();
+        if (jsonOut != null) {
+            Files.writeString(jsonOut, json, StandardCharsets.UTF_8);
+            System.out.println("Wrote JSON report to: " + jsonOut.toAbsolutePath());
+        }
+    }
+
+    /** {@code fingerprint [--jdbc-url=... --user=... --password=...] [--fingerprint=k=v]}: prints the JSON. */
+    private static void fingerprint(String[] args) throws Exception {
+        Config cfg = parseArgs(args);
+        if (cfg.jdbcUrl() == null) {
+            System.out.print(BenchJson.pretty(Fingerprint.collect(null, cfg.fingerprintExtras())));
+            return;
+        }
+        HikariConfig hc = new HikariConfig();
+        hc.setJdbcUrl(cfg.jdbcUrl());
+        if (cfg.user() != null) {
+            hc.setUsername(cfg.user());
+        }
+        if (cfg.password() != null) {
+            hc.setPassword(cfg.password());
+        }
+        hc.setMaximumPoolSize(1);
+        try (HikariDataSource ds = new HikariDataSource(hc)) {
+            System.out.print(BenchJson.pretty(Fingerprint.collect(ds, cfg.fingerprintExtras())));
+        }
+    }
+
+    /** With {@code --max-load}, refuses to start while this machine is busier than that (load average per CPU). */
+    private static void checkIdle(Config cfg) {
+        if (cfg.maxLoad() < 0) {
+            return;
+        }
+        double load = SustainedBenchmark.loadAverage();
+        if (load > cfg.maxLoad()) {
+            throw new IllegalStateException(String.format(Locale.ROOT,
+                "This machine is busy: load average %.2f per CPU is above --max-load=%.2f. Wait, or raise the limit.",
+                load, cfg.maxLoad()));
+        }
+    }
+
+    private static void printCost(CostScenario.Result r) {
+        System.out.println();
+        System.out.printf(Locale.ROOT, "Cost per unit (push: per draft pushed; drain: per task executed), %,d tasks%n",
+            r.options().tasks());
+        System.out.printf(Locale.ROOT, "%-18s %9s %8s %8s %8s %8s %9s %9s %9s %8s%n", "Window", "Units", "WAL rec B",
+            "Records", "Commits", "B-tree", "RT", "Stmts", "Buffers", "Buf/claim");
+        System.out.println("-".repeat(108));
+        for (CostScenario.Phase p : r.phases()) {
+            printCostRow(p.name() + ".push", p.push());
+            printCostRow(p.name() + ".drain", p.drain());
+        }
+        for (String note : r.notes()) {
+            System.out.println("Note: " + note);
+        }
+        System.out.println();
+    }
+
+    private static void printCostRow(String name, CostProbe.Cost c) {
+        Map<String, Double> m = c.perUnit();
+        System.out.printf(Locale.ROOT, "%-18s %9d %8s %8s %8s %8s %9s %9s %9s %8s%n", name, c.units(),
+            fmt(m.get("walRecordBytes"), "%.0f"), fmt(m.get("walRecords"), "%.2f"), fmt(m.get("commits"), "%.3f"),
+            fmt(m.get("btreeInserts"), "%.2f"), fmt(m.get("roundTrips"), "%.3f"), fmt(m.get("statements"), "%.3f"),
+            fmt(m.get("sharedBuffers"), "%.1f"), fmt(m.get("buffersPerClaim"), "%.1f"));
+    }
+
+    private static String fmt(@Nullable Double value, String format) {
+        return value == null ? "-" : String.format(Locale.ROOT, format, value);
     }
 
     public static List<ScenarioResult> runAll(Config cfg) throws Exception {
@@ -579,29 +745,27 @@ public final class VardeBenchmark {
         System.out.println();
     }
 
-    private static String toJson(List<ScenarioResult> results) {
-        StringBuilder sb = new StringBuilder("[\n");
-        for (int i = 0; i < results.size(); i++) {
-            ScenarioResult r = results.get(i);
-            if (i > 0) {
-                sb.append(",\n");
-            }
-            sb.append(String.format(Locale.ROOT,
-                "  {\"name\":\"%s\",\"pushed\":%d,\"executed\":%d,\"coalesced\":%d,"
-                    + "\"pushPerSec\":%.1f,\"drainPerSec\":%.1f,\"walBytesPerTask\":%.1f,"
-                    + "\"runQueueBytes\":%d,\"taskBodyBytes\":%d,\"taskOutcomeBytes\":%d,"
-                    + "\"p50Ms\":%.2f,\"p95Ms\":%.2f,\"p99Ms\":%.2f,\"singularOverlaps\":%d,"
-                    + "\"pushRoundTripsPerTask\":%.3f,\"drainRoundTripsPerTask\":%.3f}",
-                r.name(), r.pushed(), r.executed(), r.coalesced(),
-                r.pushPerSec(), r.drainPerSec(), r.walBytesPerTask(),
-                r.runQueueBytes(), r.taskBodyBytes(), r.taskOutcomeBytes(),
-                r.p50Ms(), r.p95Ms(), r.p99Ms(), r.singularOverlaps(),
-                r.pushRoundTripsPerTask(), r.drainRoundTripsPerTask()));
-        }
-        return sb.append("\n]\n").toString();
-    }
-
-    static Config parseArgs(String[] args) {
+    /**
+     * Parses the command line, after putting the {@code --scenario} preset's arguments in front so any argument
+     * given overrides them (see {@link Scenarios}). Besides the matrix flags:
+     *
+     * <ul>
+     *   <li>{@code --scenario=<name>}: a preset ({@code matrix}, {@code cost}, {@code smoke}, {@code sustained},
+     *       {@code soak-1h}, {@code soak-24h}, {@code backlog}, {@code backlog-10m})</li>
+     *   <li>{@code --out=<dir>}: write a result bundle there (see {@link Bundle})</li>
+     *   <li>{@code --role=all|producer|worker} and {@code --run-id=<id>}: split a load run over several JVMs</li>
+     *   <li>{@code --warmup=<duration>}: push at the rate this long before measuring</li>
+     *   <li>{@code --seed-ready=<n>}: push n ready tasks before any worker starts ({@code 10m}, {@code 500k} work)</li>
+     *   <li>{@code --sample-interval=<duration>}: time-series resolution (default 10 s)</li>
+     *   <li>{@code --fingerprint=<key>=<value>}: add a fact to the fingerprint (repeatable)</li>
+     *   <li>{@code --sweep-keys=<n,...>} and {@code --sweep-active=<n,...>}: the cells of {@code singular-sweep}</li>
+     *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>
+     *   <li>{@code --drop-after}: drop the {@code varde} and {@code varde_bench} schemas when done</li>
+     *   <li>{@code --allow-any-database}: allow a database whose name doesn't contain {@code bench}</li>
+     * </ul>
+     */
+    static Config parseArgs(String[] rawArgs) {
+        List<String> args = Scenarios.expand(Arrays.asList(rawArgs));
         int tasks = 5_000;
         int latencySamples = 60;
         int nodes = 1;
@@ -613,36 +777,115 @@ public final class VardeBenchmark {
         int rate = 1_000;
         Integer prepareThreshold = null;
         double simulatedRttMs = 0.0;
+        String scenario = null;
+        Path outDir = null;
+        SustainedBenchmark.Role role = SustainedBenchmark.Role.ALL;
+        String runId = null;
+        Duration warmup = Duration.ZERO;
+        long seedReady = 0;
+        Duration sampleInterval = Duration.ofSeconds(10);
+        Map<String, String> fingerprint = new TreeMap<>();
+        boolean dropAfter = false;
+        double maxLoad = -1;
+        boolean allowAnyDatabase = false;
 
         for (String arg : args) {
             if (arg.startsWith("--tasks=")) {
-                tasks = Integer.parseInt(arg.substring("--tasks=".length()));
+                tasks = Integer.parseInt(value(arg));
             } else if (arg.startsWith("--latency-samples=")) {
-                latencySamples = Integer.parseInt(arg.substring("--latency-samples=".length()));
+                latencySamples = Integer.parseInt(value(arg));
             } else if (arg.startsWith("--nodes=")) {
-                nodes = Integer.parseInt(arg.substring("--nodes=".length()));
+                nodes = Integer.parseInt(value(arg));
             } else if (arg.startsWith("--jdbc-url=")) {
-                jdbcUrl = arg.substring("--jdbc-url=".length());
+                jdbcUrl = value(arg);
             } else if (arg.startsWith("--user=")) {
-                user = arg.substring("--user=".length());
+                user = value(arg);
             } else if (arg.startsWith("--password=")) {
-                password = arg.substring("--password=".length());
+                password = value(arg);
             } else if (arg.startsWith("--json-out=")) {
-                jsonOut = Path.of(arg.substring("--json-out=".length()));
+                jsonOut = Path.of(value(arg));
             } else if (arg.startsWith("--duration=")) {
-                duration = parseDuration(arg.substring("--duration=".length()));
+                duration = parseDuration(value(arg));
             } else if (arg.startsWith("--rate=")) {
-                rate = parseRate(arg.substring("--rate=".length()));
+                rate = parseRate(value(arg));
             } else if (arg.startsWith("--prepare-threshold=")) {
-                prepareThreshold = Integer.parseInt(arg.substring("--prepare-threshold=".length()));
+                prepareThreshold = Integer.parseInt(value(arg));
             } else if (arg.startsWith("--simulated-rtt-ms=")) {
-                simulatedRttMs = Double.parseDouble(arg.substring("--simulated-rtt-ms=".length()));
-            } else {
+                simulatedRttMs = Double.parseDouble(value(arg));
+            } else if (arg.startsWith("--scenario=")) {
+                scenario = value(arg);
+            } else if (arg.startsWith("--out=")) {
+                outDir = Path.of(value(arg));
+            } else if (arg.startsWith("--role=")) {
+                role = SustainedBenchmark.Role.valueOf(value(arg).toUpperCase(Locale.ROOT));
+            } else if (arg.startsWith("--run-id=")) {
+                runId = value(arg);
+            } else if (arg.startsWith("--warmup=")) {
+                String w = value(arg).trim();
+                warmup = w.equals("0") ? Duration.ZERO : parseDuration(w);
+            } else if (arg.startsWith("--seed-ready=")) {
+                seedReady = parseCount(value(arg));
+            } else if (arg.startsWith("--sample-interval=")) {
+                sampleInterval = parseDuration(value(arg));
+            } else if (arg.startsWith("--fingerprint=")) {
+                String kv = value(arg);
+                int eq = kv.indexOf('=');
+                if (eq <= 0) {
+                    throw new IllegalArgumentException("--fingerprint takes key=value: " + arg);
+                }
+                fingerprint.put(kv.substring(0, eq).trim().toLowerCase(Locale.ROOT), kv.substring(eq + 1).trim());
+            } else if (arg.equals("--drop-after")) {
+                dropAfter = true;
+            } else if (arg.startsWith("--max-load=")) {
+                maxLoad = Double.parseDouble(value(arg));
+            } else if (arg.equals("--allow-any-database")) {
+                allowAnyDatabase = true;
+            } else if (!arg.startsWith("--sweep-keys=") && !arg.startsWith("--sweep-active=")) {
+                // --sweep-* are read by SweepScenario.Options.from(Config.args())
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }
+        String resolvedScenario = scenario != null ? scenario : duration != null ? "sustained" : "matrix";
+        Scenarios.kind(resolvedScenario);
+        String resolvedRunId = runId != null ? runId
+            : resolvedScenario + "-" + java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
+                .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now());
+        if (role == SustainedBenchmark.Role.WORKER && runId == null) {
+            throw new IllegalArgumentException("--role=worker needs the producer's --run-id");
+        }
         return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold,
-            simulatedRttMs);
+            simulatedRttMs, resolvedScenario, outDir, role, resolvedRunId, warmup, seedReady, sampleInterval, fingerprint,
+            dropAfter, maxLoad, allowAnyDatabase, Arrays.asList(rawArgs).stream().map(VardeBenchmark::redact).toList());
+    }
+
+    private static String value(String arg) {
+        return arg.substring(arg.indexOf('=') + 1);
+    }
+
+    private static String redact(String arg) {
+        return arg.startsWith("--password=") ? "--password=***" : arg;
+    }
+
+    /** {@code 1000}, {@code 500k} or {@code 10m} (millions). */
+    static long parseCount(String text) {
+        String t = text.trim().toLowerCase(Locale.ROOT).replace("_", "");
+        long multiplier = 1;
+        if (t.endsWith("k")) {
+            multiplier = 1_000;
+            t = t.substring(0, t.length() - 1);
+        } else if (t.endsWith("m")) {
+            multiplier = 1_000_000;
+            t = t.substring(0, t.length() - 1);
+        }
+        try {
+            long n = Long.parseLong(t) * multiplier;
+            if (n < 0) {
+                throw new IllegalArgumentException("count must not be negative: " + text);
+            }
+            return n;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Not a count: " + text, e);
+        }
     }
 
     /**
@@ -686,8 +929,8 @@ public final class VardeBenchmark {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("--rate must be a whole number of tasks per second: " + text, e);
         }
-        if (rate <= 0) {
-            throw new IllegalArgumentException("--rate must be positive: " + text);
+        if (rate < 0) {
+            throw new IllegalArgumentException("--rate must not be negative: " + text);
         }
         return rate;
     }
@@ -739,9 +982,32 @@ public final class VardeBenchmark {
         hc.setMaximumPoolSize(32);
         HikariDataSource ds = new HikariDataSource(hc);
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-            st.execute("DROP SCHEMA IF EXISTS varde CASCADE");
+            String database;
+            try (ResultSet rs = st.executeQuery("/*bench*/ SELECT current_database()")) {
+                rs.next();
+                database = rs.getString(1);
+            }
+            if (!cfg.allowAnyDatabase() && !database.toLowerCase(Locale.ROOT).contains("bench")) {
+                ds.close();
+                throw new IllegalStateException("Refusing to use database " + database + ": the benchmark drops its "
+                    + "varde schema. Use a database whose name contains 'bench', or pass --allow-any-database.");
+            }
+            if (cfg.resetsSchema()) {
+                st.execute("/*bench*/ DROP SCHEMA IF EXISTS varde CASCADE");
+            }
+        } catch (SQLException | RuntimeException e) {
+            ds.close();
+            throw e;
         }
         return new RawDb(ds, ds::close);
+    }
+
+    /** Drops what a run created in an external database ({@code --drop-after}). */
+    static void dropSchemas(DataSource ds) throws SQLException {
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("/*bench*/ DROP SCHEMA IF EXISTS varde CASCADE");
+            st.execute("/*bench*/ DROP SCHEMA IF EXISTS varde_bench CASCADE");
+        }
     }
 
     record BenchDb(RoundTripDataSource dataSource, DataSource raw, Runnable closer) implements AutoCloseable {

@@ -622,12 +622,40 @@ stress-repeat changed test classes (plus core harness tests when `varde-core`, `
 `SqlStateMachineRandomTest` soak when `varde-core` changes. The manual `flake-hunt` workflow runs whole modules under
 the same conditions.
 
-`--duration=1h --rate=1000` switches `varde-bench` to sustained load: a fixed-rate FIFO/SINGULAR mix (with 2% retries)
-for the given time, reporting push-to-start latency and, per task, transactions, WAL, SQL statements (when
-`pg_stat_statements` is preloaded), table churn and autovacuum, `run_queue` index scans and sizes, and a 60-second
-`pg_walinspect` window that attributes WAL records and B-tree inserts to each relation. Point it at a real server with
-`--jdbc-url` (it enables `pg_walinspect`, and uses `pg_stat_statements` when preloaded) and write the numbers with
-`--json-out=<file>`. [`docs/benchmark-report.html`](docs/benchmark-report.html) has the latest recorded run.
+`--scenario=<name>` picks a preset, and flags given after it override the preset's values:
+
+| Scenario | What it runs |
+|---|---|
+| `matrix` (default) | The short end-to-end matrix above on fresh embedded databases |
+| `cost` | A fixed 20,000-task mix (FIFO, retries, `SINGULAR`, `COALESCE`, fan-in batches). It reports WAL record bytes, round trips, statements, commits, index inserts and buffers per task and per claim. These numbers don't depend on the hardware |
+| `smoke`, `sustained` | 30 s at 200/s, and 10 min at 1,000/s with 2 nodes |
+| `soak-1h`, `soak-24h` | Fixed-rate load after 2 min of warmup. Set `--rate` to a share of the measured knee |
+| `backlog`, `backlog-10m` | Seed 1M or 10M ready tasks (`--seed-ready`), then drain them with 4 nodes at `--rate=0` |
+
+Load scenarios record push-to-start latency in an HdrHistogram. The latency is measured from the intended push time,
+so a stalled producer doesn't hide queueing delay. Every `--sample-interval`, they also sample queue depth, throughput,
+p50/p99/max latency, `run_queue` size, dead tuples, autovacuums, WAL and checkpoints. `--out=<dir>` writes a result
+bundle with `meta.json`, `fingerprint.json` (CPU, memory, OS, JVM, Postgres version and settings), `summary.json`,
+`series.jsonl` and `statements.jsonl`. `--json-out=<file>` still writes the single summary file.
+[`docs/benchmark-report.html`](docs/benchmark-report.html) has the latest recorded run.
+
+Point the harness at a real server with `--jdbc-url`, `--user` and `--password`. It drops and recreates the `varde`
+schema, so it refuses any database whose name doesn't contain `bench` unless you pass `--allow-any-database`. It
+enables `pg_walinspect`, and uses `pg_stat_statements` when the server preloads it. To put producers and workers on
+separate machines, start `--role=producer` with a `--run-id`, then start one or more `--role=worker --run-id=<same>`.
+They coordinate through a `varde_bench.control` table. `varde-bench merge --out=<dir> <producer> <worker>...`
+combines their bundles. `--max-load=<n>` refuses to start when the host's load average is above `n`.
+
+`scripts/bench-ab.sh` checks a core change for regressions in database cost. It builds `varde-core` at a base ref and
+from your working tree, runs the `cost` scenario with the same harness on one Postgres, alternating A B / B A, and
+prints a comparison table. A metric counts as worse only when it moves by more than both its threshold and twice the
+spread between runs of the same side:
+
+```bash
+scripts/bench-ab.sh origin/main                   # main vs your working tree (starts a postgres:17 container)
+scripts/bench-ab.sh --runs=5 --fail main HEAD     # two refs, exit 1 on a regression
+scripts/bench-ab.sh --runs=3 HEAD HEAD            # A/A: how noisy is this machine?
+```
 
 `SqlStateMachineRandomTest` (in `varde-junit`) runs seeded random sequences of every state-machine operation
 (push in all insertion modes, claim, complete, fail, later, filter, cancel, cancel-pending, revive, discard, run-now,

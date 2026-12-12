@@ -1,0 +1,69 @@
+name: bench-cost
+
+# Per-task database cost A/B for pull requests that touch varde-core or the harness: builds varde-core at the base
+# and at the PR head, runs the `cost` scenario alternately on one Postgres, and fails when WAL, round trips,
+# statements, commits, index inserts or buffers per task get worse by more than the noise and the thresholds in
+# Compare.java. These counts don't depend on runner speed, so a hosted runner is enough.
+on:
+  pull_request:
+    paths:
+      - 'varde-core/src/main/**'
+      - 'varde-bench/src/main/**'
+      - 'scripts/bench-ab.sh'
+      - '.github/workflows/bench-cost.yml'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Base ref to compare against'
+        type: string
+        default: main
+      runs:
+        description: 'Runs per side'
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-cost-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MAVEN_OPTS: >-
+    -Daether.transport.http.retryHandler.count=6
+    -Daether.transport.http.retryHandler.interval=2000
+    -Daether.transport.http.retryHandler.intervalMax=30000
+    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
+    -Dmaven.artifact.threads=3
+
+jobs:
+  cost-ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Cost A/B against the base
+        env:
+          BASE: ${{ github.base_ref || inputs.base }}
+          RUNS: ${{ inputs.runs || 3 }}
+        run: |
+          scripts/bench-ab.sh --runs="$RUNS" --fail --out="$PWD/target/bench-ab" \
+            --markdown="$RUNNER_TEMP/compare.md" "origin/$BASE"
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/compare.md" ]; then cat "$RUNNER_TEMP/compare.md" >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-cost-ab
+          path: target/bench-ab/
+          retention-days: 30

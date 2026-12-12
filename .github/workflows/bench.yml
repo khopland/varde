@@ -1,0 +1,117 @@
+name: bench
+
+# Runs one benchmark scenario on a GitHub-hosted runner, on demand only. Postgres 17 runs in a container on the same
+# 4-vCPU runner, so time-based numbers (throughput, latency) are only comparable with other GitHub runs; the
+# per-task cost numbers (WAL, round trips, statements, buffers) are comparable everywhere.
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'Scenario preset (see README: matrix, cost, smoke, sustained, soak-1h, backlog)'
+        type: choice
+        options: [smoke, cost, matrix, sustained, soak-1h, backlog]
+        default: smoke
+      ref:
+        description: 'Branch, tag or commit to benchmark'
+        type: string
+        default: main
+      args:
+        description: 'Extra harness flags, e.g. --rate=600 --nodes=4 (override the preset)'
+        type: string
+        default: ''
+      publish:
+        description: 'Commit the bundle to the bench-results branch (only when ref is main)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+env:
+  MAVEN_OPTS: >-
+    -Daether.transport.http.retryHandler.count=6
+    -Daether.transport.http.retryHandler.interval=2000
+    -Daether.transport.http.retryHandler.intervalMax=30000
+    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
+    -Dmaven.artifact.threads=3
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Package the harness
+        run: mvn -B -ntp -pl varde-bench -am package -DskipTests -Dmaven.javadoc.skip=true
+      - name: Start Postgres 17
+        run: |
+          docker run -d --name bench-pg --shm-size=1g -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=bench -e POSTGRES_DB=varde_bench postgres:17 \
+            -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.max=10000 \
+            -c shared_buffers=2GB -c max_wal_size=8GB -c checkpoint_timeout=15min \
+            -c wal_keep_size=1GB -c max_connections=200 -c track_io_timing=on
+          for _ in $(seq 1 60); do
+            docker exec bench-pg pg_isready -U postgres -d varde_bench -h 127.0.0.1 && break
+            sleep 1
+          done
+      - name: Run ${{ inputs.scenario }}
+        id: run
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          EXTRA_ARGS: ${{ inputs.args }}
+          VARDE_BENCH_FP_ENVIRONMENT: github
+          VARDE_BENCH_FP_RUNNER: ${{ runner.os }}-${{ runner.arch }}
+          VARDE_BENCH_FP_POSTGRES_HOST: 'docker postgres:17 on the runner'
+        run: |
+          name="$(date -u +%Y%m%dT%H%M%SZ)-$SCENARIO-$(git rev-parse --short=10 HEAD)"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          # EXTRA_ARGS is split into separate flags on purpose
+          # shellcheck disable=SC2086
+          java -jar varde-bench/target/varde-bench.jar --scenario="$SCENARIO" \
+            --jdbc-url=jdbc:postgresql://127.0.0.1:5432/varde_bench --user=postgres --password=bench \
+            --out="bench-out/$name" $EXTRA_ARGS | tee bench.out
+          {
+            echo "## $SCENARIO at \`$(git rev-parse --short=10 HEAD)\`"
+            echo '```'
+            tail -60 bench.out
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ steps.run.outputs.name || inputs.scenario }}
+          path: |
+            bench-out/
+            bench.out
+          retention-days: 90
+      - name: Commit the bundle to bench-results
+        if: inputs.publish && inputs.ref == 'main'
+        env:
+          NAME: ${{ steps.run.outputs.name }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git fetch --depth=1 origin bench-results; then
+            git worktree add results FETCH_HEAD
+            git -C results switch -c bench-results
+          else
+            git worktree add --orphan -b bench-results results
+          fi
+          mkdir -p results/github
+          cp -r "bench-out/$NAME" results/github/
+          git -C results add github
+          git -C results commit -q -m "github: $NAME"
+          git -C results push origin bench-results

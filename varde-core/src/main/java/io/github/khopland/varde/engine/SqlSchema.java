@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +31,19 @@ public final class SqlSchema {
     public static final SqlSchema DEFAULT = new SqlSchema(DEFAULT_NAME);
 
     private static final Pattern NAME = Pattern.compile("[a-z_][a-z0-9_]{0,50}");
+    /** Postgres reserved keywords that cannot be used unquoted as a schema name. */
+    private static final Set<String> RESERVED_KEYWORDS = Set.of(
+        "all", "analyse", "analyze", "and", "any", "array", "as", "asc", "asymmetric",
+        "both", "case", "cast", "check", "collate", "column", "constraint", "create",
+        "current_catalog", "current_date", "current_role", "current_time", "current_timestamp", "current_user",
+        "default", "deferrable", "desc", "distinct", "do", "else", "end", "except",
+        "false", "fetch", "for", "foreign", "from", "grant", "group", "having",
+        "in", "initially", "intersect", "into", "lateral", "leading", "limit", "localtime", "localtimestamp",
+        "not", "null", "offset", "on", "only", "or", "order", "placing", "primary",
+        "references", "returning", "select", "session_user", "some", "symmetric", "system_user",
+        "table", "then", "to", "trailing", "true", "union", "unique", "user", "using",
+        "variadic", "when", "where", "window", "with"
+    );
     private static final Pattern QUALIFIED = Pattern.compile("(?<![A-Za-z0-9_$.])varde\\.(?=[a-z_%\"])");
     private static final Pattern SCHEMA_LITERAL = Pattern.compile("'varde'");
     private static final Pattern CREATE_SCHEMA = Pattern.compile("(?i)(CREATE\\s+SCHEMA\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?)varde\\b");
@@ -58,6 +72,14 @@ public final class SqlSchema {
         if (!NAME.matcher(name).matches()) {
             throw new IllegalArgumentException(
                 "Schema name must match [a-z_][a-z0-9_]{0,50} (unquoted lower-case identifier): " + name);
+        }
+        if (name.startsWith("pg_")) {
+            throw new IllegalArgumentException(
+                "Schema name must not start with reserved Postgres prefix 'pg_': " + name);
+        }
+        if (RESERVED_KEYWORDS.contains(name)) {
+            throw new IllegalArgumentException(
+                "Schema name must not be a reserved Postgres keyword: " + name);
         }
         return new SqlSchema(name);
     }

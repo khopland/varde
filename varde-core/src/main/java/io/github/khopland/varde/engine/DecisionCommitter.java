@@ -217,9 +217,10 @@ final class DecisionCommitter<T> {
                     if (completed < succeeded.size()) {
                         throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
                     }
+                    java.sql.Connection hookConn = SchemaJdbc.unwrap(conn);
                     for (ActiveTaskHandle<T> h : succeededHandles) {
                         for (CommitHook hook : h.commitHooks()) {
-                            hook.onCommit(conn);
+                            hook.onCommit(hookConn);
                         }
                     }
                     engine.pushes.pushStagedBatched(conn, succeededHandles, committedPushes);

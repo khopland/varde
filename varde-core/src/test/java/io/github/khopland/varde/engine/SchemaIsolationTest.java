@@ -3,13 +3,18 @@ package io.github.khopland.varde.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import javax.sql.DataSource;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -78,6 +83,88 @@ class SchemaIsolationTest {
             .contains("CREATE SCHEMA IF NOT EXISTS tenant_a;")
             .doesNotContain("varde.");
         assertThatThrownBy(() -> SqlSchema.of("Bad-Name")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SqlSchema.of("pg_temp")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SqlSchema.of("order")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void proxyBackedDataSourceAndRewrappingTargetTheConfiguredSchema() throws Exception {
+        // Simulates Spring's TransactionAwareDataSourceProxy / LazyConnectionDataSourceProxy, which return JDK Proxy Connections
+        DataSource proxyDs = (DataSource) Proxy.newProxyInstance(
+            DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (p, method, args) -> {
+                try {
+                    Object res = method.invoke(ds, args);
+                    if (res instanceof Connection c) {
+                        return Proxy.newProxyInstance(
+                            Connection.class.getClassLoader(),
+                            new Class<?>[] {Connection.class},
+                            (cp, cm, cargs) -> {
+                                try {
+                                    return cm.invoke(c, cargs);
+                                } catch (InvocationTargetException e) {
+                                    throw e.getCause();
+                                }
+                            });
+                    }
+                    return res;
+                } catch (InvocationTargetException e) {
+                    throw e.getCause();
+                }
+            });
+
+        SqlSchema proxySchema = SqlSchema.of("iso_proxy_ds");
+        DataSource wrappedA = proxySchema.wrap(proxyDs);
+        try (Connection c = wrappedA.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT 'varde'");
+             ResultSet rs = ps.executeQuery()) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("iso_proxy_ds");
+        }
+
+        // Re-wrapping for a different schema or back to DEFAULT must switch schemas rather than sticking to the first one
+        DataSource wrappedB = SqlSchema.of("iso_rewrapped").wrap(wrappedA);
+        try (Connection c = wrappedB.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT 'varde'");
+             ResultSet rs = ps.executeQuery()) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("iso_rewrapped");
+        }
+
+        DataSource unwrapped = SqlSchema.DEFAULT.wrap(wrappedA);
+        try (Connection c = unwrapped.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT 'varde'");
+             ResultSet rs = ps.executeQuery()) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("varde");
+        }
+    }
+
+    @Test
+    void commitHookReceivesUnwrappedConnectionSoUserSqlIsNotRewritten() {
+        TopicRef<String> topic = TopicRef.of("iso-hook", String.class);
+        AtomicReference<String> hookLiteral = new AtomicReference<>();
+        TopicOptions fast = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build();
+        try (Varde varde = Varde.builder(ds)
+                .schema("iso_commit_hook")
+                .nodeName("iso-hook-node")
+                .topic(topic, fast, task -> {
+                    task.onCommit(conn -> {
+                        try (PreparedStatement ps = conn.prepareStatement("SELECT 'varde'");
+                             ResultSet rs = ps.executeQuery()) {
+                            rs.next();
+                            hookLiteral.set(rs.getString(1));
+                        }
+                    });
+                    return Decision.success();
+                })
+                .build()) {
+            varde.start();
+            varde.push(TaskDraft.of(topic, "k1", "hello"));
+            await(() -> hookLiteral.get() != null);
+            assertThat(hookLiteral.get()).isEqualTo("varde");
+        }
     }
 
     @Test

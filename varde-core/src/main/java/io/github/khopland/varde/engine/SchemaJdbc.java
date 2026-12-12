@@ -26,21 +26,44 @@ final class SchemaJdbc {
     private SchemaJdbc() {}
 
     static DataSource wrap(DataSource dataSource, SqlSchema schema) {
-        if (schema.isDefault() || isWrapped(dataSource)) {
+        Handler existing = handlerOf(dataSource);
+        if (existing != null) {
+            if (existing.schema().equals(schema)) {
+                return dataSource;
+            }
+            dataSource = (DataSource) existing.target();
+        }
+        if (schema.isDefault()) {
             return dataSource;
         }
         return proxy(DataSource.class, dataSource, schema);
     }
 
     static Connection wrap(Connection connection, SqlSchema schema) {
-        if (schema.isDefault() || isWrapped(connection)) {
+        Handler existing = handlerOf(connection);
+        if (existing != null) {
+            if (existing.schema().equals(schema)) {
+                return connection;
+            }
+            connection = (Connection) existing.target();
+        }
+        if (schema.isDefault()) {
             return connection;
         }
         return proxy(Connection.class, connection, schema);
     }
 
-    private static boolean isWrapped(Object o) {
-        return Proxy.isProxyClass(o.getClass()) && Proxy.getInvocationHandler(o) instanceof Handler;
+    /** Returns the underlying connection if {@code connection} is a {@code SchemaJdbc} proxy. */
+    static Connection unwrap(Connection connection) {
+        Handler existing = handlerOf(connection);
+        return existing != null ? (Connection) existing.target() : connection;
+    }
+
+    private static @Nullable Handler handlerOf(Object o) {
+        if (Proxy.isProxyClass(o.getClass()) && Proxy.getInvocationHandler(o) instanceof Handler h) {
+            return h;
+        }
+        return null;
     }
 
     @SuppressWarnings("ReferenceEquality") // a proxy equals only itself
@@ -74,7 +97,7 @@ final class SchemaJdbc {
             } catch (InvocationTargetException e) {
                 throw e.getCause();
             }
-            if (result instanceof Connection c && !(result instanceof Proxy)) {
+            if (result instanceof Connection c) {
                 return wrap(c, schema);
             }
             if (result instanceof Statement s && !(s instanceof PreparedStatement) && !(s instanceof CallableStatement)) {

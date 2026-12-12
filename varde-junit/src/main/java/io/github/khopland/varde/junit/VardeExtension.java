@@ -150,7 +150,7 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         clock.advance(delta);
     }
 
-    /** Advances Postgres's clock without renewing this node's lease (to test lease expiry & fencing). */
+    /** Advances Postgres's clock without renewing this node's lease (to test lease expiry and fencing). */
     public void advanceClockWithoutHeartbeat(Duration delta) {
         clock.advanceWithoutHeartbeat(delta);
     }

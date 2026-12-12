@@ -1,0 +1,102 @@
+# Publishing a GitHub release tagged v<version> releases that version to Maven Central.
+# RELEASING.md has the steps and the one-time setup.
+#
+# The job checks the tag and sets the poms to its version. It runs every test, signs every artifact
+# and uploads one bundle to the Central Portal, which publishes it once it validates, so publishing
+# the GitHub release is the only approval. A pre-release tag such as v1.2.0-rc.1 runs everything
+# except the upload.
+name: release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of a published GitHub release, to retry a release that failed
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Resolve the release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          release=$(gh release view "$RELEASE_TAG" --json tagName,isDraft)
+          if [[ $(jq -r .isDraft <<< "$release") != false ]]; then
+            echo '::error::Publish the GitHub release before running the release workflow.'
+            exit 1
+          fi
+          version=${RELEASE_TAG#v}
+          if [[ "$RELEASE_TAG" != v* || ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$ || "$version" == *SNAPSHOT* ]]; then
+            echo "::error::Tag $RELEASE_TAG is not a release tag such as v1.2.0 or v1.2.0-rc.1."
+            exit 1
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
+          persist-credentials: false
+      - name: Check CHANGELOG.md
+        if: ${{ !contains(steps.version.outputs.version, '-') }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! grep -qE "^## \[${VERSION//./\\.}\]" CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md has no '## [$VERSION]' section. Move what is under [Unreleased] to it before releasing."
+            exit 1
+          fi
+      # Release builds never read the Maven cache that other workflows write to.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          server-id: central
+          server-username: CENTRAL_USERNAME
+          server-password: CENTRAL_TOKEN
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Set the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: >-
+          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set
+          -DnewVersion="$VERSION" -DprocessAllModules -DgenerateBackupPoms=false
+      # A pre-release version such as 1.2.0-rc.1 is built, tested and signed but not uploaded, so
+      # trying a release doesn't spend the namespace's monthly Maven Central file limit.
+      - name: Build, test, sign and publish
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [[ "$VERSION" == *-* ]]; then
+            echo "::notice::$VERSION is a pre-release version: built and signed, not uploaded to Maven Central."
+            mvn -B -ntp -Prelease verify
+          else
+            mvn -B -ntp -Prelease deploy
+          fi
+      - name: Keep test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: '**/target/surefire-reports/'
+          retention-days: 7

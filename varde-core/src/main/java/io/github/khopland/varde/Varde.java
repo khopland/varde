@@ -33,6 +33,15 @@ public interface Varde extends AutoCloseable {
     /** True if the engine is running and its node lease is currently valid (not fenced). */
     boolean isRunning();
 
+    /**
+     * True while the engine has been started and not yet closed, even if the node lease is currently
+     * fenced. Lifecycle containers (such as Spring's {@code SmartLifecycle}) should check this rather
+     * than {@link #isRunning()} so {@link #close()} is always invoked on shutdown.
+     */
+    default boolean isLifecycleActive() {
+        return isRunning();
+    }
+
     /** True if the engine is running, not fenced, and the last heartbeat succeeded. */
     boolean isHealthy();
 
@@ -117,6 +126,15 @@ public interface Varde extends AutoCloseable {
 
     static Builder builder(DataSource dataSource) {
         return new Builder(dataSource);
+    }
+
+    /**
+     * Wraps {@code dataSource} so SQL statements written against the default {@code varde} schema are
+     * transparently rewritten to {@code schema} (unchanged when {@code schema} is {@code "varde"}).
+     * Useful for extensions and companion modules that store tables alongside Varde.
+     */
+    static DataSource schemaDataSource(DataSource dataSource, String schema) {
+        return SqlSchema.of(schema).wrap(Objects.requireNonNull(dataSource, "dataSource"));
     }
 
     final class Builder {

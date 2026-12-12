@@ -112,9 +112,8 @@ final class DecisionCommitter<T> {
             handleById.put(h.id(), h);
         }
 
-        Decision missingFallback = Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));
         for (PostgresProtocol.ClaimedRow row : rows) {
-            Decision d = decisions.getOrDefault(row.taskId(), missingFallback);
+            Decision d = decisions.getOrDefault(row.taskId(), EngineSupport.MISSING_DECISION);
             switch (d) {
                 case Decision.Success _ -> {
                     succeeded.add(row);

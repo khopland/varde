@@ -10,7 +10,13 @@ ctx AS (
             WHERE n.id = ?
               AND n.stopped_at IS NULL
               AND n.expires_at > (clock_timestamp() + (?::bigint * interval '1 microsecond'))
-        )) AS can_claim
+        )) AS can_claim,
+        ((SELECT q0.lane_shard FROM varde.run_queue q0
+          WHERE q0.topic_id = t.id
+            AND q0.state = 0
+            AND q0.lane_shard IS NOT NULL
+          ORDER BY q0.lane_shard ASC
+          LIMIT 1) IS NOT NULL) AS has_ready
     FROM varde.topic t
     WHERE t.id = ?
 ),
@@ -18,13 +24,18 @@ uniq AS (
     SELECT DISTINCT u.id, u.claims
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
 ),
+locked AS MATERIALIZED (
+    SELECT q.ctid AS tid
+    FROM uniq u
+    JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
+    WHERE q.node_id = ?
+      AND q.state   = 1
+    ORDER BY q.task_id ASC
+    FOR UPDATE OF q
+),
 del AS (
     DELETE FROM varde.run_queue q
-    USING uniq u
-    WHERE q.task_id = u.id
-      AND q.claims  = u.claims
-      AND q.node_id = ?
-      AND q.state   = 1
+    WHERE q.ctid = ANY (ARRAY(SELECT l.tid FROM locked l))
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
 ),
 del_stats AS (
@@ -44,7 +55,7 @@ locked_shards AS MATERIALIZED (
     FROM generate_series(
         0,
         CASE WHEN (SELECT ds.done_count = ? FROM del_stats ds)
-              AND COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false)
+              AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.has_ready FROM ctx c), false)
              THEN 63 ELSE -1 END
     ) AS g(o)
     CROSS JOIN LATERAL (SELECT ((? + g.o) & 63)::smallint AS s) AS sh

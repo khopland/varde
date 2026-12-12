@@ -209,17 +209,19 @@ class ClaimBatchOptimizationTest {
                 // 5) SINGULAR Statement 2 (batched candidates + heads + lock + activate + body join)
                 String singularBatchPlan;
                 try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_NO_DL)) {
+                    var shards = conn.createArrayOf("smallint", new Short[] { 0, 1, 2, 3, 4 });
                     ps.setShort(1, singularTopic);
-                    ps.setShort(2, singularTopic);
-                    ps.setArray(3, conn.createArrayOf("smallint", new Short[] { 0, 1, 2, 3, 4 }));
-                    ps.setShort(4, singularTopic);
+                    ps.setArray(2, shards);
+                    ps.setShort(3, singularTopic);
+                    ps.setArray(4, shards);
                     ps.setShort(5, singularTopic);
-                    ps.setInt(6, 10);
-                    ps.setShort(7, singularTopic);
-                    ps.setInt(8, 10);
-                    ps.setTimestamp(9, Timestamp.from(Instant.now()));
-                    ps.setLong(10, nodeId);
-                    ps.setInt(11, 10);
+                    ps.setShort(6, singularTopic);
+                    ps.setInt(7, 10);
+                    ps.setShort(8, singularTopic);
+                    ps.setInt(9, 10);
+                    ps.setTimestamp(10, Timestamp.from(Instant.now()));
+                    ps.setLong(11, nodeId);
+                    ps.setInt(12, 10);
                     singularBatchPlan = readPlan(ps);
                 }
                 assertThat(singularBatchPlan)
@@ -231,18 +233,20 @@ class ClaimBatchOptimizationTest {
 
                 String singularBatchDlPlan;
                 try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_WITH_DL)) {
+                    var shards = conn.createArrayOf("smallint", new Short[] { 0, 1, 2, 3, 4 });
                     ps.setShort(1, singularTopic);
-                    ps.setShort(2, singularTopic);
-                    ps.setArray(3, conn.createArrayOf("smallint", new Short[] { 0, 1, 2, 3, 4 }));
-                    ps.setShort(4, singularTopic);
+                    ps.setArray(2, shards);
+                    ps.setShort(3, singularTopic);
+                    ps.setArray(4, shards);
                     ps.setShort(5, singularTopic);
                     ps.setShort(6, singularTopic);
-                    ps.setInt(7, 10);
-                    ps.setShort(8, singularTopic);
-                    ps.setInt(9, 10);
-                    ps.setTimestamp(10, Timestamp.from(Instant.now()));
-                    ps.setLong(11, nodeId);
-                    ps.setInt(12, 10);
+                    ps.setShort(7, singularTopic);
+                    ps.setInt(8, 10);
+                    ps.setShort(9, singularTopic);
+                    ps.setInt(10, 10);
+                    ps.setTimestamp(11, Timestamp.from(Instant.now()));
+                    ps.setLong(12, nodeId);
+                    ps.setInt(13, 10);
                     singularBatchDlPlan = readPlan(ps);
                 }
                 assertThat(singularBatchDlPlan)

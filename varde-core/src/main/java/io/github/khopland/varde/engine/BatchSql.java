@@ -49,6 +49,14 @@ final class BatchSql {
             batch_done AS (
                 %s
             ),
+            batch_lock AS MATERIALIZED (
+                SELECT b.id
+                FROM varde.batch b
+                WHERE b.id IN (SELECT d.batch_id FROM batch_done d)
+                  AND b.finished_at IS NULL
+                ORDER BY b.id ASC
+                FOR UPDATE
+            ),
             batch_upd AS (
                 UPDATE varde.batch b
                 SET pending       = b.pending - x.n,
@@ -77,6 +85,7 @@ final class BatchSql {
                     GROUP BY d.batch_id
                 ) x
                 WHERE b.id = x.batch_id
+                  AND b.id IN (SELECT bl.id FROM batch_lock bl)
                   AND b.finished_at IS NULL
                 RETURNING b.id, b.result, b.on_completed, b.on_exhausted, b.on_discarded, b.on_cancelled
             ),
@@ -95,7 +104,7 @@ final class BatchSql {
             batch_release AS (
                 UPDATE varde.run_queue q
                 SET state  = 0,
-                    run_at = now()
+                    run_at = CASE WHEN pg_notify('varde' || '_ready', '0:' || q.topic_id) IS NOT NULL THEN now() ELSE now() END
                 FROM batch_fired f
                 WHERE q.task_id = f.fire
                   AND q.state = 3
@@ -107,13 +116,6 @@ final class BatchSql {
                 WHERE q.task_id = ANY (f.held)
                   AND q.task_id IS DISTINCT FROM f.fire
                   AND q.state = 3
-                RETURNING q.task_id, q.created_at
-            ),
-            batch_unheld_body AS (
-                DELETE FROM varde.task_body tb
-                USING batch_unheld h
-                WHERE tb.created_at = h.created_at
-                  AND tb.id = h.task_id
             )
             """.formatted(done.toString());
     }
@@ -126,19 +128,28 @@ final class BatchSql {
     static String deadLetterMoved(String cte, boolean revived) {
         String target = revived ? "pending = b.pending + x.n" : "discarded = b.discarded + x.n";
         return """
+            batch_moved_lock AS MATERIALIZED (
+                SELECT b.id
+                FROM varde.batch b
+                WHERE b.id IN (SELECT s.batch_id FROM %1$s s WHERE s.batch_id IS NOT NULL)
+                  AND b.finished_at IS NULL
+                ORDER BY b.id ASC
+                FOR UPDATE
+            ),
             batch_moved AS (
                 UPDATE varde.batch b
                 SET dead_lettered = b.dead_lettered - x.n,
-                    %s
+                    %2$s
                 FROM (
                     SELECT s.batch_id, count(*)::int AS n
-                    FROM %s s
+                    FROM %1$s s
                     WHERE s.batch_id IS NOT NULL
                     GROUP BY s.batch_id
                 ) x
                 WHERE b.id = x.batch_id
+                  AND b.id IN (SELECT bl.id FROM batch_moved_lock bl)
                   AND b.finished_at IS NULL
             )
-            """.formatted(target, cte);
+            """.formatted(cte, target);
     }
 }

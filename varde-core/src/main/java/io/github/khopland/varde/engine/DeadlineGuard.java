@@ -14,15 +14,15 @@ final class DeadlineGuard implements AutoCloseable {
     static final DeadlineGuard NOOP = new DeadlineGuard();
 
     private final @Nullable ScheduledExecutorService scheduler;
-    private final @Nullable BatchDeadline deadline;
-    private final List<? extends ActiveTaskHandle<?>> handles;
+    private volatile @Nullable BatchDeadline deadline;
+    private volatile @Nullable List<? extends ActiveTaskHandle<?>> handles;
     private final AtomicBoolean done = new AtomicBoolean();
     private final AtomicReference<@Nullable ScheduledFuture<?>> pending = new AtomicReference<>();
 
     private DeadlineGuard() {
         this.scheduler = null;
         this.deadline = null;
-        this.handles = List.of();
+        this.handles = null;
         this.done.set(true);
     }
 
@@ -49,21 +49,25 @@ final class DeadlineGuard implements AutoCloseable {
     }
 
     private void onTick() {
-        if (done.get() || deadline == null) {
+        BatchDeadline d = deadline;
+        List<? extends ActiveTaskHandle<?>> h = handles;
+        if (done.get() || d == null || h == null) {
             return;
         }
-        if (deadline.pass()) {
-            for (ActiveTaskHandle<?> handle : handles) {
+        if (d.pass()) {
+            for (ActiveTaskHandle<?> handle : h) {
                 handle.interruptForDeadline();
             }
         } else {
-            scheduleNext(deadline.remainingNanos());
+            scheduleNext(d.remainingNanos());
         }
     }
 
     @Override
     public void close() {
         done.set(true);
+        deadline = null;
+        handles = null;
         ScheduledFuture<?> future = pending.getAndSet(null);
         if (future != null) {
             future.cancel(false);

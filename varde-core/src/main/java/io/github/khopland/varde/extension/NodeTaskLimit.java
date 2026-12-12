@@ -258,6 +258,15 @@ public final class NodeTaskLimit implements TopicExtension {
             }
             release(allowed - claimed, false);
         }
+
+        @Override
+        public void onBatchFinished(int claimed) {
+            // Release any permits still held by this worker (e.g. tasks whose payload failed to decode)
+            Ledger ledger = ledgers.get();
+            if (ledger != null) {
+                release(ledger.take(Integer.MAX_VALUE), true);
+            }
+        }
     }
 
     /** Permits a worker holds for tasks it claimed and has not yet seen finish. */

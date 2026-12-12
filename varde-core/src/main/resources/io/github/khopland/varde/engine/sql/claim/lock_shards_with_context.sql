@@ -10,7 +10,13 @@ ctx AS (
             WHERE n.id = ?
               AND n.stopped_at IS NULL
               AND n.expires_at > (clock_timestamp() + (?::bigint * interval '1 microsecond'))
-        )) AS can_claim
+        )) AS can_claim,
+        ((SELECT q0.lane_shard FROM varde.run_queue q0
+          WHERE q0.topic_id = t.id
+            AND q0.state = 0
+            AND q0.lane_shard IS NOT NULL
+          ORDER BY q0.lane_shard ASC
+          LIMIT 1) IS NOT NULL) AS has_ready
     FROM varde.topic t
     WHERE t.id = ?
 ),
@@ -18,7 +24,7 @@ locked_shards AS MATERIALIZED (
     SELECT g.o AS off, sh.s AS lane_shard
     FROM generate_series(
         0,
-        CASE WHEN COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false) THEN 63 ELSE -1 END
+        CASE WHEN COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.has_ready FROM ctx c), false) THEN 63 ELSE -1 END
     ) AS g(o)
     CROSS JOIN LATERAL (SELECT ((? + g.o) & 63)::smallint AS s) AS sh
     CROSS JOIN LATERAL (

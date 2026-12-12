@@ -6,9 +6,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.CommitHook;
@@ -31,8 +32,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
     final BatchDeadline batchDeadline;
     final boolean interruptOnCancel;
     final AtomicBoolean cancelRequested = new AtomicBoolean();
-    private final AtomicBoolean scopeOpen = new AtomicBoolean();
-    final AtomicReference<@Nullable Thread> runningThread = new AtomicReference<>();
+    private final Set<Thread> scopeOpenThreads = ConcurrentHashMap.newKeySet();
+    private final Object threadLock = new Object();
+    private @Nullable Thread runningThread;
     final List<CommitHook> hooks = new CopyOnWriteArrayList<>();
     final List<PushPath.StagedPush<?>> staged = new CopyOnWriteArrayList<>();
     final List<PushPath.StagedBatch> batches = new CopyOnWriteArrayList<>();
@@ -54,30 +56,38 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     void attachThread(Thread thread) {
-        runningThread.set(thread);
-        if ((cancelRequested.get() && interruptOnCancel) || batchDeadline.isPassed()) {
-            thread.interrupt();
+        synchronized (threadLock) {
+            runningThread = thread;
+            if ((cancelRequested.get() && interruptOnCancel) || batchDeadline.isPassed()) {
+                thread.interrupt();
+            }
         }
     }
 
     void detachThread() {
-        runningThread.set(null);
+        synchronized (threadLock) {
+            runningThread = null;
+        }
     }
 
     void markCancelRequested() {
         cancelRequested.set(true);
         if (interruptOnCancel) {
-            Thread t = runningThread.get();
-            if (t != null) {
-                t.interrupt();
+            synchronized (threadLock) {
+                Thread t = runningThread;
+                if (t != null) {
+                    t.interrupt();
+                }
             }
         }
     }
 
     void interruptForDeadline() {
-        Thread t = runningThread.get();
-        if (t != null) {
-            t.interrupt();
+        synchronized (threadLock) {
+            Thread t = runningThread;
+            if (t != null) {
+                t.interrupt();
+            }
         }
     }
 
@@ -111,27 +121,37 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     /**
-     * Opens this task's observer scope unless it is already open (the engine opens it around a
-     * single-task handler and a batch of one, so a {@code Pipeline} step inside must not open a
-     * second span for the same task).
+     * Opens this task's observer scope unless it is already open on the current thread (the engine
+     * opens it around a single-task handler and a batch of one, so a {@code Pipeline} step on the
+     * same thread must not open a second span, while concurrent {@code Pipeline.parallel} branches
+     * on distinct virtual threads each open their own thread-local scope).
      */
     @Override
     public VardeObserver.Scope openScope() {
-        if (!scopeOpen.compareAndSet(false, true)) {
+        Thread current = Thread.currentThread();
+        if (!scopeOpenThreads.add(current)) {
             return VardeObserver.Scope.NOOP;
         }
         VardeObserver.Scope scope;
         try {
             scope = engine.safeOpenScope(this);
         } catch (Throwable t) {
-            scopeOpen.set(false);
+            scopeOpenThreads.remove(current);
             throw t;
         }
-        return () -> {
-            try {
-                scope.close();
-            } finally {
-                scopeOpen.set(false);
+        return new VardeObserver.Scope() {
+            @Override
+            public void onError(Throwable error) {
+                scope.onError(error);
+            }
+
+            @Override
+            public void close() {
+                try {
+                    scope.close();
+                } finally {
+                    scopeOpenThreads.remove(current);
+                }
             }
         };
     }
@@ -228,17 +248,18 @@ final class ActiveTaskHandle<T> implements Task<T> {
     public void pushBatch(BatchDraft batch) {
         Objects.requireNonNull(batch, "batch");
         long root = row.rootId() != null ? row.rootId() : row.taskId();
+        BatchDraft intercepted = engine.pushes.interceptBatch(batch, new PushInterceptor.PushContext(row.taskId(), root));
         Map<String, Map<String, String>> metaByTopic = new HashMap<>();
-        for (TaskDraft<?> d : batch.children()) {
+        for (TaskDraft<?> d : intercepted.children()) {
             metaByTopic.computeIfAbsent(d.topic().name(), engine::safeCaptureSystemMeta);
         }
         for (BatchDraft.Result r : VardeEngine.BATCH_SLOTS) {
-            TaskDraft<?> cb = batch.callback(r);
+            TaskDraft<?> cb = intercepted.callback(r);
             if (cb != null) {
                 metaByTopic.computeIfAbsent(cb.topic().name(), engine::safeCaptureSystemMeta);
             }
         }
-        batches.add(new PushPath.StagedBatch(batch, row.taskId(), root, Map.copyOf(metaByTopic)));
+        batches.add(new PushPath.StagedBatch(intercepted, row.taskId(), root, Map.copyOf(metaByTopic)));
     }
 
     @Override

@@ -9,7 +9,9 @@ import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.Ordering;
@@ -131,29 +133,43 @@ final class TopicStore {
     }
 
     List<String> findTopicConfigDrifts(Connection conn, List<Varde.TopicRegistration<?>> regs) throws SQLException {
-        List<String> drifts = new ArrayList<>();
+        List<Varde.TopicRegistration<?>> owned = new ArrayList<>();
+        for (Varde.TopicRegistration<?> reg : regs) {
+            if (reg.options() != null) {
+                owned.add(reg);
+            }
+        }
+        if (owned.isEmpty()) {
+            return List.of();
+        }
+        String[] names = new String[owned.size()];
+        for (int i = 0; i < owned.size(); i++) {
+            names[i] = owned.get(i).ref().name();
+        }
+        Map<String, TopicRow> byName = new HashMap<>(owned.size() * 2);
         String sql = Sql.load("topic/find_topic_config_drifts").formatted(RETENTION_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            for (Varde.TopicRegistration<?> reg : regs) {
-                TopicOptions opts = reg.options();
-                if (opts == null) {
-                    continue;
+            ps.setArray(1, conn.createArrayOf("text", names));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    byName.put(rs.getString("name"), readTopicRow((short) 0, rs));
                 }
-                ps.setString(1, reg.ref().name());
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) {
-                        drifts.add(reg.ref().name() + ": topic row missing in DB");
-                        continue;
-                    }
-                    TopicRow db = readTopicRow((short) 0, rs);
-                    if (db.settingsVersion() != null && db.settingsVersion() != opts.settingsVersion()) {
-                        drifts.add(reg.ref().name() + ": settings_version differs (local=" + opts.settingsVersion()
-                            + ", db=" + db.settingsVersion() + ")");
-                    }
-                    for (String diff : diffSettings(opts, db)) {
-                        drifts.add(reg.ref().name() + ": " + diff);
-                    }
-                }
+            }
+        }
+        List<String> drifts = new ArrayList<>();
+        for (Varde.TopicRegistration<?> reg : owned) {
+            TopicOptions opts = Objects.requireNonNull(reg.options());
+            TopicRow db = byName.get(reg.ref().name());
+            if (db == null) {
+                drifts.add(reg.ref().name() + ": topic row missing in DB");
+                continue;
+            }
+            if (db.settingsVersion() != null && db.settingsVersion() != opts.settingsVersion()) {
+                drifts.add(reg.ref().name() + ": settings_version differs (local=" + opts.settingsVersion()
+                    + ", db=" + db.settingsVersion() + ")");
+            }
+            for (String diff : diffSettings(opts, db)) {
+                drifts.add(reg.ref().name() + ": " + diff);
             }
         }
         return drifts;

@@ -11,11 +11,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
@@ -313,6 +315,69 @@ class PushInterceptorTest {
             assertThat(events).containsExactly("start");
         }
         assertThat(events).containsExactly("start", "close");
+    }
+
+    @Test
+    void pushBatchInterceptsChildrenAndCallbacksAcrossAllPushPaths() throws Exception {
+        TopicRef<String> parent = TopicRef.of("pi-batch-parent", String.class);
+        TopicRef<String> child = TopicRef.of("pi-batch-child", String.class);
+        TopicRef<String> cb = TopicRef.of("pi-batch-cb", String.class);
+
+        Map<String, String> seenTags = new ConcurrentHashMap<>();
+        AtomicInteger cbInterceptions = new AtomicInteger();
+        PushInterceptor tagger = (draft, ctx) -> {
+            if (draft.topic().name().equals(cb.name())) {
+                cbInterceptions.incrementAndGet();
+            }
+            return draft.toBuilder().header("intercepted", ctx.isChild() ? "child" : "producer").build();
+        };
+
+        try (Varde varde = builder("pi-batch-node")
+            .extension(extension("tagger", tagger))
+            .topic(parent, fast(), t -> {
+                t.pushBatch(BatchDraft.builder()
+                    .add(TaskDraft.of(child, "from-handler", "x"))
+                    .onFinished(TaskDraft.of(cb, "cb-handler", "y"))
+                    .build());
+                return Decision.success();
+            })
+            .topic(child, fast(), t -> {
+                seenTags.put(t.identifier(), t.headers().getOrDefault("intercepted", "missing"));
+                return Decision.success();
+            })
+            .topic(cb, fast(), t -> {
+                seenTags.put(t.identifier(), t.headers().getOrDefault("intercepted", "missing"));
+                return Decision.success();
+            })
+            .build()) {
+            varde.start();
+
+            // 1. Producer varde.pushBatch with shared onFinished callback (must be intercepted once, not 4x)
+            varde.pushBatch(BatchDraft.builder()
+                .add(TaskDraft.of(child, "from-producer", "x"))
+                .onFinished(TaskDraft.of(cb, "cb-producer", "y"))
+                .build());
+            assertThat(cbInterceptions.get()).isEqualTo(1);
+
+            // 2. Explicit connection varde.on(conn).pushBatch
+            try (Connection conn = ds.getConnection()) {
+                varde.on(conn).pushBatch(BatchDraft.builder()
+                    .add(TaskDraft.of(child, "from-conn", "x"))
+                    .onCompleted(TaskDraft.of(cb, "cb-conn", "y"))
+                    .build());
+            }
+
+            // 3. Handler task.pushBatch
+            varde.push(TaskDraft.of(parent, "p1", "x"));
+
+            await(() -> seenTags.size() == 6);
+            assertThat(seenTags).containsEntry("from-producer", "producer")
+                .containsEntry("cb-producer", "producer")
+                .containsEntry("from-conn", "producer")
+                .containsEntry("cb-conn", "producer")
+                .containsEntry("from-handler", "child")
+                .containsEntry("cb-handler", "child");
+        }
     }
 
     private static long countTasks(String topicName) throws Exception {

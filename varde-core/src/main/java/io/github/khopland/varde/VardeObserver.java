@@ -98,6 +98,12 @@ public interface VardeObserver {
     interface Scope extends AutoCloseable {
         Scope NOOP = () -> {};
 
+        /**
+         * Records a failure that occurred while this scope was active, right before {@link #close()}.
+         * Tracing observers (such as Micrometer Observation / OpenTelemetry) can mark the span as errored.
+         */
+        default void onError(Throwable error) {}
+
         @Override
         void close();
     }
@@ -167,81 +173,108 @@ public interface VardeObserver {
                     }
                     throw t;
                 }
-                return () -> {
-                    for (int i = scopes.length - 1; i >= 0; i--) {
-                        scopes[i].close();
+                return new Scope() {
+                    @Override
+                    public void onError(Throwable error) {
+                        for (int i = scopes.length - 1; i >= 0; i--) {
+                            try {
+                                scopes[i].onError(error);
+                            } catch (RuntimeException ignored) {
+                                // Best-effort error tagging; never mask the handler's exception
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void close() {
+                        Throwable first = null;
+                        for (int i = scopes.length - 1; i >= 0; i--) {
+                            try {
+                                scopes[i].close();
+                            } catch (Throwable t) {
+                                if (first == null) {
+                                    first = t;
+                                } else {
+                                    first.addSuppressed(t);
+                                }
+                            }
+                        }
+                        if (first instanceof RuntimeException re) {
+                            throw re;
+                        }
+                        if (first instanceof Error err) {
+                            throw err;
+                        }
                     }
                 };
             }
 
+            private void forEach(java.util.function.Consumer<VardeObserver> action) {
+                RuntimeException first = null;
+                for (VardeObserver obs : copy) {
+                    try {
+                        action.accept(obs);
+                    } catch (RuntimeException e) {
+                        if (first == null) {
+                            first = e;
+                        } else {
+                            first.addSuppressed(e);
+                        }
+                    }
+                }
+                if (first != null) {
+                    throw first;
+                }
+            }
+
             @Override
             public void onEvent(TaskEvent event) {
-                for (VardeObserver obs : copy) {
-                    obs.onEvent(event);
-                }
+                forEach(obs -> obs.onEvent(event));
             }
 
             @Override
             public void onPush(String topic, PushResult.Status status) {
-                for (VardeObserver obs : copy) {
-                    obs.onPush(topic, status);
-                }
+                forEach(obs -> obs.onPush(topic, status));
             }
 
             @Override
             public void onClaim(String topic, int count) {
-                for (VardeObserver obs : copy) {
-                    obs.onClaim(topic, count);
-                }
+                forEach(obs -> obs.onClaim(topic, count));
             }
 
             @Override
             public void onComplete(String topic, Duration handlerDuration) {
-                for (VardeObserver obs : copy) {
-                    obs.onComplete(topic, handlerDuration);
-                }
+                forEach(obs -> obs.onComplete(topic, handlerDuration));
             }
 
             @Override
             public void onRetry(String topic, Duration handlerDuration) {
-                for (VardeObserver obs : copy) {
-                    obs.onRetry(topic, handlerDuration);
-                }
+                forEach(obs -> obs.onRetry(topic, handlerDuration));
             }
 
             @Override
             public void onDeadLetter(String topic, Duration handlerDuration) {
-                for (VardeObserver obs : copy) {
-                    obs.onDeadLetter(topic, handlerDuration);
-                }
+                forEach(obs -> obs.onDeadLetter(topic, handlerDuration));
             }
 
             @Override
             public void onLater(String topic, Duration handlerDuration) {
-                for (VardeObserver obs : copy) {
-                    obs.onLater(topic, handlerDuration);
-                }
+                forEach(obs -> obs.onLater(topic, handlerDuration));
             }
 
             @Override
             public void onFiltered(String topic, Duration handlerDuration) {
-                for (VardeObserver obs : copy) {
-                    obs.onFiltered(topic, handlerDuration);
-                }
+                forEach(obs -> obs.onFiltered(topic, handlerDuration));
             }
 
             @Override
             public void onHeartbeat(boolean alive, Duration duration) {
-                for (VardeObserver obs : copy) {
-                    obs.onHeartbeat(alive, duration);
-                }
+                forEach(obs -> obs.onHeartbeat(alive, duration));
             }
 
             @Override
             public void onHousekeep(int promoted, int expiredTtl, int requeued) {
-                for (VardeObserver obs : copy) {
-                    obs.onHousekeep(promoted, expiredTtl, requeued);
-                }
+                forEach(obs -> obs.onHousekeep(promoted, expiredTtl, requeued));
             }
         };
     }

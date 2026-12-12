@@ -6,7 +6,7 @@
 
   <groupId>io.github.khopland.varde</groupId>
   <artifactId>varde-parent</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.2.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>Varde</name>

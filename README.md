@@ -26,7 +26,7 @@ Import `varde-bom` and add `varde-spring-boot-starter` (see [examples/quickstart
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-bom</artifactId>
-      <version>0.1.0-SNAPSHOT</version>
+      <version>0.1.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -34,8 +34,7 @@ Import `varde-bom` and add `varde-spring-boot-starter` (see [examples/quickstart
 </dependencyManagement>
 ```
 
-Varde is not on Maven Central yet. Until it is, run `mvn install` in this repository to put the `0.1.0-SNAPSHOT`
-artifacts in your local Maven repository.
+Releases are on Maven Central; [CHANGELOG.md](CHANGELOG.md) says what changed in each one.
 
 ```java
 // 1. Define a typed topic

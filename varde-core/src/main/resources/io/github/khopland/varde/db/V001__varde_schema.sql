@@ -3,7 +3,12 @@
 -- + isolated dead_letter table + partitioned metadata-only task_outcome.
 -- Pure DDL: tables, indexes, constraints, sequence, and view (zero PL/pgSQL functions).
 
-CREATE SCHEMA IF NOT EXISTS varde;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'varde') THEN
+        CREATE SCHEMA varde;
+    END IF;
+END $$;
 
 -- ---------------------------------------------------------------------------
 -- Schema migration tracking (lightweight, compatible with external Flyway/Liquibase)

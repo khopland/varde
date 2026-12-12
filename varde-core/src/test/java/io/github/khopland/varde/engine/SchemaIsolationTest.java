@@ -80,7 +80,7 @@ class SchemaIsolationTest {
         assertThat(tenant.render(sql)).isSameAs(out);
 
         assertThat(SchemaMigrator.script(tenant).getFirst())
-            .contains("CREATE SCHEMA IF NOT EXISTS tenant_a;")
+            .contains("CREATE SCHEMA tenant_a;", "nspname = 'tenant_a'")
             .doesNotContain("varde.");
         assertThatThrownBy(() -> SqlSchema.of("Bad-Name")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> SqlSchema.of("pg_temp")).isInstanceOf(IllegalArgumentException.class);
@@ -164,6 +164,38 @@ class SchemaIsolationTest {
             varde.push(TaskDraft.of(topic, "k1", "hello"));
             await(() -> hookLiteral.get() != null);
             assertThat(hookLiteral.get()).isEqualTo("varde");
+        }
+    }
+
+    @Test
+    void migratesIntoPreExistingSchemaWithoutDatabaseCreatePrivilege() throws Exception {
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("CREATE SCHEMA iso_precreated");
+            st.execute("CREATE ROLE varde_restricted LOGIN PASSWORD 'secret'");
+            st.execute("REVOKE CREATE ON DATABASE postgres FROM PUBLIC");
+            st.execute("REVOKE CREATE ON DATABASE postgres FROM varde_restricted");
+            st.execute("GRANT CONNECT ON DATABASE postgres TO varde_restricted");
+            st.execute("GRANT USAGE, CREATE ON SCHEMA iso_precreated TO varde_restricted");
+        }
+        HikariConfig cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
+        cfg.setUsername("varde_restricted");
+        cfg.setPassword("secret");
+        cfg.setMaximumPoolSize(4);
+        TopicRef<String> topic = TopicRef.of("iso-restricted", String.class);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        TopicOptions fast = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build();
+        try (HikariDataSource restrictedDs = new HikariDataSource(cfg);
+             Varde varde = Varde.builder(restrictedDs)
+                 .schema("iso_precreated")
+                 .migrateSchema(true)
+                 .nodeName("iso-restricted-node")
+                 .topic(topic, fast, task -> record(seen, task.topic(), task.payload()))
+                 .build()) {
+            varde.start();
+            varde.push(TaskDraft.of(topic, "k1", "ok"));
+            await(() -> seen.size() == 1);
+            assertThat(seen).containsExactly("iso-restricted:ok");
         }
     }
 

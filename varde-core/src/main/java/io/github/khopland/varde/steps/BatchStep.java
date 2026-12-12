@@ -2,10 +2,13 @@ package io.github.khopland.varde.steps;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
+
+import org.jspecify.annotations.Nullable;
 
 /**
  * A pipeline step run once with every task still active in the batch, for work done in bulk:
@@ -56,5 +59,15 @@ public interface BatchStep<T> {
     /** Returns a copy of this step declaring additional lazily cached keys. */
     default BatchStep<T> caches(SupplementKey<?>... keys) {
         return StepContract.wrapBatch(this, StepContract.ofBatch(this).withCached(keys));
+    }
+
+    /** The name {@link PipelineObserver} reports for this step (default: none; a description from its keys is used). */
+    default @Nullable String stepName() {
+        return null;
+    }
+
+    /** Returns a copy of this step that {@link PipelineObserver} reports as {@code name}. */
+    default BatchStep<T> named(String name) {
+        return StepContract.wrapBatch(this, StepContract.ofBatch(this), Objects.requireNonNull(name, "name"));
     }
 }

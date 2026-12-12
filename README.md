@@ -159,7 +159,8 @@ builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
   restricted strictly to those keys. Runtime contract violations (`SupplementException`) propagate
   in `Pipeline.run(...)` tests and dead-letter immediately in `Pipeline.handle(...)` (never retried).
 - **Parallelism & single-flight caching:** `withEach` runs once per task on a virtual thread each
-  (`Mode.SEQUENTIAL` for batch order). `parallel(...)` branches merge decisions with
+  (`Mode.SEQUENTIAL` for batch order, `Mode.concurrent(8)` for at most 8 at once when the step calls a service
+  that takes only so many requests). `parallel(...)` branches merge decisions with
   `Decision.merge` (most severe wins). Shared lazy caches declared with `.caches(KEY)` use
   single-flight `computeIfAbsent` outside map locks.
 - **Reusable sub-pipelines:** Use `Pipeline.fragment()` + `withFragment(...)` for reusable segments
@@ -173,6 +174,10 @@ builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
   identifier more than once. Put `.withBatch(Steps.latestPerIdentifier(Decision.filtered("superseded")))` first to
   keep only the newest task (highest id) per identifier. The other overload receives both the older task and the
   newer one, so the reason can name the newer task.
+- **Per-step timings:** `Pipeline.builder()...observer(run -> ...)` gets a `StepRun` for each step of each run:
+  its number (as in validation errors), its name (`Steps.each(...).named("score")`, or its keys such as
+  `provides score, requires customer`), how many tasks it was given, the decisions of the tasks it stopped, and its
+  elapsed time. Use it for step metrics or logs.
 - **No checkpointing:** Everything in the supplement lives in memory for one batch, so a retried
   task runs every step again. `Decision.filtered(reason)` finishes a task as outcome `FILTERED` with
   no retry and without running its `onCommit` hooks.

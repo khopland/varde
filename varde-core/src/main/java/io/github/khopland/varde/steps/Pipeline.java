@@ -1,5 +1,6 @@
 package io.github.khopland.varde.steps;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -14,6 +15,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -74,9 +76,11 @@ import org.jspecify.annotations.Nullable;
 public final class Pipeline<T> implements BatchHandler<T> {
 
     private final List<Node<T>> steps;
+    private final @Nullable PipelineObserver observer;
 
-    private Pipeline(List<Node<T>> steps) {
-        this.steps = List.copyOf(steps);
+    private Pipeline(List<Node<T>> steps, @Nullable PipelineObserver observer) {
+        this.steps = renumber(steps);
+        this.observer = observer;
     }
 
     /** Starts a top-level pipeline builder whose {@link Builder#build()} requires all keys to be satisfied. */
@@ -108,7 +112,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
     /** Runs the pipeline over these tasks with a new, empty supplement store. */
     public Result run(List<Task<T>> tasks) throws Exception {
-        return execute(steps, tasks, new SupplementStore());
+        return execute(steps, tasks, new SupplementStore(), observer);
     }
 
     /**
@@ -147,7 +151,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
             Set<SupplementKey<?>> providedKeys,
             Set<SupplementKey<?>> cachedKeys
         ) {
-            this.steps = List.copyOf(steps);
+            this.steps = renumber(steps);
             this.requiredKeys = Collections.unmodifiableSet(new LinkedHashSet<>(requiredKeys));
             this.providedKeys = Collections.unmodifiableSet(new LinkedHashSet<>(providedKeys));
             this.cachedKeys = Collections.unmodifiableSet(new LinkedHashSet<>(cachedKeys));
@@ -170,7 +174,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Runs the fragment with an empty supplement (for fragments with no open requirements). */
         public Result run(List<Task<T>> tasks) throws Exception {
-            return execute(steps, tasks, new SupplementStore());
+            return execute(steps, tasks, new SupplementStore(), null);
         }
 
         /**
@@ -178,7 +182,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * the values earlier steps would have provided.
          */
         public Result run(List<Task<T>> tasks, BatchSupplement seed) throws Exception {
-            return execute(steps, tasks, SupplementStore.copyOf(seed));
+            return execute(steps, tasks, SupplementStore.copyOf(seed), null);
         }
     }
 
@@ -203,7 +207,10 @@ public final class Pipeline<T> implements BatchHandler<T> {
             return withEach(Mode.PARALLEL, step);
         }
 
-        /** Adds a per-task step that goes through the tasks in the given mode. */
+        /**
+         * Adds a per-task step that goes through the tasks in the given mode: {@link Mode#PARALLEL},
+         * {@link Mode#SEQUENTIAL}, or {@link Mode#concurrent(int)} to cap how many run at once.
+         */
         public SELF withEach(Mode mode, EachStep<T> step) {
             nodes.add(Node.each(Objects.requireNonNull(mode, "mode"), Objects.requireNonNull(step, "step")));
             return self();
@@ -357,7 +364,18 @@ public final class Pipeline<T> implements BatchHandler<T> {
     /** Builds a closed, validated top-level {@link Pipeline}. */
     public static final class Builder<T> extends AbstractBuilder<T, Builder<T>> {
 
+        private @Nullable PipelineObserver observer;
+
         private Builder() {}
+
+        /**
+         * Reports every step of every run to {@code observer} (timings, tasks stopped). Steps embedded
+         * from other pipelines or fragments are reported here too.
+         */
+        public Builder<T> observer(PipelineObserver observer) {
+            this.observer = Objects.requireNonNull(observer, "observer");
+            return this;
+        }
 
         @Override
         Builder<T> self() {
@@ -376,7 +394,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
                 throw new IllegalStateException("A pipeline needs at least one step");
             }
             validate(built, false);
-            return new Pipeline<>(built);
+            return new Pipeline<>(built, observer);
         }
     }
 
@@ -810,16 +828,17 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         static <T> Each<T> each(Mode mode, EachStep<T> step) {
             StepContract contract = StepContract.ofEach(step);
-            return new Each<>(mode, step, contract, contract.readable(), contract.provided(), contract.cacheable());
+            return new Each<>(0, mode, step, contract, contract.readable(), contract.provided(), contract.cacheable());
         }
 
         static <T> Batch<T> batch(BatchStep<T> step) {
             StepContract contract = StepContract.ofBatch(step);
-            return new Batch<>(step, contract, contract.readable(), contract.provided(), contract.cacheable());
+            return new Batch<>(0, step, contract, contract.readable(), contract.provided(), contract.cacheable());
         }
     }
 
     private record Each<T>(
+        int number,
         Mode mode,
         EachStep<T> step,
         StepContract contract,
@@ -829,6 +848,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
     ) implements Node<T> {}
 
     private record Batch<T>(
+        int number,
         BatchStep<T> step,
         StepContract contract,
         Set<SupplementKey<?>> readable,
@@ -840,7 +860,31 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
     private record Fork<T>(List<Node<T>> branches) implements Node<T> {}
 
-    private static <T> Result execute(List<Node<T>> steps, List<Task<T>> tasks, SupplementStore store) throws Exception {
+    /** Copies the tree with every leaf numbered depth-first from 1, the order validation counts steps in. */
+    private static <T> List<Node<T>> renumber(List<Node<T>> nodes) {
+        int[] counter = {0};
+        return List.copyOf(renumber(nodes, counter));
+    }
+
+    private static <T> List<Node<T>> renumber(List<Node<T>> nodes, int[] counter) {
+        List<Node<T>> out = new ArrayList<>(nodes.size());
+        for (Node<T> node : nodes) {
+            out.add(switch (node) {
+                case Each<T> e -> new Each<>(++counter[0], e.mode(), e.step(), e.contract(), e.readable(), e.writable(), e.cacheable());
+                case Batch<T> b -> new Batch<>(++counter[0], b.step(), b.contract(), b.readable(), b.writable(), b.cacheable());
+                case Sequence<T> seq -> new Sequence<>(List.copyOf(renumber(seq.steps(), counter)));
+                case Fork<T> fork -> new Fork<>(List.copyOf(renumber(fork.branches(), counter)));
+            });
+        }
+        return out;
+    }
+
+    private static <T> Result execute(
+        List<Node<T>> steps,
+        List<Task<T>> tasks,
+        SupplementStore store,
+        @Nullable PipelineObserver observer
+    ) throws Exception {
         Objects.requireNonNull(tasks, "tasks");
         Set<Long> ids = new HashSet<>();
         for (Task<T> task : tasks) {
@@ -848,25 +892,60 @@ public final class Pipeline<T> implements BatchHandler<T> {
                 throw new IllegalArgumentException("Task " + task.id() + " is in the batch twice");
             }
         }
-        Map<Long, Decision> decisions = runSequence(steps, List.copyOf(tasks), store);
+        Map<Long, Decision> decisions = runSequence(steps, List.copyOf(tasks), new Run(store, observer));
         return new Result(Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
     }
 
+    /** One run's shared state: the supplement store and who to report steps to. */
+    private record Run(SupplementStore store, @Nullable PipelineObserver observer) {}
+
     /** Decisions for exactly the given tasks, in their order. */
-    private static <T> Map<Long, Decision> run(Node<T> node, List<Task<T>> tasks, SupplementStore store)
+    private static <T> Map<Long, Decision> run(Node<T> node, List<Task<T>> tasks, Run run)
         throws Exception {
         return switch (node) {
-            case Each<T> each -> runEach(each, tasks, store);
-            case Batch<T> batch -> runBatch(batch, tasks, store);
-            case Sequence<T> sequence -> runSequence(sequence.steps(), tasks, store);
-            case Fork<T> fork -> runFork(fork.branches(), tasks, store);
+            case Each<T> each -> observed(run, each.number(), each.contract().describe(each.step().stepName(), "each step"),
+                PipelineObserver.Kind.EACH, each.mode(), tasks, () -> runEach(each, tasks, run.store()));
+            case Batch<T> batch -> observed(run, batch.number(), batch.contract().describe(batch.step().stepName(), "batch step"),
+                PipelineObserver.Kind.BATCH, null, tasks, () -> runBatch(batch, tasks, run.store()));
+            case Sequence<T> sequence -> runSequence(sequence.steps(), tasks, run);
+            case Fork<T> fork -> runFork(fork.branches(), tasks, run);
         };
+    }
+
+    private static <T> Map<Long, Decision> observed(
+        Run run,
+        int number,
+        String name,
+        PipelineObserver.Kind kind,
+        @Nullable Mode mode,
+        List<Task<T>> tasks,
+        Callable<Map<Long, Decision>> step
+    ) throws Exception {
+        PipelineObserver observer = run.observer();
+        if (observer == null) {
+            return step.call();
+        }
+        long t0 = System.nanoTime();
+        Map<Long, Decision> decisions = step.call();
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
+        Map<Long, Decision> stopped = new LinkedHashMap<>();
+        for (Map.Entry<Long, Decision> entry : decisions.entrySet()) {
+            if (!(entry.getValue() instanceof Decision.Success)) {
+                stopped.put(entry.getKey(), entry.getValue());
+            }
+        }
+        try {
+            observer.onStep(new PipelineObserver.StepRun(number, name, kind, mode, tasks.size(), stopped, elapsed));
+        } catch (RuntimeException ignored) {
+            // An observer never changes an outcome
+        }
+        return decisions;
     }
 
     private static <T> Map<Long, Decision> runSequence(
         List<Node<T>> steps,
         List<Task<T>> tasks,
-        SupplementStore store
+        Run run
     ) throws Exception {
         Map<Long, Decision> decisions = new LinkedHashMap<>();
         for (Task<T> task : tasks) {
@@ -880,7 +959,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException("Pipeline interrupted");
             }
-            Map<Long, Decision> next = run(step, active, store);
+            Map<Long, Decision> next = run(step, active, run);
             List<Task<T>> stillActive = new ArrayList<>(active.size());
             for (Task<T> task : active) {
                 Decision decision = Decision.merge(decisionFor(decisions, task), decisionFor(next, task));
@@ -897,13 +976,13 @@ public final class Pipeline<T> implements BatchHandler<T> {
     private static <T> Map<Long, Decision> runFork(
         List<Node<T>> branches,
         List<Task<T>> tasks,
-        SupplementStore store
+        Run run
     ) throws Exception {
         List<Callable<Map<Long, Decision>>> calls = new ArrayList<>(branches.size());
         for (Node<T> branch : branches) {
-            calls.add(() -> run(branch, tasks, store));
+            calls.add(() -> run(branch, tasks, run));
         }
-        List<Map<Long, Decision>> results = concurrently(calls);
+        List<Map<Long, Decision>> results = concurrently(calls, Integer.MAX_VALUE);
         Map<Long, Decision> merged = new LinkedHashMap<>();
         for (Task<T> task : tasks) {
             Decision decision = Decision.success();
@@ -923,7 +1002,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
     private static <T> Map<Long, Decision> runEach(Each<T> each, List<Task<T>> tasks, SupplementStore store)
         throws Exception {
         Map<Long, Decision> decisions = new LinkedHashMap<>();
-        if (each.mode() == Mode.SEQUENTIAL || tasks.size() == 1) {
+        if (each.mode().maxParallel() == 1 || tasks.size() == 1) {
             for (Task<T> task : tasks) {
                 decisions.put(task.id(), applyEach(each, task, store));
             }
@@ -933,7 +1012,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
         for (Task<T> task : tasks) {
             calls.add(() -> applyEach(each, task, store));
         }
-        List<Decision> results = concurrently(calls);
+        List<Decision> results = concurrently(calls, each.mode().maxParallel());
         for (int i = 0; i < tasks.size(); i++) {
             decisions.put(tasks.get(i).id(), results.get(i));
         }
@@ -999,18 +1078,30 @@ public final class Pipeline<T> implements BatchHandler<T> {
     }
 
     /**
-     * Runs each call on a virtual thread of its own and returns the results in order. Only an
-     * {@link Error} or a {@link SupplementException} escapes a call; it is thrown once every call
-     * has ended.
+     * Runs each call on a virtual thread of its own, at most {@code maxParallel} at once and started in order,
+     * and returns the results in order. Only an {@link Error} or a {@link SupplementException} escapes a call;
+     * it is thrown once every call has ended.
      */
-    private static <R> List<R> concurrently(List<Callable<R>> calls) throws Exception {
+    private static <R> List<R> concurrently(List<Callable<R>> calls, int maxParallel) throws Exception {
+        Semaphore permits = maxParallel < calls.size() ? new Semaphore(maxParallel) : null;
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<R>> futures = new ArrayList<>(calls.size());
-            for (Callable<R> call : calls) {
-                futures.add(executor.submit(call));
-            }
             List<R> results = new ArrayList<>(calls.size());
             try {
+                for (Callable<R> call : calls) {
+                    if (permits == null) {
+                        futures.add(executor.submit(call));
+                        continue;
+                    }
+                    permits.acquire();
+                    futures.add(executor.submit(() -> {
+                        try {
+                            return call.call();
+                        } finally {
+                            permits.release();
+                        }
+                    }));
+                }
                 for (Future<R> future : futures) {
                     results.add(future.get());
                 }

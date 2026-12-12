@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Observability hook for metrics, structured logging, and distributed trace propagation via
@@ -26,6 +27,19 @@ public interface VardeObserver {
      * Opens a scoped execution context (e.g. trace span / MDC) on the virtual thread running a task.
      */
     default Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
+        return Scope.NOOP;
+    }
+
+    /**
+     * Opens a scoped execution context around a {@link BatchHandler} call that handles more than one
+     * task (a batch of one gets {@link #openExecutionScope} instead). {@code systemMetas.get(i)} is
+     * the {@code system_meta} of {@code tasks.get(i)}.
+     *
+     * <p>The tasks may come from different producers, so there is no single parent trace. A batch
+     * handler (or {@link io.github.khopland.varde.steps.Pipeline}) that works on one task at a time
+     * can open that task's own scope with {@link Task#openScope()}.
+     */
+    default Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
         return Scope.NOOP;
     }
 
@@ -123,11 +137,24 @@ public interface VardeObserver {
 
             @Override
             public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
+                return openAll(obs -> obs.openExecutionScope(task, systemMeta));
+            }
+
+            @Override
+            public Scope openBatchExecutionScope(
+                String topic,
+                List<? extends Task<?>> tasks,
+                List<Map<String, String>> systemMetas
+            ) {
+                return openAll(obs -> obs.openBatchExecutionScope(topic, tasks, systemMetas));
+            }
+
+            private Scope openAll(Function<VardeObserver, Scope> opener) {
                 Scope[] scopes = new Scope[copy.size()];
                 int opened = 0;
                 try {
                     for (int i = 0; i < copy.size(); i++) {
-                        scopes[i] = copy.get(i).openExecutionScope(task, systemMeta);
+                        scopes[i] = opener.apply(copy.get(i));
                         opened++;
                     }
                 } catch (Throwable t) {

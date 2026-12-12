@@ -8,6 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
@@ -55,10 +56,39 @@ final class MdcVardeObserver implements VardeObserver {
         if (keys.isEmpty()) {
             return Scope.NOOP;
         }
+        return restore(key -> systemMeta.get(META_PREFIX + key));
+    }
+
+    /**
+     * Restores each key whose captured value is the same for every task in the batch (for example
+     * a tenant all of them were pushed under) and clears the others, so no task's value is logged
+     * as if it applied to the whole batch.
+     */
+    @Override
+    public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
+        if (keys.isEmpty() || systemMetas.isEmpty()) {
+            return Scope.NOOP;
+        }
+        return restore(key -> {
+            String metaKey = META_PREFIX + key;
+            String first = systemMetas.getFirst().get(metaKey);
+            if (first == null) {
+                return null;
+            }
+            for (int i = 1; i < systemMetas.size(); i++) {
+                if (!first.equals(systemMetas.get(i).get(metaKey))) {
+                    return null;
+                }
+            }
+            return first;
+        });
+    }
+
+    private Scope restore(Function<String, @Nullable String> valueFor) {
         Map<String, @Nullable String> previous = new HashMap<>(keys.size() * 2);
         for (String key : keys) {
             previous.put(key, MDC.get(key));
-            String value = systemMeta.get(META_PREFIX + key);
+            String value = valueFor.apply(key);
             if (value == null) {
                 MDC.remove(key);
             } else {

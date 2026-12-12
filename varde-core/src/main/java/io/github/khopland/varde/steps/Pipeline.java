@@ -21,6 +21,7 @@ import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -941,7 +942,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
     private static <T> Decision applyEach(Each<T> each, Task<T> task, SupplementStore store) {
         TaskSupplement view = store.restrictedTaskView(task.id(), each.readable(), each.writable(), each.cacheable());
-        try {
+        try (VardeObserver.Scope _ = task.openScope()) {
             Decision decision = each.step().apply(task, view);
             if (decision == null) {
                 return Decision.retry(new VardeException("Step returned no decision for task " + task.id()));

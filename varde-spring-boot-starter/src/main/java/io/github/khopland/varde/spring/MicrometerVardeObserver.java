@@ -1,7 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
-import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -15,17 +15,19 @@ import io.github.khopland.varde.VardeObserver;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
 
 /**
  * Micrometer metrics implementation of {@link VardeObserver} with cached meter handles (L8),
- * queue-wait latency timing, and task MDC enrichment.
+ * queue-wait latency timing (recorded when tasks are claimed), and task MDC enrichment.
  */
 public final class MicrometerVardeObserver implements VardeObserver {
 
     public static final String MDC_TOPIC = "varde.topic";
     public static final String MDC_TASK_ID = "varde.task.id";
     public static final String MDC_IDENTIFIER = "varde.task.identifier";
+    public static final String MDC_BATCH_SIZE = "varde.batch.size";
 
     private final MeterRegistry registry;
     private final Map<String, Counter> counters = new ConcurrentHashMap<>();
@@ -47,29 +49,51 @@ public final class MicrometerVardeObserver implements VardeObserver {
 
     @Override
     public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
-        Duration wait = Duration.between(task.createdAt(), Instant.now());
-        if (wait.isNegative()) {
-            wait = Duration.ZERO;
-        }
-        String attempt = task.failures() == 0 ? "first" : "retry";
-        timers.computeIfAbsent("wait:" + task.topic() + ":" + attempt, _ ->
-            Timer.builder("varde.queue.wait")
-                .tag("topic", task.topic())
-                .tag("attempt", attempt)
-                .register(registry)
-        ).record(wait);
+        return putMdc(task.topic(), Long.toString(task.id()), task.identifier(), null);
+    }
 
+    /**
+     * Puts the topic and batch size in the MDC for the whole batch call. Task id and identifier are
+     * left out (there is more than one); {@link Task#openScope()} adds them per task.
+     */
+    @Override
+    public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
+        return putMdc(topic, null, null, Integer.toString(tasks.size()));
+    }
+
+    private static Scope putMdc(
+        String topic,
+        @Nullable String taskId,
+        @Nullable String identifier,
+        @Nullable String batchSize
+    ) {
         String prevTopic = MDC.get(MDC_TOPIC);
         String prevId = MDC.get(MDC_TASK_ID);
         String prevIdent = MDC.get(MDC_IDENTIFIER);
-        MDC.put(MDC_TOPIC, task.topic());
-        MDC.put(MDC_TASK_ID, Long.toString(task.id()));
-        MDC.put(MDC_IDENTIFIER, task.identifier());
+        String prevBatch = MDC.get(MDC_BATCH_SIZE);
+        MDC.put(MDC_TOPIC, topic);
+        restoreMdc(MDC_TASK_ID, taskId);
+        restoreMdc(MDC_IDENTIFIER, identifier);
+        restoreMdc(MDC_BATCH_SIZE, batchSize);
         return () -> {
             restoreMdc(MDC_TOPIC, prevTopic);
             restoreMdc(MDC_TASK_ID, prevId);
             restoreMdc(MDC_IDENTIFIER, prevIdent);
+            restoreMdc(MDC_BATCH_SIZE, prevBatch);
         };
+    }
+
+    /** Records {@code varde.queue.wait} (push to claim) once per claimed task, whatever kind of handler runs it. */
+    private void recordQueueWait(TaskEvent.Claimed claimed) {
+        for (TaskEvent.Run run : claimed.runs()) {
+            String attempt = run.failures() == 0 ? "first" : "retry";
+            timers.computeIfAbsent("wait:" + run.topic() + ":" + attempt, _ ->
+                Timer.builder("varde.queue.wait")
+                    .tag("topic", run.topic())
+                    .tag("attempt", attempt)
+                    .register(registry)
+            ).record(run.sincePush());
+        }
     }
 
     /**
@@ -81,6 +105,9 @@ public final class MicrometerVardeObserver implements VardeObserver {
         if (event instanceof TaskEvent.LostClaim lost) {
             recordOutcome(lost.topic(), "lost_claim", lost.handlerDuration());
             return;
+        }
+        if (event instanceof TaskEvent.Claimed claimed) {
+            recordQueueWait(claimed);
         }
         VardeObserver.super.onEvent(event);
     }
@@ -164,7 +191,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
         ).record(duration);
     }
 
-    private static void restoreMdc(String key, @org.jspecify.annotations.Nullable String previous) {
+    private static void restoreMdc(String key, @Nullable String previous) {
         if (previous == null) {
             MDC.remove(key);
         } else {

@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -13,6 +14,7 @@ import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.observation.transport.Kind;
 import io.micrometer.observation.transport.ReceiverContext;
 import io.micrometer.observation.transport.SenderContext;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Micrometer Observation integration for Varde: propagates distributed tracing headers (W3C
@@ -23,6 +25,7 @@ public final class ObservationVardeObserver implements VardeObserver {
 
     public static final String PUSH_OBSERVATION = "varde.push";
     public static final String TASK_OBSERVATION = "varde.task";
+    public static final String BATCH_OBSERVATION = "varde.batch";
 
     private final ObservationRegistry observations;
 
@@ -56,6 +59,43 @@ public final class ObservationVardeObserver implements VardeObserver {
                 obs.stop();
             }
         };
+    }
+
+    /**
+     * Opens one {@value #BATCH_OBSERVATION} observation around a batch handler call. When every task
+     * carries the same propagated context (one producer pushed them all, for example with
+     * {@code pushAll}), the batch continues that trace; otherwise it starts a new one, and each task's
+     * own trace is continued by {@link Task#openScope()} (which {@code Pipeline} opens per task).
+     */
+    @Override
+    public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
+        Map<String, String> shared = sharedMeta(systemMetas);
+        Observation.Context context = shared != null ? new ReceiveContext(topic, shared) : new Observation.Context();
+        Observation obs = Observation.createNotStarted(BATCH_OBSERVATION, () -> context, observations)
+            .lowCardinalityKeyValue("topic", topic)
+            .highCardinalityKeyValue("batch.size", Integer.toString(tasks.size()));
+        obs.start();
+        Observation.Scope scope = obs.openScope();
+        return () -> {
+            try {
+                scope.close();
+            } finally {
+                obs.stop();
+            }
+        };
+    }
+
+    private static @Nullable Map<String, String> sharedMeta(List<Map<String, String>> systemMetas) {
+        if (systemMetas.isEmpty() || systemMetas.getFirst().isEmpty()) {
+            return null;
+        }
+        Map<String, String> first = systemMetas.getFirst();
+        for (int i = 1; i < systemMetas.size(); i++) {
+            if (!first.equals(systemMetas.get(i))) {
+                return null;
+            }
+        }
+        return first;
     }
 
     /** Producer context whose carrier becomes {@code task_body.system_meta}. */

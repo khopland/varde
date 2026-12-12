@@ -2,12 +2,16 @@ package io.github.khopland.varde.engine;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.ClaimGate;
 
 import org.jspecify.annotations.Nullable;
@@ -210,5 +214,78 @@ public final class EngineTestHooks {
         }
         TopicWorker<?> worker = engine.workersByTopicId.get(tid);
         return worker != null && worker.inFlightCount() > 0;
+    }
+
+    /**
+     * Test hook: lets one claim on {@code topicName} pass its hold. The worker that takes the permit
+     * claims and runs one batch; completion does not prefetch the next batch because the topic stays held.
+     */
+    public void grantStepPermit(String topicName) {
+        engine.testStepPermits.computeIfAbsent(topicName, _ -> new AtomicInteger()).incrementAndGet();
+        engine.wakeAllTopicsForGate();
+    }
+
+    /** Test hook: step permits granted for {@code topicName} that no worker has taken yet. */
+    public int stepPermitsLeft(String topicName) {
+        AtomicInteger permits = engine.testStepPermits.get(topicName);
+        return permits == null ? 0 : Math.max(0, permits.get());
+    }
+
+    /** Test hook: drops untaken step permits for {@code topicName}; returns how many were dropped. */
+    public int revokeStepPermits(String topicName) {
+        AtomicInteger permits = engine.testStepPermits.get(topicName);
+        return permits == null ? 0 : Math.max(0, permits.getAndSet(0));
+    }
+
+    /** Test hook: tasks claimed on {@code topicName} by this node since it started. */
+    public long claimedCount(String topicName) {
+        long sum = 0;
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            if (worker.topicName().equals(topicName)) {
+                sum += worker.totalClaimsCount();
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * Test hook: installs a function that, for a claimed task of the given topic, returns a failure to
+     * record instead of running the handler (null runs the handler). It is consulted once per claimed task.
+     */
+    public void setFailureInjector(@Nullable Function<String, @Nullable Throwable> injector) {
+        engine.testFailureInjector.set(injector);
+    }
+
+    /** The configured node lease. */
+    public Duration nodeLease() {
+        return engine.nodeLease;
+    }
+
+    /**
+     * Test hook: the task {@code rootTaskId} and every task whose root it is (children, grandchildren,
+     * ...), in id order, wherever they are now (queued, active, dead-lettered or finished). Tasks whose
+     * body was dropped by retention are missing.
+     */
+    public List<VardeAdmin.TaskSummary> lineage(long rootTaskId) {
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            try (var ps = conn.prepareStatement("""
+                SELECT v.id, v.topic, v.identifier, v.state, v.claims, v.failures, b.parent_id, b.root_id,
+                       v.created_at, v.completed_at, v.last_error, v.progress, v.progress_message
+                FROM varde.task_body b
+                JOIN varde.task_view v ON v.id = b.id
+                WHERE b.id = ? OR b.root_id = ?
+                ORDER BY b.id
+                """)) {
+                ps.setLong(1, rootTaskId);
+                ps.setLong(2, rootTaskId);
+                List<VardeAdmin.TaskSummary> out = new ArrayList<>();
+                try (var rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(AdminQueries.readTaskSummary(rs));
+                    }
+                }
+                return out;
+            }
+        });
     }
 }

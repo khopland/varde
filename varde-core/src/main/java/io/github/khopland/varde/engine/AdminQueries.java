@@ -462,7 +462,7 @@ final class AdminQueries {
         );
     }
 
-    private static VardeAdmin.TaskSummary readTaskSummary(ResultSet rs) throws SQLException {
+    static VardeAdmin.TaskSummary readTaskSummary(ResultSet rs) throws SQLException {
         long rawParent = rs.getLong(7);
         Long parentId = rs.wasNull() ? null : rawParent;
         long rawRoot = rs.getLong(8);

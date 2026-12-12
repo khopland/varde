@@ -288,4 +288,15 @@ public final class EngineTestHooks {
             }
         });
     }
+
+    /** Test hook: tasks claimed on {@code topicName} together with a completion (complete-and-claim). */
+    public long prefetchedCount(String topicName) {
+        long sum = 0;
+        for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+            if (worker.topicName().equals(topicName)) {
+                sum += worker.prefetchedClaims.get();
+            }
+        }
+        return sum;
+    }
 }

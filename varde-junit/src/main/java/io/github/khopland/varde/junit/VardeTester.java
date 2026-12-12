@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -81,7 +82,6 @@ public final class VardeTester {
         this.clockResetter = clockResetter;
         for (VardeEngine engine : this.engines) {
             engine.testHooks().addPushCaptureListener(this::capture);
-            engine.testHooks().setLoseCommitPredicate(this::shouldLoseCommit);
             engine.testHooks().setFailureInjector(this::nextInjectedFailure);
         }
     }
@@ -359,11 +359,25 @@ public final class VardeTester {
      */
     public void deliverTwice(TopicRef<?> topic) {
         deliverTwiceTopics.add(Objects.requireNonNull(topic, "topic").name());
+        updateLoseCommitPredicate();
     }
 
     /** Stops delivering {@code topic}'s tasks twice; see {@link #deliverTwice(TopicRef)}. */
     public void deliverOnce(TopicRef<?> topic) {
         deliverTwiceTopics.remove(Objects.requireNonNull(topic, "topic").name());
+        updateLoseCommitPredicate();
+    }
+
+    /**
+     * Installs the crash simulation only while some topic delivers twice: an installed predicate makes
+     * every completion take the general transaction path, so tests would otherwise never exercise the
+     * production complete-and-claim fast path.
+     */
+    private void updateLoseCommitPredicate() {
+        BiPredicate<String, List<Long>> predicate = deliverTwiceTopics.isEmpty() ? null : this::shouldLoseCommit;
+        for (VardeEngine engine : engines) {
+            engine.testHooks().setLoseCommitPredicate(predicate);
+        }
     }
 
     /** Every committed push captured so far across all topics, in commit order. */
@@ -748,6 +762,7 @@ public final class VardeTester {
         long deadline = System.nanoTime() + timeout.toNanos();
         deliverTwiceTopics.clear();
         injectedFailures.clear();
+        updateLoseCommitPredicate();
         for (VardeEngine engine : engines) {
             engine.testHooks().setTopicHold(_ -> true);
         }

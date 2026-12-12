@@ -39,6 +39,9 @@ jobs:
           cache: maven
       - name: Build, test, and install all modules
         run: mvn -B -ntp install
+      # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
+      - name: Check Javadoc
+        run: mvn -B -ntp -q -Ddoclint=all,-missing javadoc:jar
       - name: Test standalone examples against installed snapshot
         run: |
           version=$(mvn -B -ntp help:evaluate -Dexpression=project.version -q -DforceStdout)

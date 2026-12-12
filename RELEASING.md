@@ -1,0 +1,69 @@
+# Releasing
+
+Releases go to Maven Central through the [Central Portal](https://central.sonatype.com). Publishing a
+GitHub release tagged `v<version>` starts [`.github/workflows/release.yml`](.github/workflows/release.yml),
+which sets the poms to that version, runs every test, signs every artifact and uploads one bundle. The
+portal publishes it as soon as it validates, so publishing the GitHub release is the only approval.
+The poms on `main` always carry the next snapshot.
+
+## One-time setup
+
+1. **Namespace.** The `io.github.khopland` namespace is verified on the Central Portal with the
+   `khopland` GitHub account, and covers the `io.github.khopland.varde` group.
+2. **Token.** In the portal, under *View Account*, generate a user token (or reuse an existing one).
+3. **Signing key.** Use a GPG key whose public half is on a keyserver Central checks, such as
+   `keys.openpgp.org`. To make a new one:
+
+   ```sh
+   gpg --quick-gen-key 'Varde releases' ed25519 sign 3y
+   gpg --keyserver keys.openpgp.org --send-keys <key id>
+   ```
+
+4. **Secrets.** Add these as repository secrets (*Settings → Secrets and variables → Actions*):
+
+   | Secret | Value |
+   |---|---|
+   | `CENTRAL_USERNAME` | The token's username |
+   | `CENTRAL_TOKEN` | The token's password |
+   | `GPG_PRIVATE_KEY` | The armored secret key: `gpg --armor --export-secret-keys <key id>` |
+   | `GPG_PASSPHRASE` | Its passphrase |
+
+## A release
+
+1. **Publish a GitHub release** on `main` with a tag such as `v0.1.0` (or `v0.2.0-rc.1`), with
+   release notes. Before 1.0, mark it as a pre-release. Before 1.0, a break or a new feature raises
+   the minor version and a fix the patch version.
+2. **Wait for the release workflow.** It fails on a tag that isn't `v` plus a release version, on a
+   snapshot dependency, and on any failing test or Javadoc error. Central usually serves the
+   release within half an hour of the workflow finishing.
+3. **Move `main` past the release** in a pull request:
+   - set the next snapshot, for example `0.2.0-SNAPSHOT`:
+
+     ```sh
+     mvn versions:set -DnewVersion=0.2.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
+     ```
+
+   - point `varde.version` in `examples/quickstart/pom.xml` and the BOM snippet in `README.md` at
+     the release.
+
+**If the release workflow fails**, fix the cause. If nothing reached Maven Central, run *Actions →
+release → Run workflow* with the tag, or delete the release and its tag and publish it again. Maven
+Central never accepts the same version twice, so if the upload went through, release a new patch
+version instead.
+
+## Checking the release build locally
+
+The `release` profile builds the sources and Javadoc jars, signs everything and bundles it. To try
+it without signing or uploading, set a release version in a copy of the repository and run:
+
+```sh
+mvn -Prelease verify -DskipTests -Dgpg.skip
+```
+
+The enforcer in the profile fails on a snapshot version or a snapshot dependency.
+
+## What is published
+
+Every module in the default build except `varde-bench`: `varde-parent`, `varde-bom`,
+`varde-feed-parent` and the library modules. `examples/` is not part of the build and is never
+published.

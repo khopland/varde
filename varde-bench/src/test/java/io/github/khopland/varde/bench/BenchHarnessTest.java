@@ -125,6 +125,13 @@ class BenchHarnessTest {
     }
 
     @Test
+    void countsHostCpusFromTheKernelList() {
+        assertThat(SustainedBenchmark.countCpus("0-3\n")).isEqualTo(4);
+        assertThat(SustainedBenchmark.countCpus("0-3,6,8-9")).isEqualTo(7);
+        assertThat(SustainedBenchmark.countCpus("0")).isEqualTo(1);
+    }
+
+    @Test
     void rampRunsOnlyWhereTheWorkersAre() {
         assertThatThrownBy(() -> VardeBenchmark.main(new String[] {"--scenario=smoke", "--role=producer",
             "--ramp-step=100"}))

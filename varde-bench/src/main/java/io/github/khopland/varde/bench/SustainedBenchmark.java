@@ -847,9 +847,38 @@ final class SustainedBenchmark {
         }
     }
 
+    /**
+     * The load average per CPU of the host. The load average counts every CPU of the host, so it is divided by those
+     * ({@code /sys/devices/system/cpu/online} on Linux), not by the CPUs a container's quota gives this JVM.
+     */
     static double loadAverage() {
         double load = java.lang.management.ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
-        return load < 0 ? -1 : load / Runtime.getRuntime().availableProcessors();
+        return load < 0 ? -1 : load / hostCpus();
+    }
+
+    private static final int HOST_CPUS = readHostCpus();
+
+    static int hostCpus() {
+        return HOST_CPUS;
+    }
+
+    private static int readHostCpus() {
+        try {
+            String online = java.nio.file.Files.readString(java.nio.file.Path.of("/sys/devices/system/cpu/online"));
+            return Math.max(1, countCpus(online));
+        } catch (java.io.IOException | RuntimeException e) {
+            return Runtime.getRuntime().availableProcessors();
+        }
+    }
+
+    /** Counts the CPUs in a kernel CPU list such as {@code 0-3,6,8-9}. */
+    static int countCpus(String list) {
+        int n = 0;
+        for (String part : list.trim().split(",", -1)) {
+            int dash = part.indexOf('-');
+            n += dash < 0 ? 1 : Integer.parseInt(part.substring(dash + 1)) - Integer.parseInt(part.substring(0, dash)) + 1;
+        }
+        return n;
     }
 
     // -------------------------------------------------------------------------------------------------

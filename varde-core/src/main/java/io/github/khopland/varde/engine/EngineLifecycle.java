@@ -83,11 +83,13 @@ final class EngineLifecycle {
                 engine::wakeTopic, engine::wakeOnePerTopic, WakeUpBus.DEFAULT_COALESCE_WINDOW, engine.schema.notifyChannel());
             this.engine.wakeUpBus.start();
 
+            // Every node starts its extensions: push-only nodes still run their push interceptors, and
+            // onStart/onClose must bracket those (workerTopics() is empty and nodeId() is 0 there)
+            startExtensions();
+
             if (!engine.processingEnabled) {
                 return;
             }
-
-            startExtensions();
 
             this.engine.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));

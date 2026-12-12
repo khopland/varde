@@ -37,7 +37,10 @@ public interface TopicExtension {
 
     /**
      * Lifecycle hook invoked during {@link io.github.khopland.varde.Varde#start()}, after schema
-     * migration and topic/node registration and before topic workers start claiming.
+     * migration and topic/node registration and before topic workers start claiming. It runs on every
+     * node, including push-only ones ({@code processingEnabled=false}), where
+     * {@link ExtensionContext#workerTopics()} is empty and {@link ExtensionContext#nodeId()} is {@code 0};
+     * {@link #onClose()} follows on {@link io.github.khopland.varde.Varde#close()} either way.
      */
     default void onStart(ExtensionContext context) {}
 

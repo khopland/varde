@@ -30,6 +30,18 @@ class VardeBenchmarkSmokeTest {
         // anywhere from ~0 to 50 ms, so either can win on a given run.
         var notify = results.stream().filter(r -> r.name().equals("wakeup-notify")).findFirst().orElseThrow();
         assertThat(notify.p50Ms()).isLessThan(1_000.0);
+
+        // Round trips per task do not depend on the machine, so they guard the hot paths: a change that
+        // adds a round trip per batch or per task trips these long before throughput numbers would move.
+        // (Measured at 2000 tasks: FIFO 0.008 per push and 0.025 per task, SINGULAR 0.47 per task; small runs
+        // carry more heartbeat and idle-poll noise per task, hence the headroom.)
+        for (String fifo : List.of("fifo-256b", "fifo-2kb")) {
+            var r = results.stream().filter(x -> x.name().equals(fifo)).findFirst().orElseThrow();
+            assertThat(r.pushRoundTripsPerTask()).as(fifo + " RT/push").isPositive().isLessThan(0.05);
+            assertThat(r.drainRoundTripsPerTask()).as(fifo + " RT/task").isPositive().isLessThan(0.25);
+        }
+        var singular = results.stream().filter(r -> r.name().equals("singular-64shard")).findFirst().orElseThrow();
+        assertThat(singular.drainRoundTripsPerTask()).as("singular RT/task").isPositive().isLessThan(1.5);
     }
 
     @Test
@@ -60,6 +72,11 @@ class VardeBenchmarkSmokeTest {
             .containsExactly(Duration.ofMinutes(2), 50);
         assertThat(VardeBenchmark.parseArgs(new String[] {"--prepare-threshold=1"}).prepareThreshold()).isEqualTo(1);
         assertThat(VardeBenchmark.parseArgs(new String[0]).prepareThreshold()).isNull();
+        assertThat(VardeBenchmark.parseArgs(new String[] {"--simulated-rtt-ms=1.5"}).simulatedRttMs()).isEqualTo(1.5);
+        assertThat(VardeBenchmark.parseArgs(new String[0]).simulatedRttMs()).isZero();
+        assertThatThrownBy(() -> VardeBenchmark.parseArgs(new String[] {"--simulated-rtt-ms=-1"}))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--simulated-rtt-ms");
     }
 
     @ParameterizedTest

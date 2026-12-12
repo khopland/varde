@@ -123,6 +123,7 @@ final class SustainedBenchmark {
         long walBytes,
         long walRecords,
         long walFpi,
+        long roundTrips,
         long purgedOutcomeRows,
         List<TableStat> tables,
         List<IndexStat> indexes,
@@ -147,10 +148,12 @@ final class SustainedBenchmark {
         List<String> notes = Collections.synchronizedList(new ArrayList<>());
 
         try (VardeBenchmark.BenchDb db = VardeBenchmark.openDb(cfg)) {
-            DataSource ds = db.dataSource();
+            // Engines go through the round-trip counter (and --simulated-rtt-ms); measurement queries do not
+            DataSource ds = db.raw();
+            DataSource engineDs = db.dataSource();
             if (cfg.jdbcUrl() != null) {
                 // An external database starts without the schema; the first worker node creates it
-                Varde migrator = Varde.builder(ds).nodeName("bench-migrate").processingEnabled(false).build();
+                Varde migrator = Varde.builder(engineDs).nodeName("bench-migrate").processingEnabled(false).build();
                 migrator.start();
                 migrator.close();
             }
@@ -169,7 +172,7 @@ final class SustainedBenchmark {
 
             List<Varde> workers = new ArrayList<>();
             for (int n = 0; n < opt.nodes(); n++) {
-                workers.add(Varde.builder(ds)
+                workers.add(Varde.builder(engineDs)
                     .nodeName("bench-sustained-" + n)
                     .migrateSchema(false)
                     .topic(fifo, TopicOptions.builder().concurrency(64).batchSize(16).build(), handler)
@@ -177,7 +180,7 @@ final class SustainedBenchmark {
                         singularHandler)
                     .build());
             }
-            Varde producer = Varde.builder(ds)
+            Varde producer = Varde.builder(engineDs)
                 .nodeName("bench-sustained-producer")
                 .migrateSchema(false)
                 .processingEnabled(false)
@@ -193,6 +196,7 @@ final class SustainedBenchmark {
 
                 Snapshot before = Snapshot.take(ds);
                 resetStatements(ds);
+                long roundTripsBefore = db.roundTrips();
                 long startNs = System.nanoTime();
                 List<Sample> samples = Collections.synchronizedList(new ArrayList<>());
                 AtomicInteger missedSamples = new AtomicInteger();
@@ -234,6 +238,7 @@ final class SustainedBenchmark {
                 // Stop every node before the final snapshot so their last commits are counted
                 nodesClosed = true;
                 closeNodes(producer, workers);
+                long roundTrips = db.roundTrips() - roundTripsBefore;
                 // Closing the pool's idle connections ends their backends, which flushes their statistics
                 if (ds instanceof HikariDataSource hikari && hikari.getHikariPoolMXBean() != null) {
                     hikari.getHikariPoolMXBean().softEvictConnections();
@@ -267,6 +272,7 @@ final class SustainedBenchmark {
                     after.walBytes() - before.walBytes(),
                     after.walRecords() - before.walRecords(),
                     after.walFpi() - before.walFpi(),
+                    roundTrips,
                     deleted(after, before, "task_outcome"),
                     tableDiff(before, after),
                     indexDiff(before, after, indexPeak),
@@ -762,8 +768,9 @@ final class SustainedBenchmark {
         System.out.printf(Locale.ROOT, "Max ready backlog %,d, max run_queue size %.1f MB, SINGULAR overlaps %d%n",
             r.maxReady(), r.maxRunQueueBytes() / 1048576.0, r.singularOverlaps());
         System.out.printf(Locale.ROOT,
-            "Per task: %.2f transactions, %.0f WAL bytes, %.1f WAL records, %.3f full-page images%n",
-            r.perTask(r.transactions()), r.perTask(r.walBytes()), r.perTask(r.walRecords()), r.perTask(r.walFpi()));
+            "Per task: %.2f transactions, %.2f round trips, %.0f WAL bytes, %.1f WAL records, %.3f full-page images%n",
+            r.perTask(r.transactions()), r.perTask(r.roundTrips()), r.perTask(r.walBytes()), r.perTask(r.walRecords()),
+            r.perTask(r.walFpi()));
         System.out.printf(Locale.ROOT, "task_outcome rows purged by purgeShortRetention: %,d%n", r.purgedOutcomeRows());
 
         System.out.println();
@@ -834,10 +841,12 @@ final class SustainedBenchmark {
             "  \"durationSeconds\": %.1f, \"rate\": %d, \"nodes\": %d, \"pushed\": %d, \"executed\": %d, \"retried\": %d,%n"
                 + "  \"drainSecondsAfterStop\": %.2f, \"p50Ms\": %.2f, \"p95Ms\": %.2f, \"p99Ms\": %.2f, \"maxMs\": %.2f,%n"
                 + "  \"maxReady\": %d, \"maxRunQueueBytes\": %d, \"singularOverlaps\": %d,%n"
-                + "  \"transactions\": %d, \"walBytes\": %d, \"walRecords\": %d, \"walFpi\": %d, \"purgedOutcomeRows\": %d,%n",
+                + "  \"transactions\": %d, \"roundTrips\": %d, \"walBytes\": %d, \"walRecords\": %d, \"walFpi\": %d,%n"
+                + "  \"purgedOutcomeRows\": %d,%n",
             r.seconds(), r.options().rate(), r.options().nodes(), r.pushed(), r.executed(), r.retried(),
             r.drainSecondsAfterStop(), r.p50Ms(), r.p95Ms(), r.p99Ms(), r.maxMs(), r.maxReady(), r.maxRunQueueBytes(),
-            r.singularOverlaps(), r.transactions(), r.walBytes(), r.walRecords(), r.walFpi(), r.purgedOutcomeRows()));
+            r.singularOverlaps(), r.transactions(), r.roundTrips(), r.walBytes(), r.walRecords(), r.walFpi(),
+            r.purgedOutcomeRows()));
         array(sb, "functions", r.functions(), f -> String.format(Locale.ROOT,
             "{\"function\": %s, \"calls\": %d, \"totalMs\": %.1f}", quote(f.function()), f.calls(), f.totalMs()));
         array(sb, "statements", r.statements(), s -> String.format(Locale.ROOT,

@@ -185,7 +185,7 @@ class VardeEngineTest {
 
     @Test
     void genericTypeRefPayloadCommitHookVirtualThreadAndReplay() throws Exception {
-        List<OrderItem> items = List.of(new OrderItem("SKATT-1", 2), new OrderItem("SKATT-2", 5));
+        List<OrderItem> items = List.of(new OrderItem("SKU-1", 2), new OrderItem("SKU-2", 5));
         PushResult res = varde.varde().push(
             TaskDraft.builder(ORDERS, "order-42")
                 .payload(items)

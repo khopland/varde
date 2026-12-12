@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;

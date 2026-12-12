@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;

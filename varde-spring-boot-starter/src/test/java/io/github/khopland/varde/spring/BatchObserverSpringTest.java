@@ -10,6 +10,8 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.TestTask;
+import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
+import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;

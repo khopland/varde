@@ -18,6 +18,9 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
+import io.github.khopland.varde.micrometer.ObservationVardeObserver;
+import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;

@@ -17,6 +17,7 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.PartitionStatus;
+import io.github.khopland.varde.feed.PoisonPolicy;
 import io.github.khopland.varde.feed.ReplayStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.Bounded;
@@ -45,7 +46,9 @@ class VardeFeedsIntegrationTest {
     private final BoundedListSource boundedSource = new BoundedListSource();
     private final MemoryQueue<String> queueSource = MemoryQueue.of(Duration.ofSeconds(30));
     private final MemoryPubSub<String> pubSubSource = MemoryPubSub.of();
+    private final MemoryQueue<String> dlqSource = MemoryQueue.of(Duration.ofSeconds(30));
     private final AtomicBoolean failQueueCommit = new AtomicBoolean();
+    private final AtomicBoolean poisonFixed = new AtomicBoolean();
 
     private final VardeFeeds feeds = VardeFeeds.of(
         Feed.of("orders", boundedSource)
@@ -55,7 +58,7 @@ class VardeFeedsIntegrationTest {
             .pollInterval(Duration.ofSeconds(10)),
         Feed.of("broker", queueSource)
             .toDraft(QUEUE_EVENTS, e -> {
-                if (e.startsWith("poison")) {
+                if (e.startsWith("poison") && !poisonFixed.get()) {
                     throw new IllegalStateException("routing boom");
                 }
                 return TaskDraft.of(QUEUE_EVENTS, e, e);
@@ -66,6 +69,15 @@ class VardeFeedsIntegrationTest {
                 }
             })
             .pageSize(10)
+            .pollInterval(Duration.ofSeconds(5)),
+        Feed.of("dlq", dlqSource)
+            .toDraft(QUEUE_EVENTS, e -> {
+                if (e.startsWith("poison")) {
+                    throw new IllegalStateException("routing boom");
+                }
+                return TaskDraft.of(QUEUE_EVENTS, e, e);
+            })
+            .poisonPolicy(PoisonPolicy.DEAD_LETTER)
             .pollInterval(Duration.ofSeconds(5)),
         Feed.of("live", LiveBridge.builder(pubSubSource).waitTime(Duration.ofMillis(50)).build())
             .to(LIVE_EVENTS, e -> e)
@@ -179,14 +191,77 @@ class VardeFeedsIntegrationTest {
     }
 
     @Test
-    void poisonDeliveryIsRejectedWithoutBlockingTheRestOfTheLane() {
+    void poisonDeliveryHaltsTheLaneUntilAFixIsDeployed() {
         queueSource.send("q1").send("poison-1").send("q2");
 
+        // q1 before the poison is committed; the poison and q2 go back to the queue
         pollReady(TopicRef.of("feed.broker", String.class));
         ext.tester().drainOnly(QUEUE_EVENTS);
-        assertThat(receivedQueueEvents).containsExactly("q1", "q2");
-        assertThat(queueSource.deadLetters()).containsExactly("poison-1");
+        assertThat(receivedQueueEvents).containsExactly("q1");
+        assertThat(queueSource.size()).isEqualTo(2);
+        assertThat(queueSource.deadLetters()).isEmpty();
+        PartitionStatus failing = feeds.status("broker").getFirst();
+        assertThat(failing.failing()).isTrue();
+        assertThat(failing.failures()).isEqualTo(1);
+        assertThat(failing.lastError()).contains("failed to filter or route").contains("routing boom");
+
+        // Still failing on retry: nothing is lost or skipped
+        ext.tester().advanceClock(Duration.ofSeconds(10));
+        pollReady(TopicRef.of("feed.broker", String.class));
+        assertThat(queueSource.size()).isEqualTo(2);
+        assertThat(feeds.status("broker").getFirst().failures()).isEqualTo(2);
+
+        // "Deploy" a fix: the retry takes everything and the lane is healthy again
+        poisonFixed.set(true);
+        ext.tester().advanceClock(Duration.ofMinutes(1));
+        pollReady(TopicRef.of("feed.broker", String.class));
+        ext.tester().drainOnly(QUEUE_EVENTS);
+        assertThat(receivedQueueEvents).containsExactly("q1", "poison-1", "q2");
         assertThat(queueSource.size()).isZero();
+        PartitionStatus healthy = feeds.status("broker").getFirst();
+        assertThat(healthy.failing()).isFalse();
+        assertThat(healthy.failures()).isZero();
+        assertThat(healthy.lastError()).isNull();
+    }
+
+    @Test
+    void skipFailingRejectsOnlyTheFailingDelivery() {
+        queueSource.send("poison-1").send("q2");
+
+        pollReady(TopicRef.of("feed.broker", String.class));
+        assertThat(feeds.status("broker").getFirst().failing()).isTrue();
+        assertThat(queueSource.size()).isEqualTo(2);
+
+        feeds.skipFailing("broker");
+        pollReady(TopicRef.of("feed.broker", String.class));
+        ext.tester().drainOnly(QUEUE_EVENTS);
+        assertThat(receivedQueueEvents).containsExactly("q2");
+        assertThat(queueSource.deadLetters()).containsExactly("poison-1");
+        PartitionStatus status = feeds.status("broker").getFirst();
+        assertThat(status.failing()).isFalse();
+        assertThat(status.itemsRejected()).isEqualTo(1);
+        assertThat(feeds.history("broker", 10)).extracting(h -> h.action()).contains("SKIP_FAILING", "SKIPPED_FAILING");
+
+        // The allowance is used up: the next poison halts again
+        queueSource.send("poison-2");
+        ext.tester().advanceClock(Duration.ofSeconds(10));
+        pollReady(TopicRef.of("feed.broker", String.class));
+        assertThat(feeds.status("broker").getFirst().failing()).isTrue();
+        assertThat(queueSource.deadLetters()).containsExactly("poison-1");
+    }
+
+    @Test
+    void deadLetterPolicyRejectsPoisonAndKeepsGoing() {
+        dlqSource.send("d1").send("poison-d").send("d2");
+
+        pollReady(TopicRef.of("feed.dlq", String.class));
+        ext.tester().drainOnly(QUEUE_EVENTS);
+        assertThat(receivedQueueEvents).containsExactly("d1", "d2");
+        assertThat(dlqSource.deadLetters()).containsExactly("poison-d");
+        assertThat(dlqSource.size()).isZero();
+        PartitionStatus status = feeds.status("dlq").getFirst();
+        assertThat(status.failing()).isFalse();
+        assertThat(status.itemsRejected()).isEqualTo(1);
     }
 
     @Test

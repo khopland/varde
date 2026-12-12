@@ -200,6 +200,9 @@ public final class Feed<E> {
 
     public Feed<E> options(FeedOptions options) {
         Objects.requireNonNull(options, "options");
+        if (options.poisonPolicy() == PoisonPolicy.DEAD_LETTER && !acknowledged()) {
+            throw new IllegalStateException("Feed '" + name + "' reads a cursor source, which can't dead-letter an entry");
+        }
         return new Feed<>(name, source, options, filter, routes, targets, pageWriters, entryWriters);
     }
 
@@ -213,6 +216,20 @@ public final class Feed<E> {
 
     public Feed<E> concurrency(int concurrency) {
         return options(options.withConcurrency(concurrency));
+    }
+
+    /**
+     * What to do with a delivery that can't be decoded, filtered or routed (default
+     * {@link PoisonPolicy#HALT}). Only acknowledged feeds can dead-letter; cursor feeds always halt.
+     *
+     * @throws IllegalStateException for {@link PoisonPolicy#DEAD_LETTER} on a cursor feed
+     */
+    public Feed<E> poisonPolicy(PoisonPolicy poisonPolicy) {
+        Objects.requireNonNull(poisonPolicy, "poisonPolicy");
+        if (poisonPolicy == PoisonPolicy.DEAD_LETTER && !acknowledged()) {
+            throw new IllegalStateException("Feed '" + name + "' reads a cursor source, which can't dead-letter an entry");
+        }
+        return options(options.withPoisonPolicy(poisonPolicy));
     }
 
     public String name() {
@@ -249,6 +266,10 @@ public final class Feed<E> {
 
     public int concurrency() {
         return options.concurrency();
+    }
+
+    public PoisonPolicy poisonPolicy() {
+        return options.poisonPolicy();
     }
 
     boolean hasSink() {

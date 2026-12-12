@@ -8,11 +8,14 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,6 +75,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
     static final String REPLAY_LANE_PREFIX = "~replay/";
     static final Duration DEFAULT_KEEPER_INTERVAL = Duration.ofMinutes(1);
+    private static final int MAX_ERROR_LENGTH = 2_000;
+    private static final int QUEUED_PAGE = 500;
     private static final RetryPolicy FEED_RETRY = RetryPolicy.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5))
         .forever()
         .notCounting(FeedChangedException.class);
@@ -192,7 +197,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         }
         // A source that can't list its partitions yet (broker down, endpoint unreachable) must not
         // stop the engine from starting: the keeper retries seeding every keeper interval.
-        seedAllQuietly(true);
+        seedAllQuietly(false);
         startKeeper();
     }
 
@@ -207,7 +212,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         @Nullable RuntimeException failure = null;
         for (Feed<?> feed : feeds.values()) {
             try {
-                seedFeedPartitions(feed, engine, s, now, true);
+                seedFeedPartitions(feed, engine, s, now, false);
             } catch (RuntimeException e) {
                 if (failure == null) {
                     failure = e;
@@ -222,17 +227,18 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     /**
-     * Seeds every feed, logging (not throwing) per-feed failures. With {@code immediate = false}
-     * (the keeper) the seed poll is delayed by the feed's poll interval, so it merges with the
-     * pending next poll instead of pulling it forward.
+     * Seeds every feed, logging (not throwing) per-feed failures. With {@code onlyMissing} (the
+     * keeper) only partitions with no poll task at all (ready, scheduled, active or retrying) get
+     * one, so the keeper never adds a second poll task, never pulls a scheduled poll forward, and
+     * never cuts a retry's backoff short.
      */
-    private void seedAllQuietly(boolean immediate) {
+    private void seedAllQuietly(boolean onlyMissing) {
         Varde engine = requireVarde();
         FeedStore s = requireStore();
         Instant now = clock.instant();
         for (Feed<?> feed : feeds.values()) {
             try {
-                seedFeedPartitions(feed, engine, s, now, immediate);
+                seedFeedPartitions(feed, engine, s, now, onlyMissing);
             } catch (RuntimeException e) {
                 log.warn("Failed to seed partitions of feed '{}'; the keeper retries in {}", feed.name(), keeperInterval, e);
             }
@@ -257,7 +263,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     public void resume(String feedName) {
         Feed<?> feed = requireFeed(feedName);
         requireStore().setPaused(feed.name(), null, false, clock.instant());
-        seedFeedPartitions(feed, requireVarde(), requireStore(), clock.instant(), true);
+        seedFeedPartitions(feed, requireVarde(), requireStore(), clock.instant(), false);
         pollNow(feedName);
     }
 
@@ -319,6 +325,31 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         }
     }
 
+    /** Same as {@link #skipFailing(String, int) skipFailing(feedName, 1)}. */
+    public void skipFailing(String feedName) {
+        skipFailing(feedName, 1);
+    }
+
+    /**
+     * Lets the next {@code count} deliveries of an acknowledged feed that fail to decode, filter or
+     * route be {@linkplain AckSource#reject rejected} instead of halting their lane, and polls the
+     * feed at once. Only deliveries that actually fail use up the allowance, so a healthy message
+     * is never skipped; each skip is recorded in {@link #history}. For a cursor feed, move past an
+     * entry with {@link #seek} instead.
+     */
+    public void skipFailing(String feedName, int count) {
+        Feed<?> feed = requireFeed(feedName);
+        if (!feed.acknowledged()) {
+            throw new UnsupportedOperationException(
+                "Feed '" + feed.name() + "' reads a cursor source; seek past the failing entry instead");
+        }
+        if (count < 1) {
+            throw new IllegalArgumentException("count must be >= 1, not " + count);
+        }
+        requireStore().addSkipFailing(feed.name(), count, clock.instant());
+        pollNow(feedName);
+    }
+
     public void pollNow(String feedName) {
         Feed<?> feed = requireFeed(feedName);
         requireVarde().admin().runNow(VardeAdmin.Selector.builder(feed.topic()).limit(10_000).build());
@@ -370,7 +401,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             Long lag = computeLag(feed, r.partition(), r.cursor());
             out.add(new PartitionStatus(
                 r.feed(), r.partition(), r.cursor(), r.paused(),
-                r.itemsIngested(), r.lastPolledAt(), r.lastMovedAt(), lag
+                r.itemsIngested(), r.itemsRejected(), r.lastPolledAt(), r.lastMovedAt(), lag,
+                r.failures(), r.failingSince(), r.lastError()
             ));
         }
         return out;
@@ -430,10 +462,45 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         if (identifier.startsWith(REPLAY_LANE_PREFIX)) {
             return handleReplayPoll(feed, identifier.substring(REPLAY_LANE_PREFIX.length()), task);
         }
-        if (feed.acknowledged()) {
-            return handleAckPoll(feed, identifier, task);
+        if (task.failures() > 0) {
+            notePreviousFailure(feed, identifier, task);
         }
-        return handleCursorPoll(feed, identifier, task);
+        try {
+            return feed.acknowledged() ? handleAckPoll(feed, identifier, task) : handleCursorPoll(feed, identifier, task);
+        } catch (FeedChangedException e) {
+            throw e; // a concurrent seek or poll, not a failure of the feed
+        } catch (Exception e) {
+            recordFailureQuietly(feed, identifier, describe(e));
+            throw e;
+        }
+    }
+
+    /**
+     * A retry whose previous attempt failed after the handler returned (a direct writer or the
+     * commit itself) hasn't marked the partition failing yet: do it from the recorded attempt error.
+     */
+    private void notePreviousFailure(Feed<?> feed, String partition, Task<String> task) {
+        try {
+            Optional<FeedStore.PartitionRow> row = requireStore().findPartition(feed.name(), partition);
+            if (row.isEmpty() || row.get().failingSince() != null) {
+                return;
+            }
+            requireVarde().admin().attemptErrors(task.id()).stream()
+                .max(Comparator.comparingInt(VardeAdmin.AttemptError::attempt))
+                .filter(err -> err.kind() != VardeAdmin.AttemptKind.UNCOUNTED_RETRY)
+                .ifPresent(err -> requireStore().recordFailure(feed.name(), partition,
+                    truncate(Objects.requireNonNullElse(err.error(), "Previous poll failed")), clock.instant()));
+        } catch (RuntimeException e) {
+            log.debug("Failed to note the previous failure of {}/{}", feed.name(), partition, e);
+        }
+    }
+
+    private void recordFailureQuietly(Feed<?> feed, String partition, String error) {
+        try {
+            requireStore().recordFailure(feed.name(), partition, error, clock.instant());
+        } catch (RuntimeException e) {
+            log.warn("Failed to mark {}/{} failing", feed.name(), partition, e);
+        }
     }
 
     private <E, C> Decision handleCursorPoll(Feed<E> feed, String partition, Task<String> task) throws Exception {
@@ -490,7 +557,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                     throw new VardeException("Direct feed writer failed on " + feed.name() + "/" + partition, e);
                 }
             }
-            if (!s.advancePartition(conn, feed.name(), partition, expectedVersion, nextText, acceptedCount, clock.instant())) {
+            if (!s.advancePartition(conn, feed.name(), partition, expectedVersion, nextText, acceptedCount, 0, true, clock.instant())) {
                 throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
             }
         });
@@ -515,24 +582,50 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             return pollAgainLater(feed, lane, task);
         }
 
-        // Filter and route each delivery on its own: filters and routes are in-memory code, so one
-        // that throws for a delivery will throw again on redelivery. Reject that delivery (the
-        // broker can dead-letter it) instead of failing the batch and blocking the lane forever.
+        // Take each delivery on its own. One that can't be decoded, filtered or routed (a "poison"
+        // delivery) is handled by the feed's PoisonPolicy: DEAD_LETTER rejects it and goes on; HALT
+        // (the default) commits what came before it, gives it and the rest back to the broker, and
+        // fails the poll so the lane retries with backoff and shows as failing until fixed. An
+        // operator's skipFailing allowance rejects one such delivery instead of halting.
         List<R> receipts = new ArrayList<>(deliveries.size());
         List<R> rejected = new ArrayList<>();
+        List<R> released = new ArrayList<>();
         List<E> accepted = new ArrayList<>(deliveries.size());
         List<TaskDraft<?>> drafts = new ArrayList<>();
+        @Nullable Exception haltCause = null;
+        @Nullable String haltDetail = null;
         try {
-            for (Delivery<E, R> d : deliveries) {
-                List<E> kept;
-                List<TaskDraft<?>> routed;
-                try {
-                    kept = feed.applyFilter(List.of(d.entry()));
-                    routed = feed.routeEntries(kept);
-                } catch (Exception e) {
-                    log.error("Feed {}/{} failed to filter or route a delivery; rejecting it", feed.name(), lane, e);
-                    rejected.add(d.receipt());
-                    continue;
+            for (int i = 0; i < deliveries.size(); i++) {
+                Delivery<E, R> d = deliveries.get(i);
+                @Nullable Exception failure = d.failure();
+                List<E> kept = List.of();
+                List<TaskDraft<?>> routed = List.of();
+                if (failure == null) {
+                    try {
+                        kept = feed.applyFilter(List.of(d.entry()));
+                        routed = feed.routeEntries(kept);
+                    } catch (Exception e) {
+                        failure = e;
+                    }
+                }
+                if (failure != null) {
+                    String detail = describe(d, failure);
+                    if (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
+                        log.error("Feed {}/{}: {}; rejecting it (DEAD_LETTER)", feed.name(), lane, detail, failure);
+                        rejected.add(d.receipt());
+                        continue;
+                    }
+                    if (s.takeSkipFailing(feed.name(), lane, detail, clock.instant())) {
+                        log.warn("Feed {}/{}: {}; rejecting it as allowed by skipFailing", feed.name(), lane, detail, failure);
+                        rejected.add(d.receipt());
+                        continue;
+                    }
+                    haltCause = failure;
+                    haltDetail = detail;
+                    for (int j = i; j < deliveries.size(); j++) {
+                        released.add(deliveries.get(j).receipt());
+                    }
+                    break;
                 }
                 receipts.add(d.receipt());
                 accepted.addAll(kept);
@@ -546,6 +639,14 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             nackQuietly(source, lane, all, t);
             throw t;
         }
+        if (!released.isEmpty()) {
+            try {
+                source.nack(lane, released);
+            } catch (Exception e) {
+                log.warn("Failed to release {} deliveries on feed {}/{}; the broker redelivers them after its timeout",
+                    released.size(), feed.name(), lane, e);
+            }
+        }
         if (!rejected.isEmpty()) {
             try {
                 source.reject(lane, rejected);
@@ -553,6 +654,10 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 log.warn("Failed to reject {} deliveries on feed {}/{}; the broker may redeliver them",
                     rejected.size(), feed.name(), lane, e);
             }
+        }
+        boolean halting = haltCause != null;
+        if (halting && receipts.isEmpty() && rejected.isEmpty()) {
+            return halt(feed, lane, Objects.requireNonNull(haltCause), Objects.requireNonNull(haltDetail));
         }
 
         // Commit direct DB writes + downstream pushes + partition fence in one transaction, then ack post-commit.
@@ -567,7 +672,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 for (TaskDraft<?> draft : drafts) {
                     pusher.push(draft);
                 }
-                if (!s.advancePartition(conn, feed.name(), lane, row.version(), null, accepted.size(), clock.instant())) {
+                if (!s.advancePartition(conn, feed.name(), lane, row.version(), null, accepted.size(), rejected.size(), !halting,
+                        clock.instant())) {
                     throw new FeedChangedException("Ack lane changed concurrently: " + feed.name() + "/" + lane);
                 }
                 conn.commit();
@@ -594,6 +700,9 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         } catch (Exception e) {
             log.warn("Failed to ack {} deliveries on feed {}/{} after commit; broker may redeliver",
                 receipts.size(), feed.name(), lane, e);
+        }
+        if (halting) {
+            return halt(feed, lane, Objects.requireNonNull(haltCause), Objects.requireNonNull(haltDetail));
         }
 
         TaskDraft.Builder<String> nextPoll = TaskDraft.builder(feed.topic(), lane).coalesce();
@@ -696,6 +805,27 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     // Helpers
     // -------------------------------------------------------------------------
 
+    /** Marks the lane failing and retries the poll with the feed's backoff. */
+    private Decision halt(Feed<?> feed, String lane, Exception cause, String detail) {
+        log.error("Feed {}/{} halted: {}. The lane retries with backoff; deploy a fix, or call skipFailing(\"{}\") to reject it",
+            feed.name(), lane, detail, feed.name(), cause);
+        recordFailureQuietly(feed, lane, truncate(detail));
+        return Decision.retry(cause);
+    }
+
+    private static String describe(Delivery<?, ?> d, Exception failure) {
+        return (d.decoded() ? "delivery " + d.receipt() + " failed to filter or route: "
+            : "delivery " + d.receipt() + " can't be decoded: ") + failure;
+    }
+
+    private static String describe(Exception e) {
+        return truncate(e.toString());
+    }
+
+    private static String truncate(String text) {
+        return text.length() <= MAX_ERROR_LENGTH ? text : text.substring(0, MAX_ERROR_LENGTH - 3) + "...";
+    }
+
     /**
      * Ends an empty poll and schedules the next one after the poll interval. A {@code Decision.later}
      * would keep this task (already claimed), so the keeper's coalescing seed could not merge into
@@ -723,8 +853,9 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         return !page.more();
     }
 
-    private void seedFeedPartitions(Feed<?> feed, Varde engine, FeedStore s, Instant now, boolean immediate) {
+    private void seedFeedPartitions(Feed<?> feed, Varde engine, FeedStore s, Instant now, boolean onlyMissing) {
         List<String> partitions = readPartitions(feed);
+        Set<String> queued = onlyMissing ? queuedIdentifiers(engine, feed) : Set.of();
         for (String partition : partitions) {
             Feed.checkPartition(partition);
             if (feed.acknowledged()) {
@@ -737,16 +868,25 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 }
             }
             FeedStore.PartitionRow row = s.findPartition(feed.name(), partition).orElse(null);
-            if (row != null && !row.paused()) {
-                // Coalesces with the partition's pending (never-claimed) poll. The keeper pushes with
-                // the poll interval as delay, so run_at = LEAST(pending, seed) never pulls a scheduled
-                // poll forward; it only creates one when the partition has none pending.
-                TaskDraft.Builder<String> seed = TaskDraft.builder(feed.topic(), partition).coalesce();
-                if (!immediate) {
-                    seed.delay(feed.pollInterval());
-                }
-                engine.push(seed.build());
+            if (row != null && !row.paused() && !queued.contains(partition)) {
+                engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
             }
+        }
+    }
+
+    /** Identifiers of the feed topic's tasks in any queue state: ready, scheduled, active or retrying. */
+    private static Set<String> queuedIdentifiers(Varde engine, Feed<?> feed) {
+        Set<String> identifiers = new HashSet<>();
+        long after = 0;
+        while (true) {
+            List<VardeAdmin.QueuedTask> page = engine.admin().queuedTasks(feed.topic(), null, after, QUEUED_PAGE);
+            for (VardeAdmin.QueuedTask t : page) {
+                identifiers.add(t.identifier());
+            }
+            if (page.size() < QUEUED_PAGE) {
+                return identifiers;
+            }
+            after = page.getLast().taskId();
         }
     }
 
@@ -807,7 +947,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 return;
             }
             try {
-                seedAllQuietly(false);
+                seedAllQuietly(true);
             } catch (RuntimeException e) {
                 log.warn("Feed partition keeper failed; will retry next interval", e);
             }

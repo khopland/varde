@@ -12,6 +12,7 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.PartitionStatus;
+import io.github.khopland.varde.feed.PoisonPolicy;
 import io.github.khopland.varde.feed.ReplayStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.Bounded;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Regression tests for keeper scheduling, startup with unreachable sources, replays, and feed-wide pause. */
 class VardeFeedsRobustnessTest {
@@ -33,12 +35,15 @@ class VardeFeedsRobustnessTest {
     private static final TopicRef<String> IDLE_POLLS = TopicRef.of("feed.idle", String.class);
     private static final TopicRef<String> REPLAY_POLLS = TopicRef.of("feed.replayable", String.class);
     private static final TopicRef<String> FLAKY_POLLS = TopicRef.of("feed.unreachable", String.class);
+    private static final TopicRef<String> BROKEN_POLLS = TopicRef.of("feed.broken", String.class);
 
     private final List<String> received = new CopyOnWriteArrayList<>();
     private final MemoryFeed<String> idleSource = MemoryFeed.of();
     private final MemoryFeed<String> multiSource = MemoryFeed.partitioned("a");
     private final SlowLogSource replaySource = new SlowLogSource();
     private final UnreachableSource unreachable = new UnreachableSource();
+    private final MemoryFeed<String> brokenSource = MemoryFeed.of();
+    private final AtomicBoolean broken = new AtomicBoolean();
 
     private final VardeFeeds feeds = VardeFeeds.builder()
         .keeperInterval(Duration.ofMillis(25))
@@ -46,6 +51,14 @@ class VardeFeedsRobustnessTest {
         .feed(Feed.of("multi", multiSource).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
         .feed(Feed.of("replayable", replaySource).to(OUT, e -> e).pageSize(10).pollInterval(Duration.ofSeconds(10)))
         .feed(Feed.of("unreachable", unreachable).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
+        .feed(Feed.of("broken", brokenSource)
+            .to(OUT, e -> {
+                if (broken.get()) {
+                    throw new IllegalStateException("decoder boom");
+                }
+                return e;
+            })
+            .pollInterval(Duration.ofSeconds(10)))
         .build();
 
     @RegisterExtension
@@ -151,6 +164,36 @@ class VardeFeedsRobustnessTest {
         multiSource.addPartition("c");
         feeds.seedAllPartitions();
         assertThat(feeds.status("multi")).extracting(PartitionStatus::paused).containsOnly(false);
+    }
+
+    @Test
+    void failingCursorFeedIsMarkedFailingAndKeeperAddsNoPollsWhileItRetries() throws Exception {
+        pollReady(BROKEN_POLLS);
+        broken.set(true);
+        brokenSource.append("b1");
+        ext.tester().advanceClock(Duration.ofSeconds(15));
+        pollReady(BROKEN_POLLS);
+
+        PartitionStatus failing = feeds.status("broken").getFirst();
+        assertThat(failing.failing()).isTrue();
+        assertThat(failing.lastError()).contains("decoder boom");
+
+        Thread.sleep(200); // several keeper runs: the retrying poll counts, so none is added
+        assertThat(queued(BROKEN_POLLS)).isEqualTo(1);
+
+        broken.set(false);
+        ext.tester().advanceClock(Duration.ofMinutes(1));
+        pollReady(BROKEN_POLLS);
+        ext.tester().drainOnly(OUT);
+        assertThat(received).containsExactly("b1");
+        assertThat(feeds.status("broken").getFirst().failing()).isFalse();
+    }
+
+    @Test
+    void cursorFeedsCannotDeadLetter() {
+        assertThatThrownBy(() -> Feed.of("c", MemoryFeed.<String>of()).poisonPolicy(PoisonPolicy.DEAD_LETTER))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> feeds.skipFailing("idle")).isInstanceOf(UnsupportedOperationException.class);
     }
 
     /** A log that can answer with empty reads for a while, as a Kafka consumer's first fetch can. */

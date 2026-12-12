@@ -127,9 +127,9 @@ class SqsSourceTest {
             .build()) {
             source.open();
             List<Delivery<String, String>> page = source.receive("0", 100);
-            // 25 messages in calls of 10, 10, 10 (the last gives 5, so receiving stops); "bad" is skipped
-            assertThat(page).hasSize(24);
-            assertThat(page).extracting(Delivery::receipt).doesNotContain("r3");
+            // 25 messages in calls of 10, 10, 10 (the last gives 5, so receiving stops)
+            assertThat(page).hasSize(25);
+            assertThat(page.stream().filter(d -> !d.decoded()).map(Delivery::receipt)).containsExactly("r3");
             assertThat(asked).containsExactly(10, 10, 10);
             assertThat(waits).containsExactly(10, 0, 0);
 

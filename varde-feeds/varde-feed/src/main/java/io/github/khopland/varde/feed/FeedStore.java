@@ -113,7 +113,8 @@ final class FeedStore {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement("""
                  SELECT feed_name, partition_name, cursor_value, version, paused,
-                        items_ingested, last_polled_at, last_moved_at
+                        items_ingested, items_rejected, failures, failing_since, last_error,
+                        last_polled_at, last_moved_at
                  FROM varde.feed_partition
                  WHERE feed_name = ?
                  ORDER BY partition_name ASC
@@ -133,7 +134,7 @@ final class FeedStore {
 
     /**
      * Atomically advances a cursor inside {@code task.onCommit(conn -> ...)}, fenced by the
-     * partition's version and unpaused state.
+     * partition's version and unpaused state. With {@code healthy} it also clears the failing state.
      */
     boolean advancePartition(
         Connection conn,
@@ -142,6 +143,8 @@ final class FeedStore {
         long expectedVersion,
         @Nullable String nextCursor,
         int itemsAdded,
+        int itemsRejected,
+        boolean healthy,
         Instant now
     ) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(schema.render("""
@@ -149,6 +152,10 @@ final class FeedStore {
             SET cursor_value = ?,
                 version = version + 1,
                 items_ingested = items_ingested + ?,
+                items_rejected = items_rejected + ?,
+                failures = CASE WHEN ? THEN 0 ELSE failures END,
+                failing_since = CASE WHEN ? THEN NULL ELSE failing_since END,
+                last_error = CASE WHEN ? THEN NULL ELSE last_error END,
                 last_polled_at = ?,
                 last_moved_at = CASE WHEN ? > 0 THEN ? ELSE last_moved_at END,
                 updated_at = ?
@@ -156,15 +163,110 @@ final class FeedStore {
             """))) {
             ps.setString(1, nextCursor);
             ps.setInt(2, itemsAdded);
+            ps.setInt(3, itemsRejected);
+            ps.setBoolean(4, healthy);
+            ps.setBoolean(5, healthy);
+            ps.setBoolean(6, healthy);
             Timestamp ts = Timestamp.from(now);
-            ps.setTimestamp(3, ts);
-            ps.setInt(4, itemsAdded);
-            ps.setTimestamp(5, ts);
-            ps.setTimestamp(6, ts);
-            ps.setString(7, feed);
-            ps.setString(8, partition);
-            ps.setLong(9, expectedVersion);
+            ps.setTimestamp(7, ts);
+            ps.setInt(8, itemsAdded);
+            ps.setTimestamp(9, ts);
+            ps.setTimestamp(10, ts);
+            ps.setString(11, feed);
+            ps.setString(12, partition);
+            ps.setLong(13, expectedVersion);
             return ps.executeUpdate() == 1;
+        }
+    }
+
+    /**
+     * Marks the partition failing: counts the failure, keeps when the run of failures began, and
+     * keeps the latest error. Doesn't bump the version, so it never fences a concurrent poll.
+     */
+    void recordFailure(String feed, String partition, String error, Instant now) {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 UPDATE varde.feed_partition
+                 SET failures = failures + 1,
+                     failing_since = COALESCE(failing_since, ?),
+                     last_error = ?,
+                     last_polled_at = ?,
+                     updated_at = ?
+                 WHERE feed_name = ? AND partition_name = ?
+                 """)) {
+            Timestamp ts = Timestamp.from(now);
+            ps.setTimestamp(1, ts);
+            ps.setString(2, error);
+            ps.setTimestamp(3, ts);
+            ps.setTimestamp(4, ts);
+            ps.setString(5, feed);
+            ps.setString(6, partition);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new VardeException("Failed to record failure for " + feed + "/" + partition, e);
+        }
+    }
+
+    /** Allows {@code count} more failing deliveries of the feed to be rejected, and records it. */
+    void addSkipFailing(String feed, int count, Instant now) {
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    INSERT INTO varde.feed_state (feed_name, skip_failing, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (feed_name) DO UPDATE
+                    SET skip_failing = varde.feed_state.skip_failing + EXCLUDED.skip_failing,
+                        updated_at = EXCLUDED.updated_at
+                    """)) {
+                    ps.setString(1, feed);
+                    ps.setInt(2, count);
+                    ps.setTimestamp(3, Timestamp.from(now));
+                    ps.executeUpdate();
+                }
+                insertHistory(conn, feed, null, "SKIP_FAILING", Integer.toString(count), now);
+                conn.commit();
+            } catch (Throwable t) {
+                rollbackQuietly(conn, t);
+                throw wrap(t, "Failed to allow skipping failing deliveries of " + feed);
+            } finally {
+                restoreAutoCommit(conn, prevAuto);
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to allow skipping failing deliveries of " + feed, e);
+        }
+    }
+
+    /** Takes one allowed skip, if there is one, recording it against the partition that used it. */
+    boolean takeSkipFailing(String feed, String partition, String detail, Instant now) {
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                int taken;
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE varde.feed_state
+                    SET skip_failing = skip_failing - 1, updated_at = ?
+                    WHERE feed_name = ? AND skip_failing > 0
+                    """)) {
+                    ps.setTimestamp(1, Timestamp.from(now));
+                    ps.setString(2, feed);
+                    taken = ps.executeUpdate();
+                }
+                if (taken == 1) {
+                    insertHistory(conn, feed, partition, "SKIPPED_FAILING", detail, now);
+                }
+                conn.commit();
+                return taken == 1;
+            } catch (Throwable t) {
+                rollbackQuietly(conn, t);
+                throw wrap(t, "Failed to take a skip for " + feed);
+            } finally {
+                restoreAutoCommit(conn, prevAuto);
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to take a skip for " + feed, e);
         }
     }
 
@@ -172,7 +274,8 @@ final class FeedStore {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement("""
                  UPDATE varde.feed_partition
-                 SET last_polled_at = ?, updated_at = ?
+                 SET last_polled_at = ?, updated_at = ?,
+                     failures = 0, failing_since = NULL, last_error = NULL
                  WHERE feed_name = ? AND partition_name = ? AND version = ? AND NOT paused
                  """)) {
             Timestamp ts = Timestamp.from(now);
@@ -503,7 +606,8 @@ final class FeedStore {
     private Optional<PartitionRow> readPartition(Connection conn, String feed, String partition) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
             SELECT feed_name, partition_name, cursor_value, version, paused,
-                   items_ingested, last_polled_at, last_moved_at
+                   items_ingested, items_rejected, failures, failing_since, last_error,
+                   last_polled_at, last_moved_at
             FROM varde.feed_partition
             WHERE feed_name = ? AND partition_name = ?
             """)) {
@@ -518,6 +622,7 @@ final class FeedStore {
     private static PartitionRow mapPartition(ResultSet rs) throws SQLException {
         Timestamp polled = rs.getTimestamp("last_polled_at");
         Timestamp moved = rs.getTimestamp("last_moved_at");
+        Timestamp failingSince = rs.getTimestamp("failing_since");
         return new PartitionRow(
             rs.getString("feed_name"),
             rs.getString("partition_name"),
@@ -525,8 +630,12 @@ final class FeedStore {
             rs.getLong("version"),
             rs.getBoolean("paused"),
             rs.getLong("items_ingested"),
+            rs.getLong("items_rejected"),
             polled != null ? polled.toInstant() : null,
-            moved != null ? moved.toInstant() : null
+            moved != null ? moved.toInstant() : null,
+            rs.getInt("failures"),
+            failingSince != null ? failingSince.toInstant() : null,
+            rs.getString("last_error")
         );
     }
 
@@ -591,8 +700,12 @@ final class FeedStore {
         long version,
         boolean paused,
         long itemsIngested,
+        long itemsRejected,
         @Nullable Instant lastPolledAt,
-        @Nullable Instant lastMovedAt
+        @Nullable Instant lastMovedAt,
+        int failures,
+        @Nullable Instant failingSince,
+        @Nullable String lastError
     ) {}
 
     record ReplayRow(

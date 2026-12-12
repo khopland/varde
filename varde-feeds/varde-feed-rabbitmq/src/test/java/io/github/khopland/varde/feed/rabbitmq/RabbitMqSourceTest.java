@@ -65,7 +65,7 @@ class RabbitMqSourceTest {
     }
 
     @Test
-    void rejectsUndecodableMessagesWithoutRequeueAndKeepsTheRest() throws Exception {
+    void returnsUndecodableMessagesAndRequeuesOnNackButNotOnReject() throws Exception {
         Deque<GetResponse> queue = new ArrayDeque<>();
         queue.add(response(1L, "good-1"));
         queue.add(response(2L, "bad"));
@@ -95,11 +95,14 @@ class RabbitMqSourceTest {
             .build()) {
             source.open();
             List<Delivery<String, Long>> batch = source.receive("0", 10);
-            assertThat(batch).extracting(Delivery::entry).containsExactly("good-1", "good-2");
-            assertThat(nacks).containsExactly("2:requeue=false");
+            assertThat(batch).extracting(Delivery::receipt).containsExactly(1L, 2L, 3L);
+            assertThat(batch).extracting(Delivery::decoded).containsExactly(true, false, true);
+            assertThat(batch.get(1).failure()).hasMessage("not json");
+            assertThat(nacks).isEmpty();
 
+            source.nack("0", List.of(2L));
             source.reject("0", List.of(3L));
-            assertThat(nacks).containsExactly("2:requeue=false", "3:requeue=false");
+            assertThat(nacks).containsExactly("2:requeue=true", "3:requeue=false");
         }
     }
 

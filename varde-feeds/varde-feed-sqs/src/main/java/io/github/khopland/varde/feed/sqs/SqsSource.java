@@ -11,8 +11,6 @@ import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
 
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.BatchResultErrorEntry;
 import software.amazon.awssdk.services.sqs.model.ChangeMessageVisibilityBatchRequestEntry;
@@ -45,10 +43,11 @@ import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
  * FIFO queue, SQS keeps a message group's messages from being received while one of them is, so
  * a group's messages are pushed in order whatever the lanes.
  *
- * <p>A message that can't be decoded, or whose filter or route throws, is left hidden rather than
- * made visible again: it comes back after the visibility timeout, and the queue's redrive policy
- * moves it to its dead-letter queue after {@code maxReceiveCount} receives. Without a redrive
- * policy it keeps coming back.
+ * <p>A message that can't be decoded comes back as {@link Delivery#undecodable}, and the feed's
+ * {@link io.github.khopland.varde.feed.PoisonPolicy} decides. A halted message is made visible
+ * again at once. A rejected one ({@code DEAD_LETTER}, or a skip) is left hidden: it comes back
+ * after the visibility timeout, and the queue's redrive policy moves it to its dead-letter queue
+ * after {@code maxReceiveCount} receives. Without a redrive policy it keeps coming back.
  *
  * @param <E> what a message becomes
  */
@@ -56,8 +55,6 @@ public final class SqsSource<E> implements AckSource<E, String> {
 
     /** The most messages SQS gives in one receive, and takes in one batch. */
     public static final int MAX_BATCH = 10;
-
-    private static final Logger LOGGER = LoggerFactory.getLogger(SqsSource.class);
 
     private final SqsClient client;
     private final String queueUrl;
@@ -126,8 +123,7 @@ public final class SqsSource<E> implements AckSource<E, String> {
                 try {
                     entry = Objects.requireNonNull(decode.apply(message), "decoded message");
                 } catch (RuntimeException e) {
-                    LOGGER.error("Can't decode message {} of SQS queue {}; leaving it hidden for the redrive policy",
-                        message.messageId(), queueUrl, e);
+                    received.add(Delivery.undecodable(message.receiptHandle(), e));
                     continue;
                 }
                 received.add(Delivery.of(entry, message.receiptHandle()));
@@ -223,7 +219,7 @@ public final class SqsSource<E> implements AckSource<E, String> {
             this.decode = Objects.requireNonNull(decode, "decode");
         }
 
-        /** What each message becomes: its body parsed, say. A message that can't be decoded is left hidden for the redrive policy. */
+        /** What each message becomes: its body parsed, say. A message that can't be decoded is handled by the feed's poison policy. */
         public <T> Builder<T> decode(Function<Message, T> decode) {
             Builder<T> decoding = new Builder<>(client, queueUrl, decode);
             decoding.lanes = lanes;

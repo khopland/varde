@@ -21,8 +21,10 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Micrometer {@link MeterBinder} exposing cached per-partition gauges for {@link VardeFeeds}:
- * {@code varde.feed.lag}, {@code varde.feed.paused}, {@code varde.feed.items.ingested}, and
- * {@code varde.feed.cursor.age.seconds}.
+ * {@code varde.feed.lag}, {@code varde.feed.paused}, {@code varde.feed.failing},
+ * {@code varde.feed.failures}, {@code varde.feed.items.ingested}, {@code varde.feed.items.rejected},
+ * and {@code varde.feed.cursor.age.seconds}. Alert on {@code varde.feed.failing > 0}: a halted
+ * lane makes no progress until a fix is deployed or the failing delivery is skipped.
  *
  * <p>Partition gauges are registered as partitions are found: on each scrape of
  * {@code varde.feed.count} the cached snapshot is refreshed when stale, so a binder bound before
@@ -110,6 +112,33 @@ public final class VardeFeedMetrics implements MeterBinder {
             .tag("feed", key.feed())
             .tag("partition", key.partition())
             .description("1 when the feed partition is paused, 0 otherwise")
+            .register(registry);
+
+        Gauge.builder("varde.feed.failing", this, m -> {
+                PartitionStatus st = m.status(key);
+                return st != null && st.failing() ? 1.0 : 0.0;
+            })
+            .tag("feed", key.feed())
+            .tag("partition", key.partition())
+            .description("1 while the partition's polls keep failing (e.g. a halted poison delivery), 0 otherwise")
+            .register(registry);
+
+        Gauge.builder("varde.feed.failures", this, m -> {
+                PartitionStatus st = m.status(key);
+                return st != null ? (double) st.failures() : 0.0;
+            })
+            .tag("feed", key.feed())
+            .tag("partition", key.partition())
+            .description("Consecutive failed polls of the partition")
+            .register(registry);
+
+        Gauge.builder("varde.feed.items.rejected", this, m -> {
+                PartitionStatus st = m.status(key);
+                return st != null ? (double) st.itemsRejected() : 0.0;
+            })
+            .tag("feed", key.feed())
+            .tag("partition", key.partition())
+            .description("Deliveries rejected (DEAD_LETTER poison policy or skipFailing)")
             .register(registry);
 
         Gauge.builder("varde.feed.items.ingested", this, m -> {

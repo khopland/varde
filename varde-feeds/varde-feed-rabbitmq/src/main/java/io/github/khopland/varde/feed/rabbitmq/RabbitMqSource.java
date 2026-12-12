@@ -22,13 +22,14 @@ import org.slf4j.LoggerFactory;
 
 /**
  * A RabbitMQ queue read as an {@link AckSource}: messages are pulled with manual acknowledgement,
- * acknowledged strictly after Varde commits downstream tasks/DB writes, and nacked (requeued by
- * default) on commit failure.
+ * acknowledged strictly after Varde commits downstream tasks/DB writes, and nacked with requeue
+ * when they are given back (a failed commit, or a halted lane).
  *
- * <p>A message that can't be decoded, or whose filter or route throws, is rejected without
- * requeue whatever {@link Builder#requeueOnNack} says, since it would fail again on every
- * redelivery and block its lane: give the queue a dead-letter exchange to keep such messages,
- * or the broker drops them.
+ * <p>A message that can't be decoded comes back as {@link Delivery#undecodable}, and the feed's
+ * {@link io.github.khopland.varde.feed.PoisonPolicy} decides: by default the lane halts and the
+ * message is requeued until a fixed decoder is deployed or an operator skips it. A rejected
+ * message ({@code DEAD_LETTER}, or a skip) is nacked without requeue: give the queue a
+ * dead-letter exchange to keep it, or the broker drops it.
  *
  * <pre>{@code
  * Feed<String> orders = Feed.of("orders", RabbitFeeds.text(connection, "orders.q"))
@@ -55,7 +56,6 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
     private final ChannelSupplier channelSupplier;
     private final Decoder<E> decoder;
     private final List<String> lanes;
-    private final boolean requeueOnNack;
     private final AtomicInteger opens = new AtomicInteger();
     private final Map<String, ChannelSlot> slots = new ConcurrentHashMap<>();
 
@@ -64,7 +64,6 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
         this.channelSupplier = builder.channelSupplier;
         this.decoder = builder.decoder;
         this.lanes = IntStream.range(0, builder.lanes).mapToObj(String::valueOf).toList();
-        this.requeueOnNack = builder.requeueOnNack;
     }
 
     public static Builder<RabbitMessage> builder(Connection connection, String queue) {
@@ -124,22 +123,21 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
                         break;
                     }
                     long tag = resp.getEnvelope().getDeliveryTag();
+                    tagsSoFar.add(tag);
                     E entry;
                     try {
                         entry = Objects.requireNonNull(decoder.decode(RabbitMessage.from(resp)), "decoded entry");
                     } catch (Exception e) {
-                        log.error("Can't decode message {} of RabbitMQ queue {}; rejecting it without requeue", tag, queue, e);
-                        channel.basicNack(tag, false, false);
+                        out.add(Delivery.undecodable(tag, e));
                         continue;
                     }
-                    tagsSoFar.add(tag);
                     out.add(Delivery.of(entry, tag));
                 }
                 return out;
             } catch (Throwable t) {
                 for (long tag : tagsSoFar) {
                     try {
-                        channel.basicNack(tag, false, requeueOnNack);
+                        channel.basicNack(tag, false, true);
                     } catch (Throwable suppressed) {
                         t.addSuppressed(suppressed);
                     }
@@ -185,7 +183,7 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
         synchronized (slot) {
             Channel channel = slot.channel();
             for (long tag : receipts) {
-                channel.basicNack(tag, false, requeueOnNack);
+                channel.basicNack(tag, false, true);
             }
         }
     }
@@ -243,7 +241,6 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
         private final String queue;
         private final Decoder<E> decoder;
         private int lanes = 1;
-        private boolean requeueOnNack = true;
 
         private Builder(ChannelSupplier channelSupplier, String queue, Decoder<E> decoder) {
             this.channelSupplier = channelSupplier;
@@ -257,7 +254,6 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
         public <T> Builder<T> decode(Decoder<T> decoder) {
             Builder<T> next = new Builder<>(channelSupplier, queue, Objects.requireNonNull(decoder, "decoder"));
             next.lanes = this.lanes;
-            next.requeueOnNack = this.requeueOnNack;
             return next;
         }
 
@@ -267,12 +263,6 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
                 throw new IllegalArgumentException("lanes must be >= 1, not " + lanes);
             }
             this.lanes = lanes;
-            return this;
-        }
-
-        /** Whether {@code basicNack} requeues messages (default {@code true}). */
-        public Builder<E> requeueOnNack(boolean requeueOnNack) {
-            this.requeueOnNack = requeueOnNack;
             return this;
         }
 

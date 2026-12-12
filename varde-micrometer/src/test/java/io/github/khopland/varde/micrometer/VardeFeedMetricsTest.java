@@ -48,6 +48,8 @@ class VardeFeedMetricsTest {
         assertThat(registry.get("varde.feed.lag").tag("feed", "lagging").tag("partition", "0").gauge().value())
             .isEqualTo(7.0);
         assertThat(registry.get("varde.feed.paused").tag("feed", "lagging").gauge().value()).isZero();
+        assertThat(registry.get("varde.feed.failing").tag("feed", "lagging").gauge().value()).isZero();
+        assertThat(registry.get("varde.feed.items.rejected").tag("feed", "lagging").gauge().value()).isZero();
     }
 
     private static final class LaggingSource implements CursorSource<String, Long>, Lag<Long> {

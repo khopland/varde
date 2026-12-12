@@ -7,6 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
 The first release. Varde is a Postgres-native durable task queue for Java 25, Postgres 17+,
 Spring Boot 4 and Jackson 3.
 
@@ -35,4 +37,5 @@ Spring Boot 4 and Jackson 3.
 - `varde-ui`: an admin HTTP API and web dashboard for every `VardeAdmin` action.
 - `varde-bom`: a BOM that aligns the module versions.
 
-[Unreleased]: https://github.com/khopland/varde/commits/main
+[Unreleased]: https://github.com/khopland/varde/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/khopland/varde/releases/tag/v0.1.0

@@ -921,9 +921,10 @@ final class SustainedBenchmark {
     // -------------------------------------------------------------------------------------------------
 
     private static void prepareStatistics(DataSource ds, boolean embedded, List<String> notes) {
+        // Only when the server doesn't track them already: setting it per database needs a superuser
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-            st.execute("/*bench*/ DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET track_functions = ''pl''', "
-                + "current_database()); END $$");
+            st.execute("/*bench*/ DO $$ BEGIN IF current_setting('track_functions') = 'none' THEN "
+                + "EXECUTE format('ALTER DATABASE %I SET track_functions = ''pl''', current_database()); END IF; END $$");
         } catch (SQLException e) {
             notes.add("Function statistics unavailable (track_functions): " + e.getMessage());
         }

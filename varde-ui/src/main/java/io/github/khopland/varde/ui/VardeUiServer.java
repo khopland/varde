@@ -1,22 +1,13 @@
 package io.github.khopland.varde.ui;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.URI;
-import java.net.URLDecoder;
-import java.net.UnknownHostException;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -32,10 +23,8 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.engine.SqlSchema;
 
-import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.jspecify.annotations.Nullable;
@@ -45,7 +34,7 @@ import org.slf4j.LoggerFactory;
 /**
  * Lightweight, zero-dependency JDK 25 virtual-thread HTTP server hosting Varde's admin API and UI.
  *
- * <p>Security defaults (H-C, H-D, M-8):
+ * <p>Security defaults:
  * <ul>
  *   <li>Refuses to start on non-loopback interfaces without an explicit {@code authorizer}.</li>
  *   <li>When an {@code authorizer} is configured, enforces it on ALL {@code /api/*} read and write routes.</li>
@@ -62,7 +51,6 @@ public final class VardeUiServer implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(VardeUiServer.class);
     private static final String HTML_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.html";
     private static final String JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
-    private static final String CSP_HEADER = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
     private static final String CSRF_HEADER = "X-Varde-Csrf";
     /** Open upper bound for outcome queries without {@code to}; any real completion time is before it. */
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
@@ -87,8 +75,8 @@ public final class VardeUiServer implements AutoCloseable {
         this.configuredPort = b.port;
         this.authorizer = b.authorizer;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
-        this.indexHtml = loadResource(HTML_RESOURCE);
-        this.appJs = loadResource(JS_RESOURCE);
+        this.indexHtml = UiHttp.loadResource(HTML_RESOURCE);
+        this.appJs = UiHttp.loadResource(JS_RESOURCE);
     }
 
     public static Builder builder(Varde varde, DataSource dataSource) {
@@ -99,7 +87,7 @@ public final class VardeUiServer implements AutoCloseable {
         if (server != null) {
             return;
         }
-        if (authorizer == null && !isLoopbackHost(host)) {
+        if (authorizer == null && !UiHttp.isLoopbackHost(host)) {
             throw new IllegalStateException(
                 "Refusing to start VardeUiServer on non-loopback host '" + host + "' without an explicit authorizer");
         }
@@ -151,10 +139,10 @@ public final class VardeUiServer implements AutoCloseable {
         boolean acquired = false;
         // Not try-with-resources: that would close the exchange before the catch blocks could send 400/500
         try {
-            // H-D: Validate Host & Origin headers on every request to block DNS rebinding & cross-site requests
-            if (!isAllowedHost(ex.getRequestHeaders().getFirst("Host"))
-                || !isAllowedOrigin(ex.getRequestHeaders().getFirst("Origin"))) {
-                sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
+            // Validate Host & Origin headers on every request to block DNS rebinding & cross-site requests
+            if (!UiHttp.isAllowedHost(ex.getRequestHeaders().getFirst("Host"), host, boundPort)
+                || !UiHttp.isAllowedOrigin(ex.getRequestHeaders().getFirst("Origin"), host, boundPort)) {
+                UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
                 return;
             }
 
@@ -162,227 +150,61 @@ public final class VardeUiServer implements AutoCloseable {
             String path = ex.getRequestURI().getRawPath();
 
             if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
-                sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml, false);
+                UiHttp.sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml, false);
                 return;
             }
             if ("GET".equals(method) && "/app.js".equals(path)) {
-                sendBytes(ex, 200, "application/javascript; charset=utf-8", appJs, false);
+                UiHttp.sendBytes(ex, 200, "application/javascript; charset=utf-8", appJs, false);
                 return;
             }
 
             if (!path.startsWith("/api/")) {
-                sendJson(ex, 404, "{\"error\":\"not_found\"}");
+                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
                 return;
             }
 
-            // H-D: Enforce authorizer on ALL /api/* reads and writes; require explicit authorizer + CSRF header for POST
+            // Enforce authorizer on ALL /api/* reads and writes; require explicit authorizer + CSRF header for POST
             if ("POST".equals(method)) {
                 String csrf = ex.getRequestHeaders().getFirst(CSRF_HEADER);
                 if (csrf == null || csrf.isBlank()) {
-                    sendJson(ex, 403, "{\"error\":\"missing_csrf_header\"}");
+                    UiHttp.sendJson(ex, 403, "{\"error\":\"missing_csrf_header\"}");
                     return;
                 }
                 if (authorizer == null || !authorizer.test(ex)) {
-                    sendJson(ex, 403, "{\"error\":\"forbidden\"}");
+                    UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden\"}");
                     return;
                 }
             } else if (authorizer != null && !authorizer.test(ex)) {
-                sendJson(ex, 403, "{\"error\":\"forbidden\"}");
+                UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden\"}");
                 return;
             }
 
-            // M-8: Bound concurrent API requests so dashboard refreshes can never starve the DB pool
+            // Bound concurrent API requests so dashboard refreshes can never starve the DB pool
             try {
                 acquired = inFlightRequests.tryAcquire(2, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                sendJson(ex, 503, "{\"error\":\"service_unavailable\"}");
+                UiHttp.sendJson(ex, 503, "{\"error\":\"service_unavailable\"}");
                 return;
             }
             if (!acquired) {
-                sendJson(ex, 503, "{\"error\":\"too_many_requests\"}");
+                UiHttp.sendJson(ex, 503, "{\"error\":\"too_many_requests\"}");
                 return;
             }
 
-            if ("GET".equals(method) && "/api/health".equals(path)) {
-                sendJson(ex, 200, encodeHealth(varde.health()));
+            if ("GET".equals(method) && handleGet(ex, path)) {
                 return;
             }
-            if ("GET".equals(method) && "/api/topics".equals(path)) {
-                sendJson(ex, 200, encodeTopics(listTopicSummaries()));
+            if ("POST".equals(method) && handlePost(ex, path)) {
                 return;
             }
-            if ("GET".equals(method) && "/api/nodes".equals(path)) {
-                sendJson(ex, 200, encodeNodes(varde.admin().nodes()));
-                return;
-            }
-            if ("GET".equals(method) && "/api/tasks/search".equals(path)) {
-                String ident = parseQueryParam(ex.getRequestURI().getRawQuery(), "identifier");
-                if (ident == null || ident.isBlank()) {
-                    sendJson(ex, 400, "{\"error\":\"missing identifier\"}");
-                    return;
-                }
-                int limit = parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-                sendJson(ex, 200, encodeTaskSummaries(varde.admin().searchByIdentifier(ident, limit)));
-                return;
-            }
-            String attemptsId = extractMiddle(path, "/api/tasks/", "/attempts");
-            if ("GET".equals(method) && attemptsId != null) {
-                long id;
-                try {
-                    id = Long.parseLong(attemptsId);
-                } catch (NumberFormatException e) {
-                    sendJson(ex, 400, "{\"error\":\"bad task id\"}");
-                    return;
-                }
-                sendJson(ex, 200, encodeAttempts(varde.admin().attemptErrors(id)));
-                return;
-            }
-            String deadLetterTopic = extractMiddle(path, "/api/topics/", "/dead-letters");
-            if ("GET".equals(method) && deadLetterTopic != null) {
-                String topic = decodePathSegment(deadLetterTopic);
-                int limit = parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-                sendJson(ex, 200, encodeDeadLetters(varde.admin().deadLetters(topic, limit)));
-                return;
-            }
-            String outcomeTopic = extractMiddle(path, "/api/topics/", "/outcomes");
-            if ("GET".equals(method) && outcomeTopic != null) {
-                String topic = decodePathSegment(outcomeTopic);
-                String query = ex.getRequestURI().getRawQuery();
-                int limit = parseQueryInt(query, "limit", 50);
-                String outcomeParam = parseQueryParam(query, "outcome");
-                VardeAdmin.Outcome outcome = outcomeParam == null || outcomeParam.isBlank()
-                    ? null
-                    : VardeAdmin.Outcome.valueOf(outcomeParam.toUpperCase(Locale.ROOT));
-                Instant beforeAt = parseQueryInstant(query, "beforeAt");
-                String beforeId = parseQueryParam(query, "beforeId");
-                VardeAdmin.OutcomeCursor before = beforeAt == null
-                    ? null
-                    : new VardeAdmin.OutcomeCursor(beforeAt, beforeId == null ? Long.MAX_VALUE : Long.parseLong(beforeId));
-                Instant from = Objects.requireNonNullElse(parseQueryInstant(query, "from"), Instant.EPOCH);
-                Instant to = Objects.requireNonNullElse(parseQueryInstant(query, "to"), OPEN_END);
-                sendJson(ex, 200, encodeOutcomes(varde.admin().outcomes(topic, from, to, outcome, before, limit)));
-                return;
-            }
-            String countsTopic = extractMiddle(path, "/api/topics/", "/outcome-counts");
-            if ("GET".equals(method) && countsTopic != null) {
-                String query = ex.getRequestURI().getRawQuery();
-                Instant from = Objects.requireNonNullElse(parseQueryInstant(query, "from"), Instant.EPOCH);
-                Instant to = Objects.requireNonNullElse(parseQueryInstant(query, "to"), OPEN_END);
-                sendJson(ex, 200, encodeOutcomeCounts(
-                    varde.admin().outcomeCounts(decodePathSegment(countsTopic), from, to)));
-                return;
-            }
-            String tasksTopic = extractMiddle(path, "/api/topics/", "/tasks");
-            if ("GET".equals(method) && tasksTopic != null) {
-                String topic = decodePathSegment(tasksTopic);
-                String query = ex.getRequestURI().getRawQuery();
-                String stateParam = parseQueryParam(query, "state");
-                VardeAdmin.QueueState state = stateParam == null || stateParam.isBlank()
-                    ? null
-                    : VardeAdmin.QueueState.valueOf(stateParam.toUpperCase(Locale.ROOT));
-                String afterParam = parseQueryParam(query, "after");
-                long after = afterParam == null || afterParam.isBlank() ? 0L : Long.parseLong(afterParam);
-                int limit = parseQueryInt(query, "limit", 50);
-                sendJson(ex, 200, encodeQueuedTasks(varde.admin().queuedTasks(topic, state, after, limit)));
-                return;
-            }
-
-            if ("POST".equals(method)) {
-                // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
-                // the request until it returns 0
-                String bulkReviveTopic = extractMiddle(path, "/api/topics/", "/dead-letters/revive");
-                String bulkDiscardTopic = extractMiddle(path, "/api/topics/", "/dead-letters/discard");
-                String bulkTopic = bulkReviveTopic != null ? bulkReviveTopic : bulkDiscardTopic;
-                if (bulkTopic != null) {
-                    boolean revive = bulkReviveTopic != null;
-                    String topic = decodePathSegment(bulkTopic);
-                    String query = ex.getRequestURI().getRawQuery();
-                    String ident = parseQueryParam(query, "identifier");
-                    VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic)
-                        .identifier(ident == null || ident.isBlank() ? null : ident)
-                        .limit(parseQueryInt(query, "limit", 500))
-                        .build();
-                    int n = revive
-                        ? varde.admin().reviveDeadLetters(selector)
-                        : varde.admin().discardDeadLetters(selector);
-                    sendJson(ex, 200, "{\"" + (revive ? "revived" : "discarded") + "\":" + n + "}");
-                    return;
-                }
-                String reviveIdStr = extractMiddle(path, "/api/dead-letters/", "/revive");
-                if (reviveIdStr != null) {
-                    long id = Long.parseLong(reviveIdStr);
-                    int revived = varde.admin().reviveDeadLetters(id);
-                    sendJson(ex, 200, "{\"revived\":" + revived + "}");
-                    return;
-                }
-                String discardIdStr = extractMiddle(path, "/api/dead-letters/", "/discard");
-                if (discardIdStr != null) {
-                    long id = Long.parseLong(discardIdStr);
-                    int discarded = varde.admin().discardDeadLetters(id);
-                    sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
-                    return;
-                }
-                String replayIdStr = extractMiddle(path, "/api/outcomes/", "/replay");
-                if (replayIdStr != null) {
-                    long id = Long.parseLong(replayIdStr);
-                    String completedAtStr = parseQueryParam(ex.getRequestURI().getRawQuery(), "completedAt");
-                    if (completedAtStr == null) {
-                        sendJson(ex, 400, "{\"error\":\"missing completedAt\"}");
-                        return;
-                    }
-                    Optional<Long> newId = varde.admin().replay(id, Instant.parse(completedAtStr));
-                    sendJson(ex, newId.isPresent() ? 200 : 404,
-                        newId.map(v -> "{\"replayedTaskId\":" + v + "}").orElse("{\"error\":\"not_found\"}"));
-                    return;
-                }
-                String cancelIdStr = extractMiddle(path, "/api/tasks/", "/cancel");
-                if (cancelIdStr != null) {
-                    long id = Long.parseLong(cancelIdStr);
-                    int cancelled = varde.admin().cancel(id);
-                    sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
-                    return;
-                }
-                String runNowIdStr = extractMiddle(path, "/api/tasks/", "/run-now");
-                if (runNowIdStr != null) {
-                    long id = Long.parseLong(runNowIdStr);
-                    int promoted = varde.admin().runNow(id);
-                    sendJson(ex, 200, "{\"promoted\":" + promoted + "}");
-                    return;
-                }
-                String pauseTopic = extractMiddle(path, "/api/topics/", "/pause");
-                if (pauseTopic != null) {
-                    boolean paused = varde.admin().pause(decodePathSegment(pauseTopic));
-                    sendJson(ex, 200, "{\"paused\":" + paused + "}");
-                    return;
-                }
-                String deleteTopic = extractMiddle(path, "/api/topics/", "/delete");
-                if (deleteTopic != null) {
-                    try {
-                        Optional<VardeAdmin.DeletedTopic> deleted = varde.admin().deleteTopic(decodePathSegment(deleteTopic));
-                        sendJson(ex, deleted.isPresent() ? 200 : 404, deleted
-                            .map(d -> "{\"deleted\":true,\"deadLetters\":" + d.deadLetters() + ",\"outcomes\":" + d.outcomes() + "}")
-                            .orElse("{\"error\":\"not_found\"}"));
-                    } catch (VardeAdmin.TopicInUseException e) {
-                        sendJson(ex, 409, "{\"error\":" + q(Objects.requireNonNullElse(e.getMessage(), "topic_in_use")) + "}");
-                    }
-                    return;
-                }
-                String resumeTopic = extractMiddle(path, "/api/topics/", "/resume");
-                if (resumeTopic != null) {
-                    boolean resumed = varde.admin().resume(decodePathSegment(resumeTopic));
-                    sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
-                    return;
-                }
-            }
-
-            sendJson(ex, 404, "{\"error\":\"not_found\"}");
+            UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
         } catch (IllegalArgumentException e) {
-            sendJson(ex, 400, "{\"error\":\"bad_request\"}");
+            UiHttp.sendJson(ex, 400, "{\"error\":\"bad_request\"}");
         } catch (RuntimeException e) {
             // Never echo raw SQL or internal error details to HTTP callers
             log.warn("Varde UI request failed: {}", e.getMessage());
-            sendJson(ex, 500, "{\"error\":\"internal_error\"}");
+            UiHttp.sendJson(ex, 500, "{\"error\":\"internal_error\"}");
         } finally {
             if (acquired) {
                 inFlightRequests.release();
@@ -391,9 +213,182 @@ public final class VardeUiServer implements AutoCloseable {
         }
     }
 
-    /** M-8: Single aggregate SQL query on one connection — zero N+1 or nested pool checkouts. */
-    private List<TopicRow> listTopicSummaries() {
-        List<TopicRow> rows = new ArrayList<>();
+    private boolean handleGet(HttpExchange ex, String path) throws IOException {
+        if ("/api/health".equals(path)) {
+            UiHttp.sendJson(ex, 200, UiJson.health(varde.health()));
+            return true;
+        }
+        if ("/api/topics".equals(path)) {
+            UiHttp.sendJson(ex, 200, UiJson.topics(listTopicSummaries()));
+            return true;
+        }
+        if ("/api/nodes".equals(path)) {
+            UiHttp.sendJson(ex, 200, UiJson.nodes(varde.admin().nodes()));
+            return true;
+        }
+        if ("/api/tasks/search".equals(path)) {
+            String query = ex.getRequestURI().getRawQuery();
+            String ident = UiHttp.parseQueryParam(query, "identifier");
+            if (ident == null || ident.isBlank()) {
+                UiHttp.sendJson(ex, 400, "{\"error\":\"missing identifier\"}");
+                return true;
+            }
+            int limit = UiHttp.parseQueryInt(query, "limit", 50);
+            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(varde.admin().searchByIdentifier(ident, limit)));
+            return true;
+        }
+        String attemptsId = UiHttp.extractMiddle(path, "/api/tasks/", "/attempts");
+        if (attemptsId != null) {
+            long id;
+            try {
+                id = Long.parseLong(attemptsId);
+            } catch (NumberFormatException e) {
+                UiHttp.sendJson(ex, 400, "{\"error\":\"bad task id\"}");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.attempts(varde.admin().attemptErrors(id)));
+            return true;
+        }
+        String deadLetterTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters");
+        if (deadLetterTopic != null) {
+            String topic = UiHttp.decodePathSegment(deadLetterTopic);
+            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
+            UiHttp.sendJson(ex, 200, UiJson.deadLetters(varde.admin().deadLetters(topic, limit)));
+            return true;
+        }
+        String outcomeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcomes");
+        if (outcomeTopic != null) {
+            String topic = UiHttp.decodePathSegment(outcomeTopic);
+            String query = ex.getRequestURI().getRawQuery();
+            int limit = UiHttp.parseQueryInt(query, "limit", 50);
+            String outcomeParam = UiHttp.parseQueryParam(query, "outcome");
+            VardeAdmin.Outcome outcome = outcomeParam == null || outcomeParam.isBlank()
+                ? null
+                : VardeAdmin.Outcome.valueOf(outcomeParam.toUpperCase(Locale.ROOT));
+            Instant beforeAt = UiHttp.parseQueryInstant(query, "beforeAt");
+            String beforeId = UiHttp.parseQueryParam(query, "beforeId");
+            VardeAdmin.OutcomeCursor before = beforeAt == null
+                ? null
+                : new VardeAdmin.OutcomeCursor(beforeAt, beforeId == null ? Long.MAX_VALUE : Long.parseLong(beforeId));
+            Instant from = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "from"), Instant.EPOCH);
+            Instant to = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "to"), OPEN_END);
+            UiHttp.sendJson(ex, 200, UiJson.outcomes(varde.admin().outcomes(topic, from, to, outcome, before, limit)));
+            return true;
+        }
+        String countsTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcome-counts");
+        if (countsTopic != null) {
+            String query = ex.getRequestURI().getRawQuery();
+            Instant from = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "from"), Instant.EPOCH);
+            Instant to = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "to"), OPEN_END);
+            UiHttp.sendJson(ex, 200, UiJson.outcomeCounts(
+                varde.admin().outcomeCounts(UiHttp.decodePathSegment(countsTopic), from, to)));
+            return true;
+        }
+        String tasksTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks");
+        if (tasksTopic != null) {
+            String topic = UiHttp.decodePathSegment(tasksTopic);
+            String query = ex.getRequestURI().getRawQuery();
+            String stateParam = UiHttp.parseQueryParam(query, "state");
+            VardeAdmin.QueueState state = stateParam == null || stateParam.isBlank()
+                ? null
+                : VardeAdmin.QueueState.valueOf(stateParam.toUpperCase(Locale.ROOT));
+            String afterParam = UiHttp.parseQueryParam(query, "after");
+            long after = afterParam == null || afterParam.isBlank() ? 0L : Long.parseLong(afterParam);
+            int limit = UiHttp.parseQueryInt(query, "limit", 50);
+            UiHttp.sendJson(ex, 200, UiJson.queuedTasks(varde.admin().queuedTasks(topic, state, after, limit)));
+            return true;
+        }
+        return false;
+    }
+
+    private boolean handlePost(HttpExchange ex, String path) throws IOException {
+        // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
+        // the request until it returns 0
+        String bulkReviveTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters/revive");
+        String bulkDiscardTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters/discard");
+        String bulkTopic = bulkReviveTopic != null ? bulkReviveTopic : bulkDiscardTopic;
+        if (bulkTopic != null) {
+            boolean revive = bulkReviveTopic != null;
+            String topic = UiHttp.decodePathSegment(bulkTopic);
+            String query = ex.getRequestURI().getRawQuery();
+            String ident = UiHttp.parseQueryParam(query, "identifier");
+            VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic)
+                .identifier(ident == null || ident.isBlank() ? null : ident)
+                .limit(UiHttp.parseQueryInt(query, "limit", 500))
+                .build();
+            int n = revive
+                ? varde.admin().reviveDeadLetters(selector)
+                : varde.admin().discardDeadLetters(selector);
+            UiHttp.sendJson(ex, 200, "{\"" + (revive ? "revived" : "discarded") + "\":" + n + "}");
+            return true;
+        }
+        String reviveIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/revive");
+        if (reviveIdStr != null) {
+            int revived = varde.admin().reviveDeadLetters(Long.parseLong(reviveIdStr));
+            UiHttp.sendJson(ex, 200, "{\"revived\":" + revived + "}");
+            return true;
+        }
+        String discardIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/discard");
+        if (discardIdStr != null) {
+            int discarded = varde.admin().discardDeadLetters(Long.parseLong(discardIdStr));
+            UiHttp.sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
+            return true;
+        }
+        String replayIdStr = UiHttp.extractMiddle(path, "/api/outcomes/", "/replay");
+        if (replayIdStr != null) {
+            long id = Long.parseLong(replayIdStr);
+            String completedAtStr = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "completedAt");
+            if (completedAtStr == null) {
+                UiHttp.sendJson(ex, 400, "{\"error\":\"missing completedAt\"}");
+                return true;
+            }
+            Optional<Long> newId = varde.admin().replay(id, Instant.parse(completedAtStr));
+            UiHttp.sendJson(ex, newId.isPresent() ? 200 : 404,
+                newId.map(v -> "{\"replayedTaskId\":" + v + "}").orElse("{\"error\":\"not_found\"}"));
+            return true;
+        }
+        String cancelIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/cancel");
+        if (cancelIdStr != null) {
+            int cancelled = varde.admin().cancel(Long.parseLong(cancelIdStr));
+            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
+            return true;
+        }
+        String runNowIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/run-now");
+        if (runNowIdStr != null) {
+            int promoted = varde.admin().runNow(Long.parseLong(runNowIdStr));
+            UiHttp.sendJson(ex, 200, "{\"promoted\":" + promoted + "}");
+            return true;
+        }
+        String pauseTopic = UiHttp.extractMiddle(path, "/api/topics/", "/pause");
+        if (pauseTopic != null) {
+            boolean paused = varde.admin().pause(UiHttp.decodePathSegment(pauseTopic));
+            UiHttp.sendJson(ex, 200, "{\"paused\":" + paused + "}");
+            return true;
+        }
+        String deleteTopic = UiHttp.extractMiddle(path, "/api/topics/", "/delete");
+        if (deleteTopic != null) {
+            try {
+                Optional<VardeAdmin.DeletedTopic> deleted = varde.admin().deleteTopic(UiHttp.decodePathSegment(deleteTopic));
+                UiHttp.sendJson(ex, deleted.isPresent() ? 200 : 404, deleted
+                    .map(d -> "{\"deleted\":true,\"deadLetters\":" + d.deadLetters() + ",\"outcomes\":" + d.outcomes() + "}")
+                    .orElse("{\"error\":\"not_found\"}"));
+            } catch (VardeAdmin.TopicInUseException e) {
+                UiHttp.sendJson(ex, 409, "{\"error\":" + UiJson.quote(Objects.requireNonNullElse(e.getMessage(), "topic_in_use")) + "}");
+            }
+            return true;
+        }
+        String resumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/resume");
+        if (resumeTopic != null) {
+            boolean resumed = varde.admin().resume(UiHttp.decodePathSegment(resumeTopic));
+            UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
+            return true;
+        }
+        return false;
+    }
+
+    /** Single aggregate SQL query on one connection — zero N+1 or nested pool checkouts. */
+    private List<UiJson.TopicRow> listTopicSummaries() {
+        List<UiJson.TopicRow> rows = new ArrayList<>();
         String sql = """
             SELECT t.name,
                    t.ordering,
@@ -424,7 +419,7 @@ public final class VardeUiServer implements AutoCloseable {
             while (rs.next()) {
                 String name = rs.getString(1);
                 String ordering = rs.getShort(2) == 1 ? "SINGULAR" : "FIFO";
-                rows.add(new TopicRow(
+                rows.add(new UiJson.TopicRow(
                     name,
                     ordering,
                     rs.getLong(3),
@@ -439,355 +434,6 @@ public final class VardeUiServer implements AutoCloseable {
             throw new VardeException("Failed to list topics", e);
         }
     }
-
-    private boolean isAllowedHost(@Nullable String hostHeader) {
-        if (hostHeader == null || hostHeader.isBlank()) {
-            return false;
-        }
-        String normalized = hostHeader.trim().toLowerCase(Locale.ROOT);
-        int port = this.boundPort;
-        String cfg = host.toLowerCase(Locale.ROOT);
-        if (matchesHostPort(normalized, cfg, port)) {
-            return true;
-        }
-        if (isLoopbackHost(host)) {
-            return matchesHostPort(normalized, "127.0.0.1", port)
-                || matchesHostPort(normalized, "localhost", port)
-                || matchesHostPort(normalized, "[::1]", port);
-        }
-        return false;
-    }
-
-    private boolean isAllowedOrigin(@Nullable String originHeader) {
-        if (originHeader == null || originHeader.isBlank()) {
-            return true;
-        }
-        try {
-            URI uri = URI.create(originHeader.trim());
-            String scheme = uri.getScheme();
-            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
-                return false;
-            }
-            String originHost = uri.getHost();
-            if (originHost == null) {
-                return false;
-            }
-            int originPort = uri.getPort();
-            String authority = originPort > 0 ? originHost + ":" + originPort : originHost;
-            return isAllowedHost(authority);
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
-    }
-
-    private static boolean matchesHostPort(String headerValue, String expectedHost, int expectedPort) {
-        if (headerValue.equals(expectedHost + ":" + expectedPort)) {
-            return true;
-        }
-        return (expectedPort == 80 || expectedPort == 443) && headerValue.equals(expectedHost);
-    }
-
-    private static boolean isLoopbackHost(String h) {
-        if ("localhost".equalsIgnoreCase(h) || "127.0.0.1".equals(h) || "::1".equals(h) || "[::1]".equals(h)) {
-            return true;
-        }
-        try {
-            return InetAddress.getByName(h).isLoopbackAddress();
-        } catch (UnknownHostException e) {
-            return false;
-        }
-    }
-
-    private static @Nullable String extractMiddle(String path, String prefix, String suffix) {
-        if (path.startsWith(prefix) && path.endsWith(suffix) && path.length() > prefix.length() + suffix.length()) {
-            String mid = path.substring(prefix.length(), path.length() - suffix.length());
-            return mid.indexOf('/') >= 0 ? null : mid;
-        }
-        return null;
-    }
-
-    /** RFC 3986 path-segment percent-decoding (preserves literal '+' instead of turning it into space). */
-    private static String decodePathSegment(String raw) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length());
-        for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (c == '%') {
-                if (i + 2 >= raw.length()) {
-                    throw new IllegalArgumentException("Incomplete percent escape in path");
-                }
-                int hi = hexDigit(raw.charAt(i + 1));
-                int lo = hexDigit(raw.charAt(i + 2));
-                if (hi < 0 || lo < 0) {
-                    throw new IllegalArgumentException("Invalid percent escape in path");
-                }
-                out.write((hi << 4) | lo);
-                i += 2;
-            } else {
-                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
-                out.write(utf8, 0, utf8.length);
-            }
-        }
-        return out.toString(StandardCharsets.UTF_8);
-    }
-
-    private static int hexDigit(char c) {
-        if (c >= '0' && c <= '9') {
-            return c - '0';
-        }
-        if (c >= 'a' && c <= 'f') {
-            return 10 + (c - 'a');
-        }
-        if (c >= 'A' && c <= 'F') {
-            return 10 + (c - 'A');
-        }
-        return -1;
-    }
-
-    private static String encodeHealth(VardeHealth h) {
-        return "{\"status\":" + q(h.status().name())
-            + ",\"nodeId\":" + h.nodeId()
-            + ",\"running\":" + h.running()
-            + ",\"fenced\":" + h.fenced()
-            + ",\"lastHeartbeatOk\":" + h.lastHeartbeatOk()
-            + ",\"missingPartitions\":" + encodeStringList(h.missingPartitions())
-            + ",\"topicConfigDrifts\":" + encodeStringList(h.topicConfigDrifts())
-            + "}";
-    }
-
-    private static String encodeTopics(List<TopicRow> rows) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < rows.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            TopicRow r = rows.get(i);
-            sb.append("{\"name\":").append(q(r.name()))
-                .append(",\"ordering\":").append(q(r.ordering()))
-                .append(",\"ready\":").append(r.ready())
-                .append(",\"active\":").append(r.active())
-                .append(",\"scheduled\":").append(r.scheduled())
-                .append(",\"deadLetter\":").append(r.deadLetter())
-                .append(",\"paused\":").append(r.paused())
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String encodeAttempts(List<VardeAdmin.AttemptError> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.AttemptError a = list.get(i);
-            sb.append("{\"attempt\":").append(a.attempt())
-                .append(",\"failedAt\":").append(q(a.failedAt().toString()))
-                .append(",\"node\":").append(a.node() != null ? q(a.node()) : "null")
-                .append(",\"kind\":").append(q(a.kind().name()))
-                .append(",\"error\":").append(a.error() != null ? q(a.error()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String encodeDeadLetters(List<VardeAdmin.DeadLetterTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.DeadLetterTask d = list.get(i);
-            sb.append("{\"taskId\":").append(d.taskId())
-                .append(",\"identifier\":").append(q(d.identifier()))
-                .append(",\"failures\":").append(d.failures())
-                .append(",\"deadAt\":").append(q(d.deadAt().toString()))
-                .append(",\"lastError\":").append(d.lastError() != null ? q(d.lastError()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String encodeOutcomes(List<VardeAdmin.CompletedTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.CompletedTask o = list.get(i);
-            sb.append("{\"taskId\":").append(o.taskId())
-                .append(",\"identifier\":").append(q(o.identifier()))
-                .append(",\"outcome\":").append(q(o.outcome().name()))
-                .append(",\"failures\":").append(o.failures())
-                .append(",\"completedAt\":").append(q(o.completedAt().toString()))
-                .append(",\"lastError\":").append(o.lastError() != null ? q(o.lastError()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String encodeOutcomeCounts(VardeAdmin.OutcomeCounts counts) {
-        StringBuilder sb = new StringBuilder("{\"total\":").append(counts.total());
-        counts.counts().forEach((outcome, n) -> sb.append(',').append(q(outcome.name())).append(':').append(n));
-        return sb.append('}').toString();
-    }
-
-    private static String encodeNodes(List<VardeAdmin.NodeInfo> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.NodeInfo n = list.get(i);
-            sb.append("{\"id\":").append(n.id())
-                .append(",\"name\":").append(q(n.name()))
-                .append(",\"alive\":").append(n.alive())
-                .append(",\"startedAt\":").append(q(n.startedAt().toString()))
-                .append(",\"heartbeatAt\":").append(q(n.heartbeatAt().toString()))
-                .append(",\"expiresAt\":").append(q(n.expiresAt().toString()))
-                .append(",\"stoppedAt\":").append(n.stoppedAt() != null ? q(n.stoppedAt().toString()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String encodeQueuedTasks(List<VardeAdmin.QueuedTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.QueuedTask t = list.get(i);
-            sb.append("{\"taskId\":").append(t.taskId())
-                .append(",\"identifier\":").append(q(t.identifier()))
-                .append(",\"state\":").append(q(t.state().name()))
-                .append(",\"priority\":").append(t.priority())
-                .append(",\"claims\":").append(t.claims())
-                .append(",\"failures\":").append(t.failures())
-                .append(",\"runAt\":").append(q(t.runAt().toString()))
-                .append(",\"node\":").append(t.nodeName() != null ? q(t.nodeName()) : "null")
-                .append(",\"progress\":").append(t.progress() != null ? t.progress().toString() : "null")
-                .append(",\"cancelRequested\":").append(t.cancelRequestedAt() != null)
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String encodeTaskSummaries(List<VardeAdmin.TaskSummary> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.TaskSummary t = list.get(i);
-            sb.append("{\"taskId\":").append(t.taskId())
-                .append(",\"topic\":").append(q(t.topic()))
-                .append(",\"identifier\":").append(q(t.identifier()))
-                .append(",\"state\":").append(q(t.state()))
-                .append(",\"claims\":").append(t.claims())
-                .append(",\"failures\":").append(t.failures())
-                .append(",\"createdAt\":").append(q(t.createdAt().toString()))
-                .append(",\"completedAt\":").append(t.completedAt() != null ? q(t.completedAt().toString()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String encodeStringList(List<String> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(q(list.get(i)));
-        }
-        return sb.append(']').toString();
-    }
-
-    private static String q(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 4);
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        return sb.append('"').toString();
-    }
-
-    private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
-        sendBytes(ex, status, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8), true);
-    }
-
-    private static void sendBytes(HttpExchange ex, int status, String contentType, byte[] body, boolean noStore) throws IOException {
-        Headers h = ex.getResponseHeaders();
-        h.set("Content-Type", contentType);
-        h.set("X-Content-Type-Options", "nosniff");
-        h.set("X-Frame-Options", "DENY");
-        h.set("Referrer-Policy", "no-referrer");
-        h.set("Content-Security-Policy", CSP_HEADER);
-        if (noStore) {
-            h.set("Cache-Control", "no-store");
-        }
-        ex.sendResponseHeaders(status, body.length);
-        try (OutputStream out = ex.getResponseBody()) {
-            out.write(body);
-        }
-    }
-
-    private static @Nullable String parseQueryParam(@Nullable String query, String key) {
-        if (query == null || query.isEmpty()) {
-            return null;
-        }
-        for (String pair : query.split("&", -1)) {
-            int eq = pair.indexOf('=');
-            if (eq > 0 && pair.substring(0, eq).equals(key)) {
-                return URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
-            }
-        }
-        return null;
-    }
-
-    private static @Nullable Instant parseQueryInstant(@Nullable String query, String key) {
-        String v = parseQueryParam(query, key);
-        if (v == null || v.isBlank()) {
-            return null;
-        }
-        try {
-            return Instant.parse(v);
-        } catch (DateTimeParseException e) {
-            throw new IllegalArgumentException("Bad instant for " + key, e);
-        }
-    }
-
-    private static int parseQueryInt(@Nullable String query, String key, int defaultValue) {
-        String v = parseQueryParam(query, key);
-        return v != null ? Math.clamp(Integer.parseInt(v), 1, 500) : defaultValue;
-    }
-
-    private static byte[] loadResource(String path) {
-        try (InputStream in = VardeUiServer.class.getResourceAsStream(path)) {
-            if (in == null) {
-                throw new VardeException("Missing UI resource: " + path);
-            }
-            return in.readAllBytes();
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to load UI resource: " + path, e);
-        }
-    }
-
-    private record TopicRow(String name, String ordering, long ready, long active, long scheduled, long deadLetter, boolean paused) {}
 
     public static final class Builder {
         private final Varde varde;

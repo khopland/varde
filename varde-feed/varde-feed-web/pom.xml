@@ -6,13 +6,13 @@
 
   <parent>
     <groupId>io.github.khopland.varde</groupId>
-    <artifactId>varde-feeds</artifactId>
+    <artifactId>varde-feed-parent</artifactId>
     <version>0.1.0-SNAPSHOT</version>
   </parent>
 
-  <artifactId>varde-feed-sqs</artifactId>
-  <name>Varde Feed SQS</name>
-  <description>Amazon SQS queue feed source for Varde via AckSource: messages are deleted only after Postgres commits.</description>
+  <artifactId>varde-feed-web</artifactId>
+  <name>Varde Feed Web</name>
+  <description>Web and byte-log feed sources for Varde: Atom, RSS, JSON Feed, JSON-Seq, NDJSON, and SSE.</description>
 
   <dependencies>
     <dependency>
@@ -20,13 +20,8 @@
       <artifactId>varde-feed</artifactId>
     </dependency>
     <dependency>
-      <groupId>software.amazon.awssdk</groupId>
-      <artifactId>sqs</artifactId>
-    </dependency>
-    <dependency>
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
-      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.jspecify</groupId>
@@ -37,6 +32,11 @@
       <artifactId>slf4j-api</artifactId>
     </dependency>
 
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-junit</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>

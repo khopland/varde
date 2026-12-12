@@ -1,31 +1,19 @@
 package io.github.khopland.varde.steps;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
-import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -77,11 +65,11 @@ import org.jspecify.annotations.Nullable;
  */
 public final class Pipeline<T> implements BatchHandler<T> {
 
-    private final List<Node<T>> steps;
+    private final List<PipelineNode<T>> steps;
     private final @Nullable PipelineObserver observer;
 
-    private Pipeline(List<Node<T>> steps, @Nullable PipelineObserver observer) {
-        this.steps = renumber(steps);
+    private Pipeline(List<PipelineNode<T>> steps, @Nullable PipelineObserver observer) {
+        this.steps = PipelineNode.renumber(steps);
         this.observer = observer;
     }
 
@@ -114,7 +102,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
     /** Runs the pipeline over these tasks with a new, empty supplement store. */
     public Result run(List<Task<T>> tasks) throws Exception {
-        return execute(steps, tasks, new SupplementStore(), observer);
+        return PipelineExecutor.execute(steps, tasks, new SupplementStore(), observer);
     }
 
     /**
@@ -142,18 +130,18 @@ public final class Pipeline<T> implements BatchHandler<T> {
      */
     public static final class Fragment<T> {
 
-        private final List<Node<T>> steps;
+        private final List<PipelineNode<T>> steps;
         private final Set<SupplementKey<?>> requiredKeys;
         private final Set<SupplementKey<?>> providedKeys;
         private final Set<SupplementKey<?>> cachedKeys;
 
         private Fragment(
-            List<Node<T>> steps,
+            List<PipelineNode<T>> steps,
             Set<SupplementKey<?>> requiredKeys,
             Set<SupplementKey<?>> providedKeys,
             Set<SupplementKey<?>> cachedKeys
         ) {
-            this.steps = renumber(steps);
+            this.steps = PipelineNode.renumber(steps);
             this.requiredKeys = Collections.unmodifiableSet(new LinkedHashSet<>(requiredKeys));
             this.providedKeys = Collections.unmodifiableSet(new LinkedHashSet<>(providedKeys));
             this.cachedKeys = Collections.unmodifiableSet(new LinkedHashSet<>(cachedKeys));
@@ -176,7 +164,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Runs the fragment with an empty supplement (for fragments with no open requirements). */
         public Result run(List<Task<T>> tasks) throws Exception {
-            return execute(steps, tasks, new SupplementStore(), null);
+            return PipelineExecutor.execute(steps, tasks, new SupplementStore(), null);
         }
 
         /**
@@ -184,7 +172,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * the values earlier steps would have provided.
          */
         public Result run(List<Task<T>> tasks, BatchSupplement seed) throws Exception {
-            return execute(steps, tasks, SupplementStore.copyOf(seed), null);
+            return PipelineExecutor.execute(steps, tasks, SupplementStore.copyOf(seed), null);
         }
     }
 
@@ -194,13 +182,13 @@ public final class Pipeline<T> implements BatchHandler<T> {
     public abstract static sealed class AbstractBuilder<T, SELF extends AbstractBuilder<T, SELF>>
         permits Builder, FragmentBuilder {
 
-        private final List<Node<T>> nodes = new ArrayList<>();
+        private final List<PipelineNode<T>> nodes = new ArrayList<>();
 
         AbstractBuilder() {}
 
         abstract SELF self();
 
-        private List<Node<T>> nodes() {
+        private List<PipelineNode<T>> nodes() {
             return nodes;
         }
 
@@ -214,13 +202,13 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * {@link Mode#SEQUENTIAL}, or {@link Mode#concurrent(int)} to cap how many run at once.
          */
         public SELF withEach(Mode mode, EachStep<T> step) {
-            nodes.add(Node.each(Objects.requireNonNull(mode, "mode"), Objects.requireNonNull(step, "step")));
+            nodes.add(PipelineNode.each(Objects.requireNonNull(mode, "mode"), Objects.requireNonNull(step, "step")));
             return self();
         }
 
         /** Adds a step that receives all active tasks at once. */
         public SELF withBatch(BatchStep<T> step) {
-            nodes.add(Node.batch(Objects.requireNonNull(step, "step")));
+            nodes.add(PipelineNode.batch(Objects.requireNonNull(step, "step")));
             return self();
         }
 
@@ -336,13 +324,13 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Embeds every step of another closed pipeline here, to share steps between topics. */
         public SELF withPipeline(Pipeline<T> pipeline) {
-            nodes.add(new Sequence<>(Objects.requireNonNull(pipeline, "pipeline").steps));
+            nodes.add(new PipelineNode.Sequence<>(Objects.requireNonNull(pipeline, "pipeline").steps));
             return self();
         }
 
         /** Embeds a reusable fragment here; its open requirements are checked at {@code build()}. */
         public SELF withFragment(Fragment<T> fragment) {
-            nodes.add(new Sequence<>(Objects.requireNonNull(fragment, "fragment").steps));
+            nodes.add(new PipelineNode.Sequence<>(Objects.requireNonNull(fragment, "fragment").steps));
             return self();
         }
 
@@ -358,7 +346,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
             if (group.branches.isEmpty()) {
                 throw new IllegalStateException("parallel(...) must add at least one branch");
             }
-            nodes.add(new Fork<>(List.copyOf(group.branches)));
+            nodes.add(new PipelineNode.Fork<>(List.copyOf(group.branches)));
             return self();
         }
     }
@@ -391,11 +379,11 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * @throws PipelineValidationException if any requirement is unsatisfied, misordered, duplicated, or racy
          */
         public Pipeline<T> build() {
-            List<Node<T>> built = super.nodes();
+            List<PipelineNode<T>> built = super.nodes();
             if (built.isEmpty()) {
                 throw new IllegalStateException("A pipeline needs at least one step");
             }
-            validate(built, false);
+            PipelineValidator.validate(built, false);
             return new Pipeline<>(built, observer);
         }
     }
@@ -418,11 +406,11 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * @throws PipelineValidationException if internal wiring is invalid
          */
         public Fragment<T> build() {
-            List<Node<T>> built = super.nodes();
+            List<PipelineNode<T>> built = super.nodes();
             if (built.isEmpty()) {
                 throw new IllegalStateException("A fragment needs at least one step");
             }
-            ValidationSummary summary = validate(built, true);
+            PipelineValidator.Summary summary = PipelineValidator.validate(built, true);
             return new Fragment<>(built, summary.openRequires(), summary.provided(), summary.cached());
         }
     }
@@ -430,7 +418,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
     /** The branches of {@link AbstractBuilder#parallel}: each step added here is a branch. */
     public static final class Parallel<T> {
 
-        private final List<Node<T>> branches = new ArrayList<>();
+        private final List<PipelineNode<T>> branches = new ArrayList<>();
 
         private Parallel() {}
 
@@ -439,12 +427,12 @@ public final class Pipeline<T> implements BatchHandler<T> {
         }
 
         public Parallel<T> withEach(Mode mode, EachStep<T> step) {
-            branches.add(Node.each(Objects.requireNonNull(mode, "mode"), Objects.requireNonNull(step, "step")));
+            branches.add(PipelineNode.each(Objects.requireNonNull(mode, "mode"), Objects.requireNonNull(step, "step")));
             return this;
         }
 
         public Parallel<T> withBatch(BatchStep<T> step) {
-            branches.add(Node.batch(Objects.requireNonNull(step, "step")));
+            branches.add(PipelineNode.batch(Objects.requireNonNull(step, "step")));
             return this;
         }
 
@@ -554,13 +542,13 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** A branch made of another closed pipeline's steps. */
         public Parallel<T> withPipeline(Pipeline<T> pipeline) {
-            branches.add(new Sequence<>(Objects.requireNonNull(pipeline, "pipeline").steps));
+            branches.add(new PipelineNode.Sequence<>(Objects.requireNonNull(pipeline, "pipeline").steps));
             return this;
         }
 
         /** A branch made of a reusable fragment's steps. */
         public Parallel<T> withFragment(Fragment<T> fragment) {
-            branches.add(new Sequence<>(Objects.requireNonNull(fragment, "fragment").steps));
+            branches.add(new PipelineNode.Sequence<>(Objects.requireNonNull(fragment, "fragment").steps));
             return this;
         }
 
@@ -569,583 +557,12 @@ public final class Pipeline<T> implements BatchHandler<T> {
             Objects.requireNonNull(steps, "steps");
             FragmentBuilder<T> builder = new FragmentBuilder<>();
             steps.accept(builder);
-            List<Node<T>> built = ((AbstractBuilder<T, ?>) builder).nodes();
+            List<PipelineNode<T>> built = ((AbstractBuilder<T, ?>) builder).nodes();
             if (built.isEmpty()) {
                 throw new IllegalStateException("parallel(...).branch(...) must add at least one step");
             }
-            branches.add(new Sequence<>(List.copyOf(built)));
+            branches.add(new PipelineNode.Sequence<>(List.copyOf(built)));
             return this;
-        }
-    }
-
-    // -- build-time DAG validation --------------------------------------------------------------
-
-    private record ValidationSummary(
-        Set<SupplementKey<?>> openRequires,
-        Set<SupplementKey<?>> allReads,
-        Set<SupplementKey<?>> provided,
-        Set<SupplementKey<?>> cached
-    ) {}
-
-    private static <T> ValidationSummary validate(List<Node<T>> steps, boolean allowOpenRequires) {
-        List<String> violations = new ArrayList<>();
-        int[] stepCounter = new int[] {0};
-        Set<SupplementKey<?>> providedSoFar = new LinkedHashSet<>();
-        Set<SupplementKey<?>> cachedSoFar = new LinkedHashSet<>();
-        ValidationSummary summary = validateSequence(
-            steps, providedSoFar, cachedSoFar, Set.of(), allowOpenRequires, stepCounter, violations);
-        if (!violations.isEmpty()) {
-            throw new PipelineValidationException(violations);
-        }
-        return summary;
-    }
-
-    private static <T> ValidationSummary validateSequence(
-        List<Node<T>> nodes,
-        Set<SupplementKey<?>> providedSoFar,
-        Set<SupplementKey<?>> cachedSoFar,
-        Set<SupplementKey<?>> laterProvidedByParent,
-        boolean allowOpenRequires,
-        int[] stepCounter,
-        List<String> violations
-    ) {
-        Set<SupplementKey<?>> openRequires = new LinkedHashSet<>();
-        Set<SupplementKey<?>> allReads = new LinkedHashSet<>();
-        Set<SupplementKey<?>> seqProvided = new LinkedHashSet<>();
-        Set<SupplementKey<?>> seqCached = new LinkedHashSet<>();
-
-        for (int i = 0; i < nodes.size(); i++) {
-            Set<SupplementKey<?>> laterProvided = new LinkedHashSet<>(laterProvidedByParent);
-            for (int j = i + 1; j < nodes.size(); j++) {
-                collectProvided(nodes.get(j), laterProvided);
-            }
-            ValidationSummary sub = validateNode(
-                nodes.get(i), providedSoFar, cachedSoFar, laterProvided, allowOpenRequires, stepCounter, violations);
-            for (SupplementKey<?> req : sub.openRequires()) {
-                if (!providedSoFar.contains(req) && !cachedSoFar.contains(req)) {
-                    openRequires.add(req);
-                }
-            }
-            allReads.addAll(sub.allReads());
-            seqProvided.addAll(sub.provided());
-            seqCached.addAll(sub.cached());
-            providedSoFar.addAll(sub.provided());
-            cachedSoFar.addAll(sub.cached());
-        }
-        return new ValidationSummary(openRequires, allReads, seqProvided, seqCached);
-    }
-
-    private static <T> ValidationSummary validateNode(
-        Node<T> node,
-        Set<SupplementKey<?>> providedSoFar,
-        Set<SupplementKey<?>> cachedSoFar,
-        Set<SupplementKey<?>> laterProvided,
-        boolean allowOpenRequires,
-        int[] stepCounter,
-        List<String> violations
-    ) {
-        return switch (node) {
-            case Each<T> each -> validateLeaf(
-                each.contract(), providedSoFar, cachedSoFar, laterProvided, allowOpenRequires, stepCounter, violations);
-            case Batch<T> batch -> validateLeaf(
-                batch.contract(), providedSoFar, cachedSoFar, laterProvided, allowOpenRequires, stepCounter, violations);
-            case Sequence<T> sequence -> validateSequence(
-                sequence.steps(), providedSoFar, cachedSoFar, laterProvided, allowOpenRequires, stepCounter, violations);
-            case Fork<T> fork -> validateFork(
-                fork.branches(), providedSoFar, cachedSoFar, laterProvided, allowOpenRequires, stepCounter, violations);
-        };
-    }
-
-    private static ValidationSummary validateLeaf(
-        StepContract contract,
-        Set<SupplementKey<?>> providedSoFar,
-        Set<SupplementKey<?>> cachedSoFar,
-        Set<SupplementKey<?>> laterProvided,
-        boolean allowOpenRequires,
-        int[] stepCounter,
-        List<String> violations
-    ) {
-        int stepNum = ++stepCounter[0];
-        Set<SupplementKey<?>> openRequires = new LinkedHashSet<>();
-        Set<SupplementKey<?>> allReads = new LinkedHashSet<>(contract.required());
-        allReads.addAll(contract.cached());
-
-        // Self-consistency checks on a single step
-        for (SupplementKey<?> key : contract.provided()) {
-            if (contract.cached().contains(key)) {
-                violations.add("Step #" + stepNum + " declares " + key + " as both provided and cached");
-            }
-            if (contract.required().contains(key)) {
-                violations.add("Step #" + stepNum + " declares " + key
-                    + " as both required and provided (use caches() for read-or-compute)");
-            }
-        }
-        for (SupplementKey<?> key : contract.required()) {
-            if (contract.cached().contains(key)) {
-                violations.add("Step #" + stepNum + " declares " + key
-                    + " as both required and cached (use caches() alone)");
-            }
-        }
-
-        // Check requirements against upstream availability
-        for (SupplementKey<?> req : contract.required()) {
-            boolean available = providedSoFar.contains(req) || cachedSoFar.contains(req);
-            if (!available) {
-                if (laterProvided.contains(req)) {
-                    violations.add("Step #" + stepNum + " requires " + req
-                        + ", which is provided later (reorder steps)");
-                } else if (allowOpenRequires) {
-                    openRequires.add(req);
-                } else {
-                    violations.add("Step #" + stepNum + " requires " + req
-                        + ", but no earlier step provides it");
-                }
-            }
-        }
-
-        // Check duplicate providers
-        for (SupplementKey<?> prov : contract.provided()) {
-            if (providedSoFar.contains(prov) || cachedSoFar.contains(prov)) {
-                violations.add("Step #" + stepNum + " provides " + prov
-                    + ", which is already provided or cached by an earlier step");
-            }
-        }
-
-        return new ValidationSummary(openRequires, allReads, contract.provided(), contract.cached());
-    }
-
-    private static <T> ValidationSummary validateFork(
-        List<Node<T>> branches,
-        Set<SupplementKey<?>> providedSoFar,
-        Set<SupplementKey<?>> cachedSoFar,
-        Set<SupplementKey<?>> laterProvided,
-        boolean allowOpenRequires,
-        int[] stepCounter,
-        List<String> violations
-    ) {
-        // Compute all keys provided by sibling branches so we detect cross-branch read-write races
-        // even when allowOpenRequires is true (and avoid false "missing" duplicates).
-        List<ValidationSummary> summaries = new ArrayList<>(branches.size());
-        for (int idx = 0; idx < branches.size(); idx++) {
-            Node<T> branch = branches.get(idx);
-            Set<SupplementKey<?>> branchProvided = new LinkedHashSet<>(providedSoFar);
-            Set<SupplementKey<?>> branchCached = new LinkedHashSet<>(cachedSoFar);
-            // Suppress "missing" for a key provided by a sibling branch; report it cleanly as a race below.
-            Set<SupplementKey<?>> siblingProvided = new LinkedHashSet<>();
-            for (int otherIdx = 0; otherIdx < branches.size(); otherIdx++) {
-                if (otherIdx != idx) {
-                    collectProvided(branches.get(otherIdx), siblingProvided);
-                }
-            }
-            List<String> branchViolations = new ArrayList<>();
-            ValidationSummary sub = validateNode(
-                branch, branchProvided, branchCached, laterProvided,
-                true, stepCounter, branchViolations);
-            violations.addAll(branchViolations);
-
-            // Any open requirement that isn't a sibling race is either an open fragment requirement
-            // or a genuine missing provider at top-level.
-            Set<SupplementKey<?>> realOpen = new LinkedHashSet<>();
-            for (SupplementKey<?> req : sub.openRequires()) {
-                if (siblingProvided.contains(req)) {
-                    // Handled below as a crisp parallel read-write race message.
-                    continue;
-                }
-                if (allowOpenRequires) {
-                    realOpen.add(req);
-                } else {
-                    violations.add("A parallel branch requires " + req + ", but no earlier step provides it");
-                }
-            }
-            summaries.add(new ValidationSummary(realOpen, sub.allReads(), sub.provided(), sub.cached()));
-        }
-
-        // Cross-branch conflict checks
-        Set<SupplementKey<?>> reportedWriteWrite = new HashSet<>();
-        Set<SupplementKey<?>> reportedProvideCache = new HashSet<>();
-        Set<SupplementKey<?>> reportedReadWrite = new HashSet<>();
-        for (int i = 0; i < summaries.size(); i++) {
-            ValidationSummary left = summaries.get(i);
-            for (int j = i + 1; j < summaries.size(); j++) {
-                ValidationSummary right = summaries.get(j);
-                for (SupplementKey<?> key : left.provided()) {
-                    if (right.provided().contains(key) && reportedWriteWrite.add(key)) {
-                        violations.add("Parallel branches both provide " + key + " (write-write conflict)");
-                    }
-                    if (right.cached().contains(key) && reportedProvideCache.add(key)) {
-                        violations.add("Parallel branches conflict on " + key
-                            + " (one branch provides it while another caches it)");
-                    }
-                    if (right.allReads().contains(key) && !right.cached().contains(key) && reportedReadWrite.add(key)) {
-                        violations.add("Parallel branch provides " + key
-                            + " while a sibling branch reads it (move provider before parallel())");
-                    }
-                }
-                for (SupplementKey<?> key : right.provided()) {
-                    if (left.cached().contains(key) && reportedProvideCache.add(key)) {
-                        violations.add("Parallel branches conflict on " + key
-                            + " (one branch provides it while another caches it)");
-                    }
-                    if (left.allReads().contains(key) && !left.cached().contains(key) && reportedReadWrite.add(key)) {
-                        violations.add("Parallel branch provides " + key
-                            + " while a sibling branch reads it (move provider before parallel())");
-                    }
-                }
-            }
-        }
-
-        Set<SupplementKey<?>> openRequires = new LinkedHashSet<>();
-        Set<SupplementKey<?>> allReads = new LinkedHashSet<>();
-        Set<SupplementKey<?>> allProvided = new LinkedHashSet<>();
-        Set<SupplementKey<?>> allCached = new LinkedHashSet<>();
-        for (ValidationSummary sub : summaries) {
-            openRequires.addAll(sub.openRequires());
-            allReads.addAll(sub.allReads());
-            allProvided.addAll(sub.provided());
-            allCached.addAll(sub.cached());
-        }
-        return new ValidationSummary(openRequires, allReads, allProvided, allCached);
-    }
-
-    private static <T> void collectProvided(Node<T> node, Set<SupplementKey<?>> out) {
-        switch (node) {
-            case Each<T> each -> out.addAll(each.contract().provided());
-            case Batch<T> batch -> out.addAll(batch.contract().provided());
-            case Sequence<T> seq -> {
-                for (Node<T> child : seq.steps()) {
-                    collectProvided(child, out);
-                }
-            }
-            case Fork<T> fork -> {
-                for (Node<T> branch : fork.branches()) {
-                    collectProvided(branch, out);
-                }
-            }
-        }
-    }
-
-    // -- execution ------------------------------------------------------------------------------
-
-    private sealed interface Node<T> permits Each, Batch, Sequence, Fork {
-
-        static <T> Each<T> each(Mode mode, EachStep<T> step) {
-            StepContract contract = StepContract.ofEach(step);
-            return new Each<>(0, mode, step, contract, contract.readable(), contract.provided(), contract.cacheable());
-        }
-
-        static <T> Batch<T> batch(BatchStep<T> step) {
-            StepContract contract = StepContract.ofBatch(step);
-            return new Batch<>(0, step, contract, contract.readable(), contract.provided(), contract.cacheable());
-        }
-    }
-
-    private record Each<T>(
-        int number,
-        Mode mode,
-        EachStep<T> step,
-        StepContract contract,
-        Set<SupplementKey<?>> readable,
-        Set<SupplementKey<?>> writable,
-        Set<SupplementKey<?>> cacheable
-    ) implements Node<T> {}
-
-    private record Batch<T>(
-        int number,
-        BatchStep<T> step,
-        StepContract contract,
-        Set<SupplementKey<?>> readable,
-        Set<SupplementKey<?>> writable,
-        Set<SupplementKey<?>> cacheable
-    ) implements Node<T> {}
-
-    private record Sequence<T>(List<Node<T>> steps) implements Node<T> {}
-
-    private record Fork<T>(List<Node<T>> branches) implements Node<T> {}
-
-    /** Copies the tree with every leaf numbered depth-first from 1, the order validation counts steps in. */
-    private static <T> List<Node<T>> renumber(List<Node<T>> nodes) {
-        int[] counter = {0};
-        return List.copyOf(renumber(nodes, counter));
-    }
-
-    private static <T> List<Node<T>> renumber(List<Node<T>> nodes, int[] counter) {
-        List<Node<T>> out = new ArrayList<>(nodes.size());
-        for (Node<T> node : nodes) {
-            out.add(switch (node) {
-                case Each<T> e -> new Each<>(++counter[0], e.mode(), e.step(), e.contract(), e.readable(), e.writable(), e.cacheable());
-                case Batch<T> b -> new Batch<>(++counter[0], b.step(), b.contract(), b.readable(), b.writable(), b.cacheable());
-                case Sequence<T> seq -> new Sequence<>(List.copyOf(renumber(seq.steps(), counter)));
-                case Fork<T> fork -> new Fork<>(List.copyOf(renumber(fork.branches(), counter)));
-            });
-        }
-        return out;
-    }
-
-    private static <T> Result execute(
-        List<Node<T>> steps,
-        List<Task<T>> tasks,
-        SupplementStore store,
-        @Nullable PipelineObserver observer
-    ) throws Exception {
-        Objects.requireNonNull(tasks, "tasks");
-        Set<Long> ids = new HashSet<>();
-        for (Task<T> task : tasks) {
-            if (!ids.add(Objects.requireNonNull(task, "task").id())) {
-                throw new IllegalArgumentException("Task " + task.id() + " is in the batch twice");
-            }
-        }
-        Map<Long, Decision> decisions = runSequence(steps, List.copyOf(tasks), new Run(store, observer));
-        return new Result(Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
-    }
-
-    /** One run's shared state: the supplement store and who to report steps to. */
-    private record Run(SupplementStore store, @Nullable PipelineObserver observer) {}
-
-    /** Decisions for exactly the given tasks, in their order. */
-    private static <T> Map<Long, Decision> run(Node<T> node, List<Task<T>> tasks, Run run)
-        throws Exception {
-        return switch (node) {
-            case Each<T> each -> observed(run, each.number(), each.contract().describe(each.step().stepName(), "each step"),
-                PipelineObserver.Kind.EACH, each.mode(), tasks, () -> runEach(each, tasks, run.store()));
-            case Batch<T> batch -> observed(run, batch.number(), batch.contract().describe(batch.step().stepName(), "batch step"),
-                PipelineObserver.Kind.BATCH, null, tasks, () -> runBatch(batch, tasks, run.store()));
-            case Sequence<T> sequence -> runSequence(sequence.steps(), tasks, run);
-            case Fork<T> fork -> runFork(fork.branches(), tasks, run);
-        };
-    }
-
-    private static <T> Map<Long, Decision> observed(
-        Run run,
-        int number,
-        String name,
-        PipelineObserver.Kind kind,
-        @Nullable Mode mode,
-        List<Task<T>> tasks,
-        Callable<Map<Long, Decision>> step
-    ) throws Exception {
-        PipelineObserver observer = run.observer();
-        if (observer == null) {
-            return step.call();
-        }
-        long t0 = System.nanoTime();
-        Map<Long, Decision> decisions = step.call();
-        Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
-        Map<Long, Decision> stopped = new LinkedHashMap<>();
-        for (Map.Entry<Long, Decision> entry : decisions.entrySet()) {
-            if (!(entry.getValue() instanceof Decision.Success)) {
-                stopped.put(entry.getKey(), entry.getValue());
-            }
-        }
-        try {
-            observer.onStep(new PipelineObserver.StepRun(number, name, kind, mode, tasks.size(), stopped, elapsed));
-        } catch (RuntimeException ignored) {
-            // An observer never changes an outcome
-        }
-        return decisions;
-    }
-
-    private static <T> Map<Long, Decision> runSequence(
-        List<Node<T>> steps,
-        List<Task<T>> tasks,
-        Run run
-    ) throws Exception {
-        Map<Long, Decision> decisions = new LinkedHashMap<>();
-        for (Task<T> task : tasks) {
-            decisions.put(task.id(), Decision.success());
-        }
-        List<Task<T>> active = tasks;
-        for (Node<T> step : steps) {
-            if (active.isEmpty()) {
-                break;
-            }
-            if (Thread.currentThread().isInterrupted()) {
-                throw new InterruptedException("Pipeline interrupted");
-            }
-            Map<Long, Decision> next = run(step, active, run);
-            List<Task<T>> stillActive = new ArrayList<>(active.size());
-            for (Task<T> task : active) {
-                Decision decision = Decision.merge(decisionFor(decisions, task), decisionFor(next, task));
-                decisions.put(task.id(), decision);
-                if (decision instanceof Decision.Success) {
-                    stillActive.add(task);
-                }
-            }
-            active = stillActive;
-        }
-        return decisions;
-    }
-
-    private static <T> Map<Long, Decision> runFork(
-        List<Node<T>> branches,
-        List<Task<T>> tasks,
-        Run run
-    ) throws Exception {
-        List<Callable<Map<Long, Decision>>> calls = new ArrayList<>(branches.size());
-        for (Node<T> branch : branches) {
-            calls.add(() -> run(branch, tasks, run));
-        }
-        List<Map<Long, Decision>> results = concurrently(calls, Integer.MAX_VALUE);
-        Map<Long, Decision> merged = new LinkedHashMap<>();
-        for (Task<T> task : tasks) {
-            Decision decision = Decision.success();
-            for (Map<Long, Decision> result : results) {
-                decision = Decision.merge(decision, decisionFor(result, task));
-            }
-            merged.put(task.id(), decision);
-        }
-        return merged;
-    }
-
-    /** Every runner returns a decision for each task it was given. */
-    private static Decision decisionFor(Map<Long, Decision> decisions, Task<?> task) {
-        return Objects.requireNonNull(decisions.get(task.id()), "no decision for a task the step was given");
-    }
-
-    private static <T> Map<Long, Decision> runEach(Each<T> each, List<Task<T>> tasks, SupplementStore store)
-        throws Exception {
-        Map<Long, Decision> decisions = new LinkedHashMap<>();
-        if (each.mode().maxParallel() == 1 || tasks.size() == 1) {
-            for (Task<T> task : tasks) {
-                decisions.put(task.id(), applyEach(each, task, store));
-            }
-            return decisions;
-        }
-        List<Callable<Decision>> calls = new ArrayList<>(tasks.size());
-        for (Task<T> task : tasks) {
-            calls.add(() -> applyEach(each, task, store));
-        }
-        List<Decision> results = concurrently(calls, each.mode().maxParallel());
-        for (int i = 0; i < tasks.size(); i++) {
-            decisions.put(tasks.get(i).id(), results.get(i));
-        }
-        return decisions;
-    }
-
-    private static <T> Decision applyEach(Each<T> each, Task<T> task, SupplementStore store) {
-        TaskSupplement view = store.restrictedTaskView(task.id(), each.readable(), each.writable(), each.cacheable());
-        try (VardeObserver.Scope _ = task.openScope()) {
-            Decision decision = each.step().apply(task, view);
-            if (decision == null) {
-                return Decision.retry(new VardeException("Step returned no decision for task " + task.id()));
-            }
-            return decision;
-        } catch (SupplementException e) {
-            throw e;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return Decision.retry(e);
-        } catch (Exception e) {
-            return Decision.retry(e);
-        }
-    }
-
-    private static <T> Map<Long, Decision> runBatch(Batch<T> batch, List<Task<T>> tasks, SupplementStore store) {
-        BatchSupplement view = store.restrictedBatchView(batch.readable(), batch.writable(), batch.cacheable());
-        Map<Long, Decision> decisions = new LinkedHashMap<>();
-        Map<Long, Decision> returned;
-        try {
-            returned = batch.step().apply(Collections.unmodifiableList(tasks), view);
-            if (returned == null) {
-                throw new VardeException("Batch step returned null instead of a map of decisions");
-            }
-            for (Map.Entry<Long, Decision> entry : returned.entrySet()) {
-                if (entry.getValue() == null) {
-                    throw new VardeException("Batch step returned no decision for task " + entry.getKey());
-                }
-            }
-            Set<Long> given = new HashSet<>();
-            for (Task<T> task : tasks) {
-                given.add(task.id());
-            }
-            if (!given.containsAll(returned.keySet())) {
-                Set<Long> unknown = new HashSet<>(returned.keySet());
-                unknown.removeAll(given);
-                throw new VardeException("Batch step decided tasks it was not given: " + unknown);
-            }
-        } catch (SupplementException e) {
-            throw e;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            for (Task<T> task : tasks) {
-                decisions.put(task.id(), Decision.retry(e));
-            }
-            return decisions;
-        }
-        for (Task<T> task : tasks) {
-            decisions.put(task.id(), returned.getOrDefault(task.id(), Decision.success()));
-        }
-        return decisions;
-    }
-
-    /**
-     * Runs each call on a virtual thread of its own, at most {@code maxParallel} at once and started in order,
-     * and returns the results in order. Only an {@link Error} or a {@link SupplementException} escapes a call;
-     * it is thrown once every call has ended.
-     */
-    private static <R> List<R> concurrently(List<Callable<R>> calls, int maxParallel) throws Exception {
-        Semaphore permits = maxParallel < calls.size() ? new Semaphore(maxParallel) : null;
-        AtomicBoolean failed = new AtomicBoolean();
-        AtomicReference<@Nullable Throwable> firstFailure = new AtomicReference<>();
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<R>> futures = new ArrayList<>(calls.size());
-            List<R> results = new ArrayList<>(calls.size());
-            try {
-                for (Callable<R> call : calls) {
-                    if (failed.get()) {
-                        break;
-                    }
-                    if (permits != null) {
-                        permits.acquire();
-                        if (failed.get()) {
-                            permits.release();
-                            break;
-                        }
-                    }
-                    futures.add(executor.submit(() -> {
-                        try {
-                            return call.call();
-                        } catch (Throwable t) {
-                            firstFailure.compareAndSet(null, t);
-                            failed.set(true);
-                            executor.shutdownNow();
-                            throw t;
-                        } finally {
-                            if (permits != null) {
-                                permits.release();
-                            }
-                        }
-                    }));
-                }
-                for (Future<R> future : futures) {
-                    results.add(future.get());
-                }
-            } catch (InterruptedException e) {
-                executor.shutdownNow();
-                throw e;
-            } catch (ExecutionException e) {
-                executor.shutdownNow();
-                Throwable cause = firstFailure.get() != null ? firstFailure.get() : e.getCause();
-                if (cause instanceof Error error) {
-                    throw error;
-                }
-                throw cause instanceof Exception ex ? ex : e;
-            } catch (Throwable t) {
-                executor.shutdownNow();
-                throw t;
-            }
-            Throwable failure = firstFailure.get();
-            if (failure != null) {
-                if (failure instanceof Error error) {
-                    throw error;
-                }
-                if (failure instanceof Exception ex) {
-                    throw ex;
-                }
-                throw new AssertionError(failure);
-            }
-            return results;
         }
     }
 }

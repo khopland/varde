@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
 import io.github.khopland.varde.CommitHook;
@@ -81,9 +82,15 @@ final class DecisionCommitter<T> {
     }
 
     /**
-     * Commits the batch's decisions in one transaction. When the whole (possibly partial) batch
-     * succeeded and {@code claimLimit > 0}, completes it and claims the next batch in one round trip (E1);
-     * for FIFO topics that round trip is a single auto-committed statement with no separate COMMIT.
+     * Commits the batch's decisions in one transaction. When {@code claimLimit > 0}, nothing failed and
+     * the topic's claim gates allow it, the next batch is claimed in the same round trip or transaction:
+     * <ul>
+     *   <li>all succeeded, no hooks or staged pushes: {@code complete_and_claim} in one round trip (E1),
+     *       a single auto-committed statement for FIFO topics;</li>
+     *   <li>FIFO topics with commit hooks, staged pushes or other non-failure decisions: the completion
+     *       transaction completes the successes with {@code complete_and_claim}, so the claim rides on a
+     *       statement it runs anyway and commits (or rolls back) with the hooks and pushes.</li>
+     * </ul>
      */
     CommitResult commitDecisions(
         List<PostgresProtocol.ClaimedRow> rows,
@@ -142,52 +149,103 @@ final class DecisionCommitter<T> {
             }
         }
 
-        // E1 fast path: all-succeeded batch (full or partial) with no commit hooks, staged pushes, or claim
-        // gates -> complete_and_claim in 1 RT, skipping the separate claim transaction and connection checkout.
+        // Prefetch: claim the next batch in the completion's own round trip / transaction instead of a
+        // separate claim transaction. Allowed when nothing failed (failures back off; an outage should not
+        // keep claiming in a tight loop) and the topic is free to claim. Claim gates are asked exactly as
+        // the worker loop asks them, so rate limits, NodeTaskLimit permits and circuit breakers still apply.
+        // E1 proper: everything succeeded and nothing runs inside the transaction -> one statement.
+        boolean e1 = !rows.isEmpty() && succeeded.size() == rows.size() && !hasHooks && !hasStagedPushes;
+        // Fused: the completion transaction completes with complete_and_claim instead of a plain
+        // completion, then runs hooks, staged pushes and the other decisions; the claim costs no extra
+        // round trip. FIFO only, so no SINGULAR shard lock is held while user hooks run.
+        boolean fused = !e1 && !succeeded.isEmpty() && engine.protocol.isFifoHint(worker.topicId);
+        TopicWorker<T>.GateGrant grant = null;
+        int prefetchLimit = 0;
         if (claimLimit > 0
-            && !rows.isEmpty()
-            && worker.claimGates.isEmpty()
-            && succeeded.size() == rows.size()
-            && !hasHooks
-            && !hasStagedPushes
+            && (e1 || fused)
+            && failed.isEmpty()
             && engine.testLoseCommit.get() == null
             && !engine.isTopicHeld(worker.topicRef.name())
             && !engine.draining.get()
             && !engine.closed.get()
             && !engine.healthReporter.isFenced()) {
-            long[] ids = new long[succeeded.size()];
-            int[] claims = new int[succeeded.size()];
-            for (int i = 0; i < succeeded.size(); i++) {
-                ids[i] = succeeded.get(i).taskId();
-                claims[i] = succeeded.get(i).claimToken();
-            }
-            try {
-                if (engine.protocol.isFifoHint(worker.topicId)) {
-                    // One atomic statement (zero writes when fenced): auto-commit, no COMMIT round trip
-                    Optional<List<PostgresProtocol.ClaimedRow>> next = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
-                        Optional.ofNullable(engine.protocol.completeAndClaimFifoSingleStatement(
-                            conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit)));
-                    if (next.isEmpty()) {
-                        // Completed, but the topic is SINGULAR: the worker loop claims in a transaction
-                        return CommitResult.committed(NextBatch.NONE, Map.of());
-                    }
-                    List<PostgresProtocol.ClaimedRow> prefetchedRows = next.get();
-                    worker.trackClaimed(prefetchedRows);
-                    return CommitResult.committed(new NextBatch(prefetchedRows, prefetchedRows.isEmpty()), Map.of());
+            if (worker.claimGates.isEmpty()) {
+                prefetchLimit = claimLimit;
+            } else {
+                TopicWorker<T>.GateGrant g = worker.acquireGates(claimLimit);
+                if (g.deferDelay() == null) {
+                    grant = g;
+                    prefetchLimit = g.limit();
                 }
-                int nextShard = worker.shardCursor.getAndIncrement() & 63;
-                List<PostgresProtocol.ClaimedRow> prefetchedRows = engine.tx.inTransactionRetrying(engine.dataSource, false, conn ->
-                    engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard));
-                worker.trackClaimed(prefetchedRows);
-                return CommitResult.committed(new NextBatch(prefetchedRows, prefetchedRows.isEmpty()), Map.of());
-            } catch (VardeException e) {
-                if (EngineSupport.isFencedSqlError(e)) {
-                    VardeEngine.log.warn("Completion fenced on topic {} — complete_and_claim made no changes", worker.topicRef.name());
-                }
-                throw e;
             }
         }
+        int prefetchedCount = 0;
+        try {
+            CommitResult result = prefetchLimit > 0 && e1
+                ? completeAndClaim(succeeded, prefetchLimit)
+                : commitInTransaction(rows, succeeded, succeededHandles, cancelled, filtered, failed, later, prefetchLimit);
+            prefetchedCount = result.next().rows().size();
+            return result;
+        } finally {
+            if (grant != null) {
+                grant.release(prefetchedCount);
+            }
+        }
+    }
 
+    /** E1: all-succeeded batch with no hooks or staged pushes -> complete_and_claim in one round trip. */
+    private CommitResult completeAndClaim(List<PostgresProtocol.ClaimedRow> succeeded, int claimLimit) {
+        long[] ids = new long[succeeded.size()];
+        int[] claims = new int[succeeded.size()];
+        for (int i = 0; i < succeeded.size(); i++) {
+            ids[i] = succeeded.get(i).taskId();
+            claims[i] = succeeded.get(i).claimToken();
+        }
+        try {
+            if (engine.protocol.isFifoHint(worker.topicId)) {
+                // One atomic statement (zero writes when fenced): auto-commit, no COMMIT round trip
+                Optional<List<PostgresProtocol.ClaimedRow>> next = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
+                    Optional.ofNullable(engine.protocol.completeAndClaimFifoSingleStatement(
+                        conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit)));
+                if (next.isEmpty()) {
+                    // Completed, but the topic is SINGULAR: the worker loop claims in a transaction
+                    return CommitResult.committed(NextBatch.NONE, Map.of());
+                }
+                return prefetched(next.get(), Map.of());
+            }
+            int nextShard = worker.shardCursor.getAndIncrement() & 63;
+            List<PostgresProtocol.ClaimedRow> prefetchedRows = engine.tx.inTransactionRetrying(engine.dataSource, false, conn ->
+                engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard));
+            return prefetched(prefetchedRows, Map.of());
+        } catch (VardeException e) {
+            if (EngineSupport.isFencedSqlError(e)) {
+                VardeEngine.log.warn("Completion fenced on topic {} — complete_and_claim made no changes", worker.topicRef.name());
+            }
+            throw e;
+        }
+    }
+
+    private CommitResult prefetched(List<PostgresProtocol.ClaimedRow> rows, Map<Long, PostgresProtocol.FailOutcome> failOutcomes) {
+        worker.trackClaimed(rows);
+        worker.prefetchedClaims.addAndGet(rows.size());
+        return CommitResult.committed(new NextBatch(rows, rows.isEmpty()), failOutcomes);
+    }
+
+    /**
+     * The general completion transaction: every decision, commit hook and staged push in one
+     * transaction. When {@code prefetchLimit > 0} the successes are completed with
+     * {@code complete_and_claim}, which claims the next batch in the same statement.
+     */
+    private CommitResult commitInTransaction(
+        List<PostgresProtocol.ClaimedRow> rows,
+        List<PostgresProtocol.ClaimedRow> succeeded,
+        List<ActiveTaskHandle<T>> succeededHandles,
+        List<PostgresProtocol.ClaimedRow> cancelled,
+        List<FilteredItem> filtered,
+        List<FailedItem> failed,
+        List<LaterItem> later,
+        int prefetchLimit
+    ) {
         // Snapshot each handle's handler-staged push count so pushes staged inside CommitHooks are
         // committed in the same tx and cleanly discarded if the tx retries or falls back per-task.
         PushPath.StagedMark[] baseStagedCounts = new PushPath.StagedMark[succeededHandles.size()];
@@ -199,10 +257,12 @@ final class DecisionCommitter<T> {
         List<PushPath.PushOutcome> committedPushes = new ArrayList<>();
         Map<Long, PostgresProtocol.FailOutcome> failOutcomes = new HashMap<>();
         boolean txCommitted = false;
+        AtomicReference<List<PostgresProtocol.ClaimedRow>> prefetchHolder = new AtomicReference<>(List.of());
         try {
             engine.tx.inTransactionVoidRetrying(engine.dataSource, true, conn -> {
                 committedPushes.clear();
                 failOutcomes.clear();
+                prefetchHolder.set(List.of());
                 for (int i = 0; i < succeededHandles.size(); i++) {
                     succeededHandles.get(i).truncateStaged(baseStagedCounts[i]);
                 }
@@ -213,9 +273,16 @@ final class DecisionCommitter<T> {
                         ids[i] = succeeded.get(i).taskId();
                         claims[i] = succeeded.get(i).claimToken();
                     }
-                    int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims);
-                    if (completed < succeeded.size()) {
-                        throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
+                    if (prefetchLimit > 0) {
+                        // Throws SQLSTATE_FENCED (with zero changes) unless every task is still ours
+                        int nextShard = worker.shardCursor.getAndIncrement() & 63;
+                        prefetchHolder.set(engine.protocol.completeAndClaim(
+                            conn, engine.nodeId.get(), ids, claims, worker.topicId, prefetchLimit, nextShard));
+                    } else {
+                        int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims);
+                        if (completed < succeeded.size()) {
+                            throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
+                        }
                     }
                     java.sql.Connection hookConn = SchemaJdbc.unwrap(conn);
                     for (ActiveTaskHandle<T> h : succeededHandles) {
@@ -318,6 +385,9 @@ final class DecisionCommitter<T> {
 
         if (!failed.isEmpty() || !later.isEmpty()) {
             engine.wakeHousekeeper();
+        }
+        if (prefetchLimit > 0) {
+            return prefetched(prefetchHolder.get(), failOutcomes);
         }
         return CommitResult.committed(NextBatch.NONE, failOutcomes);
     }

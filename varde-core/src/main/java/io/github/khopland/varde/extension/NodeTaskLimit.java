@@ -43,8 +43,9 @@ import org.jspecify.annotations.Nullable;
  * paused). When a task finishes, the waiting topics are woken right away, highest priority first. Otherwise a
  * turned-away worker tries again after {@link Builder#retryInterval(Duration)}.
  *
- * <p>Like any {@link ClaimGate}, it turns off the single-round-trip complete-and-claim path for the topics it applies
- * to, and an empty claim (an idle poll) holds its permits for the length of the claim query.
+ * <p>When a batch completes, its worker asks the gate again before claiming the next batch in the same round trip,
+ * so complete-and-claim stays on for the topics it applies to. An empty claim (an idle poll) holds its permits for the
+ * length of the claim query.
  *
  * <p>The limit is per node, held in memory. It is not a cluster-wide limit.
  */

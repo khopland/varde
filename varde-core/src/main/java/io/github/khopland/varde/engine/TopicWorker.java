@@ -59,6 +59,8 @@ final class TopicWorker<T> {
     // knows every slot will observe the hold before its next claim.
     final AtomicInteger claimWindow = new AtomicInteger();
     final AtomicLong totalClaims = new AtomicLong();
+    /** Tasks claimed together with the previous batch's completion (E1 or appended to the completion transaction). */
+    final AtomicLong prefetchedClaims = new AtomicLong();
     final ReentrantLock wakeLock = new ReentrantLock();
     final Condition wakeCond = wakeLock.newCondition();
     final Condition gateWakeCond = wakeLock.newCondition();
@@ -280,37 +282,9 @@ final class TopicWorker<T> {
                         rows = claimBatch(claimLimit);
                         trackClaimed(rows);
                     } else {
-                        int gateCount = claimGates.size();
-                        int[] granted = new int[gateCount];
-                        int acquiredCount = 0;
-                        int effectiveLimit = claimLimit;
-                        Duration deferDelay = null;
-                        try {
-                            for (int i = 0; i < gateCount; i++) {
-                                ClaimGate.ClaimPermit permit = Objects.requireNonNull(
-                                    claimGates.get(i).beforeClaim(effectiveLimit),
-                                    "ClaimGate.beforeClaim returned null"
-                                );
-                                switch (permit) {
-                                    case ClaimGate.ClaimPermit.Allow a -> {
-                                        int clamped = Math.min(a.maxTasks(), effectiveLimit);
-                                        granted[i] = clamped;
-                                        acquiredCount = i + 1;
-                                        effectiveLimit = clamped;
-                                    }
-                                    case ClaimGate.ClaimPermit.Defer d -> deferDelay = d.delay();
-                                }
-                                if (deferDelay != null) {
-                                    break;
-                                }
-                            }
-                        } catch (Throwable t) {
-                            unwindGates(granted, acquiredCount, 0);
-                            throw t;
-                        }
-
+                        GateGrant grant = acquireGates(claimLimit);
+                        Duration deferDelay = grant.deferDelay();
                         if (deferDelay != null) {
-                            unwindGates(granted, acquiredCount, 0);
                             inClaimWindow = leaveClaimWindow();
                             if (deferDelay.isZero()) {
                                 slotDeferredUntil.set(slot, null);
@@ -325,14 +299,13 @@ final class TopicWorker<T> {
                         }
 
                         slotDeferredUntil.set(slot, null);
-                        final int limitToClaim = effectiveLimit;
                         int claimed = 0;
                         try {
-                            rows = claimBatch(limitToClaim);
+                            rows = claimBatch(grant.limit());
                             claimed = rows.size();
                             trackClaimed(rows);
                         } finally {
-                            unwindGates(granted, acquiredCount, claimed);
+                            grant.release(claimed);
                         }
                     }
 
@@ -405,6 +378,79 @@ final class TopicWorker<T> {
             false,
             conn -> engine.protocol.claim(conn, topicId, engine.nodeId.get(), limit, shard)
         );
+    }
+
+    /**
+     * Permits from this topic's {@link ClaimGate}s for one claim: either a narrowed {@code limit} that
+     * the caller must {@link #release} with the number of rows it actually claimed, or a
+     * {@code deferDelay} (every gate that allowed has already been unwound).
+     */
+    final class GateGrant {
+        private final int[] granted;
+        private final int acquired;
+        private final int limit;
+        private final @Nullable Duration deferDelay;
+        private boolean released;
+
+        GateGrant(int[] granted, int acquired, int limit, @Nullable Duration deferDelay) {
+            this.granted = granted;
+            this.acquired = acquired;
+            this.limit = limit;
+            this.deferDelay = deferDelay;
+        }
+
+        int limit() {
+            return limit;
+        }
+
+        @Nullable Duration deferDelay() {
+            return deferDelay;
+        }
+
+        /** Calls {@link ClaimGate#afterClaim} on every gate that allowed, once. */
+        void release(int claimed) {
+            if (!released) {
+                released = true;
+                unwindGates(granted, acquired, claimed);
+            }
+        }
+    }
+
+    /** Runs every gate's {@link ClaimGate#beforeClaim} in order for a claim of up to {@code limit} tasks. */
+    GateGrant acquireGates(int limit) {
+        int gateCount = claimGates.size();
+        int[] granted = new int[gateCount];
+        int acquiredCount = 0;
+        int effectiveLimit = limit;
+        Duration deferDelay = null;
+        try {
+            for (int i = 0; i < gateCount; i++) {
+                ClaimGate.ClaimPermit permit = Objects.requireNonNull(
+                    claimGates.get(i).beforeClaim(effectiveLimit),
+                    "ClaimGate.beforeClaim returned null"
+                );
+                switch (permit) {
+                    case ClaimGate.ClaimPermit.Allow a -> {
+                        int clamped = Math.min(a.maxTasks(), effectiveLimit);
+                        granted[i] = clamped;
+                        acquiredCount = i + 1;
+                        effectiveLimit = clamped;
+                    }
+                    case ClaimGate.ClaimPermit.Defer d -> deferDelay = d.delay();
+                }
+                if (deferDelay != null) {
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            unwindGates(granted, acquiredCount, 0);
+            throw t;
+        }
+        if (deferDelay != null) {
+            unwindGates(granted, acquiredCount, 0);
+            return new GateGrant(granted, 0, 0, deferDelay);
+        }
+        return new GateGrant(granted, acquiredCount, effectiveLimit, null);
     }
 
     void unwindGates(int[] granted, int acquiredCount, int claimed) {

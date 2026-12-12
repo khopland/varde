@@ -54,6 +54,15 @@ import org.jspecify.annotations.Nullable;
  *   mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--duration=1h --rate=1000 --nodes=2"
  * </pre>
  * {@code --prepare-threshold=<n>} sets pgjdbc's {@code prepareThreshold} on the benchmark pool (default: pgjdbc's 5).
+ *
+ * <p>{@code --simulated-rtt-ms=<ms>} adds that much latency to every database round trip the engines make
+ * (see {@link RoundTripDataSource}), so a localhost run shows what a cloud database 1-2 ms away would do:
+ * <pre>
+ *   mvn -pl varde-bench -am test-compile exec:java -Dexec.args="--simulated-rtt-ms=1.5"
+ * </pre>
+ * Every run reports {@code RT/push} and {@code RT/task}: database round trips per pushed and per executed
+ * task. Unlike throughput they do not depend on the machine, so a change that adds a round trip to a hot
+ * path shows up even on localhost.
  */
 public final class VardeBenchmark {
 
@@ -69,8 +78,30 @@ public final class VardeBenchmark {
         @Nullable Path jsonOut,
         @Nullable Duration duration,
         int rate,
-        @Nullable Integer prepareThreshold
+        @Nullable Integer prepareThreshold,
+        double simulatedRttMs
     ) {
+        public Config {
+            if (simulatedRttMs < 0) {
+                throw new IllegalArgumentException("--simulated-rtt-ms must be >= 0");
+            }
+        }
+
+        public Config(
+            int tasks,
+            int latencySamples,
+            int nodes,
+            @Nullable String jdbcUrl,
+            @Nullable String user,
+            @Nullable String password,
+            @Nullable Path jsonOut,
+            @Nullable Duration duration,
+            int rate,
+            @Nullable Integer prepareThreshold
+        ) {
+            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold, 0.0);
+        }
+
         public Config(
             int tasks,
             int latencySamples,
@@ -112,7 +143,9 @@ public final class VardeBenchmark {
         double p50Ms,
         double p95Ms,
         double p99Ms,
-        int singularOverlaps
+        int singularOverlaps,
+        double pushRoundTripsPerTask,
+        double drainRoundTripsPerTask
     ) {}
 
     public static void main(String[] args) throws Exception {
@@ -212,7 +245,8 @@ public final class VardeBenchmark {
                     .build();
                 producer.start();
 
-                long walBefore = walLsnBytes(db.dataSource());
+                long walBefore = walLsnBytes(db.raw());
+                long rtPushStart = db.roundTrips();
                 long pushStart = System.nanoTime();
                 int chunk = 200;
                 for (int i = 0; i < totalTasks; i += chunk) {
@@ -225,8 +259,10 @@ public final class VardeBenchmark {
                     producer.pushAll(batch);
                 }
                 long pushElapsedNs = Math.max(1L, System.nanoTime() - pushStart);
+                long rtPush = db.roundTrips() - rtPushStart;
                 producer.close();
 
+                long rtDrainStart = db.roundTrips();
                 long drainStart = System.nanoTime();
                 for (Varde engine : engines) {
                     engine.start();
@@ -235,11 +271,12 @@ public final class VardeBenchmark {
                     throw new IllegalStateException("Benchmark " + name + " timed out with remaining=" + allDone.getCount());
                 }
                 // Wait briefly for the final commit transaction(s) to land
-                awaitEmptyQueue(db.dataSource());
+                awaitEmptyQueue(db.raw());
                 long drainElapsedNs = Math.max(1L, System.nanoTime() - drainStart);
-                long walAfter = walLsnBytes(db.dataSource());
+                long rtDrain = db.roundTrips() - rtDrainStart;
+                long walAfter = walLsnBytes(db.raw());
 
-                TableSizes sizes = tableSizes(db.dataSource());
+                TableSizes sizes = tableSizes(db.raw());
                 double pushPerSec = totalTasks / (pushElapsedNs / 1e9);
                 double drainPerSec = executed.get() / (drainElapsedNs / 1e9);
                 double walPerTask = (walAfter - walBefore) / (double) Math.max(1, totalTasks);
@@ -258,7 +295,9 @@ public final class VardeBenchmark {
                     0.0,
                     0.0,
                     0.0,
-                    overlaps.get()
+                    overlaps.get(),
+                    rtPush / (double) Math.max(1, totalTasks),
+                    rtDrain / (double) Math.max(1, executed.get())
                 );
             } finally {
                 for (Varde engine : engines) {
@@ -309,7 +348,8 @@ public final class VardeBenchmark {
 
             engine.start();
             try {
-                long walBefore = walLsnBytes(db.dataSource());
+                long walBefore = walLsnBytes(db.raw());
+                long rtStart = db.roundTrips();
                 long t0 = System.nanoTime();
                 int coalesced = 0;
                 int chunk = 50;
@@ -330,10 +370,12 @@ public final class VardeBenchmark {
                     }
                 }
                 long pushNs = Math.max(1L, System.nanoTime() - t0);
-                awaitEmptyQueue(db.dataSource());
+                long rtAfterPush = db.roundTrips();
+                awaitEmptyQueue(db.raw());
                 long totalNs = Math.max(1L, System.nanoTime() - t0);
-                long walAfter = walLsnBytes(db.dataSource());
-                TableSizes sizes = tableSizes(db.dataSource());
+                long rtEnd = db.roundTrips();
+                long walAfter = walLsnBytes(db.raw());
+                TableSizes sizes = tableSizes(db.raw());
 
                 return new ScenarioResult(
                     name,
@@ -349,7 +391,10 @@ public final class VardeBenchmark {
                     0.0,
                     0.0,
                     0.0,
-                    overlaps.get()
+                    overlaps.get(),
+                    // the worker drains while pushes run, so the push figure includes some drain work
+                    (rtAfterPush - rtStart) / (double) Math.max(1, totalPushes),
+                    (rtEnd - rtAfterPush) / (double) Math.max(1, executed.get())
                 );
             } finally {
                 engine.close();
@@ -414,7 +459,8 @@ public final class VardeBenchmark {
                     }
                 }
 
-                long walBefore = walLsnBytes(db.dataSource());
+                long walBefore = walLsnBytes(db.raw());
+                long rtStart = db.roundTrips();
                 double[] latMs = new double[samples];
                 long wallStart = System.nanoTime();
                 for (int i = 0; i < samples; i++) {
@@ -430,9 +476,10 @@ public final class VardeBenchmark {
                     latMs[i] = latencyHolder.get() / 1_000_000.0;
                 }
                 long wallNs = Math.max(1L, System.nanoTime() - wallStart);
-                awaitEmptyQueue(db.dataSource());
-                long walAfter = walLsnBytes(db.dataSource());
-                TableSizes sizes = tableSizes(db.dataSource());
+                long rtTotal = db.roundTrips() - rtStart;
+                awaitEmptyQueue(db.raw());
+                long walAfter = walLsnBytes(db.raw());
+                TableSizes sizes = tableSizes(db.raw());
 
                 Arrays.sort(latMs);
                 return new ScenarioResult(
@@ -449,7 +496,10 @@ public final class VardeBenchmark {
                     percentile(latMs, 50),
                     percentile(latMs, 95),
                     percentile(latMs, 99),
-                    0
+                    0,
+                    0.0,
+                    // push + wake-up + claim + complete, plus idle polls between samples
+                    rtTotal / (double) Math.max(1, samples)
                 );
             } finally {
                 producer.close();
@@ -514,15 +564,17 @@ public final class VardeBenchmark {
     private static void printTable(List<ScenarioResult> results) {
         System.out.println();
         System.out.printf(Locale.ROOT,
-            "%-19s %7s %7s %6s %9s %9s %8s %7s %7s %7s %8s%n",
-            "Scenario", "Pushed", "Exec", "Coal", "Push/s", "Drain/s", "WAL B/t", "p50 ms", "p95 ms", "p99 ms", "RQ KB");
-        System.out.println("-".repeat(106));
+            "%-19s %7s %7s %6s %9s %9s %8s %7s %7s %7s %8s %7s %7s%n",
+            "Scenario", "Pushed", "Exec", "Coal", "Push/s", "Drain/s", "WAL B/t", "p50 ms", "p95 ms", "p99 ms", "RQ KB",
+            "RT/push", "RT/task");
+        System.out.println("-".repeat(122));
         for (ScenarioResult r : results) {
             System.out.printf(Locale.ROOT,
-                "%-19s %7d %7d %6d %9.0f %9.0f %8.0f %7.2f %7.2f %7.2f %8.0f%n",
+                "%-19s %7d %7d %6d %9.0f %9.0f %8.0f %7.2f %7.2f %7.2f %8.0f %7.3f %7.3f%n",
                 r.name(), r.pushed(), r.executed(), r.coalesced(),
                 r.pushPerSec(), r.drainPerSec(), r.walBytesPerTask(),
-                r.p50Ms(), r.p95Ms(), r.p99Ms(), r.runQueueBytes() / 1024.0);
+                r.p50Ms(), r.p95Ms(), r.p99Ms(), r.runQueueBytes() / 1024.0,
+                r.pushRoundTripsPerTask(), r.drainRoundTripsPerTask());
         }
         System.out.println();
     }
@@ -538,11 +590,13 @@ public final class VardeBenchmark {
                 "  {\"name\":\"%s\",\"pushed\":%d,\"executed\":%d,\"coalesced\":%d,"
                     + "\"pushPerSec\":%.1f,\"drainPerSec\":%.1f,\"walBytesPerTask\":%.1f,"
                     + "\"runQueueBytes\":%d,\"taskBodyBytes\":%d,\"taskOutcomeBytes\":%d,"
-                    + "\"p50Ms\":%.2f,\"p95Ms\":%.2f,\"p99Ms\":%.2f,\"singularOverlaps\":%d}",
+                    + "\"p50Ms\":%.2f,\"p95Ms\":%.2f,\"p99Ms\":%.2f,\"singularOverlaps\":%d,"
+                    + "\"pushRoundTripsPerTask\":%.3f,\"drainRoundTripsPerTask\":%.3f}",
                 r.name(), r.pushed(), r.executed(), r.coalesced(),
                 r.pushPerSec(), r.drainPerSec(), r.walBytesPerTask(),
                 r.runQueueBytes(), r.taskBodyBytes(), r.taskOutcomeBytes(),
-                r.p50Ms(), r.p95Ms(), r.p99Ms(), r.singularOverlaps()));
+                r.p50Ms(), r.p95Ms(), r.p99Ms(), r.singularOverlaps(),
+                r.pushRoundTripsPerTask(), r.drainRoundTripsPerTask()));
         }
         return sb.append("\n]\n").toString();
     }
@@ -558,6 +612,7 @@ public final class VardeBenchmark {
         Duration duration = null;
         int rate = 1_000;
         Integer prepareThreshold = null;
+        double simulatedRttMs = 0.0;
 
         for (String arg : args) {
             if (arg.startsWith("--tasks=")) {
@@ -580,11 +635,14 @@ public final class VardeBenchmark {
                 rate = parseRate(arg.substring("--rate=".length()));
             } else if (arg.startsWith("--prepare-threshold=")) {
                 prepareThreshold = Integer.parseInt(arg.substring("--prepare-threshold=".length()));
+            } else if (arg.startsWith("--simulated-rtt-ms=")) {
+                simulatedRttMs = Double.parseDouble(arg.substring("--simulated-rtt-ms=".length()));
             } else {
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }
-        return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold);
+        return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold,
+            simulatedRttMs);
     }
 
     /**
@@ -634,12 +692,25 @@ public final class VardeBenchmark {
         return rate;
     }
 
+    /**
+     * Opens the benchmark database. Engines use {@link BenchDb#dataSource()}, which counts round trips
+     * and adds {@code --simulated-rtt-ms} to each; the harness's own measurement queries use
+     * {@link BenchDb#raw()}.
+     */
     static BenchDb openDb(Config cfg) throws SQLException, IOException {
+        RawDb raw = openRawDb(cfg);
+        Duration rtt = Duration.ofNanos(Math.round(cfg.simulatedRttMs() * 1_000_000.0));
+        return new BenchDb(new RoundTripDataSource(raw.dataSource(), rtt), raw.dataSource(), raw.closer());
+    }
+
+    private record RawDb(DataSource dataSource, Runnable closer) {}
+
+    private static RawDb openRawDb(Config cfg) throws SQLException, IOException {
         Integer prepareThreshold = cfg.prepareThreshold();
         if (cfg.jdbcUrl() == null) {
             EmbeddedVardePostgres.TestDatabase embedded = EmbeddedVardePostgres.createDatabase();
             if (prepareThreshold == null) {
-                return new BenchDb(embedded.dataSource(), embedded::close);
+                return new RawDb(embedded.dataSource(), embedded::close);
             }
             HikariDataSource base = embedded.dataSource();
             HikariConfig hc = new HikariConfig();
@@ -649,7 +720,7 @@ public final class VardeBenchmark {
             hc.setMaximumPoolSize(base.getMaximumPoolSize());
             hc.addDataSourceProperty("prepareThreshold", prepareThreshold);
             HikariDataSource ds = new HikariDataSource(hc);
-            return new BenchDb(ds, () -> {
+            return new RawDb(ds, () -> {
                 ds.close();
                 embedded.close();
             });
@@ -670,10 +741,16 @@ public final class VardeBenchmark {
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
             st.execute("DROP SCHEMA IF EXISTS varde CASCADE");
         }
-        return new BenchDb(ds, ds::close);
+        return new RawDb(ds, ds::close);
     }
 
-    record BenchDb(DataSource dataSource, Runnable closer) implements AutoCloseable {
+    record BenchDb(RoundTripDataSource dataSource, DataSource raw, Runnable closer) implements AutoCloseable {
+
+        /** Round trips the engines have made so far. */
+        long roundTrips() {
+            return dataSource.roundTrips();
+        }
+
         @Override
         public void close() {
             closer.run();

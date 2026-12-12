@@ -118,3 +118,14 @@ jobs:
             grep -A 10 '^Scenario ' bench.out || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run benchmark harness with a simulated 1.5 ms database round trip
+        run: |
+          mvn -B -ntp -pl varde-bench -am test-compile exec:java \
+            -Dexec.args="--tasks=5000 --latency-samples=40 --simulated-rtt-ms=1.5 --json-out=varde-bench/target/bench-results-rtt.json" \
+            | tee bench-rtt.out
+          {
+            echo '## Same, with a simulated 1.5 ms round trip (cloud database)'
+            echo '```'
+            grep -A 10 '^Scenario ' bench-rtt.out || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

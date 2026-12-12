@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,7 @@ public final class TestTask<T> implements Task<T> {
     private final Instant createdAt;
     private final @Nullable Long parentId;
     private final @Nullable Long rootId;
+    private final InstantSource clock;
 
     private final List<CommitHook> commitHooks = new CopyOnWriteArrayList<>();
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
@@ -73,7 +75,8 @@ public final class TestTask<T> implements Task<T> {
         Instant createdAt,
         @Nullable Long parentId,
         @Nullable Long rootId,
-        Instant deadline
+        Instant deadline,
+        InstantSource clock
     ) {
         this.id = id;
         this.topic = topic;
@@ -86,14 +89,15 @@ public final class TestTask<T> implements Task<T> {
         this.parentId = parentId;
         this.rootId = rootId;
         this.deadline = new AtomicReference<>(deadline);
+        this.clock = clock;
     }
 
     /** A task on topic {@code "test"}. */
     public static <T> TestTask<T> of(String identifier, @Nullable T payload) {
-        Instant now = Instant.now();
+        Instant now = InstantSource.system().instant();
         return new TestTask<>(
             IDS.incrementAndGet(), "test", Objects.requireNonNull(identifier, "identifier"), payload,
-            Map.of(), 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE));
+            Map.of(), 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE), InstantSource.system());
     }
 
     /** A task on this topic. */
@@ -103,17 +107,17 @@ public final class TestTask<T> implements Task<T> {
 
     public TestTask<T> withId(long id) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get());
+            createdAt, parentId, rootId, deadline.get(), clock);
     }
 
     public TestTask<T> withTopic(String topic) {
         return new TestTask<>(id, Objects.requireNonNull(topic, "topic"), identifier, payload, headers,
-            failures, claimToken, createdAt, parentId, rootId, deadline.get());
+            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock);
     }
 
     public TestTask<T> withHeaders(Map<String, String> headers) {
         return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"),
-            failures, claimToken, createdAt, parentId, rootId, deadline.get());
+            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock);
     }
 
     /** As if the task had failed this many times before; the claim token follows. */
@@ -122,22 +126,31 @@ public final class TestTask<T> implements Task<T> {
             throw new IllegalArgumentException("failures must be >= 0");
         }
         return new TestTask<>(id, topic, identifier, payload, headers, failures, failures + 1,
-            createdAt, parentId, rootId, deadline.get());
+            createdAt, parentId, rootId, deadline.get(), clock);
     }
 
     public TestTask<T> withCreatedAt(Instant createdAt) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            Objects.requireNonNull(createdAt, "createdAt"), parentId, rootId, deadline.get());
+            Objects.requireNonNull(createdAt, "createdAt"), parentId, rootId, deadline.get(), clock);
     }
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get());
+            createdAt, parentId, rootId, deadline.get(), clock);
     }
 
     public TestTask<T> withDeadline(Instant deadline) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, Objects.requireNonNull(deadline, "deadline"));
+            createdAt, parentId, rootId, Objects.requireNonNull(deadline, "deadline"), clock);
+    }
+
+    /**
+     * The clock {@link #extendDeadline} measures from (the system clock by default). Pass a fixed or
+     * movable clock to make deadline-extension assertions independent of real time.
+     */
+    public TestTask<T> withClock(InstantSource clock) {
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
+            createdAt, parentId, rootId, deadline.get(), Objects.requireNonNull(clock, "clock"));
     }
 
     /** Makes {@link #isCancelRequested()} true, as an operator's cancel would. */
@@ -266,7 +279,7 @@ public final class TestTask<T> implements Task<T> {
         if (atLeast.isNegative()) {
             throw new IllegalArgumentException("atLeast must be >= 0");
         }
-        Instant wanted = Instant.now().plus(atLeast);
+        Instant wanted = clock.instant().plus(atLeast);
         return deadline.updateAndGet(cur -> wanted.isAfter(cur) ? wanted : cur);
     }
 

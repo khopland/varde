@@ -261,7 +261,7 @@ final class TopicWorker<T> {
                     long gateWakeSeen = gateWakeEpoch.get();
                     claimWindow.incrementAndGet();
                     inClaimWindow = true;
-                    if (engine.isTopicHeld(topicRef.name())) {
+                    if (engine.isHeldForClaim(topicRef.name())) {
                         slotDeferredUntil.set(slot, null);
                         if (!prefetched.isEmpty()) {
                             releasePrefetchedOnDrain(prefetched);
@@ -430,6 +430,12 @@ final class TopicWorker<T> {
             Map<Long, Decision> decodeFailures = new LinkedHashMap<>();
 
             for (PostgresProtocol.ClaimedRow row : rows) {
+                Throwable injected = engine.injectedFailure(topicRef.name());
+                if (injected != null) {
+                    // VardeTester.failNext: fail this execution as if the handler had thrown, without running it
+                    decodeFailures.put(row.taskId(), Decision.retry(injected));
+                    continue;
+                }
                 try {
                     T payload = row.payload() != null ? codec.decode(row.payload()) : null;
                     ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(

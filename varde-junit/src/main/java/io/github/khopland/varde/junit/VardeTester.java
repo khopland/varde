@@ -7,13 +7,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
@@ -35,7 +38,12 @@ import org.jspecify.annotations.Nullable;
  *       {@code CommitHook}s, and staged pushes) to prove idempotency under at-least-once delivery.</li>
  *   <li>{@link #pushed(TopicRef)}, {@link #assertPushed(TopicRef, int)}, and
  *       {@link #assertNothingPushed(TopicRef)} assert on committed pushes (direct and staged).</li>
- *   <li>{@link #advanceClock(Duration)} moves the simulated DB clock when one is attached.</li>
+ *   <li>{@link #step(TopicRef)} runs exactly one claimed batch; {@link #failNext} fails the next
+ *       executions without touching the handler.</li>
+ *   <li>{@link #assertSucceeded}, {@link #assertDeadLettered}, {@link #assertFiltered},
+ *       {@link #assertNoDeadLetters()} and {@link #lineage(long)} assert on where tasks ended up.</li>
+ *   <li>{@link #advanceClock(Duration)} moves the simulated DB clock when one is attached;
+ *       {@link #onClockMove} keeps add-ons such as recurring schedules in step.</li>
  *   <li>{@link #reset()} quiesces workers and wipes queued, dead-lettered and completed tasks, captured
  *       pushes, {@code deliverTwice} state and the clock offset, so one engine can serve many tests.</li>
  *   <li>{@link #setManualProcessing(boolean)} holds every topic so work only runs inside {@code drain} /
@@ -57,6 +65,8 @@ public final class VardeTester {
     private final List<CapturedPush<?>> captured = new CopyOnWriteArrayList<>();
     private final Set<String> deliverTwiceTopics = ConcurrentHashMap.newKeySet();
     private final Set<Long> alreadyLostTaskIds = ConcurrentHashMap.newKeySet();
+    private final Map<String, Queue<Throwable>> injectedFailures = new ConcurrentHashMap<>();
+    private final List<Runnable> clockListeners = new CopyOnWriteArrayList<>();
 
     private VardeTester(
         List<VardeEngine> engines,
@@ -72,6 +82,7 @@ public final class VardeTester {
         for (VardeEngine engine : this.engines) {
             engine.testHooks().addPushCaptureListener(this::capture);
             engine.testHooks().setLoseCommitPredicate(this::shouldLoseCommit);
+            engine.testHooks().setFailureInjector(this::nextInjectedFailure);
         }
     }
 
@@ -120,6 +131,11 @@ public final class VardeTester {
             anyFirstTime |= alreadyLostTaskIds.add(id);
         }
         return anyFirstTime;
+    }
+
+    private @Nullable Throwable nextInjectedFailure(String topic) {
+        Queue<Throwable> queue = injectedFailures.get(topic);
+        return queue == null ? null : queue.poll();
     }
 
     /** Waits up to 30 s until no unheld topic with local workers has ready or active tasks. */
@@ -171,9 +187,7 @@ public final class VardeTester {
                     }
                     Duration delta = gateDefer.get();
                     if (clockAdvancer != null) {
-                        clockAdvancer.accept(delta.plusMillis(1));
-                        runHousekeepingAll();
-                        wakeAll();
+                        moveClock(clockAdvancer, delta.plusMillis(1));
                     } else {
                         long sleepMs = Math.min(Math.max(10L, delta.toMillis() + 5L),
                             Math.max(10L, (deadline - System.nanoTime()) / 1_000_000L));
@@ -202,9 +216,7 @@ public final class VardeTester {
             VardeEngine.NextScheduledRun next = nextOpt.get();
             Duration delta = Duration.between(next.dbNow(), next.nextRunAt());
             if (clockAdvancer != null) {
-                clockAdvancer.accept(delta.isNegative() ? Duration.ofMillis(1) : delta.plusMillis(1));
-                runHousekeepingAll();
-                wakeAll();
+                moveClock(clockAdvancer, delta.isNegative() ? Duration.ofMillis(1) : delta.plusMillis(1));
             } else {
                 long sleepMs = Math.min(Math.max(10L, delta.toMillis() + 5L),
                     Math.max(10L, (deadline - System.nanoTime()) / 1_000_000L));
@@ -406,6 +418,224 @@ public final class VardeTester {
         captured.clear();
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Fault injection and stepping
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Fails the next {@code count} executions on {@code topic} with {@code failure}, as if the handler
+     * had thrown it, without running the handler. The failure goes through the topic's
+     * {@link io.github.khopland.varde.RetryPolicy} like a real one, so it can retry, back off or
+     * dead-letter. Use it to test retry, dead-letter and circuit-breaker behaviour without mocking
+     * production handlers. Calls add up; {@link #reset()} clears what is left.
+     */
+    public VardeTester failNext(TopicRef<?> topic, int count, Throwable failure) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(failure, "failure");
+        if (count < 0) {
+            throw new IllegalArgumentException("count must be >= 0");
+        }
+        Queue<Throwable> queue = injectedFailures.computeIfAbsent(topic.name(), _ -> new ConcurrentLinkedQueue<>());
+        for (int i = 0; i < count; i++) {
+            queue.add(failure);
+        }
+        return this;
+    }
+
+    /** {@link #failNext(TopicRef, int, Throwable)} with a generic injected failure. */
+    public VardeTester failNext(TopicRef<?> topic, int count) {
+        return failNext(topic, count, new IllegalStateException("failure injected by VardeTester.failNext"));
+    }
+
+    /** Injected failures not used yet on {@code topic}. */
+    public int pendingInjectedFailures(TopicRef<?> topic) {
+        Queue<Throwable> queue = injectedFailures.get(Objects.requireNonNull(topic, "topic").name());
+        return queue == null ? 0 : queue.size();
+    }
+
+    /** {@link #step(TopicRef, Duration)} with a 30 s timeout. */
+    public int step(TopicRef<?> topic) {
+        return step(topic, DEFAULT_TIMEOUT);
+    }
+
+    /**
+     * Claims and runs exactly one batch of ready tasks on {@code topic}, commits it, and returns how
+     * many tasks it claimed (0 when nothing was ready). A batch is what one worker claims at once:
+     * up to {@code batchSize} for a batch handler, up to {@code min(batchSize, concurrency)} for a
+     * task handler.
+     * Every other topic, and anything the batch pushes, stays queued. Delayed tasks and backoffs are
+     * not skipped; call {@link #advanceClock} first to make them due.
+     *
+     * <p>Waits for in-flight work on all topics to finish first. Workers keep their holds afterwards,
+     * so in {@link #setManualProcessing manual mode} nothing else runs between steps.
+     */
+    public int step(TopicRef<?> topic, Duration timeout) {
+        String name = Objects.requireNonNull(topic, "topic").name();
+        long deadline = System.nanoTime() + timeout.toNanos();
+        VardeEngine runner = null;
+        for (VardeEngine engine : engines) {
+            if (engine.processingTopicNames().contains(name)) {
+                runner = engine;
+                break;
+            }
+        }
+        if (runner == null) {
+            throw new IllegalStateException("No engine processes topic " + name);
+        }
+        Map<VardeEngine, @Nullable Predicate<String>> previous = new HashMap<>(engines.size() * 2);
+        for (VardeEngine engine : engines) {
+            previous.put(engine, engine.testHooks().setTopicHold(_ -> true));
+        }
+        try {
+            while (!allQuiescent()) {
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("Timed out waiting for in-flight Varde work before stepping " + name);
+                }
+                wakeAll();
+                sleepQuietly(2);
+            }
+            runHousekeepingAll();
+            if (runner.admin().stats(name).ready() == 0) {
+                return 0;
+            }
+            long before = runner.testHooks().claimedCount(name);
+            runner.testHooks().grantStepPermit(name);
+            while (runner.testHooks().stepPermitsLeft(name) > 0 || !allQuiescent()) {
+                if (System.nanoTime() > deadline) {
+                    runner.testHooks().revokeStepPermits(name);
+                    throw new AssertionError("Timed out stepping " + name + " after " + timeout);
+                }
+                sleepQuietly(1);
+            }
+            return Math.toIntExact(runner.testHooks().claimedCount(name) - before);
+        } finally {
+            for (VardeEngine engine : engines) {
+                engine.testHooks().setTopicHold(previous.get(engine));
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Outcome and lineage assertions
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * The most recent task with this identifier on {@code topic}, wherever it is now (queued, active,
+     * dead-lettered or finished). {@link VardeAdmin.TaskSummary#state()} is one of {@code ready},
+     * {@code active}, {@code scheduled}, {@code held}, {@code dead_letter}, {@code succeeded},
+     * {@code cancelled}, {@code expired}, {@code discarded} or {@code filtered}.
+     *
+     * @throws AssertionError if there is no such task
+     */
+    public VardeAdmin.TaskSummary task(TopicRef<?> topic, String identifier) {
+        return findTask(topic, identifier).orElseThrow(() -> new AssertionError(
+            "No task '" + identifier + "' on topic '" + topic.name() + "'"));
+    }
+
+    /** Like {@link #task} but empty when there is no such task. */
+    public Optional<VardeAdmin.TaskSummary> findTask(TopicRef<?> topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(identifier, "identifier");
+        for (VardeAdmin.TaskSummary t : engines.getFirst().admin().searchByIdentifier(identifier, 1_000)) {
+            if (t.topic().equals(topic.name())) {
+                return Optional.of(t);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
+    public VardeAdmin.TaskSummary assertSucceeded(TopicRef<?> topic, String identifier) {
+        return assertState(topic, identifier, "succeeded");
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered. */
+    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier) {
+        return assertState(topic, identifier, "dead_letter");
+    }
+
+    /**
+     * Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a last
+     * error matching {@code error} (the error is stored as {@code ExceptionClass: message}).
+     */
+    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier, Predicate<String> error) {
+        Objects.requireNonNull(error, "error");
+        VardeAdmin.TaskSummary t = assertDeadLettered(topic, identifier);
+        String lastError = t.lastError();
+        if (lastError == null || !error.test(lastError)) {
+            throw new AssertionError("Task '" + identifier + "' on '" + topic.name()
+                + "' was dead-lettered, but its error did not match: " + lastError);
+        }
+        return t;
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
+    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier) {
+        return assertState(topic, identifier, "filtered");
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered with this reason. */
+    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier, String reason) {
+        Objects.requireNonNull(reason, "reason");
+        VardeAdmin.TaskSummary t = assertFiltered(topic, identifier);
+        if (!reason.equals(t.lastError())) {
+            throw new AssertionError("Task '" + identifier + "' on '" + topic.name()
+                + "' was filtered with reason '" + t.lastError() + "', expected '" + reason + "'");
+        }
+        return t;
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
+    public VardeAdmin.TaskSummary assertCancelled(TopicRef<?> topic, String identifier) {
+        return assertState(topic, identifier, "cancelled");
+    }
+
+    private VardeAdmin.TaskSummary assertState(TopicRef<?> topic, String identifier, String expected) {
+        VardeAdmin.TaskSummary t = task(topic, identifier);
+        if (!expected.equals(t.state())) {
+            throw new AssertionError("Expected task '" + identifier + "' on '" + topic.name() + "' to be " + expected
+                + " but it is " + t.state() + " (failures=" + t.failures() + ", claims=" + t.claims()
+                + (t.lastError() != null ? ", lastError=" + t.lastError() : "") + ")");
+        }
+        return t;
+    }
+
+    /** Asserts that no topic has dead-lettered tasks, listing the first few if any do. */
+    public void assertNoDeadLetters() {
+        VardeAdmin admin = engines.getFirst().admin();
+        List<String> found = new ArrayList<>();
+        for (VardeAdmin.TopicInfo info : admin.topics()) {
+            collectDeadLetters(admin, info.name(), found);
+        }
+        if (!found.isEmpty()) {
+            throw new AssertionError("Expected no dead letters, but found: " + found);
+        }
+    }
+
+    /** Asserts that {@code topic} has no dead-lettered tasks. */
+    public void assertNoDeadLetters(TopicRef<?> topic) {
+        List<String> found = new ArrayList<>();
+        collectDeadLetters(engines.getFirst().admin(), Objects.requireNonNull(topic, "topic").name(), found);
+        if (!found.isEmpty()) {
+            throw new AssertionError("Expected no dead letters on '" + topic.name() + "', but found: " + found);
+        }
+    }
+
+    private static void collectDeadLetters(VardeAdmin admin, String topic, List<String> out) {
+        for (VardeAdmin.DeadLetterTask d : admin.deadLetters(topic, 10)) {
+            out.add(topic + "/" + d.identifier() + " (" + d.lastError() + ")");
+        }
+    }
+
+    /**
+     * The task {@code rootTaskId} and every task pushed from it, directly or further down
+     * ({@link Task#push} records the root), in id order, with their current state. Use it to assert
+     * on a multi-hop task tree. Tasks whose body retention already dropped are missing.
+     */
+    public List<VardeAdmin.TaskSummary> lineage(long rootTaskId) {
+        return engines.getFirst().testHooks().lineage(rootTaskId);
+    }
+
     /**
      * Advances the simulated DB clock by {@code delta}, then runs housekeeping and wakes workers so
      * delayed tasks and retry backoffs that became due are promoted.
@@ -418,9 +648,31 @@ public final class VardeTester {
         if (advancer == null) {
             throw new IllegalStateException("This VardeTester has no movable clock attached");
         }
+        moveClock(advancer, delta);
+    }
+
+    private void moveClock(Consumer<Duration> advancer, Duration delta) {
         advancer.accept(delta);
+        for (Runnable listener : clockListeners) {
+            listener.run();
+        }
         runHousekeepingAll();
         wakeAll();
+    }
+
+    /**
+     * Runs {@code listener} every time this tester moves the simulated clock ({@link #advanceClock} and
+     * the clock jumps inside {@link #drain}), before due work is promoted. Use it to keep time-driven
+     * add-ons in step with the clock, for example a {@code VardeScheduler}:
+     *
+     * <pre>{@code
+     * tester.onClockMove(scheduler::fireDueOnce);
+     * tester.advanceClock(Duration.ofHours(1)); // fires the hourly schedule, no Thread.sleep
+     * }</pre>
+     */
+    public VardeTester onClockMove(Runnable listener) {
+        clockListeners.add(Objects.requireNonNull(listener, "listener"));
+        return this;
     }
 
     /** True when {@link #advanceClock(Duration)} can move the simulated DB clock. */
@@ -489,12 +741,13 @@ public final class VardeTester {
      *   <li>runs reset hooks (such as recomputing recurring schedules);</li>
      *   <li>deletes all queued, scheduled, active, dead-lettered and completed tasks and resumes
      *       paused topics, keeping {@code varde.topic} and {@code varde.node} rows;</li>
-     *   <li>clears captured pushes and {@code deliverTwice} state, and releases every topic hold.</li>
+     *   <li>clears captured pushes, {@code deliverTwice} and {@code failNext} state, and releases every topic hold.</li>
      * </ol>
      */
     public void reset(Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         deliverTwiceTopics.clear();
+        injectedFailures.clear();
         for (VardeEngine engine : engines) {
             engine.testHooks().setTopicHold(_ -> true);
         }

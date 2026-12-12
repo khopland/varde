@@ -17,11 +17,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -134,6 +136,10 @@ public final class VardeEngine implements Varde {
 
     // Test hooks used by varde-junit's VardeTester (zero cost in production when unset)
     final AtomicReference<@Nullable Predicate<String>> testHoldTopic = new AtomicReference<>();
+    /** Test hook: one-shot claims that pass a topic hold ({@code VardeTester.step}). */
+    final ConcurrentHashMap<String, AtomicInteger> testStepPermits = new ConcurrentHashMap<>();
+    /** Test hook: returns a failure to use instead of running the handler for one task, or null. */
+    final AtomicReference<@Nullable Function<String, @Nullable Throwable>> testFailureInjector = new AtomicReference<>();
     final AtomicReference<@Nullable BiPredicate<String, List<Long>>> testLoseCommit = new AtomicReference<>();
     final List<PushCaptureListener> pushCaptureListeners = new CopyOnWriteArrayList<>();
 
@@ -560,6 +566,36 @@ public final class VardeEngine implements Varde {
     public boolean isTopicHeld(String topicName) {
         Predicate<String> hold = testHoldTopic.get();
         return hold != null && hold.test(topicName);
+    }
+
+    /**
+     * Worker-side hold check: a held topic may still claim once per step permit granted by
+     * {@link EngineTestHooks#grantStepPermit}. Everything else (prefetching, the tester's idle checks)
+     * keeps seeing the topic as held, so a step runs exactly one claimed batch.
+     */
+    boolean isHeldForClaim(String topicName) {
+        if (!isTopicHeld(topicName)) {
+            return false;
+        }
+        AtomicInteger permits = testStepPermits.get(topicName);
+        if (permits == null) {
+            return true;
+        }
+        while (true) {
+            int left = permits.get();
+            if (left <= 0) {
+                return true;
+            }
+            if (permits.compareAndSet(left, left - 1)) {
+                return false;
+            }
+        }
+    }
+
+    /** Test hook: the injected failure for the next task of {@code topicName}, or null to run the handler. */
+    @Nullable Throwable injectedFailure(String topicName) {
+        Function<String, @Nullable Throwable> injector = testFailureInjector.get();
+        return injector == null ? null : injector.apply(topicName);
     }
 
     static final BatchDraft.Result[] BATCH_SLOTS = {

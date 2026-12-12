@@ -198,18 +198,34 @@ public class VardeProperties {
         }
 
         TopicOptions applyTo(TopicOptions base) {
-            return new TopicOptions(
-                ordering != null ? ordering : base.ordering(),
-                blockLaneOnDeadLetter != null ? blockLaneOnDeadLetter : base.blockLaneOnDeadLetter(),
-                retry.applyTo(base.retryPolicy()),
-                concurrency != null ? concurrency : base.concurrency(),
-                batchSize != null ? batchSize : base.batchSize(),
-                pollInterval != null ? pollInterval : base.pollInterval(),
-                retention.applyTo(base.retention()),
-                settingsVersion != null ? settingsVersion : base.settingsVersion(),
-                batchDeadline != null ? batchDeadline : base.batchDeadline(),
-                listeningPollInterval != null ? listeningPollInterval : base.listeningPollInterval()
-            );
+            TopicOptions.Builder b = base.toBuilder()
+                .retryPolicy(retry.applyTo(base.retryPolicy()))
+                .retention(retention.applyTo(base.retention()));
+            if (ordering != null) {
+                b.ordering(ordering);
+            }
+            if (blockLaneOnDeadLetter != null) {
+                b.blockLaneOnDeadLetter(blockLaneOnDeadLetter);
+            }
+            if (concurrency != null) {
+                b.concurrency(concurrency);
+            }
+            if (batchSize != null) {
+                b.batchSize(batchSize);
+            }
+            if (pollInterval != null) {
+                b.pollInterval(pollInterval);
+            }
+            if (settingsVersion != null) {
+                b.settingsVersion(settingsVersion);
+            }
+            if (batchDeadline != null) {
+                b.batchDeadline(batchDeadline);
+            }
+            if (listeningPollInterval != null) {
+                b.listeningPollInterval(listeningPollInterval);
+            }
+            return b.build();
         }
     }
 

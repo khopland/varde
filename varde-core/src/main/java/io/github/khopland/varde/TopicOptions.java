@@ -84,6 +84,21 @@ public record TopicOptions(
         return new Builder();
     }
 
+    /** Returns a builder pre-filled with this instance's values. */
+    public Builder toBuilder() {
+        return new Builder()
+            .ordering(ordering)
+            .blockLaneOnDeadLetter(blockLaneOnDeadLetter)
+            .retryPolicy(retryPolicy)
+            .concurrency(concurrency)
+            .batchSize(batchSize)
+            .pollInterval(pollInterval)
+            .retention(retention)
+            .settingsVersion(settingsVersion)
+            .batchDeadline(batchDeadline)
+            .listeningPollInterval(listeningPollInterval);
+    }
+
     public static final class Builder {
         private Ordering ordering = Ordering.FIFO;
         private boolean blockLaneOnDeadLetter = false;

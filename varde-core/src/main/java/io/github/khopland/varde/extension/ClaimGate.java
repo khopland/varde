@@ -39,6 +39,18 @@ public interface ClaimGate {
      */
     default void afterClaim(int allowed, int claimed) {}
 
+    /**
+     * Invoked in reverse gate order once every task in a claimed batch has finished executing
+     * (including tasks whose payload failed to decode before reaching a handler), right before
+     * decisions are committed and the next batch may be prefetched.
+     *
+     * <p>Resource-bounding extensions (such as {@link NodeTaskLimit}) can release any remaining
+     * claim-scoped permits here without leaking them on decode failures.
+     *
+     * @param claimed the number of rows that were claimed in the finished batch ({@code >= 1})
+     */
+    default void onBatchFinished(int claimed) {}
+
     /** Result of {@link ClaimGate#beforeClaim(int)}. */
     sealed interface ClaimPermit permits ClaimPermit.Allow, ClaimPermit.Defer {
 

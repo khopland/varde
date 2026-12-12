@@ -107,7 +107,7 @@ public final class TaskDraft<T> {
 
     public static final class Builder<T> {
         private final TopicRef<T> topic;
-        private final String identifier;
+        private String identifier;
         private @Nullable T payload;
         private Insertion insertion = Insertion.APPEND;
         private short priority = 0;
@@ -119,10 +119,21 @@ public final class TaskDraft<T> {
 
         private Builder(TopicRef<T> topic, String identifier) {
             this.topic = Objects.requireNonNull(topic, "topic");
-            this.identifier = Objects.requireNonNull(identifier, "identifier");
+            this.identifier = validateIdentifier(identifier);
+        }
+
+        private static String validateIdentifier(String identifier) {
+            Objects.requireNonNull(identifier, "identifier");
             if (identifier.isBlank()) {
                 throw new IllegalArgumentException("identifier must not be blank");
             }
+            return identifier;
+        }
+
+        /** Replaces the task's identifier (for example in a {@link io.github.khopland.varde.extension.PushInterceptor}). */
+        public Builder<T> identifier(String identifier) {
+            this.identifier = validateIdentifier(identifier);
+            return this;
         }
 
         public Builder<T> payload(@Nullable T payload) {

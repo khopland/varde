@@ -2,7 +2,6 @@ package io.github.khopland.varde.crypto;
 
 import java.security.GeneralSecurityException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -12,8 +11,8 @@ import java.util.Objects;
 import java.util.function.Function;
 
 import io.github.khopland.varde.BatchHandler;
-import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.ForwardingTask;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
@@ -23,7 +22,6 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -360,7 +358,7 @@ public final class VardeCrypto {
      * The task a batch handler sees: the wire task with its decrypted, decoded payload. Everything
      * else, including completion hooks and child pushes, goes to the wire task.
      */
-    private static final class DecryptedView<T> implements Task<T> {
+    private static final class DecryptedView<T> extends ForwardingTask<T> {
         private final DecryptedTask<T> decrypted;
         private final Task<byte[]> wire;
 
@@ -370,43 +368,8 @@ public final class VardeCrypto {
         }
 
         @Override
-        public long id() {
-            return wire.id();
-        }
-
-        @Override
-        public String topic() {
-            return wire.topic();
-        }
-
-        @Override
-        public String identifier() {
-            return wire.identifier();
-        }
-
-        @Override
-        public String idempotencyKey() {
-            return wire.idempotencyKey();
-        }
-
-        @Override
-        public @Nullable Long parentId() {
-            return wire.parentId();
-        }
-
-        @Override
-        public @Nullable Long rootId() {
-            return wire.rootId();
-        }
-
-        @Override
-        public int claimToken() {
-            return wire.claimToken();
-        }
-
-        @Override
-        public int failures() {
-            return wire.failures();
+        protected Task<?> delegate() {
+            return wire;
         }
 
         @Override
@@ -414,60 +377,10 @@ public final class VardeCrypto {
             return decrypted.payload();
         }
 
-        @Override
-        public Map<String, String> headers() {
-            return wire.headers();
-        }
-
-        @Override
-        public VardeObserver.Scope openScope() {
-            return wire.openScope();
-        }
-
-        @Override
-        public Instant createdAt() {
-            return wire.createdAt();
-        }
-
-        @Override
-        public boolean isCancelRequested() {
-            return wire.isCancelRequested();
-        }
-
         /** Reports percentage only; free-form messages are omitted so PII cannot reach {@code run_queue.progress_message}. */
         @Override
         public void reportProgress(int percent, @Nullable String message) {
             wire.reportProgress(percent, null);
-        }
-
-        @Override
-        public Instant deadline() {
-            return wire.deadline();
-        }
-
-        @Override
-        public Instant extendDeadline(Duration atLeast) {
-            return wire.extendDeadline(atLeast);
-        }
-
-        @Override
-        public void onCommit(CommitHook hook) {
-            wire.onCommit(hook);
-        }
-
-        @Override
-        public <C> void push(TaskDraft<C> draft) {
-            wire.push(draft);
-        }
-
-        @Override
-        public <C> void pushAll(List<TaskDraft<C>> drafts) {
-            wire.pushAll(drafts);
-        }
-
-        @Override
-        public void pushBatch(io.github.khopland.varde.BatchDraft batch) {
-            wire.pushBatch(batch);
         }
 
         /** Names the task only; the decrypted subject, identifier and payload stay out of logs. */

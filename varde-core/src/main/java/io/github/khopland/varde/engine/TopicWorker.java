@@ -466,6 +466,27 @@ final class TopicWorker<T> {
         }
     }
 
+    void notifyGatesBatchFinished(int claimed) {
+        for (int i = claimGates.size() - 1; i >= 0; i--) {
+            try {
+                claimGates.get(i).onBatchFinished(claimed);
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                VardeEngine.log.warn("ClaimGate.onBatchFinished failed on topic {}: {}", topicRef.name(), t.getMessage());
+            }
+        }
+    }
+
+    private void safeScopeError(VardeObserver.Scope scope, Throwable error) {
+        try {
+            scope.onError(error);
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("VardeObserver.Scope.onError failed on topic {}: {}", topicRef.name(), e.getMessage());
+        }
+    }
+
     DecisionCommitter.NextBatch executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
         try {
             Map<Long, TaskEvent.Run> runs = emitClaimed(rows);
@@ -537,7 +558,13 @@ final class TopicWorker<T> {
                         }
                         VardeObserver.Scope scope = engine.safeOpenBatchScope(topicRef.name(), handles);
                         try (scope) {
-                            Map<Long, Decision> returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
+                            Map<Long, Decision> returned;
+                            try {
+                                returned = batchHandler.handle(Collections.unmodifiableList(publicTasks));
+                            } catch (Throwable t) {
+                                safeScopeError(scope, t);
+                                throw t;
+                            }
                             for (ActiveTaskHandle<T> h : handles) {
                                 Decision d = returned.get(h.id());
                                 if (d instanceof Decision.Retry r && r.cause() instanceof InterruptedException) {
@@ -585,6 +612,9 @@ final class TopicWorker<T> {
                         Thread.interrupted();
                     }
                 }
+            }
+            if (!claimGates.isEmpty()) {
+                notifyGatesBatchFinished(rows.size());
             }
 
             // H-A: Any task without an explicit decision (e.g., skipped after a fatal sibling error) MUST retry, never succeed!
@@ -663,8 +693,20 @@ final class TopicWorker<T> {
         long t0 = System.nanoTime();
         Thread current = Thread.currentThread();
         handle.attachThread(current);
-        try (VardeObserver.Scope _ = handle.openScope()) {
-            Decision d = Objects.requireNonNull(handler.handle(handle), "handler returned null Decision");
+        VardeObserver.Scope scope = handle.openScope();
+        try (scope) {
+            Decision d;
+            try {
+                d = Objects.requireNonNull(handler.handle(handle), "handler returned null Decision");
+            } catch (Throwable t) {
+                safeScopeError(scope, t);
+                throw t;
+            }
+            if (d instanceof Decision.Retry r && r.cause() != null) {
+                safeScopeError(scope, r.cause());
+            } else if (d instanceof Decision.DeadLetter dl && dl.cause() != null) {
+                safeScopeError(scope, dl.cause());
+            }
             decisions.put(handle.id(), d);
             return null;
         } catch (Throwable t) {

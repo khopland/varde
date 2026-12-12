@@ -98,6 +98,12 @@ public interface VardeObserver {
     interface Scope extends AutoCloseable {
         Scope NOOP = () -> {};
 
+        /**
+         * Records a failure that occurred while this scope was active, right before {@link #close()}.
+         * Tracing observers (such as Micrometer Observation / OpenTelemetry) can mark the span as errored.
+         */
+        default void onError(Throwable error) {}
+
         @Override
         void close();
     }
@@ -167,24 +173,38 @@ public interface VardeObserver {
                     }
                     throw t;
                 }
-                return () -> {
-                    Throwable first = null;
-                    for (int i = scopes.length - 1; i >= 0; i--) {
-                        try {
-                            scopes[i].close();
-                        } catch (Throwable t) {
-                            if (first == null) {
-                                first = t;
-                            } else {
-                                first.addSuppressed(t);
+                return new Scope() {
+                    @Override
+                    public void onError(Throwable error) {
+                        for (int i = scopes.length - 1; i >= 0; i--) {
+                            try {
+                                scopes[i].onError(error);
+                            } catch (RuntimeException ignored) {
+                                // Best-effort error tagging; never mask the handler's exception
                             }
                         }
                     }
-                    if (first instanceof RuntimeException re) {
-                        throw re;
-                    }
-                    if (first instanceof Error err) {
-                        throw err;
+
+                    @Override
+                    public void close() {
+                        Throwable first = null;
+                        for (int i = scopes.length - 1; i >= 0; i--) {
+                            try {
+                                scopes[i].close();
+                            } catch (Throwable t) {
+                                if (first == null) {
+                                    first = t;
+                                } else {
+                                    first.addSuppressed(t);
+                                }
+                            }
+                        }
+                        if (first instanceof RuntimeException re) {
+                            throw re;
+                        }
+                        if (first instanceof Error err) {
+                            throw err;
+                        }
                     }
                 };
             }

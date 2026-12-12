@@ -188,6 +188,11 @@ final class EngineLifecycle {
             }
 
                     @Override
+                    public String schema() {
+                return engine.schema.name();
+            }
+
+                    @Override
                     public VardeAdmin admin() {
                 return engine.admin();
             }

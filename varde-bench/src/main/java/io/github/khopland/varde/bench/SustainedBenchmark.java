@@ -273,7 +273,8 @@ final class SustainedBenchmark {
         @Nullable Long checkpoints,
         double loadAverage,
         Map<String, Integer> waits,
-        double oldestXactSeconds
+        double oldestXactSeconds,
+        Map<String, Long> indexReads
     ) {}
 
     record StatementsSnapshot(double t, List<StatementDelta> statements) {}
@@ -575,7 +576,7 @@ final class SustainedBenchmark {
                     double seconds = opt.sampleInterval().toMillis() / 1000.0;
                     bundle.series(new Sample((System.nanoTime() - startNs) / 1e9, "worker", 0, 0, 0,
                         (executed - lastExecuted) / seconds, LatencyRecorder.ms(h, 50), LatencyRecorder.ms(h, 99),
-                        LatencyRecorder.maxMs(h), 0, 0, 0, 0, 0, null, loadAverage(), Map.of(), 0));
+                        LatencyRecorder.maxMs(h), 0, 0, 0, 0, 0, null, loadAverage(), Map.of(), 0, Map.of()));
                     lastExecuted = executed;
                 }
             } finally {
@@ -990,6 +991,7 @@ final class SustainedBenchmark {
         private long lastCompleted = -1;
         private long lastSampleNs;
         private long lastReady;
+        private final Map<String, Long> lastIndexReads = new java.util.HashMap<>();
         private final Histogram window = new Histogram(3);
         private final Map<Long, long[]> lastStatements = new HashMap<>();
         private final Map<Long, Double> lastStatementMs = new HashMap<>();
@@ -1050,12 +1052,21 @@ final class SustainedBenchmark {
                     dead = rs.getLong(5);
                 }
                 long indexBytes = 0;
+                // Index entries each run_queue index returned since the last sample: claims that walk dead
+                // entries at the head of a queue index show up here long before they show up as latency
+                Map<String, Long> indexReads = new java.util.TreeMap<>();
                 try (ResultSet rs = st.executeQuery(
-                    "/*bench*/ SELECT indexrelname::text, pg_relation_size(indexrelid) FROM pg_stat_user_indexes "
-                        + "WHERE schemaname = 'varde' AND relname = 'run_queue'")) {
+                    "/*bench*/ SELECT indexrelname::text, pg_relation_size(indexrelid), idx_tup_read "
+                        + "FROM pg_stat_user_indexes WHERE schemaname = 'varde' AND relname = 'run_queue'")) {
                     while (rs.next()) {
-                        indexPeak.merge(rs.getString(1), rs.getLong(2), Math::max);
+                        String index = rs.getString(1);
+                        indexPeak.merge(index, rs.getLong(2), Math::max);
                         indexBytes += rs.getLong(2);
+                        Long previous = lastIndexReads.put(index, rs.getLong(3));
+                        long delta = previous == null ? 0 : rs.getLong(3) - previous;
+                        if (delta > 0) {
+                            indexReads.put(index.replace("run_queue_", ""), delta);
+                        }
                     }
                 }
                 long completed;
@@ -1105,7 +1116,8 @@ final class SustainedBenchmark {
                 Sample s = new Sample((now - originNs) / 1e9, phase, ready, active, scheduled, rate,
                     LatencyRecorder.ms(h, 50), LatencyRecorder.ms(h, 99), LatencyRecorder.maxMs(h), bytes, indexBytes, dead,
                     autovacuums, walPosition(ds) - walOrigin, cp == null || cpOrigin == null ? null : cp - cpOrigin,
-                    loadAverage(), Map.copyOf(waits), oldestXact);
+                    loadAverage(), Collections.unmodifiableMap(waits), oldestXact,
+                    Collections.unmodifiableMap(indexReads));
                 samples.add(s);
                 bundle.series(s);
                 maxReady.accumulateAndGet(ready, Math::max);

@@ -59,6 +59,7 @@ final class HousekeepingStore {
      * per-topic and total limits, 7-8 FIFO shard-repair per-topic and total limits, 9 dead-node scan limit.
      */
     static final String SQL_HOUSEKEEP = Sql.load("housekeeping/housekeep").formatted(BatchSql.track("expired", BatchSql.EXPIRED));
+    private static final HotPlan.Pinned HOUSEKEEP = HotPlan.pin(SQL_HOUSEKEEP);
 
     /**
      * Phase 2, run only when phase 1 found active tasks of dead nodes: {@code RequeueApply} of
@@ -84,7 +85,7 @@ final class HousekeepingStore {
         List<Integer> deadClaims = new ArrayList<>();
         List<Long> crashIds = new ArrayList<>();
         List<Integer> crashClaims = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(SQL_HOUSEKEEP)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, HOUSEKEEP)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, offsetMicros);
             ps.setInt(3, limit);
@@ -94,7 +95,7 @@ final class HousekeepingStore {
             ps.setInt(7, limit);
             ps.setInt(8, limit);
             ps.setInt(9, limit);
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 rs.next();
                 promoted = rs.getInt(1);
                 expiredTtl = rs.getInt(2);

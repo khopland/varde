@@ -68,6 +68,14 @@ final class TaskClaimer {
     static final String SQL_CLAIM_SINGULAR_BATCH_NO_DL = singularBatchSql(false);
     static final String SQL_CLAIM_SINGULAR_BATCH_WITH_DL = singularBatchSql(true);
 
+    // The statements as sent: each pinned to its generic plan (see HotPlan).
+    private static final HotPlan.Pinned CLAIM_FIFO_WITH_CONTEXT = HotPlan.pin(SQL_CLAIM_FIFO_WITH_CONTEXT);
+    private static final HotPlan.Pinned CLAIM_FIFO_BODY = HotPlan.pin(SQL_CLAIM_FIFO_BODY);
+    private static final HotPlan.Pinned LOCK_SHARDS_WITH_CONTEXT = HotPlan.pin(SQL_LOCK_SHARDS_WITH_CONTEXT);
+    private static final HotPlan.Pinned LOCK_SHARDS_RANGE = HotPlan.pin(SQL_LOCK_SHARDS_RANGE);
+    private static final HotPlan.Pinned CLAIM_SINGULAR_BATCH_NO_DL = HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_NO_DL);
+    private static final HotPlan.Pinned CLAIM_SINGULAR_BATCH_WITH_DL = HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_WITH_DL);
+
     private static String singularBatchSql(boolean blockDeadLetter) {
         String dlFilter = blockDeadLetter
             ? """
@@ -301,7 +309,7 @@ final class TaskClaimer {
         boolean redirectBlockDl = false;
         Instant redirectTxNow = null;
 
-        try (PreparedStatement ps = conn.prepareStatement(SQL_CLAIM_FIFO_WITH_CONTEXT)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_FIFO_WITH_CONTEXT)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
@@ -311,7 +319,7 @@ final class TaskClaimer {
             ps.setShort(7, topicId);
             ps.setInt(8, limit);
             ps.setLong(9, nodeId);
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 while (rs.next()) {
                     rs.getLong(1);
                     if (rs.wasNull()) {
@@ -336,7 +344,7 @@ final class TaskClaimer {
         int limit,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(SQL_CLAIM_FIFO_BODY)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_FIFO_BODY)) {
             ps.setShort(1, topicId);
             ps.setInt(2, limit);
             ps.setTimestamp(3, Timestamp.from(now));
@@ -344,7 +352,9 @@ final class TaskClaimer {
             ps.setShort(5, topicId);
             ps.setInt(6, limit);
             ps.setLong(7, nodeId);
-            return PostgresProtocol.readClaimedRows(ps);
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
+                return PostgresProtocol.readClaimedRows(rs);
+            }
         }
     }
 
@@ -366,7 +376,7 @@ final class TaskClaimer {
         Short[] lockedShards;
         int lastOff;
 
-        try (PreparedStatement ps = conn.prepareStatement(SQL_LOCK_SHARDS_WITH_CONTEXT)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, LOCK_SHARDS_WITH_CONTEXT)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
@@ -375,7 +385,7 @@ final class TaskClaimer {
             ps.setShort(6, topicId);
             ps.setInt(7, topicLockBase(topicId));
             ps.setInt(8, budget);
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 if (!rs.next()) {
                     return List.of();
                 }
@@ -484,13 +494,13 @@ final class TaskClaimer {
         int fromOffset,
         int budget
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(SQL_LOCK_SHARDS_RANGE)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, LOCK_SHARDS_RANGE)) {
             ps.setInt(1, fromOffset);
             ps.setInt(2, start);
             ps.setShort(3, topicId);
             ps.setInt(4, topicLockBase(topicId));
             ps.setInt(5, budget);
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 rs.next();
                 return new ShardLockResult(readShortArray(rs, 1), rs.getInt(2));
             }
@@ -506,9 +516,9 @@ final class TaskClaimer {
         Instant txNow,
         Short[] lockedShards
     ) throws SQLException {
-        String sql = blockDeadLetter ? SQL_CLAIM_SINGULAR_BATCH_WITH_DL : SQL_CLAIM_SINGULAR_BATCH_NO_DL;
+        HotPlan.Pinned sql = blockDeadLetter ? CLAIM_SINGULAR_BATCH_WITH_DL : CLAIM_SINGULAR_BATCH_NO_DL;
         int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.length - 1) / lockedShards.length);
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, sql)) {
             Array shardsArray = conn.createArrayOf("smallint", lockedShards);
             int idx = 1;
             ps.setShort(idx++, topicId);
@@ -526,7 +536,9 @@ final class TaskClaimer {
             ps.setTimestamp(idx++, Timestamp.from(txNow));
             ps.setLong(idx++, nodeId);
             ps.setInt(idx, remaining);
-            return PostgresProtocol.readClaimedRows(ps);
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
+                return PostgresProtocol.readClaimedRows(rs);
+            }
         }
     }
 

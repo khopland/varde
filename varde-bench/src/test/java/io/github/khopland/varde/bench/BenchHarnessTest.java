@@ -146,6 +146,18 @@ class BenchHarnessTest {
     }
 
     @Test
+    void walWindowIsDecodedInShortChunksThatCoverItExactly() {
+        assertThat(SustainedBenchmark.lsn("1A/FF000028")).isEqualTo((0x1AL << 32) | 0xFF000028L);
+        assertThat(SustainedBenchmark.lsnText((0x1AL << 32) | 0xFF000028L)).isEqualTo("1A/FF000028");
+
+        // 80 MB across a 4 GB segment-number boundary: 32 + 32 + 16 MB, contiguous, ending at `to`
+        List<String[]> chunks = SustainedBenchmark.walChunks("0/FC000000", "1/1000000");
+        assertThat(chunks).extracting(c -> c[0] + ".." + c[1])
+            .containsExactly("0/FC000000..0/FE000000", "0/FE000000..1/0", "1/0..1/1000000");
+        assertThat(SustainedBenchmark.walChunks("0/1000", "0/1000")).isEmpty();
+    }
+
+    @Test
     void rampRunsOnlyWhereTheWorkersAre() {
         assertThatThrownBy(() -> VardeBenchmark.main(new String[] {"--scenario=smoke", "--role=producer",
             "--ramp-step=100"}))

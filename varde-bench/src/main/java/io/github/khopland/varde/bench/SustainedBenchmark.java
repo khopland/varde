@@ -350,6 +350,7 @@ final class SustainedBenchmark {
     ) {}
 
     private static final Duration WAL_WINDOW = Duration.ofSeconds(60);
+    private static final long WAL_CHUNK_BYTES = 32L << 20;
     private static final TopicRef<byte[]> FIFO = TopicRef.of("sustained-fifo", byte[].class);
     private static final TopicRef<byte[]> SINGULAR = TopicRef.of("sustained-singular", byte[].class);
 
@@ -1361,31 +1362,62 @@ final class SustainedBenchmark {
         }
     }
 
+    /**
+     * Splits {@code [from, to)} into {@link #WAL_CHUNK_BYTES} pieces, so each pg_walinspect query decodes a short
+     * range. One query over a whole window at 1,800 tasks/s ran for 24 s, and a snapshot held that long keeps
+     * vacuum from removing the dead rows the run is measuring. A record is counted in the chunk it starts in.
+     */
+    static List<String[]> walChunks(String from, String to) {
+        long start = lsn(from);
+        long end = lsn(to);
+        List<String[]> out = new ArrayList<>();
+        for (long a = start; a < end; a += WAL_CHUNK_BYTES) {
+            out.add(new String[] {lsnText(a), lsnText(Math.min(end, a + WAL_CHUNK_BYTES))});
+        }
+        return out;
+    }
+
+    static long lsn(String text) {
+        int slash = text.indexOf('/');
+        return (Long.parseLong(text.substring(0, slash), 16) << 32) | Long.parseLong(text.substring(slash + 1), 16);
+    }
+
+    static String lsnText(long lsn) {
+        return Long.toHexString(lsn >>> 32).toUpperCase(Locale.ROOT) + "/" + Long.toHexString(lsn & 0xFFFF_FFFFL).toUpperCase(Locale.ROOT);
+    }
+
     private static List<WalRecordStat> walStats(DataSource ds, String from, String to, List<String> notes) {
-        List<WalRecordStat> out = new ArrayList<>();
+        Map<String, long[]> byType = new HashMap<>();
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement("""
                  /*bench*/ SELECT "resource_manager/record_type", count, combined_size
                  FROM pg_get_wal_stats(?::pg_lsn, ?::pg_lsn, true)
                  WHERE count > 0
-                 ORDER BY count DESC
                  """)) {
-            ps.setString(1, from);
-            ps.setString(2, to);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    out.add(new WalRecordStat(rs.getString(1), rs.getLong(2), rs.getLong(3)));
+            for (String[] chunk : walChunks(from, to)) {
+                ps.setString(1, chunk[0]);
+                ps.setString(2, chunk[1]);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        long[] sums = byType.computeIfAbsent(rs.getString(1), k -> new long[2]);
+                        sums[0] += rs.getLong(2);
+                        sums[1] += rs.getLong(3);
+                    }
                 }
             }
         } catch (SQLException e) {
             notes.add("WAL record window unavailable (pg_walinspect, or WAL recycled; raise wal_keep_size): "
                 + e.getMessage());
+            return List.of();
         }
+        List<WalRecordStat> out = new ArrayList<>();
+        byType.forEach((type, sums) -> out.add(new WalRecordStat(type, sums[0], sums[1])));
+        out.sort(Comparator.comparingLong(WalRecordStat::count).reversed().thenComparing(WalRecordStat::recordType));
         return out;
     }
 
     private static List<WalRelationStat> walByRelation(DataSource ds, String from, String to, List<String> notes) {
-        List<WalRelationStat> out = new ArrayList<>();
+        Map<List<String>, Long> byRelation = new HashMap<>();
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement("""
                  /*bench*/ SELECT COALESCE(p.relname, c.relname)::text, b.resource_manager || '/' || b.record_type, count(*)
@@ -1396,18 +1428,24 @@ final class SustainedBenchmark {
                  LEFT JOIN pg_class p ON p.oid = i.inhparent
                  WHERE b.reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
                  GROUP BY 1, 2
-                 ORDER BY 3 DESC
                  """)) {
-            ps.setString(1, from);
-            ps.setString(2, to);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    out.add(new WalRelationStat(rs.getString(1), rs.getString(2), rs.getLong(3)));
+            for (String[] chunk : walChunks(from, to)) {
+                ps.setString(1, chunk[0]);
+                ps.setString(2, chunk[1]);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        byRelation.merge(List.of(rs.getString(1), rs.getString(2)), rs.getLong(3), Long::sum);
+                    }
                 }
             }
         } catch (SQLException e) {
             notes.add("WAL per-relation window unavailable: " + e.getMessage());
+            return List.of();
         }
+        List<WalRelationStat> out = new ArrayList<>();
+        byRelation.forEach((key, count) -> out.add(new WalRelationStat(key.get(0), key.get(1), count)));
+        out.sort(Comparator.comparingLong(WalRelationStat::count).reversed()
+            .thenComparing(WalRelationStat::relation).thenComparing(WalRelationStat::recordType));
         return out;
     }
 

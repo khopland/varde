@@ -271,7 +271,9 @@ final class SustainedBenchmark {
         long autovacuums,
         long walBytes,
         @Nullable Long checkpoints,
-        double loadAverage
+        double loadAverage,
+        Map<String, Integer> waits,
+        double oldestXactSeconds
     ) {}
 
     record StatementsSnapshot(double t, List<StatementDelta> statements) {}
@@ -573,7 +575,7 @@ final class SustainedBenchmark {
                     double seconds = opt.sampleInterval().toMillis() / 1000.0;
                     bundle.series(new Sample((System.nanoTime() - startNs) / 1e9, "worker", 0, 0, 0,
                         (executed - lastExecuted) / seconds, LatencyRecorder.ms(h, 50), LatencyRecorder.ms(h, 99),
-                        LatencyRecorder.maxMs(h), 0, 0, 0, 0, 0, null, loadAverage()));
+                        LatencyRecorder.maxMs(h), 0, 0, 0, 0, 0, null, loadAverage(), Map.of(), 0));
                     lastExecuted = executed;
                 }
             } finally {
@@ -1071,6 +1073,25 @@ final class SustainedBenchmark {
                     completed = rs.getLong(1);
                     autovacuums = rs.getLong(2);
                 }
+                // What the database's active sessions wait on right now: "running" when on CPU, and autovacuum
+                // workers apart. A stall shows up as a pile-up on one lock or I/O event.
+                Map<String, Integer> waits = new java.util.TreeMap<>();
+                double oldestXact = 0;
+                try (ResultSet rs = st.executeQuery("""
+                    /*bench*/ SELECT CASE WHEN backend_type = 'autovacuum worker' THEN 'autovacuum/' ELSE '' END
+                               || COALESCE(wait_event_type || ':' || wait_event, 'running'),
+                           count(*)::int, COALESCE(max(EXTRACT(EPOCH FROM now() - xact_start)), 0)
+                    FROM pg_stat_activity
+                    WHERE datname = current_database() AND pid <> pg_backend_pid()
+                      AND (state = 'active' OR backend_type = 'autovacuum worker'
+                           OR state = 'idle in transaction')
+                    GROUP BY 1
+                    """)) {
+                    while (rs.next()) {
+                        waits.put(rs.getString(1), rs.getInt(2));
+                        oldestXact = Math.max(oldestXact, rs.getDouble(3));
+                    }
+                }
                 long now = System.nanoTime();
                 double rate = lastCompleted < 0 || now == lastSampleNs ? 0
                     : (completed - lastCompleted) / ((now - lastSampleNs) / 1e9);
@@ -1084,7 +1105,7 @@ final class SustainedBenchmark {
                 Sample s = new Sample((now - originNs) / 1e9, phase, ready, active, scheduled, rate,
                     LatencyRecorder.ms(h, 50), LatencyRecorder.ms(h, 99), LatencyRecorder.maxMs(h), bytes, indexBytes, dead,
                     autovacuums, walPosition(ds) - walOrigin, cp == null || cpOrigin == null ? null : cp - cpOrigin,
-                    loadAverage());
+                    loadAverage(), Map.copyOf(waits), oldestXact);
                 samples.add(s);
                 bundle.series(s);
                 maxReady.accumulateAndGet(ready, Math::max);

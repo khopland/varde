@@ -861,7 +861,8 @@ public final class VardeBenchmark {
         }
         return new Config(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold,
             simulatedRttMs, resolvedScenario, outDir, role, resolvedRunId, warmup, seedReady, sampleInterval, fingerprint,
-            dropAfter, maxLoad, allowAnyDatabase, Arrays.asList(rawArgs).stream().map(VardeBenchmark::redact).toList());
+            // The preset's flags too: scenarios read --ramp-*, --sweep-* and the load mix from here
+            dropAfter, maxLoad, allowAnyDatabase, args.stream().map(VardeBenchmark::redact).toList());
     }
 
     private static String value(String arg) {

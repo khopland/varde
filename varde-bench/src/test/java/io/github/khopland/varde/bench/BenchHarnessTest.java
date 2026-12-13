@@ -125,6 +125,17 @@ class BenchHarnessTest {
     }
 
     @Test
+    void presetFlagsReachTheScenarios() {
+        VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(new String[] {"--scenario=ramp", "--ramp-every=1m"});
+        SustainedBenchmark.Ramp ramp = SustainedBenchmark.Ramp.from(cfg.args());
+        assertThat(ramp).isNotNull();
+        assertThat(ramp.step()).isEqualTo(250);
+        assertThat(ramp.every()).isEqualTo(java.time.Duration.ofMinutes(1));
+        assertThat(SustainedBenchmark.Options.from(VardeBenchmark.parseArgs(new String[] {"--scenario=retry-heavy"}),
+            java.time.Duration.ofMinutes(1)).deadLetterShare()).isEqualTo(0.01);
+    }
+
+    @Test
     void countsHostCpusFromTheKernelList() {
         assertThat(SustainedBenchmark.countCpus("0-3\n")).isEqualTo(4);
         assertThat(SustainedBenchmark.countCpus("0-3,6,8-9")).isEqualTo(7);

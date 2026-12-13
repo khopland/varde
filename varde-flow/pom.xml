@@ -27,6 +27,17 @@
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
     </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+    </dependency>
+    <!-- annotations on pgjdbc's API; needed only to compile against it -->
+    <dependency>
+      <groupId>org.checkerframework</groupId>
+      <artifactId>checker-qual</artifactId>
+      <version>3.52.0</version>
+      <scope>provided</scope>
+    </dependency>
     <!-- FlowTester: used only by applications that have varde-junit on their test classpath -->
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

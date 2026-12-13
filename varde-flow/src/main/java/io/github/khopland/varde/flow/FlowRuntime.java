@@ -19,7 +19,8 @@ record FlowRuntime(
     CheckpointCodecs checkpointCodecs,
     InstantSource clock,
     TransactionBinding transactionBinding,
-    @Nullable Varde varde
+    @Nullable Varde varde,
+    RunWatcher watcher
 ) {
 
     Instant now() {

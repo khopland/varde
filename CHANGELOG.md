@@ -29,6 +29,16 @@ schema; the release's section says what changed and what to do about it.
   `forDuration`) deduplicates starts; `RunHandle` reads status, outcome and state and polls in
   `await`. `FlowTester` (with `varde-junit`) drives runs on the test clock and replays a run after
   every journal entry with `crashAfterEachStep`.
+- `varde-flow`: signals and composite waits. `flows.signal(runId, ref, payload, dedupKey)` (also by
+  business key, on `RunHandle`, and on `flows.on(conn)`) stores a typed `SignalRef` payload in the
+  run's inbox and wakes the run in the caller's transaction; a repeated `dedupKey` returns
+  `SignalDelivery.DUPLICATE`. Workflows receive signals in arrival order with `flow.await(ref)`,
+  `await(ref, timeout)`, `await(ref, filter, timeout)` and `awaitAny(Wait...)` over
+  `Wait.signal`, `Wait.signalWhere`, `Wait.timer` and `Wait.until`, returning a sealed `WaitResult`.
+  A parked run now finishes its driver task and stages a delayed wake-up instead of
+  `Decision.later`, so a signal is not held behind a pending timer. `RunHandle.await` is woken by
+  `NOTIFY` on `<schema>_flow_done`, with a one-second polling fallback; the `LISTEN` connection opens
+  on a node's first await.
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived
   task came from.

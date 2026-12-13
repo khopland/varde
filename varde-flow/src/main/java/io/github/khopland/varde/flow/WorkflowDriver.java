@@ -1,0 +1,219 @@
+package io.github.khopland.varde.flow;
+
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskHandler;
+
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * The handler of a workflow's driver topic: one task execution is one activation of the run named by the task's
+ * identifier.
+ *
+ * <ol>
+ *   <li>Starts the activation (a new fence number); a finished or missing run is a no-op success.</li>
+ *   <li>Runs the workflow against the run's journal.</li>
+ *   <li>Acts on how it ended: completed (finish the run), parked on a timer ({@code Decision.later}), threw (retry
+ *       with the workflow's policy, then fail the run), diverged from its journal (mark the run stuck and
+ *       dead-letter the task), or lost its fence (stop: a newer activation owns the run).</li>
+ * </ol>
+ */
+final class WorkflowDriver<I, O> implements TaskHandler<String> {
+
+    private static final Logger log = LoggerFactory.getLogger(WorkflowDriver.class);
+    private static final int MAX_STACK_TRACE = 8_000;
+
+    private final WorkflowDefinition<I, O> def;
+    private final Supplier<FlowRuntime> runtime;
+    private final FlowTestHooks hooks;
+
+    WorkflowDriver(WorkflowDefinition<I, O> def, Supplier<FlowRuntime> runtime, FlowTestHooks hooks) {
+        this.def = def;
+        this.runtime = runtime;
+        this.hooks = hooks;
+    }
+
+    @Override
+    public Decision handle(Task<String> task) throws Exception {
+        FlowRuntime rt = runtime.get();
+        UUID runId;
+        try {
+            runId = UUID.fromString(task.identifier());
+        } catch (IllegalArgumentException e) {
+            return Decision.deadLetter(new IllegalArgumentException(
+                "Driver task identifier '" + task.identifier() + "' is not a run id", e));
+        }
+        FlowStore store = rt.flowStore();
+        FlowStore.Activation activation = store.activate(runId, def.name(), rt.now());
+        if (activation == null) {
+            return Decision.success();
+        }
+        Map<Integer, FlowStore.Event> journal = store.loadEvents(runId, activation.generation());
+        FlowContext flow = new FlowContext(def, rt, hooks, task, runId, activation, journal);
+        Outcome outcome = new Outcome(rt, runId, activation.activation());
+
+        I input;
+        try {
+            input = decodeInput(rt, activation);
+        } catch (CheckpointException e) {
+            return outcome.stuck(e);
+        }
+
+        O output;
+        Throwable thrown = null;
+        try {
+            output = def.workflow().run(flow, input);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (Exception | ActivationExit e) {
+            output = null;
+            thrown = e;
+        }
+        Throwable abort = flow.abort();
+        if (abort != null) {
+            if (thrown != null && !abort.equals(thrown)) {
+                abort.addSuppressed(thrown);
+            }
+            thrown = abort;
+        }
+
+        CheckpointValues.Stored stored = null;
+        if (thrown == null) {
+            try {
+                flow.verifyFullyReplayed();
+                stored = rt.values().encode("output of workflow '" + def.name() + "'", output,
+                    CheckpointValues.Declared.exact(def.ref().outputType().type()), rt.engineCodecs());
+            } catch (CheckpointException e) {
+                thrown = e;
+            }
+        }
+
+        return switch (thrown) {
+            case null -> outcome.completed(stored);
+            case ActivationExit exit -> outcome.exited(exit);
+            case FenceLostException lost -> outcome.fenceLost(lost);
+            case CheckpointException code -> outcome.stuck(code);
+            case Exception failure -> outcome.failed(failure);
+            default -> throw new IllegalStateException("Unexpected activation failure", thrown);
+        };
+    }
+
+    @SuppressWarnings({"unchecked", "NullAway"}) // a workflow's input may be null
+    private I decodeInput(FlowRuntime rt, FlowStore.Activation activation) {
+        CheckpointValues.Stored stored = new CheckpointValues.Stored(null, activation.inputContentType(), activation.input());
+        return (I) rt.values().decode("input of workflow '" + def.name() + "'", stored,
+            CheckpointValues.Declared.exact(def.ref().inputType().type()), rt.engineCodecs());
+    }
+
+    /** Records how one activation ended and picks the driver task's decision. */
+    private final class Outcome {
+        private final FlowRuntime rt;
+        private final UUID runId;
+        private final long activation;
+
+        Outcome(FlowRuntime rt, UUID runId, long activation) {
+            this.rt = rt;
+            this.runId = runId;
+            this.activation = activation;
+        }
+
+        Decision completed(CheckpointValues.@Nullable Stored output) throws SQLException {
+            Instant now = rt.now();
+            if (!rt.flowStore().finish(runId, activation, RunStatus.COMPLETED, output, null, now, expiry(now))) {
+                return superseded();
+            }
+            return Decision.success();
+        }
+
+        Decision exited(ActivationExit exit) throws SQLException {
+            Duration park = exit.park();
+            if (park == null) {
+                // A simulated crash: run the activation again, as a lease expiry would.
+                return Decision.retryUncounted(Duration.ZERO, new IllegalStateException(exit.getMessage()));
+            }
+            if (!rt.flowStore().park(runId, activation, rt.now())) {
+                return superseded();
+            }
+            return Decision.later(park);
+        }
+
+        Decision fenceLost(FenceLostException e) {
+            log.info("{}", e.getMessage());
+            return Decision.success();
+        }
+
+        Decision stuck(CheckpointException e) throws SQLException {
+            log.warn("Run {} of workflow '{}' is stuck: {}", runId, def.name(), e.getMessage());
+            if (!rt.flowStore().stuck(runId, activation, errorOf(e), rt.now())) {
+                return superseded();
+            }
+            return Decision.deadLetter(e);
+        }
+
+        Decision failed(Exception e) throws SQLException {
+            RetryPolicy policy = def.options().retryPolicy();
+            RetryPolicy.FailureKind kind = policy.classify(e);
+            FlowError error = errorOf(e);
+            Instant now = rt.now();
+            Integer failures = rt.flowStore().recordFailure(runId, activation,
+                kind != RetryPolicy.FailureKind.NOT_COUNTED, error, now);
+            if (failures == null) {
+                return superseded();
+            }
+            boolean exhausted = kind == RetryPolicy.FailureKind.COUNTED && failures >= policy.maxAttempts();
+            if (kind == RetryPolicy.FailureKind.DEAD_LETTER || exhausted) {
+                log.warn("Run {} of workflow '{}' failed after {} failed activation(s): {}", runId, def.name(),
+                    failures, error);
+                if (!rt.flowStore().finish(runId, activation, RunStatus.FAILED, null, error, now, expiry(now))) {
+                    return superseded();
+                }
+                return Decision.success();
+            }
+            return Decision.retryUncounted(backoff(policy, Math.max(1, failures)), e);
+        }
+
+        private Decision superseded() {
+            log.info("Activation {} of run {} of workflow '{}' was superseded; leaving the run to the newer one",
+                activation, runId, def.name());
+            return Decision.success();
+        }
+
+        private Instant expiry(Instant now) {
+            return now.plus(def.options().retention());
+        }
+    }
+
+    /** The policy's backoff before retry number {@code failures}, with its jitter. */
+    static Duration backoff(RetryPolicy policy, int failures) {
+        double millis = (double) policy.initialDelay().toMillis() * Math.pow(policy.multiplier(), failures - 1);
+        millis = Math.min(millis, (double) policy.maxDelay().toMillis());
+        if (policy.jitter() > 0) {
+            millis *= 1.0 - policy.jitter() * ThreadLocalRandom.current().nextDouble();
+        }
+        return Duration.ofMillis(Math.max(0, Math.round(millis)));
+    }
+
+    static FlowError errorOf(Throwable e) {
+        StringWriter trace = new StringWriter();
+        e.printStackTrace(new PrintWriter(trace));
+        String stack = trace.toString();
+        if (stack.length() > MAX_STACK_TRACE) {
+            stack = stack.substring(0, MAX_STACK_TRACE) + "\n\t... truncated";
+        }
+        return new FlowError(e.getClass().getName(), e.getMessage(), stack);
+    }
+}

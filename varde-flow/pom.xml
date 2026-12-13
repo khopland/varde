@@ -27,11 +27,11 @@
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
     </dependency>
-
+    <!-- FlowTester: used only by applications that have varde-junit on their test classpath -->
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-junit</artifactId>
-      <scope>test</scope>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

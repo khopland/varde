@@ -16,8 +16,19 @@ schema; the release's section says what changed and what to do about it.
   method's generic return type) or lambdas (`step`, `run`, `call`, `callVoid`), each with a
   deterministic idempotency key (`Flow.currentIdempotencyKey()`). Renamed or reordered steps
   dead-letter the task instead of replaying the wrong result; `typeAlias` keeps renamed classes
-  replayable. The module registers no topics, threads or listeners for this. Its schema also holds
-  the tables for the durable workflows that come next.
+  replayable. The module registers no topics, threads or listeners for this.
+- `varde-flow`: durable workflows. Register a `Workflow<I, O>` lambda under a `WorkflowRef` and start
+  runs with `flows.start(ref, businessKey, input)` (in the caller's transaction, or on a connection
+  with `flows.on(conn)`). Runs replay a journal in `varde.flow_event` on every activation, driven by a
+  `SINGULAR` topic `flow.<name>` per workflow; every journal write is fenced on the run's activation
+  number (`FenceLostException`). The `Flow` context has steps (`use`, `step`, `run`, `call`,
+  `callVoid`), exactly-once `transact`, `now`/`uuid`/`randomLong`, durable `sleep`/`sleepUntil`,
+  and `publish` for state read with `RunHandle.query`. Diverging code makes the run `STUCK` with a
+  `NonDeterminismException` and dead-letters its driver task; failing activations retry with the
+  workflow's `RetryPolicy` until the run fails. `KeyUniqueness` (`FOREVER`, `WHILE_OPEN`,
+  `forDuration`) deduplicates starts; `RunHandle` reads status, outcome and state and polls in
+  `await`. `FlowTester` (with `varde-junit`) drives runs on the test clock and replays a run after
+  every journal entry with `crashAfterEachStep`.
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived
   task came from.

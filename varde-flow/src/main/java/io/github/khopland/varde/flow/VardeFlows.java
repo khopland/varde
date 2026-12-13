@@ -1,17 +1,22 @@
 package io.github.khopland.varde.flow;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.SqlSchema;
@@ -23,30 +28,41 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Entry point of Varde Flow: checkpointed tasks (Tier 3) today, durable workflows (Tier 4) in a later release.
+ * Entry point of Varde Flow: checkpointed tasks (Tier 3) and durable workflows (Tier 4).
  *
  * <p>Mirrors {@code VardeFeeds}: it implements {@code Consumer<Varde.Builder>} for one-line wiring, binds to the
  * engine when {@link Varde#start()} runs, creates its tables then (unless {@link Builder#migrateSchema(boolean)
  * migrateSchema(false)}), and stores values with the engine's {@link io.github.khopland.varde.PayloadCodecs}:
  * <pre>{@code
- * VardeFlows flows = VardeFlows.builder().build();
+ * VardeFlows flows = VardeFlows.builder()
+ *     .workflow(OrderFulfillment.REF, OrderFulfillment.workflow(payments, shipping))
+ *     .build();
  *
  * Varde varde = Varde.builder(dataSource)
  *     .codecs(new JacksonPayloadCodecs(mapper))
  *     .configure(flows)
  *     .topic(INVOICES, TopicOptions.defaults(), flows.checkpointed((task, cp) -> {
  *         byte[] pdf = cp.use(renderer).render(task.payload().invoiceId());
- *         String url = cp.use(storage).put(task.payload().invoiceId(), pdf);
- *         cp.use(mailer).sendInvoice(task.payload().email(), url);
+ *         cp.use(mailer).sendInvoice(task.payload().email(), pdf);
  *         return Decision.success();
  *     }))
  *     .build();
+ * varde.start();
+ *
+ * RunHandle<Receipt> run = flows.start(OrderFulfillment.REF, "order-42", request);
  * }</pre>
  *
- * <p>Pay for what you use: checkpointed tasks register no topics, start no threads and open no {@code LISTEN}
- * connection. A handler that never runs a step never touches the flow tables.
+ * <h2>Workflows</h2>
+ * Each registered workflow gets a driver topic {@code flow.<name>} ({@code SINGULAR} on the run id, so a run has at
+ * most one activation at a time across the cluster while different runs spread over all nodes). Starting a run inserts
+ * its {@code flow_run} row and the driver task in one transaction: the caller's ({@code @Transactional} through the
+ * engine's {@link TransactionBinding}, or {@link #on(Connection)}) or a new one.
  *
- * <p>Orphaned checkpoints (left by tasks that finished without succeeding, such as cancelled, filtered, expired or
+ * <p>Pay for what you use: without workflows, Varde Flow registers no topics, and checkpointed tasks start no threads
+ * and open no {@code LISTEN} connection. A handler that never runs a step never touches the flow tables.
+ *
+ * <h2>Checkpoint housekeeping</h2>
+ * Orphaned checkpoints (left by tasks that finished without succeeding, such as cancelled, filtered, expired or
  * discarded ones) are pruned once they are older than {@link Builder#orphanedCheckpointRetention(Duration)} and
  * their task is neither queued nor dead-lettered: opportunistically by checkpointed handlers at most once per
  * {@link Builder#checkpointPruneInterval(Duration)}, or on demand with {@link #pruneOrphanedCheckpoints()}. A revived
@@ -67,11 +83,15 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     private final Duration orphanRetention;
     private final Duration pruneInterval;
 
+    private final Map<String, WorkflowDefinition<?, ?>> workflows;
+    private final FlowTestHooks testHooks = new FlowTestHooks();
+
     private volatile @Nullable FlowRuntime runtime;
     private final AtomicReference<Instant> nextPrune = new AtomicReference<>(Instant.MIN);
 
     private VardeFlows(Builder builder) {
         this.migrateSchema = builder.migrateSchema;
+        this.workflows = Map.copyOf(builder.workflows);
         this.values = new CheckpointValues(builder.typeAliases);
         this.checkpointCodecs = builder.checkpointCodecs;
         this.orphanRetention = builder.orphanRetention;
@@ -89,13 +109,234 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     /**
-     * Registers Varde Flow's lifecycle extension on {@code builder}. Checkpointed tasks need nothing else: no
-     * topics, threads or listeners are added.
+     * Registers Varde Flow's lifecycle extension on {@code builder}, and a driver topic {@code flow.<name>} for each
+     * registered workflow. Checkpointed tasks need nothing else: without workflows no topics, threads or listeners are
+     * added.
      */
     public Varde.Builder configure(Varde.Builder builder) {
         Objects.requireNonNull(builder, "builder");
         builder.extension(new LifecycleExtension());
+        for (WorkflowDefinition<?, ?> def : workflows.values()) {
+            registerDriver(builder, def);
+        }
         return builder;
+    }
+
+    private <I, O> void registerDriver(Varde.Builder builder, WorkflowDefinition<I, O> def) {
+        builder.topic(def.topic(), def.topicOptions(), new WorkflowDriver<>(def, this::requireRuntime, testHooks));
+    }
+
+    // -------------------------------------------------------------------------
+    // Tier 4: Durable workflows
+    // -------------------------------------------------------------------------
+
+    /** {@link #start(WorkflowRef, String, Object, StartOptions)} with default options. */
+    public <I, O> RunHandle<O> start(WorkflowRef<I, O> ref, String businessKey, @Nullable I input) {
+        return start(ref, businessKey, input, StartOptions.defaults());
+    }
+
+    /**
+     * Starts a run of {@code ref} for {@code businessKey}, or returns the run that already claims the key (see
+     * {@link KeyUniqueness}; {@link RunHandle#created()} tells which). The run and its first activation are stored
+     * in the caller's transaction when the engine's {@link TransactionBinding} has one (for example Spring's
+     * {@code @Transactional}), otherwise in a transaction of their own.
+     *
+     * @throws IllegalArgumentException if {@code ref} is not registered with this {@code VardeFlows}
+     */
+    public <I, O> RunHandle<O> start(WorkflowRef<I, O> ref, String businessKey, @Nullable I input,
+                                     StartOptions options) {
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(businessKey, "businessKey");
+        Objects.requireNonNull(options, "options");
+        WorkflowDefinition<I, O> def = definition(ref);
+        FlowRuntime rt = requireRuntime();
+        Varde varde = requireVarde(rt);
+        Optional<TransactionBinding.ActiveTransaction> active = rt.transactionBinding().current();
+        if (active.isPresent()) {
+            TransactionBinding.ActiveTransaction tx = active.get();
+            Connection conn = tx.connection().orElseThrow(
+                () -> new VardeException("Active transaction is not bound to Varde's DataSource"));
+            Varde.Pusher pusher = varde.on(conn);
+            try {
+                RunHandle<O> run = startOn(rt, conn, pusher, def, businessKey, input, options);
+                tx.afterCommit(pusher::afterCommit);
+                return run;
+            } catch (SQLException e) {
+                throw new VardeException("Failed to start a run of workflow '" + ref.name() + "'", e);
+            }
+        }
+        try (Connection conn = rt.flowStore().dataSource().getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                Varde.Pusher pusher = varde.on(conn);
+                RunHandle<O> run = startOn(rt, conn, pusher, def, businessKey, input, options);
+                conn.commit();
+                pusher.afterCommit();
+                return run;
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                throw e;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to start a run of workflow '" + ref.name() + "'", e);
+        }
+    }
+
+    /**
+     * A client that starts runs on {@code connection}, in the caller's transaction (mirrors {@link Varde#on}). It never
+     * commits or rolls back; call {@link TxClient#afterCommit()} after committing to wake workers at once.
+     */
+    public TxClient on(Connection connection) {
+        Objects.requireNonNull(connection, "connection");
+        FlowRuntime rt = requireRuntime();
+        Varde.Pusher pusher = requireVarde(rt).on(connection);
+        return new TxClient() {
+            @Override
+            public <I, O> RunHandle<O> start(WorkflowRef<I, O> ref, String businessKey, @Nullable I input,
+                                             StartOptions options) {
+                Objects.requireNonNull(ref, "ref");
+                Objects.requireNonNull(businessKey, "businessKey");
+                Objects.requireNonNull(options, "options");
+                try {
+                    return startOn(requireRuntime(), connection, pusher, definition(ref), businessKey, input, options);
+                } catch (SQLException e) {
+                    throw new VardeException("Failed to start a run of workflow '" + ref.name() + "'", e);
+                }
+            }
+
+            @Override
+            public void afterCommit() {
+                pusher.afterCommit();
+            }
+        };
+    }
+
+    /** The run {@code runId} of {@code ref}, or empty if there is none (or it belongs to another workflow). */
+    public <O> Optional<RunHandle<O>> run(WorkflowRef<?, O> ref, UUID runId) {
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(runId, "runId");
+        FlowRuntime rt = requireRuntime();
+        try {
+            FlowStore.RunRef found = rt.flowStore().findRun(runId);
+            if (found == null || !found.workflow().equals(ref.name())) {
+                return Optional.empty();
+            }
+            return Optional.of(new DefaultRunHandle<>(this::requireRuntime, ref, runId, found.businessKey(), false));
+        } catch (SQLException e) {
+            throw new VardeException("Failed to look up run " + runId, e);
+        }
+    }
+
+    /** The newest run of {@code ref} for {@code businessKey}, or empty if there is none. */
+    public <O> Optional<RunHandle<O>> run(WorkflowRef<?, O> ref, String businessKey) {
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(businessKey, "businessKey");
+        FlowRuntime rt = requireRuntime();
+        try {
+            FlowStore.RunRef found = rt.flowStore().findRun(ref.name(), businessKey);
+            if (found == null) {
+                return Optional.empty();
+            }
+            return Optional.of(new DefaultRunHandle<>(this::requireRuntime, ref, found.id(), businessKey, false));
+        } catch (SQLException e) {
+            throw new VardeException("Failed to look up a run of workflow '" + ref.name() + "'", e);
+        }
+    }
+
+    private <I, O> RunHandle<O> startOn(FlowRuntime rt, Connection conn, Varde.Pusher pusher,
+                                        WorkflowDefinition<I, O> def, String businessKey, @Nullable I input,
+                                        StartOptions options) throws SQLException {
+        KeyUniqueness uniqueness = options.keyUniqueness() != null
+            ? options.keyUniqueness()
+            : def.options().keyUniqueness();
+        CheckpointValues.Stored encoded = rt.values().encode("input of workflow '" + def.name() + "'", input,
+            CheckpointValues.Declared.exact(def.ref().inputType().type()), rt.engineCodecs());
+        FlowStore store = rt.flowStore();
+        // A concurrent start may win the key between the lookup and the insert; the next lookup then finds it.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Instant now = rt.now();
+            UUID existing = store.findClaimingRun(conn, def.name(), businessKey, now);
+            if (existing != null) {
+                return new DefaultRunHandle<>(this::requireRuntime, def.ref(), existing, businessKey, false);
+            }
+            UUID id = UUID.randomUUID();
+            FlowStore.NewRun run = new FlowStore.NewRun(id, def.name(), businessKey, uniquenessMode(uniqueness),
+                uniqueness instanceof KeyUniqueness.ForDuration(Duration window) ? window.toMillis() : null,
+                def.options().version(), encoded, now);
+            if (store.insertRun(conn, run)) {
+                TaskDraft.Builder<String> driver = TaskDraft.builder(def.topic(), id.toString())
+                    .payload(id.toString())
+                    .coalesce();
+                if (options.delay() != null) {
+                    driver.delay(options.delay());
+                } else if (options.runAt() != null) {
+                    driver.runAt(options.runAt());
+                }
+                pusher.push(driver.build());
+                return new DefaultRunHandle<>(this::requireRuntime, def.ref(), id, businessKey, true);
+            }
+        }
+        throw new VardeException("Could not start or find a run of workflow '" + def.name() + "' for key '"
+            + businessKey + "'");
+    }
+
+    private static short uniquenessMode(KeyUniqueness uniqueness) {
+        return switch (uniqueness) {
+            case KeyUniqueness.Forever _ -> 0;
+            case KeyUniqueness.WhileOpen _ -> 1;
+            case KeyUniqueness.ForDuration _ -> 2;
+        };
+    }
+
+    /** The registered definition of {@code ref}, checked to have the same types. */
+    @SuppressWarnings("unchecked")
+    <I, O> WorkflowDefinition<I, O> definition(WorkflowRef<I, O> ref) {
+        WorkflowDefinition<?, ?> def = workflows.get(ref.name());
+        if (def == null) {
+            throw new IllegalArgumentException("Workflow '" + ref.name() + "' is not registered with this VardeFlows;"
+                + " register it with VardeFlows.builder().workflow(ref, workflow)");
+        }
+        if (!def.ref().equals(ref)) {
+            throw new IllegalArgumentException("Workflow '" + ref.name() + "' is registered as " + def.ref()
+                + ", not " + ref);
+        }
+        return (WorkflowDefinition<I, O>) def;
+    }
+
+    FlowTestHooks testHooks() {
+        return testHooks;
+    }
+
+    FlowRuntime runtimeForTests() {
+        return requireRuntime();
+    }
+
+    private static Varde requireVarde(FlowRuntime rt) {
+        Varde varde = rt.varde();
+        if (varde == null) {
+            throw new IllegalStateException("VardeFlows has no workflows registered");
+        }
+        return varde;
+    }
+
+    /** Starts runs on a caller's connection; see {@link VardeFlows#on(Connection)}. */
+    public interface TxClient {
+
+        default <I, O> RunHandle<O> start(WorkflowRef<I, O> ref, String businessKey, @Nullable I input) {
+            return start(ref, businessKey, input, StartOptions.defaults());
+        }
+
+        <I, O> RunHandle<O> start(WorkflowRef<I, O> ref, String businessKey, @Nullable I input, StartOptions options);
+
+        /** Wakes workers for the runs started since the last call; call it after committing the connection. */
+        void afterCommit();
     }
 
     // -------------------------------------------------------------------------
@@ -230,7 +471,9 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             if (migrateSchema) {
                 store.migrate();
             }
-            runtime = new FlowRuntime(store, values, context.codecs(), checkpointCodecs, context.clock());
+            runtime = new FlowRuntime(store, new FlowStore(context.dataSource(), schema), values, context.codecs(),
+                checkpointCodecs, context.clock(), context.transactionBinding(),
+                workflows.isEmpty() ? null : context.varde());
         }
 
         @Override
@@ -245,8 +488,34 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         private CheckpointCodecs checkpointCodecs = CheckpointCodecs.ENGINE;
         private Duration orphanRetention = DEFAULT_ORPHAN_RETENTION;
         private Duration pruneInterval = DEFAULT_PRUNE_INTERVAL;
+        private final Map<String, WorkflowDefinition<?, ?>> workflows = new LinkedHashMap<>();
 
         private Builder() {}
+
+        /** Registers {@code workflow} under {@code ref} with {@link WorkflowOptions#defaults()}. */
+        public <I, O> Builder workflow(WorkflowRef<I, O> ref, Workflow<I, O> workflow) {
+            return workflow(ref, WorkflowOptions.defaults(), workflow);
+        }
+
+        /**
+         * Registers {@code workflow} under {@code ref}: {@link VardeFlows#configure} adds its driver topic
+         * {@code flow.<name>}, and {@link VardeFlows#start} starts runs of it.
+         *
+         * @throws IllegalArgumentException if a workflow with the same name is already registered
+         */
+        public <I, O> Builder workflow(WorkflowRef<I, O> ref, WorkflowOptions options, Workflow<I, O> workflow) {
+            WorkflowDefinition<I, O> def = new WorkflowDefinition<>(ref, options, workflow);
+            if (workflows.putIfAbsent(ref.name(), def) != null) {
+                throw new IllegalArgumentException("Workflow '" + ref.name() + "' is already registered");
+            }
+            return this;
+        }
+
+        /** Registers a {@link WorkflowRegistration}; see {@link #workflow(WorkflowRef, WorkflowOptions, Workflow)}. */
+        public <I, O> Builder registration(WorkflowRegistration<I, O> registration) {
+            Objects.requireNonNull(registration, "registration");
+            return workflow(registration.ref(), registration.options(), registration.workflow());
+        }
 
         /**
          * Whether to create the flow tables when the engine starts (default {@code true}). Turn off when the schema is

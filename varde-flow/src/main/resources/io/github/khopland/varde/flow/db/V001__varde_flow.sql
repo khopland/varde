@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS varde.flow_run (
     workflow_name       text NOT NULL,
     business_key        text NOT NULL,
     uniqueness_mode     smallint NOT NULL DEFAULT 0, -- 0=FOREVER, 1=WHILE_OPEN, 2=FOR_DURATION
+    unique_window_ms    bigint,                      -- FOR_DURATION window, applied when the run finishes
     unique_until        timestamptz,                 -- set for FOR_DURATION on completion
     status              smallint NOT NULL DEFAULT 0, -- 0=RUNNING, 1=WAITING, 2=COMPENSATING, 3=COMPLETED, 4=FAILED, 5=CANCELLED, 6=TERMINATED, 7=STUCK, 8=COMPENSATION_FAILED
     activation          bigint NOT NULL DEFAULT 0,   -- monotonic fencing token
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS varde.flow_run (
     on_parent_cancel    smallint NOT NULL DEFAULT 0, -- 0=PROPAGATE, 1=ABANDON
     cancel_requested    boolean NOT NULL DEFAULT false,
     cancel_reason       text,
+    failed_activations  integer NOT NULL DEFAULT 0,  -- consecutive failed activations since the last journal write
     input_content_type  text NOT NULL,
     input_payload       bytea NOT NULL,
     output_content_type text,
@@ -58,7 +60,7 @@ CREATE TABLE IF NOT EXISTS varde.flow_event (
     generation          integer NOT NULL DEFAULT 0,
     branch_path         text NOT NULL DEFAULT '',    -- '' for root; '3/0', '3/1' for parallel branches of seq 3
     seq                 integer NOT NULL,
-    kind                smallint NOT NULL,           -- 0=STEP, 1=TRANSACT, 2=TIMER, 3=SIGNAL, 4=NOW, 5=UUID, 6=RANDOM, 7=CHILD_START, 8=CHILD_DONE, 9=PARALLEL, 10=VERSION, 11=COMPENSATION, 12=WAIT_ANY
+    kind                smallint NOT NULL,           -- 0=STEP, 1=TRANSACT, 2=TIMER, 3=SIGNAL, 4=NOW, 5=UUID, 6=RANDOM, 7=CHILD_START, 8=CHILD_DONE, 9=PARALLEL, 10=VERSION, 11=COMPENSATION, 12=WAIT_ANY, 13=STATE
     name                text NOT NULL,
     status              smallint NOT NULL DEFAULT 0, -- 0=OK, 1=FAILED, 2=SKIPPED, 3=TIMED_OUT
     attempt             integer NOT NULL DEFAULT 1,

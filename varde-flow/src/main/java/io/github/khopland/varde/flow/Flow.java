@@ -1,23 +1,59 @@
 package io.github.khopland.varde.flow;
 
+import java.sql.Connection;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
+
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.flow.FlowFn.ThrowingConsumer;
+import io.github.khopland.varde.flow.FlowFn.ThrowingFunction;
+import io.github.khopland.varde.flow.FlowFn.ThrowingRunnable;
+import io.github.khopland.varde.flow.FlowFn.ThrowingSupplier;
+
+import org.jspecify.annotations.Nullable;
 
 /**
- * Durable execution context of Varde Flow.
+ * The deterministic context of a workflow run, passed to {@link Workflow#run(Flow, Object)}.
  *
- * <p>The workflow context itself (Tier 4) arrives in a later release; today this type exposes the idempotency key
- * of the checkpointed step that is currently running.
+ * <p>Every call on it is an entry in the run's journal ({@code varde.flow_event}), identified by its position
+ * ({@code seq} 1, 2, 3, ...). The first time a call completes its result is recorded; when the run is activated
+ * again (after a timer, a retry, or on another node) the workflow code runs from the start and every recorded call
+ * returns its recorded result without running, until execution reaches the first call without a record.
+ *
+ * <h2>Rules</h2>
+ * <ul>
+ *   <li>Make the same calls in the same order on every activation. A call whose kind or name differs from the
+ *       journal entry at its position throws {@link NonDeterminismException}: the run becomes
+ *       {@link RunStatus#STUCK} and its driver task is dead-lettered with the journal kept.</li>
+ *   <li>Put everything that may differ between activations behind the context: other systems in steps
+ *       ({@link #use}, {@link #step}, {@link #call}, {@link #transact}), the time in {@link #now()}, random values
+ *       in {@link #uuid()} and {@link #randomLong()}, waiting in {@link #sleep}.</li>
+ *   <li>Call the context from the workflow's thread only, one call at a time: calls cannot be nested inside a
+ *       step.</li>
+ *   <li>A step runs at least once: if the process dies after the side effect but before the step was recorded, it
+ *       runs again. Pass its idempotency key ({@code "<workflow>/<runId>/<seq>"}, handed to {@link #call} and
+ *       available as {@link #currentIdempotencyKey()}) to external APIs that deduplicate. {@link #transact} runs
+ *       exactly once: its SQL commits together with the journal entry.</li>
+ *   <li>Results are stored with the engine's {@link io.github.khopland.varde.PayloadCodecs}, typed exactly as in
+ *       {@link Checkpoints}: the runtime class of a result is recorded, and a non-empty {@code Collection},
+ *       {@code Map} or {@code Optional} needs a generic method return type ({@link #use}) or a {@link TypeRef}.</li>
+ *   <li>Do not catch {@link Throwable} or {@link Error} around context calls: timers unwind the workflow code with
+ *       an {@code Error} to park the run.</li>
+ * </ul>
  */
 public interface Flow {
 
     /**
      * The deterministic idempotency key of the step running on this thread, or empty outside a step.
      *
-     * <p>Inside a {@link Checkpoints} step (including every method called through {@link Checkpoints#use(Object)})
-     * the key is {@code "<topic>:<taskId>:<seq>"}: the same on every retry of the same step, and different for
-     * every step of the task. A revived dead letter runs under a new task id but keeps the keys of the task it was
-     * revived from, so a step that is retried after a revive reuses its key. Pass it to external APIs that deduplicate requests (payment providers, e-mail
-     * services) so a step that ran but whose checkpoint was not saved is not applied twice.
+     * <p>Inside a workflow step the key is {@code "<workflow>/<runId>/<seq>"}. Inside a {@link Checkpoints} step
+     * (including every method called through {@link Checkpoints#use(Object)}) it is {@code "<topic>:<taskId>:<seq>"}:
+     * the same on every retry of the same step, and different for every step of the task. A revived dead letter runs
+     * under a new task id but keeps the keys of the task it was revived from, so a step that is retried after a revive
+     * reuses its key. Pass it to external APIs that deduplicate requests (payment providers, e-mail services) so a
+     * step that ran but whose result was not recorded is not applied twice.
      *
      * <p>Bound with a {@link ScopedValue}, so it is visible to code the step calls on the same thread, and to
      * structured-concurrency subtasks it forks, but not to unrelated threads.
@@ -25,4 +61,115 @@ public interface Flow {
     static Optional<String> currentIdempotencyKey() {
         return FlowScope.currentIdempotencyKey();
     }
+
+    // -------------------------------------------------------------------------
+    // Identity
+    // -------------------------------------------------------------------------
+
+    UUID runId();
+
+    String workflowName();
+
+    String businessKey();
+
+    /** The {@link WorkflowOptions#version()} the run was started with. */
+    int workflowVersion();
+
+    // -------------------------------------------------------------------------
+    // Steps
+    // -------------------------------------------------------------------------
+
+    /**
+     * Wraps {@code service} in a proxy implementing all of its interfaces, whose method calls are steps named
+     * {@code "Interface.method"}, stored and replayed with the method's generic return type. {@code void} methods
+     * are steps without a result. {@code equals}, {@code hashCode} and {@code toString} are not steps.
+     *
+     * @throws IllegalArgumentException if {@code service} implements no interface
+     */
+    <S> S use(S service);
+
+    /** A step named {@code "step"}; see {@link #step(String, ThrowingSupplier)}. */
+    <T> T step(ThrowingSupplier<T> action) throws Exception;
+
+    /** Runs {@code action} once per run and returns its result; replays return the recorded result. */
+    <T> T step(String name, ThrowingSupplier<T> action) throws Exception;
+
+    /** Like {@link #step(String, ThrowingSupplier)}, storing and replaying the result as {@code type}. */
+    <T> T step(String name, TypeRef<T> type, ThrowingSupplier<T> action) throws Exception;
+
+    /** A step without a result named {@code "run"}. */
+    void run(ThrowingRunnable action) throws Exception;
+
+    /** Runs {@code action} once per run; replays skip it. */
+    void run(String name, ThrowingRunnable action) throws Exception;
+
+    /** A step named {@code "call"}; see {@link #call(String, ThrowingFunction)}. */
+    <T> T call(ThrowingFunction<String, T> action) throws Exception;
+
+    /** Like {@link #step(String, ThrowingSupplier)}, passing the step's idempotency key to {@code action}. */
+    <T> T call(String name, ThrowingFunction<String, T> action) throws Exception;
+
+    /** Like {@link #call(String, ThrowingFunction)}, storing and replaying the result as {@code type}. */
+    <T> T call(String name, TypeRef<T> type, ThrowingFunction<String, T> action) throws Exception;
+
+    /** A step without a result named {@code "call"}. */
+    void callVoid(ThrowingConsumer<String> action) throws Exception;
+
+    /** Like {@link #run(String, ThrowingRunnable)}, passing the step's idempotency key to {@code action}. */
+    void callVoid(String name, ThrowingConsumer<String> action) throws Exception;
+
+    /** A transaction step named {@code "transact"}; see {@link #transact(String, ThrowingFunction)}. */
+    <T> T transact(ThrowingFunction<Connection, T> action) throws Exception;
+
+    /**
+     * Runs {@code action} on a connection to Varde's database inside the transaction that records the step, so its
+     * SQL commits exactly once, together with the journal entry. If {@code action} throws, the transaction rolls
+     * back and nothing is recorded. Do not commit, roll back or close the connection.
+     */
+    <T> T transact(String name, ThrowingFunction<Connection, T> action) throws Exception;
+
+    /** Like {@link #transact(String, ThrowingFunction)}, storing and replaying the result as {@code type}. */
+    <T> T transact(String name, TypeRef<T> type, ThrowingFunction<Connection, T> action) throws Exception;
+
+    /** A transaction step without a result named {@code "transact"}. */
+    void transactVoid(ThrowingConsumer<Connection> action) throws Exception;
+
+    /** Like {@link #transact(String, ThrowingFunction)} for a transaction without a result. */
+    void transactVoid(String name, ThrowingConsumer<Connection> action) throws Exception;
+
+    // -------------------------------------------------------------------------
+    // Deterministic time and randomness
+    // -------------------------------------------------------------------------
+
+    /** The engine clock's time when this call was first made; replays return the same instant. */
+    Instant now();
+
+    /** A random UUID, the same on every replay. */
+    UUID uuid();
+
+    /** A random {@code long}, the same on every replay. */
+    long randomLong();
+
+    // -------------------------------------------------------------------------
+    // Durable timers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Parks the run for {@code duration}, measured from the first time this call was made. The activation ends and
+     * holds no thread or connection while the run waits; the next activation replays up to here and continues.
+     */
+    void sleep(Duration duration);
+
+    /** Parks the run until {@code target} on the engine clock; see {@link #sleep(Duration)}. */
+    void sleepUntil(Instant target);
+
+    // -------------------------------------------------------------------------
+    // Live state
+    // -------------------------------------------------------------------------
+
+    /**
+     * Records {@code value} as the run's current {@code key} state, readable with {@link RunHandle#query(StateKey)}
+     * while the run is in progress; {@code null} removes it. Stored with the engine's codecs.
+     */
+    <V> void publish(StateKey<V> key, @Nullable V value);
 }

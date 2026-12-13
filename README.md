@@ -313,6 +313,57 @@ raw `List`/`Map`/`Optional` from a lambda step needs a `TypeRef`. Checkpointed t
 under the task's subject with `VardeFlows.builder().checkpointCodecs((task, codecs) -> crypto.sealingCodecs(
 VardeCrypto.decrypted(task).subjectId(), "flow_checkpoint:" + task.id()))`.
 
+## Durable Workflows (`varde-flow`)
+
+A workflow is plain Java that survives restarts, retries and long waits. Each run executes in activations: the code
+runs from the start every time, and every `Flow` call that completed before (steps, transactions, `now()`, `uuid()`,
+timers) returns its recorded result from the run's journal (`varde.flow_event`) instead of running again.
+
+```java
+static final WorkflowRef<OrderRequest, Receipt> ORDERS =
+    WorkflowRef.of("order-fulfillment", OrderRequest.class, Receipt.class);
+static final StateKey<String> STAGE = StateKey.of("stage", String.class);
+
+VardeFlows flows = VardeFlows.builder()
+    .workflow(ORDERS, (flow, req) -> {
+        flow.publish(STAGE, "CHARGING");
+        Charge charge = flow.use(payments).charge(req.customerId(), req.totalCents()); // step "Payments.charge"
+        flow.sleep(Duration.ofHours(1));                                                // parks; no thread held
+        Receipt receipt = flow.transact("mark-paid", conn -> orders.markPaid(conn, req.orderId(), charge.id()));
+        flow.publish(STAGE, "DONE");
+        return receipt;
+    })
+    .build();
+
+Varde varde = Varde.builder(dataSource).codecs(jacksonCodecs).configure(flows).build();
+varde.start();
+
+RunHandle<Receipt> run = flows.start(ORDERS, "order-42", request); // joins @Transactional if there is one
+run.query(STAGE);                       // Optional[CHARGING]
+Receipt receipt = run.await(Duration.ofMinutes(5));
+```
+
+- **One activation at a time.** Each workflow gets a `SINGULAR` driver topic `flow.<name>` keyed by the run id. Every
+  journal write is fenced on the run's activation number, so a paused node that lost its lease cannot record anything
+  after a newer activation took over (`FenceLostException`).
+- **Exactly once where it matters.** `transact` runs your SQL in the transaction that records the step. Other steps
+  run at least once and get a deterministic idempotency key (`<workflow>/<runId>/<seq>`) for external APIs.
+- **Determinism is checked.** A call whose kind or name differs from the journal, or code that returns before
+  replaying the whole journal, throws `NonDeterminismException`: the run becomes `STUCK` and its driver task is
+  dead-lettered with the journal kept. Deploy matching code and revive the dead letter to resume.
+- **Failures retry, then fail the run.** When the workflow throws, the activation is retried with
+  `WorkflowOptions.retryPolicy` (replaying completed steps) until it fails `maxAttempts` times in a row without
+  recording progress; the run then ends `FAILED` and `await` throws `FlowFailedException`.
+- **One run per business key.** `KeyUniqueness.FOREVER` (default), `WHILE_OPEN` or `forDuration(window)`; a duplicate
+  start returns the existing run with `created() == false`.
+- **Testing.** `FlowTester.of(flows, ext.tester())` drives runs on `varde-junit`'s movable clock: `drive`, `runToEnd`
+  (skipping timers and backoffs), and `crashAfterEachStep`, which crashes the run after every journal entry and checks
+  that each replay reaches the same result.
+
+Workflow values (input, output, step results, published state) are stored with the engine's codecs. Signals,
+parallel branches, child workflows, sagas and the admin API come in later releases; `RunHandle.await` polls until
+`LISTEN/NOTIFY` wake-ups land.
+
 ## Operations (`VardeAdmin` and `varde-ui`)
 
 `varde.admin()` covers day-one operator work. Every action that makes work runnable announces the affected
@@ -614,7 +665,7 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
-- `varde-flow` — Checkpointed tasks: `VardeFlows.checkpointed(...)` stores each step's result in `varde.flow_checkpoint` so retries and revived dead letters resume after the last completed step; `cp.use(service)` proxies, `step`/`run`/`call`/`callVoid`, deterministic idempotency keys, drift detection and type aliases. Durable workflows follow in later releases.
+- `varde-flow` — Checkpointed tasks: `VardeFlows.checkpointed(...)` stores each step's result in `varde.flow_checkpoint` so retries and revived dead letters resume after the last completed step; `cp.use(service)` proxies, `step`/`run`/`call`/`callVoid`, deterministic idempotency keys, drift detection and type aliases. Durable workflows: `Workflow` lambdas replayed from a fenced journal, with steps, exactly-once `transact`, durable timers, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

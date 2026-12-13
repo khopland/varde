@@ -21,7 +21,7 @@ import org.jspecify.annotations.Nullable;
  * The {@link Checkpoints} of one handler execution: replays stored step results in order and stores new ones.
  * Touches the database only once the handler runs its first step.
  */
-final class CheckpointSession implements Checkpoints {
+final class CheckpointSession implements Checkpoints, StepRunner {
 
     private final Task<?> task;
     private final FlowRuntime runtime;
@@ -54,7 +54,7 @@ final class CheckpointSession implements Checkpoints {
         Objects.requireNonNull(service, "service");
         synchronized (proxies) {
             @SuppressWarnings("unchecked")
-            S proxy = (S) proxies.computeIfAbsent(service, s -> CheckpointProxy.create(this, s));
+            S proxy = (S) proxies.computeIfAbsent(service, s -> StepProxy.create(this, s));
             return proxy;
         }
     }
@@ -116,7 +116,7 @@ final class CheckpointSession implements Checkpoints {
     }
 
     void executeVoid(String name, ThrowingConsumer<String> action) throws Exception {
-        run(name, CheckpointValues.Declared.NONE, true, key -> {
+        runStep(name, CheckpointValues.Declared.NONE, true, key -> {
             action.accept(key);
             return null;
         });
@@ -125,12 +125,17 @@ final class CheckpointSession implements Checkpoints {
     @SuppressWarnings({"unchecked", "NullAway"}) // a step's T may be null when its action returned null
     <T> T execute(String name, CheckpointValues.Declared declared, ThrowingFunction<String, T> action)
         throws Exception {
-        return (T) run(name, declared, false, action::apply);
+        return (T) runStep(name, declared, false, action::apply);
     }
 
-    /** Runs or replays the next step. */
-    @Nullable Object run(String name, CheckpointValues.Declared declared, boolean isVoid,
-                         StepBody action) throws Exception {
+    @Override
+    public String useName() {
+        return "cp.use";
+    }
+
+    @Override
+    public @Nullable Object runStep(String name, CheckpointValues.Declared declared, boolean isVoid,
+                                    StepBody action) throws Exception {
         Objects.requireNonNull(name, "name");
         if (failure != null) {
             throw failure;
@@ -217,12 +222,6 @@ final class CheckpointSession implements Checkpoints {
         } catch (CheckpointException e) {
             throw fail(e);
         }
-    }
-
-    /** A step's work, given the step's idempotency key. */
-    @FunctionalInterface
-    interface StepBody {
-        @Nullable Object run(String idempotencyKey) throws Exception;
     }
 
     private CheckpointException fail(CheckpointException e) {

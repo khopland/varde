@@ -16,37 +16,39 @@ import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
 /**
- * JDK dynamic proxy behind {@link Checkpoints#use(Object)}: every interface method call is a step named
- * {@code "Interface.method"} whose result is stored and replayed with the method's generic return type.
+ * JDK dynamic proxy behind {@link Checkpoints#use(Object)} and {@link Flow#use(Object)}: every interface method call
+ * is a step named {@code "Interface.method"} whose result is stored and replayed with the method's generic return
+ * type.
  */
-final class CheckpointProxy implements InvocationHandler {
+final class StepProxy implements InvocationHandler {
 
-    private final CheckpointSession session;
+    private final StepRunner session;
     private final Object target;
     private final List<Class<?>> interfaces;
 
-    private CheckpointProxy(CheckpointSession session, Object target, List<Class<?>> interfaces) {
+    private StepProxy(StepRunner session, Object target, List<Class<?>> interfaces) {
         this.session = session;
         this.target = target;
         this.interfaces = interfaces;
     }
 
-    static Object create(CheckpointSession session, Object target) {
+    static Object create(StepRunner session, Object target) {
         Set<Class<?>> all = new LinkedHashSet<>();
         for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
             collectInterfaces(c, all);
         }
         if (all.isEmpty()) {
-            throw new IllegalArgumentException("cp.use(...) needs an object that implements an interface; "
-                + target.getClass().getName() + " implements none. Use cp.step(...) for it instead.");
+            String use = session.useName();
+            throw new IllegalArgumentException(use + "(...) needs an object that implements an interface; "
+                + target.getClass().getName() + " implements none. Use a lambda step for it instead.");
         }
         List<Class<?>> interfaces = List.copyOf(all);
         ClassLoader loader = target.getClass().getClassLoader();
         if (loader == null) {
-            loader = CheckpointProxy.class.getClassLoader();
+            loader = StepProxy.class.getClassLoader();
         }
         return Proxy.newProxyInstance(loader, interfaces.toArray(Class<?>[]::new),
-            new CheckpointProxy(session, target, interfaces));
+            new StepProxy(session, target, interfaces));
     }
 
     private static void collectInterfaces(Class<?> type, Set<Class<?>> out) {
@@ -70,11 +72,11 @@ final class CheckpointProxy implements InvocationHandler {
         }
         String name = method.getDeclaringClass().getSimpleName() + "." + method.getName();
         if (method.getReturnType() == void.class) {
-            session.executeVoid(name, _ -> invokeChecked(method, args));
+            session.runStep(name, CheckpointValues.Declared.NONE, true, _ -> invokeChecked(method, args));
             return null;
         }
         CheckpointValues.Declared declared = CheckpointValues.Declared.ofReturnType(returnType(method));
-        return session.run(name, declared, false, _ -> invokeChecked(method, args));
+        return session.runStep(name, declared, false, _ -> invokeChecked(method, args));
     }
 
     /** The method's generic return type, with type variables of generic super-interfaces resolved where possible. */
@@ -136,7 +138,7 @@ final class CheckpointProxy implements InvocationHandler {
             Throwable cause = e.getCause();
             throw cause != null ? cause : e;
         } catch (InaccessibleObjectException e) {
-            throw new IllegalArgumentException("cp.use(...) cannot call " + method + ": " + e.getMessage(), e);
+            throw new IllegalArgumentException(session.useName() + "(...) cannot call " + method + ": " + e.getMessage(), e);
         }
     }
 }

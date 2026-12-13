@@ -4,6 +4,7 @@ import java.util.List;
 
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
+import org.jspecify.annotations.Nullable;
 
 /** Zero-dependency JSON encoders for {@link VardeUiServer} API responses. */
 final class UiJson {

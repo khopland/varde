@@ -31,7 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>Each statement is planned with {@code EXPLAIN (GENERIC_PLAN, FORMAT JSON)}, the plan a pooled prepared
  * statement settles on after its fifth execution. The test fails if any plan sequentially scans a populated
  * table ({@code run_queue}, a {@code task_body} partition, {@code task_attempt_error}), or stops using the index
- * the statement was written for.
+ * the statement was written for. Statements the engine pins with {@link HotPlan} are planned with its settings and
+ * also fail on a bitmap scan of {@code run_queue}.
  *
  * <p>The seed is 1M ready FIFO rows (half with dedup keys), 250k ready SINGULAR rows over 10k keys, 10k active and
  * 20k waiting-retry rows, with bodies over two daily partitions. {@code -Dvarde.planSeedReady=N} resizes it.
@@ -53,7 +54,7 @@ class HotStatementPlanTest {
     private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
-    record Hot(String name, String sql, List<String> expectedIndexes) {
+    record Hot(String name, String sql, List<String> expectedIndexes, boolean pinned) {
         @Override
         public String toString() {
             return name;
@@ -62,32 +63,40 @@ class HotStatementPlanTest {
 
     static List<Hot> hotStatements() {
         return List.of(
-            new Hot("claim FIFO", TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT, List.of("run_queue_fifo_ready_idx")),
-            new Hot("claim FIFO body", TaskClaimer.SQL_CLAIM_FIFO_BODY, List.of("run_queue_fifo_ready_idx")),
-            new Hot("lock SINGULAR shards", TaskClaimer.SQL_LOCK_SHARDS_WITH_CONTEXT, List.of("run_queue_shard_ready_idx")),
-            new Hot("lock SINGULAR shard range", TaskClaimer.SQL_LOCK_SHARDS_RANGE, List.of("run_queue_shard_ready_idx")),
-            new Hot("claim SINGULAR", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_NO_DL,
-                List.of("run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx")),
-            new Hot("claim SINGULAR (block on dead letter)", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_WITH_DL,
-                List.of("run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx")),
-            new Hot("complete and claim FIFO", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO,
-                List.of("run_queue_fifo_ready_idx")),
-            new Hot("complete and lock SINGULAR shards", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR,
-                List.of("run_queue_shard_ready_idx")),
-            new Hot("fail: lock and load policy", TaskFailer.SQL_FAIL_LOCK_AND_LOAD_POLICY, List.of()),
-            new Hot("fail: apply retries", TaskFailer.SQL_FAIL_APPLY_RETRIES, List.of()),
-            new Hot("fail: apply dead letters", TaskFailer.SQL_FAIL_APPLY_DEAD_LETTERS, List.of()),
-            new Hot("fail: apply mixed", TaskFailer.SQL_FAIL_APPLY_MIXED, List.of()),
-            new Hot("heartbeat tick", NodeLeaseStore.SQL_TICK, List.of("run_queue_active_node_idx")),
-            new Hot("heartbeat tick with progress", NodeLeaseStore.SQL_TICK_WITH_PROGRESS,
-                List.of("run_queue_active_node_idx")),
-            new Hot("housekeep: promote and expire", HousekeepingStore.SQL_HOUSEKEEP,
-                List.of("run_queue_sched_idx", "run_queue_ttl_idx")),
-            new Hot("push: single append", TaskPusher.SQL_PUSH_SINGLE_APPEND, List.of()),
-            new Hot("push: batch append", TaskPusher.SQL_PUSH_SIMPLE_BATCH, List.of()),
-            new Hot("push: dedup batch", TaskPusher.SQL_PUSH_DEDUP_BATCH, List.of()),
-            new Hot("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH, List.of())
+            pinned("claim FIFO", TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT, "run_queue_fifo_ready_idx"),
+            pinned("claim FIFO body", TaskClaimer.SQL_CLAIM_FIFO_BODY, "run_queue_fifo_ready_idx"),
+            pinned("lock SINGULAR shards", TaskClaimer.SQL_LOCK_SHARDS_WITH_CONTEXT, "run_queue_shard_ready_idx"),
+            pinned("lock SINGULAR shard range", TaskClaimer.SQL_LOCK_SHARDS_RANGE, "run_queue_shard_ready_idx"),
+            pinned("claim SINGULAR", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_NO_DL,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
+            pinned("claim SINGULAR (block on dead letter)", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_WITH_DL,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
+            pinned("complete and claim FIFO", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO, "run_queue_fifo_ready_idx"),
+            pinned("complete and lock SINGULAR shards", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR,
+                "run_queue_shard_ready_idx"),
+            pinned("complete: finish active", TaskCompleter.SQL_FINISH_ACTIVE_SUCCEEDED),
+            pinned("complete: filter", TaskCompleter.SQL_FILTER),
+            pinned("fail: lock and load policy", TaskFailer.SQL_FAIL_LOCK_AND_LOAD_POLICY),
+            plain("fail: apply retries", TaskFailer.SQL_FAIL_APPLY_RETRIES),
+            plain("fail: apply dead letters", TaskFailer.SQL_FAIL_APPLY_DEAD_LETTERS),
+            plain("fail: apply mixed", TaskFailer.SQL_FAIL_APPLY_MIXED),
+            pinned("heartbeat tick", NodeLeaseStore.SQL_TICK, "run_queue_active_node_idx"),
+            pinned("heartbeat tick with progress", NodeLeaseStore.SQL_TICK_WITH_PROGRESS, "run_queue_active_node_idx"),
+            pinned("housekeep: promote and expire", HousekeepingStore.SQL_HOUSEKEEP, "run_queue_sched_idx", "run_queue_ttl_idx"),
+            plain("push: single append", TaskPusher.SQL_PUSH_SINGLE_APPEND),
+            plain("push: batch append", TaskPusher.SQL_PUSH_SIMPLE_BATCH),
+            plain("push: dedup batch", TaskPusher.SQL_PUSH_DEDUP_BATCH),
+            plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH)
         );
+    }
+
+    /** A statement the engine runs through {@link HotPlan}, so it is planned with {@link HotPlan#SETTINGS}. */
+    private static Hot pinned(String name, String sql, String... expectedIndexes) {
+        return new Hot(name, sql, List.of(expectedIndexes), true);
+    }
+
+    private static Hot plain(String name, String sql, String... expectedIndexes) {
+        return new Hot(name, sql, List.of(expectedIndexes), false);
     }
 
     @BeforeAll
@@ -185,10 +194,11 @@ class HotStatementPlanTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("hotStatements")
     void genericPlanUsesIndexesAndNeverSeqScansTheQueue(Hot hot) throws Exception {
-        JsonNode plan = explainGeneric(hot.sql());
+        JsonNode plan = explainGeneric(hot.sql(), hot.pinned());
         List<String> seqScans = new ArrayList<>();
+        List<String> bitmapScans = new ArrayList<>();
         TreeSet<String> indexes = new TreeSet<>();
-        walk(plan, seqScans, indexes);
+        walk(plan, seqScans, bitmapScans, indexes);
 
         assertThat(seqScans)
             .as("%s must not sequentially scan a populated table; plan:%n%s", hot.name(), plan.toPrettyString())
@@ -196,10 +206,18 @@ class HotStatementPlanTest {
         assertThat(indexes)
             .as("%s must use its indexes; plan:%n%s", hot.name(), plan.toPrettyString())
             .containsAll(hot.expectedIndexes());
+        if (hot.pinned()) {
+            assertThat(bitmapScans)
+                .as("%s must not bitmap scan run_queue; plan:%n%s", hot.name(), plan.toPrettyString())
+                .doesNotContain("run_queue");
+        }
     }
 
-    private static JsonNode explainGeneric(String sql) throws SQLException {
+    private static JsonNode explainGeneric(String sql, boolean pinned) throws SQLException {
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            for (var setting : HotPlan.SETTINGS.entrySet()) {
+                st.execute("SET " + setting.getKey() + " = " + (pinned ? setting.getValue() : "DEFAULT"));
+            }
             try (ResultSet rs = st.executeQuery("EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + numberParameters(sql))) {
                 assertThat(rs.next()).isTrue();
                 return JSON.readTree(rs.getString(1)).get(0).get("Plan");
@@ -207,16 +225,19 @@ class HotStatementPlanTest {
         }
     }
 
-    private static void walk(JsonNode node, List<String> seqScans, TreeSet<String> indexes) {
+    private static void walk(JsonNode node, List<String> seqScans, List<String> bitmapScans, TreeSet<String> indexes) {
         String type = node.path("Node Type").asString();
         if (type.equals("Seq Scan")) {
             seqScans.add(node.path("Relation Name").asString());
+        }
+        if (type.equals("Bitmap Heap Scan")) {
+            bitmapScans.add(node.path("Relation Name").asString());
         }
         if (node.has("Index Name")) {
             indexes.add(node.get("Index Name").asString());
         }
         for (JsonNode child : node.path("Plans")) {
-            walk(child, seqScans, indexes);
+            walk(child, seqScans, bitmapScans, indexes);
         }
     }
 

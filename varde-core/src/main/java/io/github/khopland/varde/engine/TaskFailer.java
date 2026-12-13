@@ -38,6 +38,7 @@ final class TaskFailer {
      * retry policies + DB transaction timestamp in one shot.
      */
     static final String SQL_FAIL_LOCK_AND_LOAD_POLICY = Sql.load("fail/fail_lock_and_load_policy");
+    private static final HotPlan.Pinned FAIL_LOCK_AND_LOAD_POLICY = HotPlan.pin(SQL_FAIL_LOCK_AND_LOAD_POLICY);
 
     /**
      * Leading CTEs shared by every RTT-2 apply statement that records failures: appends one
@@ -107,12 +108,12 @@ final class TaskFailer {
         // RTT 1: Lock matching active rows in ascending task_id order + load topic retry policies + txNow
         List<LockedFailRow> locked = new ArrayList<>(n);
         Instant now = null;
-        try (PreparedStatement ps = conn.prepareStatement(SQL_FAIL_LOCK_AND_LOAD_POLICY)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, FAIL_LOCK_AND_LOAD_POLICY)) {
             ps.setLong(1, clock.offsetMicros());
             ps.setArray(2, conn.createArrayOf("bigint", idArr));
             ps.setArray(3, conn.createArrayOf("int4", claimArr));
             ps.setLong(4, nodeId);
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 while (rs.next()) {
                     Timestamp firstFailTs = rs.getTimestamp(3);
                     TopicRetryRow policy = new TopicRetryRow(

@@ -428,11 +428,15 @@ public final class PostgresProtocol {
     // --- Shared helpers & records ---
 
     static List<ClaimedRow> readClaimedRows(PreparedStatement ps) throws SQLException {
-        List<ClaimedRow> rows = new ArrayList<>();
         try (ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                rows.add(readClaimedRow(rs));
-            }
+            return readClaimedRows(rs);
+        }
+    }
+
+    static List<ClaimedRow> readClaimedRows(ResultSet rs) throws SQLException {
+        List<ClaimedRow> rows = new ArrayList<>();
+        while (rs.next()) {
+            rows.add(readClaimedRow(rs));
         }
         return rows;
     }

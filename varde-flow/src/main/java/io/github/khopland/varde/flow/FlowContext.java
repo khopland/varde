@@ -5,13 +5,20 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import io.github.khopland.varde.Task;
@@ -35,6 +42,9 @@ import org.jspecify.annotations.Nullable;
 final class FlowContext implements Flow, StepRunner {
 
     private static final String TEXT = "text";
+    /** Name of the entry that resolves a wait by its timer or deadline. */
+    private static final String TIMEOUT = "timeout";
+    private static final int SIGNAL_BATCH = 100;
 
     private final WorkflowDefinition<?, ?> def;
     private final FlowRuntime rt;
@@ -364,6 +374,192 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     // -------------------------------------------------------------------------
+    // Signals and composite waits
+    // -------------------------------------------------------------------------
+
+    @Override
+    public <S> @Nullable S await(SignalRef<S> signal) {
+        Objects.requireNonNull(signal, "signal");
+        WaitResult result = awaitAny(List.of(Wait.signal(signal)));
+        if (result instanceof WaitResult.Signalled signalled) {
+            return signalled.payload(signal);
+        }
+        throw new IllegalStateException("A wait without a timer timed out: " + result);
+    }
+
+    @Override
+    public <S> Optional<S> await(SignalRef<S> signal, Duration timeout) {
+        return await(signal, _ -> true, timeout);
+    }
+
+    @Override
+    public <S> Optional<S> await(SignalRef<S> signal, Predicate<? super S> filter, Duration timeout) {
+        Objects.requireNonNull(signal, "signal");
+        WaitResult result = awaitAny(List.of(Wait.signalWhere(signal, filter), Wait.timer(timeout)));
+        return result instanceof WaitResult.Signalled signalled
+            ? Optional.ofNullable(signalled.payload(signal))
+            : Optional.empty();
+    }
+
+    @Override
+    public WaitResult awaitAny(Wait... waits) {
+        Objects.requireNonNull(waits, "waits");
+        return awaitAny(List.of(waits));
+    }
+
+    /**
+     * A wait takes two journal positions: the first records that the wait was reached, with its deadline (so a
+     * {@link Wait#timer} counts from the first visit); the second records how it ended (the received signal, or a
+     * timeout). Both are written together when the wait can be decided at once.
+     */
+    @Override
+    public WaitResult awaitAny(List<Wait> waits) {
+        Objects.requireNonNull(waits, "waits");
+        if (waits.isEmpty()) {
+            throw new IllegalArgumentException("awaitAny needs at least one Wait");
+        }
+        List<Wait.Signal<?>> signals = new ArrayList<>();
+        StringJoiner joined = new StringJoiner("|");
+        for (Wait wait : waits) {
+            switch (Objects.requireNonNull(wait, "wait")) {
+                case Wait.Signal<?> signal -> {
+                    signals.add(signal);
+                    joined.add(signal.ref().name());
+                }
+                case Wait.Timer _ -> joined.add("timer");
+                case Wait.Deadline _ -> joined.add("deadline");
+            }
+        }
+        String name = joined.toString();
+        enter(name);
+        try {
+            int openPosition = ++seq;
+            int resultPosition = ++seq;
+            FlowStore.Event opened = recorded(openPosition, EventKind.WAIT_ANY, name);
+            Instant deadline;
+            List<NewEntry> entries = new ArrayList<>(2);
+            if (opened != null) {
+                String text = text(opened);
+                deadline = text.isEmpty() ? null : Instant.parse(text);
+                FlowStore.Event result = journal.get(resultPosition);
+                if (result != null) {
+                    return replayWait(result, name, signals, deadline);
+                }
+            } else {
+                deadline = deadline(waits, rt.now());
+                entries.add(new NewEntry(openPosition, EventKind.WAIT_ANY, name,
+                    textValue(Instant.class, deadline == null ? "" : deadline.toString()), 0));
+            }
+
+            Candidate match = signals.isEmpty() ? null : nextSignal(signals);
+            Instant now = rt.now();
+            if (match != null) {
+                entries.add(new NewEntry(resultPosition, EventKind.SIGNAL, match.condition().ref().name(),
+                    match.signal().payload(), 0));
+                long signalId = match.signal().id();
+                record(entries, conn -> {
+                    if (!rt.flowStore().consumeSignal(conn, runId, signalId, resultPosition, now)) {
+                        throw new SQLException("Signal " + signalId + " of run " + runId + " was already consumed");
+                    }
+                });
+                return new WaitResult.Signalled(match.condition().ref(), match.payload());
+            }
+            if (deadline != null && !now.isBefore(deadline)) {
+                entries.add(new NewEntry(resultPosition, EventKind.TIMER, TIMEOUT, CheckpointValues.voidResult(), 0));
+                record(entries, null);
+                return new WaitResult.TimedOut(deadline);
+            }
+            if (!entries.isEmpty()) {
+                record(entries, null);
+            }
+            throw abort(ActivationExit.park(deadline == null ? null : Duration.between(now, deadline)));
+        } finally {
+            exit();
+        }
+    }
+
+    private static @Nullable Instant deadline(List<Wait> waits, Instant now) {
+        Instant earliest = null;
+        for (Wait wait : waits) {
+            Instant at = switch (wait) {
+                case Wait.Timer timer -> now.plus(timer.duration());
+                case Wait.Deadline deadline -> deadline.instant();
+                case Wait.Signal<?> _ -> null;
+            };
+            if (at != null && (earliest == null || at.isBefore(earliest))) {
+                earliest = at;
+            }
+        }
+        return earliest;
+    }
+
+    private WaitResult replayWait(FlowStore.Event result, String name, List<Wait.Signal<?>> signals,
+                                  @Nullable Instant deadline) {
+        if (result.kind() == EventKind.SIGNAL) {
+            for (Wait.Signal<?> signal : signals) {
+                if (signal.ref().name().equals(result.name())) {
+                    return new WaitResult.Signalled(signal.ref(), decodeSignal(signal.ref(), result.value()));
+                }
+            }
+        } else if (result.kind() == EventKind.TIMER && TIMEOUT.equals(result.name()) && deadline != null) {
+            return new WaitResult.TimedOut(deadline);
+        }
+        throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name() + "' recorded "
+            + result.kind().describe(result.name()) + " at position " + result.seq() + " as the result of wait '"
+            + name + "', which the workflow no longer waits for"));
+    }
+
+    /** A pending signal one of the waits takes. */
+    private record Candidate(Wait.Signal<?> condition, FlowStore.PendingSignal signal, @Nullable Object payload) {}
+
+    /** The oldest unconsumed signal that one of {@code waits} takes (the first matching wait in order), or null. */
+    private @Nullable Candidate nextSignal(List<Wait.Signal<?>> waits) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Wait.Signal<?> wait : waits) {
+            names.add(wait.ref().name());
+        }
+        String[] wanted = names.toArray(String[]::new);
+        long after = 0;
+        while (true) {
+            List<FlowStore.PendingSignal> batch;
+            try {
+                batch = rt.flowStore().pendingSignals(runId, wanted, after, SIGNAL_BATCH);
+            } catch (SQLException e) {
+                throw abort(new VardeException("Failed to read the signals of run " + runId, e));
+            }
+            for (FlowStore.PendingSignal pending : batch) {
+                after = pending.id();
+                for (Wait.Signal<?> wait : waits) {
+                    if (!wait.ref().name().equals(pending.name())) {
+                        continue;
+                    }
+                    Object payload = decodeSignal(wait.ref(), pending.payload());
+                    if (accepts(wait, payload)) {
+                        return new Candidate(wait, pending, payload);
+                    }
+                }
+            }
+            if (batch.size() < SIGNAL_BATCH) {
+                return null;
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean accepts(Wait.Signal<?> wait, @Nullable Object payload) {
+        return ((Predicate<@Nullable Object>) wait.predicate()).test(payload);
+    }
+
+    private @Nullable Object decodeSignal(SignalRef<?> ref, CheckpointValues.Stored payload) {
+        try {
+            return rt.values().decode("signal '" + ref.name() + "'", payload,
+                CheckpointValues.Declared.exact(ref.payloadType().type()), rt.engineCodecs());
+        } catch (CheckpointException e) {
+            throw abort(e);
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Live state
     // -------------------------------------------------------------------------
 
@@ -429,23 +625,35 @@ final class FlowContext implements Flow, StepRunner {
         }
     }
 
+    /** A journal entry to record. */
+    private record NewEntry(int seq, EventKind kind, String name, CheckpointValues.Stored value, long durationMs) {}
+
     /** Records a new entry in a fenced transaction, with {@code extra} SQL committed together with it. */
     private void record(int position, EventKind kind, String name, CheckpointValues.Stored value, long durationMs,
                         @Nullable SqlAction extra) {
+        record(List.of(new NewEntry(position, kind, name, value, durationMs)), extra);
+    }
+
+    /** Records new entries in one fenced transaction, with {@code extra} SQL committed together with them. */
+    private void record(List<NewEntry> entries, @Nullable SqlAction extra) {
         FlowStore store = rt.flowStore();
         Instant now = rt.now();
+        NewEntry first = entries.getFirst();
         try (Connection conn = store.dataSource().getConnection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
                 if (!store.fence(conn, runId, activation.activation(), now)) {
                     conn.rollback();
-                    throw abort(fenceLost(name));
+                    throw abort(fenceLost(first.name()));
                 }
                 if (extra != null) {
                     extra.run(conn);
                 }
-                store.insertEvent(conn, runId, activation.generation(), position, kind, name, value, durationMs, now);
+                for (NewEntry entry : entries) {
+                    store.insertEvent(conn, runId, activation.generation(), entry.seq(), entry.kind(), entry.name(),
+                        entry.value(), entry.durationMs(), now);
+                }
                 conn.commit();
             } catch (SQLException | RuntimeException e) {
                 rollbackQuietly(conn, e);
@@ -454,7 +662,8 @@ final class FlowContext implements Flow, StepRunner {
                 restoreAutoCommit(conn, autoCommit);
             }
         } catch (SQLException e) {
-            throw abort(new VardeException("Failed to record " + kind.describe(name) + " of run " + runId, e));
+            throw abort(new VardeException("Failed to record " + first.kind().describe(first.name()) + " of run "
+                + runId, e));
         }
         recorded();
     }

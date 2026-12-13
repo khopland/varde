@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * <ol>
  *   <li>Starts the activation (a new fence number); a finished or missing run is a no-op success.</li>
  *   <li>Runs the workflow against the run's journal.</li>
- *   <li>Acts on how it ended: completed (finish the run), parked on a timer ({@code Decision.later}), threw (retry
+ *   <li>Acts on how it ended: completed (finish the run), parked on a timer or signal (finish the task, staging a delayed wake-up), threw (retry
  *       with the workflow's policy, then fail the run), diverged from its journal (mark the run stuck and
  *       dead-letter the task), or lost its fence (stop: a newer activation owns the run).</li>
  * </ol>
@@ -63,7 +63,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         }
         Map<Integer, FlowStore.Event> journal = store.loadEvents(runId, activation.generation());
         FlowContext flow = new FlowContext(def, rt, hooks, task, runId, activation, journal);
-        Outcome outcome = new Outcome(rt, runId, activation.activation());
+        Outcome outcome = new Outcome(rt, task, runId, activation.activation());
 
         I input;
         try {
@@ -122,11 +122,13 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
     /** Records how one activation ended and picks the driver task's decision. */
     private final class Outcome {
         private final FlowRuntime rt;
+        private final Task<String> task;
         private final UUID runId;
         private final long activation;
 
-        Outcome(FlowRuntime rt, UUID runId, long activation) {
+        Outcome(FlowRuntime rt, Task<String> task, UUID runId, long activation) {
             this.rt = rt;
+            this.task = task;
             this.runId = runId;
             this.activation = activation;
         }
@@ -139,16 +141,24 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             return Decision.success();
         }
 
-        Decision exited(ActivationExit exit) throws SQLException {
-            Duration park = exit.park();
-            if (park == null) {
+        /**
+         * Parks the run by finishing the driver task, not with {@code Decision.later}: a later-ed task keeps its place
+         * in the run's {@code SINGULAR} lane, so a signal's wake-up would queue behind it until the timer fired. The
+         * timer's wake-up is instead a delayed {@code COALESCE} task pushed with the completion. A delayed task that
+         * never ran does not block the lane, and a signal's push merges into it and makes it due at once.
+         */
+        Decision exited(ActivationExit exit) {
+            if (exit.isCrash()) {
                 // A simulated crash: run the activation again, as a lease expiry would.
                 return Decision.retryUncounted(Duration.ZERO, new IllegalStateException(exit.getMessage()));
             }
-            if (!rt.flowStore().park(runId, activation, rt.now())) {
-                return superseded();
+            Instant now = rt.now();
+            task.onCommit(conn -> rt.flowStore().park(conn, runId, activation, now));
+            Duration wakeAfter = exit.wakeAfter();
+            if (wakeAfter != null) {
+                task.push(def.wakeUp(runId).delay(wakeAfter).build());
             }
-            return Decision.later(park);
+            return Decision.success();
         }
 
         Decision fenceLost(FenceLostException e) {

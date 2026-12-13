@@ -3,8 +3,10 @@ package io.github.khopland.varde.flow;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.flow.FlowFn.ThrowingConsumer;
@@ -29,7 +31,7 @@ import org.jspecify.annotations.Nullable;
  *       {@link RunStatus#STUCK} and its driver task is dead-lettered with the journal kept.</li>
  *   <li>Put everything that may differ between activations behind the context: other systems in steps
  *       ({@link #use}, {@link #step}, {@link #call}, {@link #transact}), the time in {@link #now()}, random values
- *       in {@link #uuid()} and {@link #randomLong()}, waiting in {@link #sleep}.</li>
+ *       in {@link #uuid()} and {@link #randomLong()}, waiting in {@link #sleep} and {@link #await(SignalRef)}.</li>
  *   <li>Call the context from the workflow's thread only, one call at a time: calls cannot be nested inside a
  *       step.</li>
  *   <li>A step runs at least once: if the process dies after the side effect but before the step was recorded, it
@@ -39,8 +41,8 @@ import org.jspecify.annotations.Nullable;
  *   <li>Results are stored with the engine's {@link io.github.khopland.varde.PayloadCodecs}, typed exactly as in
  *       {@link Checkpoints}: the runtime class of a result is recorded, and a non-empty {@code Collection},
  *       {@code Map} or {@code Optional} needs a generic method return type ({@link #use}) or a {@link TypeRef}.</li>
- *   <li>Do not catch {@link Throwable} or {@link Error} around context calls: timers unwind the workflow code with
- *       an {@code Error} to park the run.</li>
+ *   <li>Do not catch {@link Throwable} or {@link Error} around context calls: timers and waits unwind the workflow
+ *       code with an {@code Error} to park the run.</li>
  * </ul>
  */
 public interface Flow {
@@ -162,6 +164,47 @@ public interface Flow {
 
     /** Parks the run until {@code target} on the engine clock; see {@link #sleep(Duration)}. */
     void sleepUntil(Instant target);
+
+    // -------------------------------------------------------------------------
+    // Signals and composite waits
+    // -------------------------------------------------------------------------
+
+    /**
+     * Waits for the next {@code signal} and returns its payload. Signals queue in the run's inbox
+     * ({@code varde.flow_signal}) in the order they arrived, so a signal sent before the run reached this call is
+     * received at once. While none is there the run parks, holding no thread or connection, until one arrives.
+     */
+    <S> @Nullable S await(SignalRef<S> signal);
+
+    /**
+     * Waits up to {@code timeout} (counted from the first time this call was reached) for the next {@code signal}.
+     * Empty when the timeout passed, and also when the signal's payload is {@code null}: use {@link #awaitAny} to tell
+     * the two apart.
+     */
+    <S> Optional<S> await(SignalRef<S> signal, Duration timeout);
+
+    /**
+     * Like {@link #await(SignalRef, Duration)}, taking only a signal whose payload passes {@code filter}; others stay
+     * in the inbox for later waits.
+     */
+    <S> Optional<S> await(SignalRef<S> signal, Predicate<? super S> filter, Duration timeout);
+
+    /**
+     * Waits until the first of {@code waits} happens: a matching signal arrives ({@link WaitResult.Signalled}, taking
+     * the oldest matching signal in the inbox) or a timer or deadline passes ({@link WaitResult.TimedOut}).
+     *
+     * <pre>{@code
+     * switch (flow.awaitAny(Wait.signal(APPROVAL), Wait.signal(CANCEL), Wait.timer(Duration.ofHours(24)))) {
+     *     case WaitResult.Signalled s when s.is(APPROVAL) -> approve(s.payload(APPROVAL));
+     *     case WaitResult.Signalled s -> cancel();
+     *     case WaitResult.TimedOut t -> expire();
+     * }
+     * }</pre>
+     */
+    WaitResult awaitAny(Wait... waits);
+
+    /** See {@link #awaitAny(Wait...)}. */
+    WaitResult awaitAny(List<Wait> waits);
 
     // -------------------------------------------------------------------------
     // Live state

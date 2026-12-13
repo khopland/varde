@@ -149,44 +149,8 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         Objects.requireNonNull(businessKey, "businessKey");
         Objects.requireNonNull(options, "options");
         WorkflowDefinition<I, O> def = definition(ref);
-        FlowRuntime rt = requireRuntime();
-        Varde varde = requireVarde(rt);
-        Optional<TransactionBinding.ActiveTransaction> active = rt.transactionBinding().current();
-        if (active.isPresent()) {
-            TransactionBinding.ActiveTransaction tx = active.get();
-            Connection conn = tx.connection().orElseThrow(
-                () -> new VardeException("Active transaction is not bound to Varde's DataSource"));
-            Varde.Pusher pusher = varde.on(conn);
-            try {
-                RunHandle<O> run = startOn(rt, conn, pusher, def, businessKey, input, options);
-                tx.afterCommit(pusher::afterCommit);
-                return run;
-            } catch (SQLException e) {
-                throw new VardeException("Failed to start a run of workflow '" + ref.name() + "'", e);
-            }
-        }
-        try (Connection conn = rt.flowStore().dataSource().getConnection()) {
-            boolean autoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                Varde.Pusher pusher = varde.on(conn);
-                RunHandle<O> run = startOn(rt, conn, pusher, def, businessKey, input, options);
-                conn.commit();
-                pusher.afterCommit();
-                return run;
-            } catch (SQLException | RuntimeException e) {
-                try {
-                    conn.rollback();
-                } catch (SQLException suppressed) {
-                    e.addSuppressed(suppressed);
-                }
-                throw e;
-            } finally {
-                conn.setAutoCommit(autoCommit);
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to start a run of workflow '" + ref.name() + "'", e);
-        }
+        return inTransaction("start a run of workflow '" + ref.name() + "'",
+            (rt, conn, pusher) -> startOn(rt, conn, pusher, def, businessKey, input, options));
     }
 
     /**
@@ -212,6 +176,18 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             }
 
             @Override
+            public <S> SignalDelivery signal(UUID runId, SignalRef<S> signal, @Nullable S payload,
+                                             @Nullable String dedupKey) {
+                Objects.requireNonNull(runId, "runId");
+                Objects.requireNonNull(signal, "signal");
+                try {
+                    return signalOn(requireRuntime(), connection, pusher, runId, signal, payload, dedupKey);
+                } catch (SQLException e) {
+                    throw new VardeException("Failed to send signal '" + signal.name() + "' to run " + runId, e);
+                }
+            }
+
+            @Override
             public void afterCommit() {
                 pusher.afterCommit();
             }
@@ -228,7 +204,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             if (found == null || !found.workflow().equals(ref.name())) {
                 return Optional.empty();
             }
-            return Optional.of(new DefaultRunHandle<>(this::requireRuntime, ref, runId, found.businessKey(), false));
+            return Optional.of(new DefaultRunHandle<>(this, ref, runId, found.businessKey(), false));
         } catch (SQLException e) {
             throw new VardeException("Failed to look up run " + runId, e);
         }
@@ -244,9 +220,120 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             if (found == null) {
                 return Optional.empty();
             }
-            return Optional.of(new DefaultRunHandle<>(this::requireRuntime, ref, found.id(), businessKey, false));
+            return Optional.of(new DefaultRunHandle<>(this, ref, found.id(), businessKey, false));
         } catch (SQLException e) {
             throw new VardeException("Failed to look up a run of workflow '" + ref.name() + "'", e);
+        }
+    }
+
+    /** {@link #signal(UUID, SignalRef, Object, String)} without a deduplication key. */
+    public <S> SignalDelivery signal(UUID runId, SignalRef<S> signal, @Nullable S payload) {
+        return signal(runId, signal, payload, null);
+    }
+
+    /**
+     * Sends {@code signal} to run {@code runId}: the signal is stored in the run's inbox ({@code varde.flow_signal})
+     * and the run is woken, in the caller's transaction when the engine's {@link TransactionBinding} has one, otherwise
+     * in a transaction of its own. The run receives it with {@link Flow#await(SignalRef)} or {@link Flow#awaitAny};
+     * signals wait in the inbox until a wait takes them.
+     *
+     * @param dedupKey when not null, a second signal with the same name and key to the same run is dropped
+     *                 ({@link SignalDelivery#DUPLICATE}), for example a webhook's event id
+     */
+    public <S> SignalDelivery signal(UUID runId, SignalRef<S> signal, @Nullable S payload, @Nullable String dedupKey) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(signal, "signal");
+        return inTransaction("send signal '" + signal.name() + "' to run " + runId,
+            (rt, conn, pusher) -> signalOn(rt, conn, pusher, runId, signal, payload, dedupKey));
+    }
+
+    /**
+     * Sends {@code signal} to the newest open run of {@code workflow} for {@code businessKey};
+     * {@link SignalDelivery#RUN_NOT_OPEN} when there is none. See {@link #signal(UUID, SignalRef, Object, String)}.
+     */
+    public <S> SignalDelivery signal(WorkflowRef<?, ?> workflow, String businessKey, SignalRef<S> signal,
+                                     @Nullable S payload, @Nullable String dedupKey) {
+        Objects.requireNonNull(workflow, "workflow");
+        Objects.requireNonNull(businessKey, "businessKey");
+        Objects.requireNonNull(signal, "signal");
+        definition(workflow);
+        return inTransaction("send signal '" + signal.name() + "' to workflow '" + workflow.name() + "'",
+            (rt, conn, pusher) -> {
+                UUID runId = rt.flowStore().findOpenRun(conn, workflow.name(), businessKey);
+                return runId == null
+                    ? SignalDelivery.RUN_NOT_OPEN
+                    : signalOn(rt, conn, pusher, runId, signal, payload, dedupKey);
+            });
+    }
+
+    private <S> SignalDelivery signalOn(FlowRuntime rt, Connection conn, Varde.Pusher pusher, UUID runId,
+                                        SignalRef<S> signal, @Nullable S payload, @Nullable String dedupKey)
+        throws SQLException {
+        FlowStore store = rt.flowStore();
+        FlowStore.RunState run = store.runState(conn, runId);
+        if (run == null || run.status().isTerminal()) {
+            return SignalDelivery.RUN_NOT_OPEN;
+        }
+        WorkflowDefinition<?, ?> def = workflows.get(run.workflow());
+        if (def == null) {
+            throw new IllegalArgumentException("Run " + runId + " belongs to workflow '" + run.workflow()
+                + "', which is not registered with this VardeFlows");
+        }
+        CheckpointValues.Stored encoded = rt.values().encode("signal '" + signal.name() + "'", payload,
+            CheckpointValues.Declared.exact(signal.payloadType().type()), rt.engineCodecs());
+        if (!store.insertSignal(conn, runId, signal.name(), dedupKey, encoded, rt.now())) {
+            return SignalDelivery.DUPLICATE;
+        }
+        // A stuck run keeps its signals for when it is revived; waking it would only dead-letter it again.
+        if (run.status() != RunStatus.STUCK && run.status() != RunStatus.COMPENSATION_FAILED) {
+            pusher.push(def.wakeUp(runId).build());
+        }
+        return SignalDelivery.DELIVERED;
+    }
+
+    /** Work on one connection with a pusher for it. */
+    @FunctionalInterface
+    private interface TxWork<R> {
+        R run(FlowRuntime rt, Connection conn, Varde.Pusher pusher) throws SQLException;
+    }
+
+    /** Runs {@code work} in the caller's bound transaction, or in a new one. */
+    private <R> R inTransaction(String what, TxWork<R> work) {
+        FlowRuntime rt = requireRuntime();
+        Varde varde = requireVarde(rt);
+        try {
+            Optional<TransactionBinding.ActiveTransaction> active = rt.transactionBinding().current();
+            if (active.isPresent()) {
+                TransactionBinding.ActiveTransaction tx = active.get();
+                Connection conn = tx.connection().orElseThrow(
+                    () -> new VardeException("Active transaction is not bound to Varde's DataSource"));
+                Varde.Pusher pusher = varde.on(conn);
+                R result = work.run(rt, conn, pusher);
+                tx.afterCommit(pusher::afterCommit);
+                return result;
+            }
+            try (Connection conn = rt.flowStore().dataSource().getConnection()) {
+                boolean autoCommit = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                try {
+                    Varde.Pusher pusher = varde.on(conn);
+                    R result = work.run(rt, conn, pusher);
+                    conn.commit();
+                    pusher.afterCommit();
+                    return result;
+                } catch (SQLException | RuntimeException e) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException suppressed) {
+                        e.addSuppressed(suppressed);
+                    }
+                    throw e;
+                } finally {
+                    conn.setAutoCommit(autoCommit);
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to " + what, e);
         }
     }
 
@@ -264,7 +351,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             Instant now = rt.now();
             UUID existing = store.findClaimingRun(conn, def.name(), businessKey, now);
             if (existing != null) {
-                return new DefaultRunHandle<>(this::requireRuntime, def.ref(), existing, businessKey, false);
+                return new DefaultRunHandle<>(this, def.ref(), existing, businessKey, false);
             }
             UUID id = UUID.randomUUID();
             FlowStore.NewRun run = new FlowStore.NewRun(id, def.name(), businessKey, uniquenessMode(uniqueness),
@@ -280,7 +367,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                     driver.runAt(options.runAt());
                 }
                 pusher.push(driver.build());
-                return new DefaultRunHandle<>(this::requireRuntime, def.ref(), id, businessKey, true);
+                return new DefaultRunHandle<>(this, def.ref(), id, businessKey, true);
             }
         }
         throw new VardeException("Could not start or find a run of workflow '" + def.name() + "' for key '"
@@ -314,7 +401,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         return testHooks;
     }
 
-    FlowRuntime runtimeForTests() {
+    FlowRuntime runtime() {
         return requireRuntime();
     }
 
@@ -334,6 +421,13 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         }
 
         <I, O> RunHandle<O> start(WorkflowRef<I, O> ref, String businessKey, @Nullable I input, StartOptions options);
+
+        /** Sends a signal on the connection; see {@link VardeFlows#signal(UUID, SignalRef, Object, String)}. */
+        <S> SignalDelivery signal(UUID runId, SignalRef<S> signal, @Nullable S payload, @Nullable String dedupKey);
+
+        default <S> SignalDelivery signal(UUID runId, SignalRef<S> signal, @Nullable S payload) {
+            return signal(runId, signal, payload, null);
+        }
 
         /** Wakes workers for the runs started since the last call; call it after committing the connection. */
         void afterCommit();
@@ -447,10 +541,14 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         return rt;
     }
 
-    /** Unbinds from the engine; the engine also does this on {@link Varde#close()}. */
+    /** Unbinds from the engine and stops the {@code LISTEN} connection of awaits; the engine also does this on {@link Varde#close()}. */
     @Override
     public void close() {
+        FlowRuntime rt = runtime;
         runtime = null;
+        if (rt != null) {
+            rt.watcher().close();
+        }
     }
 
     private final class LifecycleExtension implements TopicExtension {
@@ -471,9 +569,10 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             if (migrateSchema) {
                 store.migrate();
             }
-            runtime = new FlowRuntime(store, new FlowStore(context.dataSource(), schema), values, context.codecs(),
-                checkpointCodecs, context.clock(), context.transactionBinding(),
-                workflows.isEmpty() ? null : context.varde());
+            String doneChannel = context.schema() + "_flow_done";
+            runtime = new FlowRuntime(store, new FlowStore(context.dataSource(), schema, doneChannel), values,
+                context.codecs(), checkpointCodecs, context.clock(), context.transactionBinding(),
+                workflows.isEmpty() ? null : context.varde(), new RunWatcher(context.dataSource(), doneChannel));
         }
 
         @Override

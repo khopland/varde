@@ -4,7 +4,7 @@ package io.github.khopland.varde.flow;
 public enum RunStatus {
     /** Queued for or in an activation. */
     RUNNING((short) 0),
-    /** Parked until a timer fires (and, later, a signal arrives). */
+    /** Parked until a timer fires or a signal arrives. */
     WAITING((short) 1),
     /** Running compensations. */
     COMPENSATING((short) 2),

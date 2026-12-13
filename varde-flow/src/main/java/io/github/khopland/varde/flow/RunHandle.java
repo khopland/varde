@@ -35,8 +35,16 @@ public interface RunHandle<O> {
     /** The value last published under {@code key} with {@link Flow#publish(StateKey, Object)}, or empty. */
     <V> Optional<V> query(StateKey<V> key);
 
+    /** Sends {@code signal} to this run; see {@link VardeFlows#signal(UUID, SignalRef, Object, String)}. */
+    <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload);
+
+    /** Sends {@code signal} once per {@code dedupKey}; see {@link VardeFlows#signal(UUID, SignalRef, Object, String)}. */
+    <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload, String dedupKey);
+
     /**
-     * Waits up to {@code timeout} for the run to finish and returns its output.
+     * Waits up to {@code timeout} for the run to finish and returns its output. Woken by a {@code NOTIFY} from the
+     * node that finished the run (the first await on a node opens one {@code LISTEN} connection), and re-reads the run
+     * at least every second.
      *
      * @throws FlowFailedException if the run failed, was cancelled or was terminated
      * @throws TimeoutException    if the run did not finish in time

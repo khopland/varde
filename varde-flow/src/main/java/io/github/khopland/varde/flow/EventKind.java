@@ -5,7 +5,7 @@ enum EventKind {
     STEP((short) 0, "step"),
     TRANSACT((short) 1, "transaction step"),
     TIMER((short) 2, "timer"),
-    SIGNAL((short) 3, "signal wait"),
+    SIGNAL((short) 3, "signal"),
     NOW((short) 4, "now()"),
     UUID((short) 5, "uuid()"),
     RANDOM((short) 6, "randomLong()"),
@@ -14,7 +14,7 @@ enum EventKind {
     PARALLEL((short) 9, "parallel block"),
     VERSION((short) 10, "version marker"),
     COMPENSATION((short) 11, "compensation"),
-    WAIT_ANY((short) 12, "composite wait"),
+    WAIT_ANY((short) 12, "wait"),
     STATE((short) 13, "publish");
 
     private final short code;

@@ -7,7 +7,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -105,6 +107,36 @@ final class FlowStore {
         UPDATE varde.flow_run SET status = 1, updated_at = ? WHERE id = ? AND activation = ?
         """;
 
+    private static final String RUN_STATUS = """
+        SELECT workflow_name, status FROM varde.flow_run WHERE id = ?
+        """;
+
+    private static final String FIND_OPEN_RUN_BY_KEY = """
+        SELECT id FROM varde.flow_run
+         WHERE workflow_name = ? AND business_key = ? AND status IN %s
+         ORDER BY created_at DESC
+         LIMIT 1
+        """.formatted(OPEN_STATUSES);
+
+    private static final String INSERT_SIGNAL = """
+        INSERT INTO varde.flow_signal (run_id, signal_name, dedup_key, content_type, payload, received_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (run_id, signal_name, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
+        """;
+
+    private static final String PENDING_SIGNALS = """
+        SELECT id, signal_name, content_type, payload
+          FROM varde.flow_signal
+         WHERE run_id = ? AND consumed_at IS NULL AND signal_name = ANY (?) AND id > ?
+         ORDER BY id
+         LIMIT ?
+        """;
+
+    private static final String CONSUME_SIGNAL = """
+        UPDATE varde.flow_signal SET consumed_at = ?, consumed_seq = ?
+         WHERE id = ? AND run_id = ? AND consumed_at IS NULL
+        """;
+
     private static final String RECORD_FAILURE = """
         UPDATE varde.flow_run
            SET failed_activations = failed_activations + ?, error_json = ?::jsonb, updated_at = ?
@@ -116,13 +148,18 @@ final class FlowStore {
         UPDATE varde.flow_run SET status = 7, error_json = ?::jsonb, updated_at = ? WHERE id = ? AND activation = ?
         """;
 
+    /** Finishes a run and tells {@code RunHandle.await} on every node, in one statement. */
     private static final String FINISH = """
-        UPDATE varde.flow_run
-           SET status = ?, output_content_type = ?, output_payload = ?, error_json = ?::jsonb,
-               finished_at = ?, updated_at = ?, expires_at = ?,
-               unique_until = CASE WHEN uniqueness_mode = 2
-                                   THEN ?::timestamptz + unique_window_ms * interval '1 millisecond' END
-         WHERE id = ? AND activation = ?
+        WITH finished AS (
+            UPDATE varde.flow_run
+               SET status = ?, output_content_type = ?, output_payload = ?, error_json = ?::jsonb,
+                   finished_at = ?, updated_at = ?, expires_at = ?,
+                   unique_until = CASE WHEN uniqueness_mode = 2
+                                       THEN ?::timestamptz + unique_window_ms * interval '1 millisecond' END
+             WHERE id = ? AND activation = ?
+            RETURNING id
+        )
+        SELECT pg_notify(?, id::text) FROM finished
         """;
 
     private static final String READ_RESULT = """
@@ -143,14 +180,21 @@ final class FlowStore {
 
     private final DataSource dataSource;
     private final SqlSchema schema;
+    private final String doneChannel;
 
-    FlowStore(DataSource dataSource, SqlSchema schema) {
+    FlowStore(DataSource dataSource, SqlSchema schema, String doneChannel) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.schema = Objects.requireNonNull(schema, "schema");
+        this.doneChannel = Objects.requireNonNull(doneChannel, "doneChannel");
     }
 
     DataSource dataSource() {
         return dataSource;
+    }
+
+    /** The {@code NOTIFY} channel announcing finished runs: {@code <schema>_flow_done}. */
+    String doneChannel() {
+        return doneChannel;
     }
 
     String render(String sql) {
@@ -362,13 +406,85 @@ final class FlowStore {
         }
     }
 
-    /** Marks the run waiting; false when fenced out. */
-    boolean park(UUID runId, long activation, Instant now) throws SQLException {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(render(PARK))) {
+    /** Marks the run waiting on {@code conn} (the driver task's completion transaction), unless fenced out. */
+    void park(Connection conn, UUID runId, long activation, Instant now) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(PARK))) {
             ps.setTimestamp(1, Timestamp.from(now));
             ps.setObject(2, runId);
             ps.setLong(3, activation);
+            ps.executeUpdate();
+        }
+    }
+
+    /** A run's workflow and status, or null when it does not exist. */
+    record RunState(String workflow, RunStatus status) {}
+
+    @Nullable RunState runState(Connection conn, UUID runId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(RUN_STATUS))) {
+            ps.setObject(1, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? new RunState(rs.getString(1), RunStatus.of(rs.getShort(2))) : null;
+            }
+        }
+    }
+
+    /** The newest open run of {@code workflow} for {@code businessKey}. */
+    @Nullable UUID findOpenRun(Connection conn, String workflow, String businessKey) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(FIND_OPEN_RUN_BY_KEY))) {
+            ps.setString(1, workflow);
+            ps.setString(2, businessKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getObject(1, UUID.class) : null;
+            }
+        }
+    }
+
+    /** Stores a signal; false when one with the same name and dedup key was already stored. */
+    boolean insertSignal(Connection conn, UUID runId, String name, @Nullable String dedupKey,
+                         CheckpointValues.Stored payload, Instant now) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(INSERT_SIGNAL))) {
+            ps.setObject(1, runId);
+            ps.setString(2, name);
+            ps.setString(3, dedupKey);
+            ps.setString(4, payload.contentType());
+            ps.setBytes(5, payload.payload());
+            ps.setTimestamp(6, Timestamp.from(now));
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    /** An unconsumed signal. */
+    record PendingSignal(long id, String name, CheckpointValues.Stored payload) {}
+
+    /** Up to {@code limit} unconsumed signals named in {@code names} with ids above {@code afterId}, oldest first. */
+    List<PendingSignal> pendingSignals(UUID runId, String[] names, long afterId, int limit)
+        throws SQLException {
+        List<PendingSignal> signals = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(PENDING_SIGNALS))) {
+            ps.setObject(1, runId);
+            ps.setArray(2, conn.createArrayOf("text", names));
+            ps.setLong(3, afterId);
+            ps.setInt(4, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    byte[] payload = rs.getBytes("payload");
+                    signals.add(new PendingSignal(rs.getLong("id"), rs.getString("signal_name"),
+                        new CheckpointValues.Stored(null, rs.getString("content_type"),
+                            payload != null ? payload : new byte[0])));
+                }
+            }
+        }
+        return signals;
+    }
+
+    /** Marks a signal consumed by the journal entry at {@code seq}; false if it already was. */
+    boolean consumeSignal(Connection conn, UUID runId, long signalId, int seq, Instant now) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(CONSUME_SIGNAL))) {
+            ps.setTimestamp(1, Timestamp.from(now));
+            ps.setInt(2, seq);
+            ps.setLong(3, signalId);
+            ps.setObject(4, runId);
             return ps.executeUpdate() == 1;
         }
     }
@@ -419,7 +535,10 @@ final class FlowStore {
             ps.setTimestamp(8, Timestamp.from(now));
             ps.setObject(9, runId);
             ps.setLong(10, activation);
-            return ps.executeUpdate() == 1;
+            ps.setString(11, doneChannel);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
         }
     }
 

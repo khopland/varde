@@ -2,10 +2,12 @@ package io.github.khopland.varde.flow;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.UUID;
 
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 
@@ -27,6 +29,14 @@ record WorkflowDefinition<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, 
     /** The driver topic; a task's identifier and payload are the run id. */
     TopicRef<String> topic() {
         return TopicRef.of(TOPIC_PREFIX + ref.name(), String.class);
+    }
+
+    /**
+     * A driver task that activates {@code runId}. {@code COALESCE}: it merges into a wake-up of the run that has not run
+     * yet, taking the earlier time, so a run never has more than one pending wake-up.
+     */
+    TaskDraft.Builder<String> wakeUp(UUID runId) {
+        return TaskDraft.builder(topic(), runId.toString()).payload(runId.toString()).coalesce();
     }
 
     /**

@@ -354,15 +354,23 @@ Receipt receipt = run.await(Duration.ofMinutes(5));
 - **Failures retry, then fail the run.** When the workflow throws, the activation is retried with
   `WorkflowOptions.retryPolicy` (replaying completed steps) until it fails `maxAttempts` times in a row without
   recording progress; the run then ends `FAILED` and `await` throws `FlowFailedException`.
+- **Signals and waits.** `flows.signal(runId, APPROVAL, approval, webhookEventId)` (or `run.signal(...)`) stores
+  the signal in the run's inbox and wakes it in the caller's transaction; a repeated deduplication key is dropped.
+  The workflow takes signals in arrival order with `flow.await(APPROVAL)`, `flow.await(APPROVAL, timeout)`, or
+  `flow.awaitAny(Wait.signal(APPROVAL), Wait.signalWhere(AMOUNT, a -> a > 100), Wait.timer(Duration.ofHours(24)))`,
+  which returns a sealed `WaitResult` (`Signalled` or `TimedOut`) for pattern matching. A waiting run holds no thread,
+  connection or queued task unless its wait has a timeout; a signal makes it due at once.
 - **One run per business key.** `KeyUniqueness.FOREVER` (default), `WHILE_OPEN` or `forDuration(window)`; a duplicate
   start returns the existing run with `created() == false`.
 - **Testing.** `FlowTester.of(flows, ext.tester())` drives runs on `varde-junit`'s movable clock: `drive`, `runToEnd`
   (skipping timers and backoffs), and `crashAfterEachStep`, which crashes the run after every journal entry and checks
   that each replay reaches the same result.
 
-Workflow values (input, output, step results, published state) are stored with the engine's codecs. Signals,
-parallel branches, child workflows, sagas and the admin API come in later releases; `RunHandle.await` polls until
-`LISTEN/NOTIFY` wake-ups land.
+`RunHandle.await` is woken by a `NOTIFY` on `<schema>_flow_done` from whichever node finishes the run (the first
+await on a node opens one `LISTEN` connection) and re-reads the run every second as a fallback.
+
+Workflow values (input, output, step results, signal payloads, published state) are stored with the engine's codecs.
+Parallel branches, child workflows, sagas and the admin API come in later releases.
 
 ## Operations (`VardeAdmin` and `varde-ui`)
 
@@ -665,7 +673,7 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
-- `varde-flow` — Checkpointed tasks: `VardeFlows.checkpointed(...)` stores each step's result in `varde.flow_checkpoint` so retries and revived dead letters resume after the last completed step; `cp.use(service)` proxies, `step`/`run`/`call`/`callVoid`, deterministic idempotency keys, drift detection and type aliases. Durable workflows: `Workflow` lambdas replayed from a fenced journal, with steps, exactly-once `transact`, durable timers, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
+- `varde-flow` — Checkpointed tasks: `VardeFlows.checkpointed(...)` stores each step's result in `varde.flow_checkpoint` so retries and revived dead letters resume after the last completed step; `cp.use(service)` proxies, `step`/`run`/`call`/`callVoid`, deterministic idempotency keys, drift detection and type aliases. Durable workflows: `Workflow` lambdas replayed from a fenced journal, with steps, exactly-once `transact`, durable timers, signals and composite waits, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

@@ -72,9 +72,10 @@ public final class FlowTester {
     }
 
     /**
-     * Runs the run to its end, moving the clock forward whenever it waits for a timer or a retry backoff.
+     * Runs the run to its end, moving the clock forward whenever it waits for a timer, a wait's timeout or a retry
+     * backoff.
      *
-     * @throws AssertionError if the run gets stuck, or waits with no activation scheduled
+     * @throws AssertionError if the run gets stuck, or waits for a signal that was not sent
      */
     public <O> RunOutcome<O> runToEnd(RunHandle<O> run) {
         Objects.requireNonNull(run, "run");
@@ -89,9 +90,10 @@ public final class FlowTester {
             }
             Instant due = nextActivation(def, run);
             if (due == null) {
-                throw new AssertionError(run + " is " + status + " with no activation scheduled");
+                throw new AssertionError(run + " is " + status + " with no activation scheduled"
+                    + (status == RunStatus.WAITING ? " (it waits for a signal; send it first)" : ""));
             }
-            Duration wait = Duration.between(flows.runtimeForTests().now(), due);
+            Duration wait = Duration.between(flows.runtime().now(), due);
             if (!wait.isNegative()) {
                 tester.advanceClock(wait.plusMillis(1));
             }
@@ -132,7 +134,7 @@ public final class FlowTester {
 
     private @Nullable Instant nextActivation(WorkflowDefinition<?, ?> def, RunHandle<?> run) {
         try {
-            return flows.runtimeForTests().flowStore().nextDriverRunAt(def.topic().name(), run.id());
+            return flows.runtime().flowStore().nextDriverRunAt(def.topic().name(), run.id());
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the next activation of " + run, e);
         }
@@ -140,7 +142,7 @@ public final class FlowTester {
 
     private @Nullable FlowError error(RunHandle<?> run) {
         try {
-            FlowStore.Result result = flows.runtimeForTests().flowStore().readResult(run.id());
+            FlowStore.Result result = flows.runtime().flowStore().readResult(run.id());
             return result != null ? result.error() : null;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read " + run, e);

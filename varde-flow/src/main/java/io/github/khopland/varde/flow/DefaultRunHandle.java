@@ -2,30 +2,34 @@ package io.github.khopland.varde.flow;
 
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 
 import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
 
-/** {@link RunHandle} reading the run from {@code varde.flow_run}; {@link #awaitOutcome} polls. */
+/**
+ * {@link RunHandle} reading the run from {@code varde.flow_run}. {@link #awaitOutcome} wakes on the run's finish
+ * notification ({@link RunWatcher}) and re-reads the run at least every second.
+ */
 final class DefaultRunHandle<O> implements RunHandle<O> {
 
-    private static final long MIN_POLL_MS = 10;
-    private static final long MAX_POLL_MS = 250;
+    private static final long FALLBACK_POLL_MS = 1_000;
 
-    private final Supplier<FlowRuntime> runtime;
+    private final VardeFlows flows;
     private final WorkflowRef<?, O> workflow;
     private final UUID id;
     private final String businessKey;
     private final boolean created;
 
-    DefaultRunHandle(Supplier<FlowRuntime> runtime, WorkflowRef<?, O> workflow, UUID id, String businessKey,
-                     boolean created) {
-        this.runtime = runtime;
+    DefaultRunHandle(VardeFlows flows, WorkflowRef<?, O> workflow, UUID id, String businessKey, boolean created) {
+        this.flows = flows;
         this.workflow = workflow;
         this.id = id;
         this.businessKey = businessKey;
@@ -64,7 +68,7 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
 
     @Override
     public <V> Optional<V> query(StateKey<V> key) {
-        FlowRuntime rt = runtime.get();
+        FlowRuntime rt = flows.runtime();
         CheckpointValues.Stored stored;
         try {
             stored = rt.flowStore().readState(id, key.name());
@@ -100,25 +104,44 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
     @Override
     public RunOutcome<O> awaitOutcome(Duration timeout) throws TimeoutException, InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
-        long pollMs = MIN_POLL_MS;
+        RunWatcher watcher = flows.runtime().watcher();
         while (true) {
-            RunOutcome<O> outcome = outcomeOf(read());
-            if (outcome != null) {
-                return outcome;
+            // Register before reading, so a finish between the read and the wait is not missed.
+            CompletableFuture<Void> finished = watcher.register(id);
+            try {
+                RunOutcome<O> outcome = outcomeOf(read());
+                if (outcome != null) {
+                    return outcome;
+                }
+                long leftMs = (deadline - System.nanoTime()) / 1_000_000L;
+                if (leftMs <= 0) {
+                    throw new TimeoutException("Run " + id + " of workflow '" + workflow.name()
+                        + "' did not finish within " + timeout + " (status " + status() + ")");
+                }
+                try {
+                    finished.get(Math.min(leftMs, FALLBACK_POLL_MS), TimeUnit.MILLISECONDS);
+                } catch (TimeoutException | ExecutionException e) {
+                    // poll again
+                }
+            } finally {
+                watcher.unregister(id, finished);
             }
-            long leftMs = (deadline - System.nanoTime()) / 1_000_000L;
-            if (leftMs <= 0) {
-                throw new TimeoutException("Run " + id + " of workflow '" + workflow.name() + "' did not finish within "
-                    + timeout + " (status " + status() + ")");
-            }
-            Thread.sleep(Math.min(pollMs, leftMs));
-            pollMs = Math.min(MAX_POLL_MS, pollMs * 2);
         }
+    }
+
+    @Override
+    public <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload) {
+        return flows.signal(id, signal, payload, null);
+    }
+
+    @Override
+    public <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload, String dedupKey) {
+        return flows.signal(id, signal, payload, Objects.requireNonNull(dedupKey, "dedupKey"));
     }
 
     private FlowStore.Result read() {
         try {
-            FlowStore.Result result = runtime.get().flowStore().readResult(id);
+            FlowStore.Result result = flows.runtime().flowStore().readResult(id);
             if (result == null) {
                 throw new VardeException("Run " + id + " of workflow '" + workflow.name() + "' does not exist (it may"
                     + " have been pruned after its retention)");
@@ -148,7 +171,7 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
         if (contentType == null || output == null) {
             return null;
         }
-        FlowRuntime rt = runtime.get();
+        FlowRuntime rt = flows.runtime();
         return (O) rt.values().decode("output of workflow '" + workflow.name() + "'",
             new CheckpointValues.Stored(null, contentType, output),
             CheckpointValues.Declared.exact(workflow.outputType().type()), rt.engineCodecs());

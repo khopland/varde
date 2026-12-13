@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -25,11 +26,16 @@ import java.util.stream.Collectors;
  *       5 s and stalled claims for a minute at a time, until the next vacuum.</li>
  * </ul>
  *
- * <p>The settings travel in the same pipeline as the statement, so pinning costs no round trip: one statement
- * saves the current values and sets {@link #SETTINGS}, then the pinned statement runs, then one statement puts the
- * saved values back. All three are {@code set_config(..., true)}, local to the transaction, so the settings apply to
- * the pinned statement only: not to the commit hooks that run after it in the same transaction, and never to a
- * pooled connection. If the pinned statement fails, the transaction (or the driver's savepoint) rolls them back.
+ * <p>The settings travel in the same pipeline as the statement, so pinning costs no round trip. They are made with
+ * {@code set_config(..., true)}, local to the transaction, so they never reach a pooled connection:
+ * <ul>
+ *   <li>In autocommit the statement's implicit transaction ends right after it, so one statement sets
+ *       {@link #SETTINGS} before it and nothing more is needed.</li>
+ *   <li>In a transaction, one statement saves the current values and sets {@link #SETTINGS}, and one after the pinned
+ *       statement puts the saved values back, so the commit hooks that run next in the same transaction see the
+ *       caller's settings. If the pinned statement fails, the transaction (or the driver's savepoint) rolls them
+ *       back.</li>
+ * </ul>
  * With {@code preferQueryMode=simple} the driver sends the statements separately, so the settings have no effect,
  * but the statement still runs.
  */
@@ -37,6 +43,10 @@ final class HotPlan {
 
     /** The planner settings each pinned statement runs with. */
     static final Map<String, String> SETTINGS = Map.of("plan_cache_mode", "force_generic_plan", "enable_bitmapscan", "off");
+
+    /** Sets {@link #SETTINGS}; enough in autocommit, where the transaction ends with the pinned statement. */
+    private static final String SET = "SELECT " + each(e -> "set_config('" + e.getKey() + "', '" + e.getValue() + "', true)")
+        + ";\n";
 
     /**
      * Saves the current values in {@code varde.hot_plan_saved_*} placeholders, then sets {@link #SETTINGS}. The
@@ -58,12 +68,21 @@ final class HotPlan {
 
     private HotPlan() {}
 
-    /** Returns {@code sql} wrapped in the statements that set {@link #SETTINGS} for it and restore them after. */
-    static String pin(String sql) {
-        return PREFIX + sql.stripTrailing() + SUFFIX;
+    /** A statement as sent in autocommit and in a transaction. */
+    record Pinned(String autoCommit, String inTransaction) {}
+
+    /** Returns {@code sql} with the statements that run it on {@link #SETTINGS}. */
+    static Pinned pin(String sql) {
+        String body = sql.stripTrailing();
+        return new Pinned(SET + body, PREFIX + body + SUFFIX);
     }
 
-    /** Executes a statement built by {@link #pin} and returns the result set of the pinned statement. */
+    /** Prepares the form of {@code pinned} that fits the connection's autocommit mode. */
+    static PreparedStatement prepare(Connection conn, Pinned pinned) throws SQLException {
+        return conn.prepareStatement(conn.getAutoCommit() ? pinned.autoCommit() : pinned.inTransaction());
+    }
+
+    /** Executes a statement prepared by {@link #prepare} and returns the result set of the pinned statement. */
     static ResultSet executeQuery(PreparedStatement ps) throws SQLException {
         ps.execute();
         if (!ps.getMoreResults()) {
@@ -72,7 +91,7 @@ final class HotPlan {
         return ps.getResultSet();
     }
 
-    /** Executes a statement built by {@link #pin} and returns the update count of the pinned statement. */
+    /** Executes a statement prepared by {@link #prepare} and returns the update count of the pinned statement. */
     static int executeUpdate(PreparedStatement ps) throws SQLException {
         ps.execute();
         if (ps.getMoreResults()) {

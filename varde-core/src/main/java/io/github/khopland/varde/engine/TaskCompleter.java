@@ -45,16 +45,16 @@ final class TaskCompleter {
     private static final String SQL_FINISH_ACTIVE_CANCELLED =
         SQL_FINISH_ACTIVE.formatted(BatchSql.track("del", BatchSql.CANCELLED));
 
-    private static final String FINISH_ACTIVE_SUCCEEDED = HotPlan.pin(SQL_FINISH_ACTIVE_SUCCEEDED);
-    private static final String FINISH_ACTIVE_CANCELLED = HotPlan.pin(SQL_FINISH_ACTIVE_CANCELLED);
+    private static final HotPlan.Pinned FINISH_ACTIVE_SUCCEEDED = HotPlan.pin(SQL_FINISH_ACTIVE_SUCCEEDED);
+    private static final HotPlan.Pinned FINISH_ACTIVE_CANCELLED = HotPlan.pin(SQL_FINISH_ACTIVE_CANCELLED);
 
     private int finishActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, short outcomeCode)
             throws SQLException {
         if (taskIds.length == 0) {
             return 0;
         }
-        String sql = outcomeCode == 2 ? FINISH_ACTIVE_CANCELLED : FINISH_ACTIVE_SUCCEEDED;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+        HotPlan.Pinned sql = outcomeCode == 2 ? FINISH_ACTIVE_CANCELLED : FINISH_ACTIVE_SUCCEEDED;
+        try (PreparedStatement ps = HotPlan.prepare(conn, sql)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setLong(3, nodeId);
@@ -65,14 +65,14 @@ final class TaskCompleter {
     }
 
     static final String SQL_FILTER = Sql.load("complete/filter").formatted(BatchSql.track("del", BatchSql.FILTERED));
-    private static final String FILTER = HotPlan.pin(SQL_FILTER);
+    private static final HotPlan.Pinned FILTER = HotPlan.pin(SQL_FILTER);
 
     int filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
             throws SQLException {
         if (taskIds.length == 0) {
             return 0;
         }
-        try (PreparedStatement ps = conn.prepareStatement(FILTER)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, FILTER)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setArray(3, conn.createArrayOf("text", reasons));
@@ -105,8 +105,8 @@ final class TaskCompleter {
     static final String SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR = Sql.load("complete/complete_and_lock_shards_singular").formatted(BatchSql.track("del", BatchSql.SUCCEEDED));
 
     // The statements as sent: each pinned to its generic plan (see HotPlan).
-    private static final String COMPLETE_AND_CLAIM_FIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO);
-    private static final String COMPLETE_AND_LOCK_SHARDS_SINGULAR = HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR);
+    private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO);
+    private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR = HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR);
 
     List<ClaimedRow> completeAndClaim(
         Connection conn,
@@ -217,7 +217,7 @@ final class TaskCompleter {
         Instant txNow = null;
         List<ClaimedRow> rows = new ArrayList<>();
 
-        try (PreparedStatement ps = conn.prepareStatement(COMPLETE_AND_CLAIM_FIFO)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_FIFO)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
@@ -292,7 +292,7 @@ final class TaskCompleter {
         Short[] lockedShards;
         int lastOff;
 
-        try (PreparedStatement ps = conn.prepareStatement(COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);

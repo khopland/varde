@@ -70,7 +70,7 @@ class HotPlanTest {
         try (Connection conn = connect(5); Statement st = conn.createStatement()) {
             conn.setAutoCommit(false);
             st.execute("SAVEPOINT before_pinned");
-            try (PreparedStatement ps = conn.prepareStatement(HotPlan.pin("SELECT 1 / 0"))) {
+            try (PreparedStatement ps = HotPlan.prepare(conn, HotPlan.pin("SELECT 1 / 0"))) {
                 assertThatThrownBy(() -> HotPlan.executeQuery(ps)).isInstanceOf(SQLException.class);
             }
             st.execute("ROLLBACK TO SAVEPOINT before_pinned");
@@ -83,10 +83,17 @@ class HotPlanTest {
     void updateCountComesFromThePinnedStatement() throws Exception {
         try (Connection conn = connect(5); Statement st = conn.createStatement()) {
             st.execute("CREATE TEMP TABLE hot_plan_rows AS SELECT g FROM generate_series(1, 3) g");
-            try (PreparedStatement ps = conn.prepareStatement(HotPlan.pin("DELETE FROM hot_plan_rows WHERE g <= ?"))) {
-                ps.setInt(1, 2);
+            HotPlan.Pinned delete = HotPlan.pin("DELETE FROM hot_plan_rows WHERE g <= ?");
+            try (PreparedStatement ps = HotPlan.prepare(conn, delete)) {
+                ps.setInt(1, 1);
+                assertThat(HotPlan.executeUpdate(ps)).isEqualTo(1);
+            }
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = HotPlan.prepare(conn, delete)) {
+                ps.setInt(1, 3);
                 assertThat(HotPlan.executeUpdate(ps)).isEqualTo(2);
             }
+            conn.rollback();
         }
     }
 
@@ -95,7 +102,7 @@ class HotPlanTest {
         String sql = "SELECT count(*) FROM pg_class WHERE relpages > ? /* hot-plan-test */";
         try (Connection conn = connect(1)) {
             for (int i = 0; i < 8; i++) {
-                try (PreparedStatement ps = conn.prepareStatement(HotPlan.pin(sql))) {
+                try (PreparedStatement ps = HotPlan.prepare(conn, HotPlan.pin(sql))) {
                     ps.setInt(1, i);
                     try (ResultSet rs = HotPlan.executeQuery(ps)) {
                         assertThat(rs.next()).isTrue();
@@ -115,7 +122,7 @@ class HotPlanTest {
     }
 
     private static String pinnedSettings(Connection conn) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(HotPlan.pin(SHOW));
+        try (PreparedStatement ps = HotPlan.prepare(conn, HotPlan.pin(SHOW));
              ResultSet rs = HotPlan.executeQuery(ps)) {
             rs.next();
             return rs.getString(1) + "/" + rs.getString(2);

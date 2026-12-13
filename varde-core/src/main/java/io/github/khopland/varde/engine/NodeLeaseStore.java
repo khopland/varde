@@ -71,8 +71,8 @@ final class NodeLeaseStore {
      */
     static final String SQL_TICK_WITH_PROGRESS = SQL_TICK_HEAD + Sql.load("node/tick_with_progress") + SQL_TICK_TAIL;
 
-    private static final String TICK = HotPlan.pin(SQL_TICK);
-    private static final String TICK_WITH_PROGRESS = HotPlan.pin(SQL_TICK_WITH_PROGRESS);
+    private static final HotPlan.Pinned TICK = HotPlan.pin(SQL_TICK);
+    private static final HotPlan.Pinned TICK_WITH_PROGRESS = HotPlan.pin(SQL_TICK_WITH_PROGRESS);
 
     /**
      * Heartbeat in a single statement (1 wire RTT when run with {@code autoCommit = true}): lease renewal,
@@ -87,7 +87,7 @@ final class NodeLeaseStore {
         Set<Long> cancelled = new HashSet<>();
         List<Long> activeIdList = new ArrayList<>();
         List<Integer> activeClaimList = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(withProgress ? TICK_WITH_PROGRESS : TICK)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, withProgress ? TICK_WITH_PROGRESS : TICK)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, lease.toMillis());
             ps.setLong(3, nodeId);

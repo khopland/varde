@@ -86,6 +86,9 @@ class BenchHarnessTest {
         List<String> series = Files.readAllLines(out.resolve("series.jsonl"), StandardCharsets.UTF_8);
         assertThat(series).hasSizeGreaterThanOrEqualTo(4);
         assertThat(series).anyMatch(l -> l.contains("\"phase\":\"warmup\"")).anyMatch(l -> l.contains("\"phase\":\"run\""));
+        // Each sample says what the database's active sessions were doing; the workers keep some busy
+        assertThat(series).anyMatch(l -> l.contains("\"waits\":{\"") && l.contains("\"oldestXactSeconds\""));
+        assertThat(series).anyMatch(l -> l.contains("\"indexReads\":{") && l.contains("\"fifo_ready_idx\":"));
     }
 
     @Test

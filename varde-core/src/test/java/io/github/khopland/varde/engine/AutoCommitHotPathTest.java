@@ -278,12 +278,12 @@ class AutoCommitHotPathTest {
         }
 
         // The partial batch was completed by the auto-committed E1 statement (no completeBatch + claim pair)
-        assertThat(log.autoCommitted()).contains(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO);
-        assertThat(log.autoCommitted()).contains(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT);
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO));
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT));
         assertThat(log.allExecuted()).noneMatch(AutoCommitHotPathTest::isCompleteBatchSql);
         // No FIFO claim / E1 statement ever paid an explicit COMMIT
         for (List<String> tx : log.committedTxs()) {
-            assertThat(tx).doesNotContain(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO, TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT);
+            assertThat(tx).doesNotContain(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO), HotPlan.pin(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT));
         }
     }
 

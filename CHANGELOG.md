@@ -36,6 +36,16 @@ schema; the release's section says what changed and what to do about it.
   `sealingCodecs(subjectId, context)` encrypts other stored values (such as flow checkpoints) under a
   subject's key.
 
+### Fixed
+
+- `varde-core`: claims no longer stall for up to a minute under sustained load. After an autovacuum
+  `ANALYZE` that saw few ready rows, Postgres could plan a claim as a bitmap scan, which re-reads every
+  dead index entry since the last vacuum on each claim, or as a read-and-sort of the whole ready set.
+  At 1,800 tasks/s that reached 100M index entries read per 5 s. The claim, complete, fail, heartbeat
+  and housekeeping statements now run on their generic plans with bitmap scans off, set
+  transaction-locally in the same round trip, so the settings never reach the application's pooled
+  connections. With `preferQueryMode=simple` the settings are not applied.
+
 ## [0.1.0] - 2026-12-12
 
 The first release. Varde is a Postgres-native durable task queue for Java 25, Postgres 17+,

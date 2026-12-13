@@ -71,6 +71,9 @@ final class NodeLeaseStore {
      */
     static final String SQL_TICK_WITH_PROGRESS = SQL_TICK_HEAD + Sql.load("node/tick_with_progress") + SQL_TICK_TAIL;
 
+    private static final String TICK = HotPlan.pin(SQL_TICK);
+    private static final String TICK_WITH_PROGRESS = HotPlan.pin(SQL_TICK_WITH_PROGRESS);
+
     /**
      * Heartbeat in a single statement (1 wire RTT when run with {@code autoCommit = true}): lease renewal,
      * optional progress flush and active-task / cancel-flag read, all gated on the renewal succeeding.
@@ -84,14 +87,14 @@ final class NodeLeaseStore {
         Set<Long> cancelled = new HashSet<>();
         List<Long> activeIdList = new ArrayList<>();
         List<Integer> activeClaimList = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(withProgress ? SQL_TICK_WITH_PROGRESS : SQL_TICK)) {
+        try (PreparedStatement ps = conn.prepareStatement(withProgress ? TICK_WITH_PROGRESS : TICK)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, lease.toMillis());
             ps.setLong(3, nodeId);
             if (withProgress) {
                 bindProgress(conn, ps, 4, progress);
             }
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 while (rs.next()) {
                     alive = rs.getBoolean(1);
                     now = rs.getTimestamp(2).toInstant();

@@ -5,7 +5,9 @@ import java.time.InstantSource;
 import java.util.Map;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 
@@ -47,6 +49,24 @@ public interface ExtensionContext {
      */
     default Varde varde() {
         throw new UnsupportedOperationException("varde() is not available in this ExtensionContext");
+    }
+
+    /**
+     * The engine's payload codecs: every resolver registered with {@link Varde.Builder#codecs}, followed by
+     * {@link PayloadCodecs#builtIn()}. Companion modules use these to store their own payloads with the same
+     * serialization (and, where a resolver encrypts, the same protection) as task payloads.
+     */
+    default PayloadCodecs codecs() {
+        return PayloadCodecs.builtIn();
+    }
+
+    /**
+     * The engine's {@link TransactionBinding} (for example Spring's {@code @Transactional} bridge), so companion
+     * modules can join the caller's transaction exactly like {@link Varde#push}. {@link TransactionBinding#NONE}
+     * when none is configured.
+     */
+    default TransactionBinding transactionBinding() {
+        return TransactionBinding.NONE;
     }
 
     /** Unmodifiable view of topics actively processed by local workers on this node and their effective options. */

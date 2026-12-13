@@ -283,6 +283,36 @@ poison deliveries by default with operator `skipFailing(...)`), or `LiveSource`.
 `varde-feed-web` (Atom, RSS, JSON Feed, JSON-Seq, NDJSON, SSE, HTTP API), `varde-feed-kafka`, `varde-feed-rabbitmq`,
 `varde-feed-sqs`, or `SqlFeeds` in `varde-feed` itself; use `varde-feed-test` for in-memory sources and TCKs.
 
+## Checkpointed Tasks (`varde-flow`)
+
+`varde-flow` makes a multi-step handler resumable. Each step's result is stored in `varde.flow_checkpoint`; when the
+task runs again (a retry, another node after a lease loss, or a revived dead letter) completed steps return their
+stored result instead of running, and the checkpoints are deleted in the task's success transaction:
+
+```java
+VardeFlows flows = VardeFlows.builder().build();
+
+Varde varde = Varde.builder(dataSource)
+    .codecs(new JacksonPayloadCodecs(mapper))   // checkpoint values use the engine's codecs
+    .configure(flows)
+    .topic(INVOICES, TopicOptions.defaults(), flows.checkpointed((task, cp) -> {
+        byte[] pdf = cp.use(renderer).render(task.payload().id());          // step "PdfRenderer.render"
+        List<Line> lines = cp.use(catalog).lines(task.payload().id());      // generic return type kept
+        String url = cp.call("upload", key -> s3.put(task.identifier(), pdf, key));
+        cp.use(mailer).sendInvoice(task.payload().email(), url);
+        return Decision.success();
+    }))
+    .build();
+```
+
+Steps get a deterministic idempotency key (`<topic>:<taskId>:<seq>`, also `Flow.currentIdempotencyKey()` inside a
+proxied call) for external APIs. Renamed or reordered steps dead-letter the task with a `CheckpointException` rather
+than replay the wrong result; `typeAlias(oldClassName, NewClass.class)` keeps renamed classes replayable; a non-empty
+raw `List`/`Map`/`Optional` from a lambda step needs a `TypeRef`. Checkpointed tasks add no topics, threads or
+`LISTEN` connections. With `varde-crypto`, wrap the handler in `crypto.decryptingTaskHandler(...)` and seal checkpoints
+under the task's subject with `VardeFlows.builder().checkpointCodecs((task, codecs) -> crypto.sealingCodecs(
+VardeCrypto.decrypted(task).subjectId(), "flow_checkpoint:" + task.id()))`.
+
 ## Operations (`VardeAdmin` and `varde-ui`)
 
 `varde.admin()` covers day-one operator work. Every action that makes work runnable announces the affected
@@ -546,7 +576,7 @@ view in that schema instead of `varde`. The name is applied in one place: the en
 statements as they go to the driver, so there is nothing to configure per statement. Two engines with different
 schemas in one database are fully isolated. They have separate tables, separate advisory locks (the lock class is
 salted with a hash of the schema name), and separate `LISTEN/NOTIFY` channels (`<schema>_ready`), so neither one
-claims, wakes, fences or housekeeps the other's tasks. `varde-recurring`, `varde-feed`, and `varde-ui` follow the engine's schema.
+claims, wakes, fences or housekeeps the other's tasks. `varde-recurring`, `varde-feed`, `varde-flow`, and `varde-ui` follow the engine's schema.
 The Spring starter passes it to `varde-crypto` too; in plain Java, pass it to `PostgresKeyStore` and
 `PostgresKeyStore.migrate`.
 
@@ -584,6 +614,7 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
+- `varde-flow` — Checkpointed tasks: `VardeFlows.checkpointed(...)` stores each step's result in `varde.flow_checkpoint` so retries and revived dead letters resume after the last completed step; `cp.use(service)` proxies, `step`/`run`/`call`/`callVoid`, deterministic idempotency keys, drift detection and type aliases. Durable workflows follow in later releases.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

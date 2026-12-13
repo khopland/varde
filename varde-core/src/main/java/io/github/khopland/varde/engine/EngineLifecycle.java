@@ -18,8 +18,10 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.BatchInterceptor;
@@ -200,6 +202,16 @@ final class EngineLifecycle {
                     @Override
                     public Varde varde() {
                 return engine;
+            }
+
+                    @Override
+                    public PayloadCodecs codecs() {
+                return engine.codecs;
+            }
+
+                    @Override
+                    public TransactionBinding transactionBinding() {
+                return engine.transactionBinding;
             }
 
                     @Override

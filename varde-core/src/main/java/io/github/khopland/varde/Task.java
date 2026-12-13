@@ -31,6 +31,15 @@ public interface Task<T> {
     /** Root task id of the lineage chain this task belongs to, or null for a root task. */
     @Nullable Long rootId();
 
+    /**
+     * Id of the dead-lettered task this task was revived from ({@link VardeAdmin#reviveDeadLetters} and
+     * {@link VardeAdmin#reviveWithPayload} give the revived task a new id), or null if it was not revived.
+     * Lets handlers carry per-task state (such as {@code varde-flow} checkpoints) over to the revived task.
+     */
+    default @Nullable Long revivedFrom() {
+        return null;
+    }
+
     /** Monotonic claim fencing token; pass to downstream stores or idempotent APIs. */
     int claimToken();
 

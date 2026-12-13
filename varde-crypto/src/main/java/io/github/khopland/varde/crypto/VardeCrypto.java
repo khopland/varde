@@ -148,6 +148,68 @@ public final class VardeCrypto {
         };
     }
 
+    /**
+     * Like {@link #decryptingHandler}, but hands a plain {@link TaskHandler} a {@link Task} view of the decrypted
+     * task, so handler wrappers written against {@code Task<T>} (such as {@code VardeFlows.checkpointed(...)}) run
+     * unchanged on the encrypted topic. The view carries the decoded payload and forwards everything else, including
+     * {@link Task#onCommit completion hooks} and child pushes, to the wire task; {@link #decrypted(Task)} returns its
+     * subject, raw identifier and sensitive headers. Decisions are scrubbed exactly as in {@link #decryptingHandler}.
+     */
+    public <T> TaskHandler<byte[]> decryptingTaskHandler(TopicRef<T> logicalTopic, TaskHandler<T> handler) {
+        Objects.requireNonNull(handler, "handler");
+        PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
+        return wireTask -> switch (open(logicalTopic, codec, wireTask)) {
+            case Opening.Rejected<T>(Decision rejection) -> rejection;
+            case Opening.Opened<T>(DecryptedTask<T> decrypted) ->
+                handleOne(task -> handler.handle(new DecryptedView<>(task)), decrypted);
+        };
+    }
+
+    /**
+     * Payload codecs that encrypt with {@code subjectId}'s key: each value is encoded by the inner codecs and then
+     * sealed in the same AES-256-GCM envelope as task payloads, bound to {@code context} as associated data (use a
+     * value that names where the bytes are stored, such as {@code "flow_checkpoint:" + task.id()}, so a ciphertext
+     * cannot be moved to another row). Decoding needs the same subject and context. Once the subject is
+     * {@linkplain KeyProvider#shred(String) shredded}, encoding and decoding throw {@link SubjectShreddedException}.
+     *
+     * <p>Companion modules that persist task-derived data (for example {@code varde-flow} checkpoints) use this to
+     * keep that data under the subject's key, so crypto-shredding the subject also makes it unreadable.
+     */
+    public PayloadCodecs sealingCodecs(String subjectId, String context) {
+        Objects.requireNonNull(subjectId, "subjectId");
+        Objects.requireNonNull(context, "context");
+        return type -> {
+            PayloadCodec<?> inner = innerCodecs.codecFor(type);
+            return inner == null ? null : sealing(inner, subjectId, context);
+        };
+    }
+
+    private <T> PayloadCodec<T> sealing(PayloadCodec<T> inner, String subjectId, String context) {
+        return new PayloadCodec<>() {
+            @Override
+            public String contentType() {
+                return "sealed+" + inner.contentType();
+            }
+
+            @Override
+            public byte[] encode(T payload) {
+                byte[] plain = inner.encode(payload);
+                KeyProvider.SubjectKey key = keyProvider.activeKeyFor(subjectId);
+                return EnvelopeCrypto.seal(key, subjectId, context, context, "", Map.of(), plain);
+            }
+
+            @Override
+            public @Nullable T decode(byte[] bytes) {
+                EnvelopeCrypto.DecryptedInner opened = EnvelopeCrypto.open(keyProvider, context, context, bytes);
+                if (!opened.subjectId().equals(subjectId)) {
+                    throw new EnvelopeCrypto.EnvelopeFormatException("Sealed value belongs to a different subject");
+                }
+                byte[] plain = opened.payload();
+                return plain == null ? null : inner.decode(plain);
+            }
+        };
+    }
+
     private <T> Decision handleOne(DecryptedHandler<T> handler, DecryptedTask<T> task) {
         try {
             return scrubDecision(handler.handle(task));
@@ -209,17 +271,19 @@ public final class VardeCrypto {
     }
 
     /**
-     * The decrypted envelope behind a task that {@link #decryptingBatchHandler} handed to its handler:
+     * The decrypted envelope behind a task that {@link #decryptingBatchHandler} or {@link #decryptingTaskHandler}
+     * handed to its handler:
      * the subject, the raw identifier, the decoded payload and the sensitive headers.
      *
-     * @throws IllegalArgumentException if the task did not come from {@link #decryptingBatchHandler}
+     * @throws IllegalArgumentException if the task did not come from {@link #decryptingBatchHandler} or
+     *     {@link #decryptingTaskHandler}
      */
     public static <T> DecryptedTask<T> decrypted(Task<T> task) {
         if (task instanceof DecryptedView<T> view) {
             return view.decrypted;
         }
         throw new IllegalArgumentException(
-            "Task " + task.id() + " was not delivered by VardeCrypto.decryptingBatchHandler");
+            "Task " + task.id() + " was not delivered by VardeCrypto.decryptingBatchHandler or decryptingTaskHandler");
     }
 
     /** Decrypts and decodes one wire task, or decides it when that is impossible. */

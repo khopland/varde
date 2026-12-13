@@ -89,6 +89,68 @@ class BenchHarnessTest {
     }
 
     @Test
+    void rampStepsTheRateAndReportsTheLastHealthyStep(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("ramp");
+        VardeBenchmark.main(new String[] {"--scenario=ramp", "--rate=100", "--ramp-step=100", "--ramp-every=2s",
+            "--duration=6s", "--warmup=1s", "--nodes=1", "--sample-interval=1s", "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        JsonNode steps = summary.get("steps");
+        assertThat(steps).hasSize(3);
+        assertThat(steps.get(0).get("rate").asInt()).isEqualTo(100);
+        assertThat(steps.get(2).get("rate").asInt()).isEqualTo(300);
+        for (JsonNode step : steps) {
+            assertThat(step.get("pushed").asLong()).isPositive();
+            assertThat(step.get("p99Ms").asDouble()).isPositive();
+        }
+        assertThat(summary.get("kneeRate").asInt()).isEqualTo(300);
+        assertThat(summary.get("rampStop").asString()).contains("--duration");
+        assertThat(summary.get("executed").asLong()).isEqualTo(summary.get("pushed").asLong());
+    }
+
+    @Test
+    void retryHeavyMixDeadLettersItsShareAndRunsWithoutListen(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("retry");
+        VardeBenchmark.main(new String[] {"--scenario=retry-heavy", "--duration=4s", "--warmup=1s", "--rate=250",
+            "--nodes=1", "--retry-share=0.2", "--dead-letter-share=0.1", "--listen=false", "--sample-interval=1s",
+            "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        long pushed = summary.get("pushed").asLong();
+        assertThat(summary.get("executed").asLong()).isEqualTo(pushed);
+        assertThat(summary.get("options").get("listen").asBoolean()).isFalse();
+        // 10% dead-letter after two failed attempts, 20% retry once: 0.2 + 2 × 0.1 = 0.4 retries per task
+        assertThat(summary.get("deadLettered").asDouble() / pushed).isCloseTo(0.1, within(0.05));
+        assertThat(summary.get("retried").asDouble() / pushed).isCloseTo(0.4, within(0.1));
+    }
+
+    @Test
+    void presetFlagsReachTheScenarios() {
+        VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(new String[] {"--scenario=ramp", "--ramp-every=1m"});
+        SustainedBenchmark.Ramp ramp = SustainedBenchmark.Ramp.from(cfg.args());
+        assertThat(ramp).isNotNull();
+        assertThat(ramp.step()).isEqualTo(250);
+        assertThat(ramp.every()).isEqualTo(java.time.Duration.ofMinutes(1));
+        assertThat(SustainedBenchmark.Options.from(VardeBenchmark.parseArgs(new String[] {"--scenario=retry-heavy"}),
+            java.time.Duration.ofMinutes(1)).deadLetterShare()).isEqualTo(0.01);
+    }
+
+    @Test
+    void countsHostCpusFromTheKernelList() {
+        assertThat(SustainedBenchmark.countCpus("0-3\n")).isEqualTo(4);
+        assertThat(SustainedBenchmark.countCpus("0-3,6,8-9")).isEqualTo(7);
+        assertThat(SustainedBenchmark.countCpus("0")).isEqualTo(1);
+    }
+
+    @Test
+    void rampRunsOnlyWhereTheWorkersAre() {
+        assertThatThrownBy(() -> VardeBenchmark.main(new String[] {"--scenario=smoke", "--role=producer",
+            "--ramp-step=100"}))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--ramp-step");
+    }
+
+    @Test
     void producerAndWorkerJvmsCoordinateThroughTheDatabaseAndMerge(@TempDir Path tmp) throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             String url = db.dataSource().getJdbcUrl();

@@ -41,6 +41,9 @@ final class Scenarios {
             "30 s at 200/s: checks the load path end to end"));
         p.put("sustained", new Preset(Kind.LOAD, List.of("--duration=10m", "--rate=1000", "--nodes=2"),
             "10 min at 1,000/s, 70/30 FIFO/SINGULAR with 2% retries"));
+        p.put("ramp", new Preset(Kind.LOAD,
+            List.of("--rate=250", "--ramp-step=250", "--ramp-every=5m", "--duration=3h", "--warmup=1m", "--nodes=2"),
+            "Step from 250/s by 250/s every 5 min until p99 or the backlog gives out; reports the knee"));
         p.put("soak-1h", new Preset(Kind.LOAD, List.of("--duration=1h", "--warmup=2m", "--rate=1000", "--nodes=2"),
             "1 h at a fixed rate after 2 min of warmup; set --rate to a share of the knee"));
         p.put("soak-24h", new Preset(Kind.LOAD, List.of("--duration=24h", "--warmup=2m", "--rate=1000", "--nodes=2"),
@@ -51,6 +54,19 @@ final class Scenarios {
         p.put("backlog-10m", new Preset(Kind.LOAD,
             List.of("--seed-ready=10m", "--rate=0", "--nodes=4", "--duration=12h"),
             "Seed 10M ready tasks, then drain them with 4 nodes"));
+        p.put("backlog-live", new Preset(Kind.LOAD,
+            List.of("--seed-ready=2m", "--rate=500", "--nodes=4", "--duration=30m"),
+            "Seed 2M ready tasks, then keep pushing 500/s for 30 min while 4 nodes drain"));
+        p.put("retry-heavy", new Preset(Kind.LOAD,
+            List.of("--duration=1h", "--warmup=2m", "--rate=500", "--nodes=2", "--retry-share=0.19",
+                "--dead-letter-share=0.01"),
+            "1 h with 20% of tasks failing their first attempt and 1% failing twice more into dead letters; "
+                + "set --rate to half the knee"));
+        p.put("contention", new Preset(Kind.LOAD, List.of("--duration=10m", "--warmup=1m", "--rate=1000", "--nodes=1"),
+            "10 min at 1,000/s: repeat with --nodes=2, 4 and 8 and compare the cost per claim"));
+        p.put("rtt", new Preset(Kind.LOAD,
+            List.of("--duration=15m", "--warmup=1m", "--rate=500", "--nodes=2", "--simulated-rtt-ms=1"),
+            "15 min at 500/s with 1 ms added to every round trip; repeat with --simulated-rtt-ms=0 and 5"));
         return Map.copyOf(p);
     }
 

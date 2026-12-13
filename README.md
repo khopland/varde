@@ -659,9 +659,19 @@ the same conditions.
 |---|---|
 | `matrix` (default) | The short end-to-end matrix above on fresh embedded databases |
 | `cost` | A fixed 20,000-task mix (FIFO, retries, `SINGULAR`, `COALESCE`, fan-in batches). It reports WAL record bytes, round trips, statements, commits, index inserts and buffers per task and per claim. These numbers don't depend on the hardware |
+| `singular-sweep` | `SINGULAR` claim cost while 64, 1k or 10k tasks are running, over 100 to 100k keys (`--sweep-active`, `--sweep-keys`). It reports buffers and time per claim for each cell, and how much they grow from the fewest to the most running tasks |
 | `smoke`, `sustained` | 30 s at 200/s, and 10 min at 1,000/s with 2 nodes |
+| `ramp` | Starts at 250/s and adds 250/s every 5 min (`--ramp-step`, `--ramp-every`). It stops when p99 passes `--ramp-max-p99` (1 s), when the ready backlog grows for three steps in a row, or when the producer can't keep up. The knee is the last step with p99 under the limit, under 2 s of backlog and every task pushed |
 | `soak-1h`, `soak-24h` | Fixed-rate load after 2 min of warmup. Set `--rate` to a share of the measured knee |
 | `backlog`, `backlog-10m` | Seed 1M or 10M ready tasks (`--seed-ready`), then drain them with 4 nodes at `--rate=0` |
+| `backlog-live` | Seed 2M ready tasks, then keep pushing 500/s for 30 min while 4 nodes drain |
+| `retry-heavy` | 1 h where 19% of tasks fail their first attempt and 1% fail twice and go to dead letters on the third attempt (`--retry-share`, `--dead-letter-share`). Set `--rate` to half the knee |
+| `contention` | 10 min at 1,000/s on one node. Repeat with `--nodes=2`, `4` and `8` to see whether more nodes raise the cost per claim |
+| `rtt` | 15 min at 500/s with 1 ms added to every round trip. Repeat with `--simulated-rtt-ms=0` and `5` |
+
+Load scenarios take `--singular-share` (default 0.3) and `--retry-share` (0.02) to change the mix. `--listen=false` makes
+the workers poll instead of holding a `LISTEN` connection. Behind a transaction-mode pooler, compare a run with
+`--listen=false` against one without it.
 
 Load scenarios record push-to-start latency in an HdrHistogram. The latency is measured from the intended push time,
 so a stalled producer doesn't hide queueing delay. Every `--sample-interval`, they also sample queue depth, throughput,
@@ -686,6 +696,7 @@ spread between runs of the same side:
 scripts/bench-ab.sh origin/main                   # main vs your working tree (starts a postgres:17 container)
 scripts/bench-ab.sh --runs=5 --fail main HEAD     # two refs, exit 1 on a regression
 scripts/bench-ab.sh --runs=3 HEAD HEAD            # A/A: how noisy is this machine?
+scripts/bench-ab.sh --scenario=singular-sweep --arg=--sweep-active=64,10k origin/main
 ```
 
 `SqlStateMachineRandomTest` (in `varde-junit`) runs seeded random sequences of every state-machine operation

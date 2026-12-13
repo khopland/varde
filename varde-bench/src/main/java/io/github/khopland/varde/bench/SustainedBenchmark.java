@@ -83,7 +83,9 @@ final class SustainedBenchmark {
         Duration statementsInterval,
         int concurrency,
         int batchSize,
-        Duration drainTimeout
+        Duration drainTimeout,
+        double deadLetterShare,
+        boolean listen
     ) {
         Options {
             if (duration.isNegative() || duration.isZero()) {
@@ -101,11 +103,49 @@ final class SustainedBenchmark {
             if (warmup.isNegative() || seedReady < 0) {
                 throw new IllegalArgumentException("warmup and seed-ready must not be negative");
             }
+            if (!(singularShare >= 0 && singularShare <= 1) || retryShare < 0 || deadLetterShare < 0
+                || retryShare + deadLetterShare > 1) {
+                throw new IllegalArgumentException("--singular-share must be in 0..1, and --retry-share plus "
+                    + "--dead-letter-share at most 1");
+            }
+        }
+
+        Options withRate(int newRate) {
+            return new Options(duration, newRate, nodes, singularShare, singularKeys, retryShare, payloadBytes, warmup,
+                seedReady, role, runId, sampleInterval, statementsInterval, concurrency, batchSize, drainTimeout,
+                deadLetterShare, listen);
         }
 
         static Options of(Duration duration, int rate, int nodes) {
             return new Options(duration, rate, Math.max(1, nodes), 0.3, 1_000, 0.02, 256, Duration.ZERO, 0, Role.ALL,
-                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10));
+                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true);
+        }
+
+        /**
+         * The load options from the command line: {@code --singular-share} (0.3), {@code --retry-share} (0.02, fail
+         * the first attempt and retry after 1 s), {@code --dead-letter-share} (0: fail twice, then dead-letter) and
+         * {@code --listen=false} (workers poll instead of holding a {@code LISTEN} connection).
+         */
+        static Options from(VardeBenchmark.Config cfg, Duration duration) {
+            double singular = 0.3;
+            double retry = 0.02;
+            double deadLetter = 0;
+            boolean listen = true;
+            for (String arg : cfg.args()) {
+                String value = arg.substring(arg.indexOf('=') + 1).trim();
+                if (arg.startsWith("--singular-share=")) {
+                    singular = Double.parseDouble(value);
+                } else if (arg.startsWith("--retry-share=")) {
+                    retry = Double.parseDouble(value);
+                } else if (arg.startsWith("--dead-letter-share=")) {
+                    deadLetter = Double.parseDouble(value);
+                } else if (arg.startsWith("--listen=")) {
+                    listen = Boolean.parseBoolean(value);
+                }
+            }
+            return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
+                cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5), 64, 16,
+                Duration.ofMinutes(10), deadLetter, listen);
         }
     }
 
@@ -118,6 +158,60 @@ final class SustainedBenchmark {
     static final byte WARMUP = 0;
     static final byte MEASURED = 1;
     static final byte SEEDED = 2;
+
+    /**
+     * A stepped rate ({@code --ramp-step}): start at {@code --rate}, add {@code step} tasks/s every {@code every}, and
+     * stop at the first step whose p99 is over {@code maxP99Ms}, once the ready backlog has grown by more than a
+     * second of work for three steps in a row, when the producer falls behind, or at {@code --duration}.
+     *
+     * @param step tasks/s added per step
+     * @param every how long each step lasts
+     * @param maxP99Ms the p99 that ends the ramp
+     */
+    record Ramp(int step, Duration every, double maxP99Ms) {
+        Ramp {
+            if (step <= 0 || every.isNegative() || every.isZero() || maxP99Ms <= 0) {
+                throw new IllegalArgumentException("--ramp-step, --ramp-every and --ramp-max-p99 must be positive");
+            }
+        }
+
+        /** {@code --ramp-step=<n>} (required for a ramp), {@code --ramp-every} (5m), {@code --ramp-max-p99} (1000 ms). */
+        static @Nullable Ramp from(List<String> args) {
+            Integer step = null;
+            Duration every = Duration.ofMinutes(5);
+            double maxP99 = 1000;
+            for (String arg : args) {
+                String value = arg.substring(arg.indexOf('=') + 1);
+                if (arg.startsWith("--ramp-step=")) {
+                    step = Integer.parseInt(value.trim());
+                } else if (arg.startsWith("--ramp-every=")) {
+                    every = VardeBenchmark.parseDuration(value);
+                } else if (arg.startsWith("--ramp-max-p99=")) {
+                    maxP99 = Double.parseDouble(value.trim().replace("ms", ""));
+                }
+            }
+            return step == null ? null : new Ramp(step, every, maxP99);
+        }
+    }
+
+    /**
+     * One step of a ramp.
+     *
+     * @param rate tasks/s offered
+     * @param seconds how long the step ran
+     * @param target tasks the step should have pushed
+     * @param pushed tasks it pushed (fewer when the producer fell behind)
+     * @param completedPerSec tasks executed per second during the step
+     * @param p50Ms push-to-start p50 of tasks that started during the step
+     * @param p99Ms push-to-start p99
+     * @param maxMs push-to-start max
+     * @param readyAtEnd ready backlog when the step ended
+     * @param healthy p99 within the limit, backlog under two seconds of work, and nearly every task pushed
+     */
+    record Step(
+        int rate, double seconds, long target, long pushed, double completedPerSec, double p50Ms, double p99Ms,
+        double maxMs, long readyAtEnd, boolean healthy
+    ) {}
 
     record TableStat(
         String table,
@@ -198,6 +292,7 @@ final class SustainedBenchmark {
         long pushed,
         long executed,
         long retried,
+        long deadLettered,
         double drainSecondsAfterStop,
         double p50Ms,
         double p95Ms,
@@ -222,7 +317,10 @@ final class SustainedBenchmark {
         List<WalRecordStat> walWindow,
         List<WalRelationStat> walByRelation,
         List<String> notes,
-        List<Sample> samples
+        List<Sample> samples,
+        List<Step> steps,
+        @Nullable Integer kneeRate,
+        @Nullable String rampStop
     ) {
         double perTask(long value) {
             return value / (double) Math.max(1, executed);
@@ -238,6 +336,7 @@ final class SustainedBenchmark {
         double seconds,
         long executed,
         long retried,
+        long deadLettered,
         int singularOverlaps,
         double p50Ms,
         double p99Ms,
@@ -260,6 +359,10 @@ final class SustainedBenchmark {
     static Report run(VardeBenchmark.Config cfg, Options opt, Bundle bundle, String scenario) throws Exception {
         if (opt.role() == Role.WORKER) {
             throw new IllegalArgumentException("use runWorker for --role=worker");
+        }
+        Ramp ramp = Ramp.from(cfg.args());
+        if (ramp != null && opt.role() != Role.ALL) {
+            throw new IllegalArgumentException("--ramp-step needs --role=all: the ramp reads the workers' latency");
         }
         List<String> notes = Collections.synchronizedList(new ArrayList<>());
         try (VardeBenchmark.BenchDb db = VardeBenchmark.openDb(cfg)) {
@@ -342,12 +445,19 @@ final class SustainedBenchmark {
                 }
 
                 long pushed = 0;
-                if (opt.rate() > 0) {
+                RampOutcome rampOutcome = null;
+                if (ramp != null) {
+                    rampOutcome = ramp(producer, opt, ramp, startEpoch, monitor, workers);
+                    pushed = rampOutcome.pushed();
+                } else if (opt.rate() > 0) {
                     pushed = produce(producer, opt, startEpoch, startEpoch + opt.duration().toNanos(), 0, MEASURED);
                 }
                 long stopNs = System.nanoTime();
                 monitor.phase("drain");
-                Duration drainLimit = opt.rate() > 0 ? opt.drainTimeout() : opt.duration();
+                // A ramp ends past the knee, and a seeded run with live pushes may still hold most of its seed
+                Duration drainLimit = opt.rate() <= 0 ? opt.duration()
+                    : ramp != null ? Duration.ofMinutes(30)
+                    : opt.seedReady() > 0 ? opt.drainTimeout().plus(opt.duration()) : opt.drainTimeout();
                 awaitDrained(ds, drainLimit);
                 double drainSeconds = (System.nanoTime() - stopNs) / 1e9;
                 double seconds = (opt.rate() > 0 ? stopNs : System.nanoTime()) - startNs;
@@ -400,6 +510,7 @@ final class SustainedBenchmark {
                     pushed,
                     executed,
                     workers.retried.get(),
+                    workers.deadLettered.get(),
                     drainSeconds,
                     LatencyRecorder.ms(latency, 50),
                     LatencyRecorder.ms(latency, 95),
@@ -424,7 +535,10 @@ final class SustainedBenchmark {
                     walWindow.records(),
                     walWindow.relations(),
                     List.copyOf(notes),
-                    monitor.samples());
+                    monitor.samples(),
+                    rampOutcome == null ? List.of() : rampOutcome.steps(),
+                    rampOutcome == null ? null : rampOutcome.knee(),
+                    rampOutcome == null ? null : rampOutcome.stop());
                 if (cfg.dropAfter() && cfg.jdbcUrl() != null) {
                     VardeBenchmark.dropSchemas(ds);
                 }
@@ -472,7 +586,7 @@ final class SustainedBenchmark {
             }
             Histogram latency = workers.latency.total();
             return new WorkerReport(scenario, "worker", opt.runId(), nodes.size(), (System.nanoTime() - startNs) / 1e9,
-                workers.executed.get(), workers.retried.get(), workers.overlaps.get(), LatencyRecorder.ms(latency, 50),
+                workers.executed.get(), workers.retried.get(), workers.deadLettered.get(), workers.overlaps.get(), LatencyRecorder.ms(latency, 50),
                 LatencyRecorder.ms(latency, 99), LatencyRecorder.maxMs(latency),
                 latency.getTotalCount() > 0 ? LatencyRecorder.encode(latency) : null, db.roundTrips() - roundTripsBefore,
                 List.copyOf(notes));
@@ -485,6 +599,7 @@ final class SustainedBenchmark {
         final LatencyRecorder latency = new LatencyRecorder();
         final AtomicLong executed = new AtomicLong();
         final AtomicLong retried = new AtomicLong();
+        final AtomicLong deadLettered = new AtomicLong();
         final AtomicInteger overlaps = new AtomicInteger();
         final Set<String> activeKeys = ConcurrentHashMap.newKeySet();
 
@@ -494,13 +609,15 @@ final class SustainedBenchmark {
 
         List<Varde> startNodes(DataSource engineDs, String namePrefix) {
             long retryThreshold = Math.round(opt.retryShare() * 10_000);
-            TaskHandler<byte[]> handler = task -> handle(task, retryThreshold, null);
-            TaskHandler<byte[]> singularHandler = task -> handle(task, retryThreshold, activeKeys);
+            long deadLetterThreshold = retryThreshold + Math.round(opt.deadLetterShare() * 10_000);
+            TaskHandler<byte[]> handler = task -> handle(task, retryThreshold, deadLetterThreshold, null);
+            TaskHandler<byte[]> singularHandler = task -> handle(task, retryThreshold, deadLetterThreshold, activeKeys);
             List<Varde> nodes = new ArrayList<>();
             for (int n = 0; n < opt.nodes(); n++) {
                 Varde node = Varde.builder(engineDs)
                     .nodeName(namePrefix + n)
                     .migrateSchema(false)
+                    .listenNotifications(opt.listen())
                     .topic(FIFO, TopicOptions.builder().concurrency(opt.concurrency()).batchSize(opt.batchSize()).build(),
                         handler)
                     .topic(SINGULAR, TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(opt.concurrency())
@@ -512,21 +629,37 @@ final class SustainedBenchmark {
             return nodes;
         }
 
-        private Decision handle(Task<byte[]> task, long retryThreshold, @Nullable Set<String> keys) {
+        /**
+         * Tasks are bucketed by a hash of their id: below {@code retryThreshold} (of 10,000) the first attempt fails
+         * and retries after a second; from there to {@code deadLetterThreshold} the first two attempts fail and the
+         * third goes to dead letters. Either way the task counts as executed once, when it is finished.
+         */
+        private Decision handle(
+            Task<byte[]> task, long retryThreshold, long deadLetterThreshold, @Nullable Set<String> keys
+        ) {
             if (keys != null && !keys.add(task.identifier())) {
                 overlaps.incrementAndGet();
             }
             try {
                 byte[] payload = task.payload();
                 byte kind = payload != null && payload.length >= PAYLOAD_HEADER ? payload[8] : WARMUP;
+                long bucket = Math.floorMod(task.id() * 0x9E3779B97F4A7C15L, 10_000L);
                 if (task.failures() == 0 && payload != null && kind != WARMUP) {
                     if (kind == MEASURED) {
                         latency.recordSince(ByteBuffer.wrap(payload).getLong());
                     }
-                    if (Math.floorMod(task.id() * 0x9E3779B97F4A7C15L, 10_000L) < retryThreshold) {
+                    if (bucket < deadLetterThreshold) {
                         retried.incrementAndGet();
                         return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
                     }
+                } else if (kind != WARMUP && bucket >= retryThreshold && bucket < deadLetterThreshold) {
+                    if (task.failures() < 2) {
+                        retried.incrementAndGet();
+                        return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
+                    }
+                    deadLettered.incrementAndGet();
+                    executed.incrementAndGet();
+                    return Decision.deadLetter(new IllegalStateException("varde-bench dead letter"));
                 }
                 if (kind != WARMUP) {
                     executed.incrementAndGet();
@@ -545,6 +678,69 @@ final class SustainedBenchmark {
         for (Varde node : nodes) {
             node.close();
         }
+    }
+
+    record RampOutcome(long pushed, List<Step> steps, @Nullable Integer knee, String stop) {}
+
+    /** Runs {@link Ramp} steps from {@code startEpoch}; each step's intended push times follow on from the last. */
+    private static RampOutcome ramp(
+        Varde producer, Options opt, Ramp ramp, long startEpoch, Monitor monitor, WorkerState workers
+    ) throws InterruptedException {
+        List<Step> steps = new ArrayList<>();
+        long endAll = startEpoch + opt.duration().toNanos();
+        long stepStart = startEpoch;
+        int rate = opt.rate();
+        long pushed = 0;
+        int growing = 0;
+        long lastReady = -1;
+        Integer knee = null;
+        String stop;
+        monitor.takeWindow();
+        while (true) {
+            long stepEnd = Math.min(stepStart + ramp.every().toNanos(), endAll);
+            long executedBefore = workers.executed.get();
+            long t0 = System.nanoTime();
+            long n = produce(producer, opt.withRate(rate), stepStart, stepEnd, pushed, MEASURED);
+            pushed += n;
+            monitor.sample();
+            Histogram window = monitor.takeWindow();
+            double seconds = (System.nanoTime() - t0) / 1e9;
+            long ready = monitor.lastReady();
+            long target = (long) ((stepEnd - stepStart) / 1e9 * rate);
+            double p99 = LatencyRecorder.ms(window, 99);
+            boolean producerBehind = n < target * 0.95;
+            boolean healthy = p99 <= ramp.maxP99Ms() && ready <= 2L * rate && !producerBehind;
+            growing = lastReady >= 0 && ready > lastReady + rate ? growing + 1 : 0;
+            Step step = new Step(rate, seconds, target, n, (workers.executed.get() - executedBefore) / seconds,
+                LatencyRecorder.ms(window, 50), p99, LatencyRecorder.maxMs(window), ready, healthy);
+            steps.add(step);
+            System.out.printf(Locale.ROOT, "  step %,6d/s: pushed %,d of %,d, completed %,.0f/s, p50 %.1f ms, p99 %.1f ms, "
+                + "ready %,d%s%n", rate, n, target, step.completedPerSec(), step.p50Ms(), p99, ready,
+                healthy ? "" : "  (over the limit)");
+            if (healthy) {
+                knee = rate;
+            }
+            lastReady = ready;
+            if (p99 > ramp.maxP99Ms()) {
+                stop = String.format(Locale.ROOT, "p99 %.0f ms over %.0f ms at %d/s", p99, ramp.maxP99Ms(), rate);
+                break;
+            }
+            if (growing >= 3) {
+                stop = "ready backlog grew for 3 steps in a row at " + rate + "/s";
+                break;
+            }
+            if (producerBehind) {
+                stop = "the producer could not push " + rate + "/s (" + n + " of " + target + "): the harness is the limit";
+                break;
+            }
+            if (stepEnd >= endAll) {
+                stop = "reached --duration at " + rate + "/s";
+                break;
+            }
+            stepStart = stepEnd;
+            rate += ramp.step();
+        }
+        return new RampOutcome(pushed, List.copyOf(steps), knee, stop);
     }
 
     /**
@@ -651,9 +847,38 @@ final class SustainedBenchmark {
         }
     }
 
+    /**
+     * The load average per CPU of the host. The load average counts every CPU of the host, so it is divided by those
+     * ({@code /sys/devices/system/cpu/online} on Linux), not by the CPUs a container's quota gives this JVM.
+     */
     static double loadAverage() {
         double load = java.lang.management.ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
-        return load < 0 ? -1 : load / Runtime.getRuntime().availableProcessors();
+        return load < 0 ? -1 : load / hostCpus();
+    }
+
+    private static final int HOST_CPUS = readHostCpus();
+
+    static int hostCpus() {
+        return HOST_CPUS;
+    }
+
+    private static int readHostCpus() {
+        try {
+            String online = java.nio.file.Files.readString(java.nio.file.Path.of("/sys/devices/system/cpu/online"));
+            return Math.max(1, countCpus(online));
+        } catch (java.io.IOException | RuntimeException e) {
+            return Runtime.getRuntime().availableProcessors();
+        }
+    }
+
+    /** Counts the CPUs in a kernel CPU list such as {@code 0-3,6,8-9}. */
+    static int countCpus(String list) {
+        int n = 0;
+        for (String part : list.trim().split(",", -1)) {
+            int dash = part.indexOf('-');
+            n += dash < 0 ? 1 : Integer.parseInt(part.substring(dash + 1)) - Integer.parseInt(part.substring(0, dash)) + 1;
+        }
+        return n;
     }
 
     // -------------------------------------------------------------------------------------------------
@@ -762,6 +987,8 @@ final class SustainedBenchmark {
         private final @Nullable Long checkpointOrigin;
         private long lastCompleted = -1;
         private long lastSampleNs;
+        private long lastReady;
+        private final Histogram window = new Histogram(3);
         private final Map<Long, long[]> lastStatements = new HashMap<>();
         private final Map<Long, Double> lastStatementMs = new HashMap<>();
 
@@ -786,6 +1013,18 @@ final class SustainedBenchmark {
             synchronized (samples) {
                 return List.copyOf(samples);
             }
+        }
+
+        /** Latency recorded by the samples since the previous call (call {@link #sample()} first to include now). */
+        synchronized Histogram takeWindow() {
+            Histogram copy = window.copy();
+            window.reset();
+            return copy;
+        }
+
+        /** The ready backlog at the latest sample. */
+        synchronized long lastReady() {
+            return lastReady;
         }
 
         synchronized void sample() {
@@ -838,6 +1077,8 @@ final class SustainedBenchmark {
                 lastCompleted = completed;
                 lastSampleNs = now;
                 Histogram h = latency.interval();
+                window.add(h);
+                lastReady = ready;
                 Long cp = checkpoints(ds);
                 Long cpOrigin = checkpointOrigin;
                 Sample s = new Sample((now - originNs) / 1e9, phase, ready, active, scheduled, rate,
@@ -1243,8 +1484,9 @@ final class SustainedBenchmark {
             System.out.printf(Locale.ROOT, "Warmed up for %.1f s (not measured)%n", r.warmupSeconds());
         }
         System.out.printf(Locale.ROOT,
-            "Pushed %,d, executed %,d (%.0f/s), retried %,d, drained %.1f s after the producer stopped%n",
-            r.pushed(), r.executed(), r.executed() / Math.max(0.001, r.seconds()), r.retried(), r.drainSecondsAfterStop());
+            "Pushed %,d, executed %,d (%.0f/s), retried %,d, dead-lettered %,d, drained %.1f s after the producer stopped%n",
+            r.pushed(), r.executed(), r.executed() / Math.max(0.001, r.seconds()), r.retried(), r.deadLettered(),
+            r.drainSecondsAfterStop());
         System.out.printf(Locale.ROOT,
             "Push-to-start latency (from intended push time): p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, p99.9 %.1f ms, max %.1f ms%n",
             r.p50Ms(), r.p95Ms(), r.p99Ms(), r.p999Ms(), r.maxMs());
@@ -1255,6 +1497,10 @@ final class SustainedBenchmark {
             r.perTask(r.transactions()), r.perTask(r.roundTrips()), r.perTask(r.walBytes()), r.perTask(r.walRecords()),
             r.perTask(r.walFpi()));
         System.out.printf(Locale.ROOT, "task_outcome rows purged by purgeShortRetention: %,d%n", r.purgedOutcomeRows());
+        if (!r.steps().isEmpty()) {
+            System.out.printf(Locale.ROOT, "Ramp: %d steps, stopped because %s. Knee (last healthy step): %s%n",
+                r.steps().size(), r.rampStop(), r.kneeRate() == null ? "none" : r.kneeRate() + " tasks/s");
+        }
 
         if (!r.functions().isEmpty()) {
             System.out.println();

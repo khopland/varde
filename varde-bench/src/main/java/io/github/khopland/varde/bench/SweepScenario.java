@@ -1,5 +1,8 @@
 package io.github.khopland.varde.bench;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -177,11 +180,18 @@ final class SweepScenario {
         AtomicLong measuredOnHolder = new AtomicLong();
         AtomicLong executed = new AtomicLong();
 
-        // The holder node: exactly `active` slots, all taken by holder tasks that wait for `release`
+        // The holder tasks go in first, then the holder node starts with exactly `active` slots, each claiming one
+        // task. batchSize 1 matters: a worker loop runs its whole claimed batch before it claims again, so a loop
+        // that got a partial batch of tasks that never finish would leave its other slots empty for good.
+        List<TaskDraft<byte[]>> holders = new ArrayList<>(active);
+        for (int i = 0; i < active; i++) {
+            holders.add(TaskDraft.of(topic, "h-" + i, payload));
+        }
+        push(producer, holders);
         Varde holder = node(db, "bench-sweep-holder", topic, TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
             .concurrency(active)
-            .batchSize(Math.min(active, 256))
+            .batchSize(1)
             .pollInterval(Duration.ofMillis(200))
             .batchDeadline(Duration.ofHours(2))
             .build(), task -> {
@@ -197,11 +207,6 @@ final class SweepScenario {
         holder.start();
         Varde measurer = null;
         try {
-            List<TaskDraft<byte[]>> holders = new ArrayList<>(active);
-            for (int i = 0; i < active; i++) {
-                holders.add(TaskDraft.of(topic, "h-" + i, payload));
-            }
-            push(producer, holders);
             await("holders of " + topic.name(), holding, active, Duration.ofMinutes(10));
 
             List<TaskDraft<byte[]>> measured = new ArrayList<>(opt.tasks());
@@ -209,6 +214,9 @@ final class SweepScenario {
                 measured.add(TaskDraft.of(topic, "m-" + (i % keys), payload));
             }
             push(producer, measured);
+            // Every cell starts from the same state: no dead rows left by earlier cells, and statistics that know
+            // about the rows just pushed. Without this a cell's cost depended on the cells that ran before it.
+            vacuumAnalyze(db);
 
             measurer = node(db, "bench-sweep-measure", topic, TopicOptions.builder()
                 .ordering(Ordering.SINGULAR)
@@ -238,6 +246,13 @@ final class SweepScenario {
             }
             release.countDown();
             holder.close();
+        }
+    }
+
+    private static void vacuumAnalyze(VardeBenchmark.BenchDb db) throws SQLException {
+        try (Connection c = db.raw().getConnection(); Statement st = c.createStatement()) {
+            c.setAutoCommit(true);
+            st.execute("VACUUM (ANALYZE) varde.run_queue, varde.task_body");
         }
     }
 

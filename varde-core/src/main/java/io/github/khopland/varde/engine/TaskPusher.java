@@ -93,6 +93,12 @@ final class TaskPusher {
     }
 
     List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
+        return pushBatch(conn, topicId, items, null, false);
+    }
+
+    List<PushResult> pushBatch(
+        Connection conn, short topicId, List<EncodedPush> items, @Nullable Long batchId, boolean held
+    ) throws SQLException {
         if (items.isEmpty()) {
             return List.of();
         }
@@ -102,7 +108,7 @@ final class TaskPusher {
         if (items.size() == 1) {
             EncodedPush only = items.getFirst();
             if (only.dedupKey() == null && !only.coalescable()) {
-                return List.of(pushSingleAppend(conn, topicId, only, offsetMicros));
+                return List.of(pushSingleAppend(conn, topicId, only, offsetMicros, batchId, held));
             }
         }
 
@@ -138,7 +144,7 @@ final class TaskPusher {
 
         // Pure plain-append batch fast path (avoids intermediate IndexedItem wrapper allocation overhead)
         if (kindCount == 1 && kindOrder[0] == KIND_APPEND) {
-            return pushSimpleBatch(conn, topicId, items, offsetMicros);
+            return pushSimpleBatch(conn, topicId, items, offsetMicros, batchId, held);
         }
 
         PushResult[] results = new PushResult[items.size()];
@@ -148,13 +154,13 @@ final class TaskPusher {
                     List<IndexedItem> part = java.util.Objects.requireNonNull(appends);
                     if (part.size() == 1) {
                         IndexedItem single = part.getFirst();
-                        results[single.originalIdx()] = pushSingleAppend(conn, topicId, single.item(), offsetMicros);
+                        results[single.originalIdx()] = pushSingleAppend(conn, topicId, single.item(), offsetMicros, batchId, held);
                     } else {
                         List<EncodedPush> raw = new ArrayList<>(part.size());
                         for (IndexedItem ii : part) {
                             raw.add(ii.item());
                         }
-                        List<PushResult> sub = pushSimpleBatch(conn, topicId, raw, offsetMicros);
+                        List<PushResult> sub = pushSimpleBatch(conn, topicId, raw, offsetMicros, batchId, held);
                         for (int j = 0; j < part.size(); j++) {
                             results[part.get(j).originalIdx()] = sub.get(j);
                         }
@@ -173,7 +179,9 @@ final class TaskPusher {
         Connection conn,
         short topicId,
         EncodedPush e,
-        long offsetMicros
+        long offsetMicros,
+        @Nullable Long batchId,
+        boolean held
     ) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(SQL_PUSH_SINGLE_APPEND)) {
             ps.setLong(1, offsetMicros);
@@ -196,6 +204,8 @@ final class TaskPusher {
             setNullableLong(ps, 14, e.ttlMicros());
             ps.setShort(15, topicId);
             ps.setShort(16, topicId);
+            ps.setBoolean(17, held);
+            setNullableLong(ps, 18, batchId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED);
@@ -208,7 +218,9 @@ final class TaskPusher {
         Connection conn,
         short topicId,
         List<EncodedPush> items,
-        long offsetMicros
+        long offsetMicros,
+        @Nullable Long batchId,
+        boolean held
     ) throws SQLException {
         int n = items.size();
         String[] identifiers = new String[n];
@@ -257,6 +269,8 @@ final class TaskPusher {
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
             ps.setShort(15, topicId);
             ps.setShort(16, topicId);
+            ps.setBoolean(17, held);
+            setNullableLong(ps, 18, batchId);
 
             List<PushResult> results = new ArrayList<>(n);
             try (ResultSet rs = ps.executeQuery()) {

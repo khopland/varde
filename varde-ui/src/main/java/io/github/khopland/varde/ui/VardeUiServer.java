@@ -7,16 +7,20 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
@@ -52,17 +56,21 @@ public final class VardeUiServer implements AutoCloseable {
     private static final String HTML_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.html";
     private static final String JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
     private static final String CSRF_HEADER = "X-Varde-Csrf";
-    /** Open upper bound for outcome queries without {@code to}; any real completion time is before it. */
-    private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
+    private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
+    private static final Duration DEFAULT_COUNTS_WINDOW = Duration.ofHours(24);
+    private static final Duration CLOCK_SKEW_MARGIN = Duration.ofHours(1);
+    private static final int UI_QUERY_TIMEOUT_SECONDS = 5;
 
     private final Varde varde;
     private final DataSource dataSource;
     private final String host;
+    private final boolean configuredIsLoopback;
     private final int configuredPort;
     private final @Nullable Predicate<HttpExchange> authorizer;
     private final Semaphore inFlightRequests;
     private final byte[] indexHtml;
     private final byte[] appJs;
+    private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
 
     private @Nullable HttpServer server;
     private @Nullable ExecutorService executor;
@@ -72,6 +80,7 @@ public final class VardeUiServer implements AutoCloseable {
         this.varde = b.varde;
         this.dataSource = SqlSchema.of(varde.schema()).wrap(b.dataSource);
         this.host = b.host;
+        this.configuredIsLoopback = UiHttp.isLoopbackHost(b.host);
         this.configuredPort = b.port;
         this.authorizer = b.authorizer;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
@@ -87,7 +96,7 @@ public final class VardeUiServer implements AutoCloseable {
         if (server != null) {
             return;
         }
-        if (authorizer == null && !UiHttp.isLoopbackHost(host)) {
+        if (authorizer == null && !configuredIsLoopback) {
             throw new IllegalStateException(
                 "Refusing to start VardeUiServer on non-loopback host '" + host + "' without an explicit authorizer");
         }
@@ -140,8 +149,8 @@ public final class VardeUiServer implements AutoCloseable {
         // Not try-with-resources: that would close the exchange before the catch blocks could send 400/500
         try {
             // Validate Host & Origin headers on every request to block DNS rebinding & cross-site requests
-            if (!UiHttp.isAllowedHost(ex.getRequestHeaders().getFirst("Host"), host, boundPort)
-                || !UiHttp.isAllowedOrigin(ex.getRequestHeaders().getFirst("Origin"), host, boundPort)) {
+            if (!UiHttp.isAllowedHost(ex.getRequestHeaders().getFirst("Host"), host, configuredIsLoopback, boundPort)
+                || !UiHttp.isAllowedOrigin(ex.getRequestHeaders().getFirst("Origin"), host, configuredIsLoopback, boundPort)) {
                 UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
                 return;
             }
@@ -219,7 +228,7 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         if ("/api/topics".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.topics(listTopicSummaries()));
+            UiHttp.sendJson(ex, 200, UiJson.topics(listTopicSummariesCoalesced()));
             return true;
         }
         if ("/api/nodes".equals(path)) {
@@ -253,7 +262,7 @@ public final class VardeUiServer implements AutoCloseable {
         if (deadLetterTopic != null) {
             String topic = UiHttp.decodePathSegment(deadLetterTopic);
             int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.deadLetters(varde.admin().deadLetters(topic, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.deadLetterRows(listDeadLetterSummaries(topic, limit)));
             return true;
         }
         String outcomeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcomes");
@@ -270,16 +279,25 @@ public final class VardeUiServer implements AutoCloseable {
             VardeAdmin.OutcomeCursor before = beforeAt == null
                 ? null
                 : new VardeAdmin.OutcomeCursor(beforeAt, beforeId == null ? Long.MAX_VALUE : Long.parseLong(beforeId));
-            Instant from = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "from"), Instant.EPOCH);
-            Instant to = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "to"), OPEN_END);
+            Instant now = Instant.now();
+            Instant rawFrom = UiHttp.parseQueryInstant(query, "from");
+            Instant rawTo = UiHttp.parseQueryInstant(query, "to");
+            Instant anchor = beforeAt != null && beforeAt.isBefore(now) ? beforeAt : now;
+            Instant from = rawFrom != null ? rawFrom : anchor.minus(DEFAULT_OUTCOMES_WINDOW);
+            Instant defaultTo = now.plus(CLOCK_SKEW_MARGIN);
+            Instant to = rawTo != null ? rawTo : (from.isAfter(defaultTo) ? from : defaultTo);
             UiHttp.sendJson(ex, 200, UiJson.outcomes(varde.admin().outcomes(topic, from, to, outcome, before, limit)));
             return true;
         }
         String countsTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcome-counts");
         if (countsTopic != null) {
             String query = ex.getRequestURI().getRawQuery();
-            Instant from = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "from"), Instant.EPOCH);
-            Instant to = Objects.requireNonNullElse(UiHttp.parseQueryInstant(query, "to"), OPEN_END);
+            Instant now = Instant.now();
+            Instant rawFrom = UiHttp.parseQueryInstant(query, "from");
+            Instant rawTo = UiHttp.parseQueryInstant(query, "to");
+            Instant from = rawFrom != null ? rawFrom : now.minus(DEFAULT_COUNTS_WINDOW);
+            Instant defaultTo = now.plus(CLOCK_SKEW_MARGIN);
+            Instant to = rawTo != null ? rawTo : (from.isAfter(defaultTo) ? from : defaultTo);
             UiHttp.sendJson(ex, 200, UiJson.outcomeCounts(
                 varde.admin().outcomeCounts(UiHttp.decodePathSegment(countsTopic), from, to)));
             return true;
@@ -386,6 +404,69 @@ public final class VardeUiServer implements AutoCloseable {
         return false;
     }
 
+    /** Single-flight coalescing so concurrent browser tabs share one topic-summary DB query with zero staleness. */
+    private List<UiJson.TopicRow> listTopicSummariesCoalesced() {
+        while (true) {
+            CompletableFuture<List<UiJson.TopicRow>> existing = topicsInFlight.get();
+            if (existing != null) {
+                try {
+                    return existing.join();
+                } catch (CompletionException e) {
+                    if (e.getCause() instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    throw new VardeException("Failed to list topics", e.getCause());
+                }
+            }
+            CompletableFuture<List<UiJson.TopicRow>> created = new CompletableFuture<>();
+            if (topicsInFlight.compareAndSet(null, created)) {
+                try {
+                    List<UiJson.TopicRow> rows = listTopicSummaries();
+                    created.complete(rows);
+                    return rows;
+                } catch (Throwable t) {
+                    created.completeExceptionally(t);
+                    throw t;
+                } finally {
+                    topicsInFlight.compareAndSet(created, null);
+                }
+            }
+        }
+    }
+
+    /** Metadata-only dead-letter query for the UI (skips detoasting/transferring bytea payloads and jsonb headers). */
+    private List<UiJson.DeadLetterRow> listDeadLetterSummaries(String topic, int limit) {
+        String sql = """
+            SELECT d.task_id, d.identifier, d.failures, d.dead_at, d.last_error
+            FROM varde.dead_letter d
+            JOIN varde.topic t ON t.id = d.topic_id
+            WHERE t.name = ?
+            ORDER BY d.dead_at DESC
+            LIMIT ?
+            """;
+        List<UiJson.DeadLetterRow> rows = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setQueryTimeout(UI_QUERY_TIMEOUT_SECONDS);
+            ps.setString(1, topic);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(new UiJson.DeadLetterRow(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        rs.getInt(3),
+                        rs.getTimestamp(4).toInstant(),
+                        rs.getString(5)
+                    ));
+                }
+            }
+            return rows;
+        } catch (SQLException e) {
+            throw new VardeException("Failed to list dead letters", e);
+        }
+    }
+
     /** Single aggregate SQL query on one connection — zero N+1 or nested pool checkouts. */
     private List<UiJson.TopicRow> listTopicSummaries() {
         List<UiJson.TopicRow> rows = new ArrayList<>();
@@ -414,20 +495,22 @@ public final class VardeUiServer implements AutoCloseable {
             ORDER BY t.name ASC
             """;
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                String name = rs.getString(1);
-                String ordering = rs.getShort(2) == 1 ? "SINGULAR" : "FIFO";
-                rows.add(new UiJson.TopicRow(
-                    name,
-                    ordering,
-                    rs.getLong(3),
-                    rs.getLong(4),
-                    rs.getLong(5),
-                    rs.getLong(6),
-                    rs.getBoolean(7)
-                ));
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setQueryTimeout(UI_QUERY_TIMEOUT_SECONDS);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    String ordering = rs.getShort(2) == 1 ? "SINGULAR" : "FIFO";
+                    rows.add(new UiJson.TopicRow(
+                        name,
+                        ordering,
+                        rs.getLong(3),
+                        rs.getLong(4),
+                        rs.getLong(5),
+                        rs.getLong(6),
+                        rs.getBoolean(7)
+                    ));
+                }
             }
             return rows;
         } catch (SQLException e) {

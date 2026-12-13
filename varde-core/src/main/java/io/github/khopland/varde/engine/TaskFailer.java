@@ -108,7 +108,7 @@ final class TaskFailer {
         // RTT 1: Lock matching active rows in ascending task_id order + load topic retry policies + txNow
         List<LockedFailRow> locked = new ArrayList<>(n);
         Instant now = null;
-        try (PreparedStatement ps = HotPlan.prepare(conn, FAIL_LOCK_AND_LOAD_POLICY)) {
+        try (PreparedStatement ps = HotPlan.prepareNoRestore(conn, FAIL_LOCK_AND_LOAD_POLICY)) {
             ps.setLong(1, clock.offsetMicros());
             ps.setArray(2, conn.createArrayOf("bigint", idArr));
             ps.setArray(3, conn.createArrayOf("int4", claimArr));

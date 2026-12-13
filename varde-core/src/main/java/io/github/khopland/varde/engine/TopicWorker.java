@@ -216,9 +216,12 @@ final class TopicWorker<T> {
         return Optional.ofNullable(earliest);
     }
     void trackClaimed(List<PostgresProtocol.ClaimedRow> rows) {
+        boolean checkOrphans = !engine.orphanCandidates.isEmpty();
         for (PostgresProtocol.ClaimedRow row : rows) {
             engine.claimedInFlight.add(row.taskId());
-            engine.orphanCandidates.remove(row.taskId());
+            if (checkOrphans) {
+                engine.orphanCandidates.remove(row.taskId());
+            }
         }
     }
 

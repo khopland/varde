@@ -60,34 +60,29 @@ final class AdminQueries {
     }
 
     VardeAdmin.TopicStats topicStats(Connection conn, short topicId) throws SQLException {
-        long ready = 0;
-        long active = 0;
-        long scheduled = 0;
-        long dead = 0;
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT state, count(*) FROM varde.run_queue WHERE topic_id = ? GROUP BY state")) {
+        String sql = """
+            SELECT COALESCE(q.ready, 0),
+                   COALESCE(q.active, 0),
+                   COALESCE(q.scheduled, 0),
+                   (SELECT count(*) FROM varde.dead_letter WHERE topic_id = ?)
+            FROM (
+                SELECT count(*) FILTER (WHERE state = 0) AS ready,
+                       count(*) FILTER (WHERE state = 1) AS active,
+                       count(*) FILTER (WHERE state = 2) AS scheduled
+                FROM varde.run_queue
+                WHERE topic_id = ?
+            ) q
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setShort(1, topicId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    switch (rs.getShort(1)) {
-                        case 0 -> ready = rs.getLong(2);
-                        case 1 -> active = rs.getLong(2);
-                        case 2 -> scheduled = rs.getLong(2);
-                        default -> {}
-                    }
-                }
-            }
-        }
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT count(*) FROM varde.dead_letter WHERE topic_id = ?")) {
-            ps.setShort(1, topicId);
+            ps.setShort(2, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    dead = rs.getLong(1);
+                    return new VardeAdmin.TopicStats(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4));
                 }
             }
         }
-        return new VardeAdmin.TopicStats(ready, active, scheduled, dead);
+        return new VardeAdmin.TopicStats(0, 0, 0, 0);
     }
 
     Optional<NextScheduled> nextScheduledRun(Connection conn, short topicId) throws SQLException {
@@ -108,25 +103,27 @@ final class AdminQueries {
     }
 
     List<VardeAdmin.TopicQueueSnapshot> queueSnapshots(Connection conn) throws SQLException {
-        Instant takenAt = clock.txNow(conn);
         String sql = Sql.load("admin/queue_snapshots");
         List<VardeAdmin.TopicQueueSnapshot> result = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                Timestamp oldestReady = rs.getTimestamp(7);
-                Timestamp oldestFailing = rs.getTimestamp(8);
-                result.add(new VardeAdmin.TopicQueueSnapshot(
-                    rs.getString(1),
-                    rs.getLong(2),
-                    rs.getLong(3),
-                    rs.getLong(4),
-                    rs.getLong(5),
-                    rs.getLong(6),
-                    oldestReady != null ? oldestReady.toInstant() : null,
-                    oldestFailing != null ? oldestFailing.toInstant() : null,
-                    takenAt
-                ));
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, clock.offsetMicros());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp oldestReady = rs.getTimestamp(7);
+                    Timestamp oldestFailing = rs.getTimestamp(8);
+                    Instant takenAt = rs.getTimestamp(9).toInstant();
+                    result.add(new VardeAdmin.TopicQueueSnapshot(
+                        rs.getString(1),
+                        rs.getLong(2),
+                        rs.getLong(3),
+                        rs.getLong(4),
+                        rs.getLong(5),
+                        rs.getLong(6),
+                        oldestReady != null ? oldestReady.toInstant() : null,
+                        oldestFailing != null ? oldestFailing.toInstant() : null,
+                        takenAt
+                    ));
+                }
             }
         }
         return result;
@@ -192,6 +189,13 @@ final class AdminQueries {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, identifier);
             ps.setInt(2, limit);
+            ps.setString(3, identifier);
+            ps.setInt(4, limit);
+            ps.setInt(5, limit);
+            ps.setString(6, identifier);
+            ps.setInt(7, limit);
+            ps.setInt(8, limit);
+            ps.setInt(9, limit);
             List<VardeAdmin.TaskSummary> out = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -224,11 +228,10 @@ final class AdminQueries {
     }
 
     List<VardeAdmin.NodeInfo> listNodes(Connection conn) throws SQLException {
-        Instant clockNow = clock.clockNow(conn);
         String sql = Sql.load("admin/list_nodes");
         List<VardeAdmin.NodeInfo> out = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setTimestamp(1, Timestamp.from(clockNow));
+            ps.setLong(1, clock.offsetMicros());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Timestamp stoppedTs = rs.getTimestamp(6);
@@ -301,11 +304,14 @@ final class AdminQueries {
               SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures,
                      q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
               FROM (
-                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 0 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, progress, cancel_requested_at
+                   FROM varde.run_queue WHERE topic_id = ? AND state = 0 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
                   UNION ALL
-                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 1 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, progress, cancel_requested_at
+                   FROM varde.run_queue WHERE topic_id = ? AND state = 1 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
                   UNION ALL
-                  (SELECT * FROM varde.run_queue WHERE topic_id = ? AND state = 2 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, progress, cancel_requested_at
+                   FROM varde.run_queue WHERE topic_id = ? AND state = 2 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
               ) q
               LEFT JOIN varde.node n ON n.id = q.node_id
               ORDER BY q.task_id ASC

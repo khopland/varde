@@ -34,7 +34,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public TopicStats stats(String topic) {
-        return engine.tx.inTransaction(engine.dataSource, conn -> {
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return new TopicStats(0, 0, 0, 0);
@@ -50,7 +50,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public List<DeadLetterTask> deadLetters(String topic, int limit) {
-        return engine.tx.inTransaction(engine.dataSource, conn -> {
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
@@ -70,7 +70,7 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inTransaction(engine.dataSource, conn -> {
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
@@ -328,6 +328,10 @@ final class EngineAdmin implements VardeAdmin {
         long outcomes = 0;
         int batch;
         do {
+            batch = engine.tx.inAutoCommit(engine.dataSource,
+                conn -> engine.protocol.purgeDroppedTopicAttemptErrors(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
+        } while (batch == VardeEngine.PURGE_BATCH);
+        do {
             batch = engine.tx.inTransaction(engine.dataSource,
                 conn -> engine.protocol.purgeDroppedTopicOutcomes(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
             outcomes += batch;
@@ -352,7 +356,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<CompletedTask> recentOutcomes(String topic, int limit) {
         Objects.requireNonNull(topic, "topic");
-        return engine.tx.inTransaction(engine.dataSource, conn -> {
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
@@ -387,7 +391,7 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inTransaction(engine.dataSource, conn -> {
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
@@ -405,7 +409,7 @@ final class EngineAdmin implements VardeAdmin {
     public OutcomeCounts outcomeCounts(String topic, Instant from, Instant to) {
         Objects.requireNonNull(topic, "topic");
         checkWindow(from, to);
-        List<OutcomeCounts> counts = engine.tx.inTransaction(engine.dataSource, conn -> {
+        List<OutcomeCounts> counts = engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
@@ -418,7 +422,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
         checkWindow(from, to);
-        return engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.outcomeCounts(conn, null, from, to));
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.protocol.outcomeCounts(conn, null, from, to));
     }
 
     static void checkWindow(Instant from, Instant to) {
@@ -431,17 +435,17 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public Optional<TaskSummary> find(long taskId) {
-        return engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.findTask(conn, taskId));
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.protocol.findTask(conn, taskId));
     }
 
     @Override
     public Optional<BatchInfo> batch(long batchId) {
-        return engine.tx.inTransaction(engine.dataSource, conn -> engine.batchStore.find(conn, batchId));
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.batchStore.find(conn, batchId));
     }
 
     @Override
     public List<AttemptError> attemptErrors(long taskId) {
-        return engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.attemptErrors(conn, taskId));
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.protocol.attemptErrors(conn, taskId));
     }
 
     @Override
@@ -450,17 +454,17 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.searchByIdentifier(conn, identifier, limit));
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.protocol.searchByIdentifier(conn, identifier, limit));
     }
 
     @Override
     public List<TopicInfo> topics() {
-        return engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.listTopics(conn, engine.enabledWorkerTopics));
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.protocol.listTopics(conn, engine.enabledWorkerTopics));
     }
 
     @Override
     public List<NodeInfo> nodes() {
-        return engine.tx.inTransaction(engine.dataSource, engine.protocol::listNodes);
+        return engine.tx.inAutoCommit(engine.dataSource, engine.protocol::listNodes);
     }
 
     @Override
@@ -474,7 +478,7 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inTransaction(engine.dataSource, conn -> {
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
@@ -494,7 +498,7 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inTransaction(engine.dataSource, conn -> {
+        return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
@@ -505,7 +509,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public List<TopicQueueSnapshot> queueSnapshots() {
-        return engine.tx.inTransaction(engine.dataSource, engine.protocol::queueSnapshots);
+        return engine.tx.inAutoCommit(engine.dataSource, engine.protocol::queueSnapshots);
     }
 
     @Override

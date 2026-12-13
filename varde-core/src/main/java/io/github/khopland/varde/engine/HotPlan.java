@@ -68,18 +68,27 @@ final class HotPlan {
 
     private HotPlan() {}
 
-    /** A statement as sent in autocommit and in a transaction. */
-    record Pinned(String autoCommit, String inTransaction) {}
+    /** A statement in its raw, autocommit/tx-pinned (no restore), and save/restore forms. */
+    record Pinned(String raw, String autoCommit, String inTransaction) {}
 
     /** Returns {@code sql} with the statements that run it on {@link #SETTINGS}. */
     static Pinned pin(String sql) {
         String body = sql.stripTrailing();
-        return new Pinned(SET + body, PREFIX + body + SUFFIX);
+        return new Pinned(body, SET + body, PREFIX + body + SUFFIX);
     }
 
     /** Prepares the form of {@code pinned} that fits the connection's autocommit mode. */
     static PreparedStatement prepare(Connection conn, Pinned pinned) throws SQLException {
         return conn.prepareStatement(conn.getAutoCommit() ? pinned.autoCommit() : pinned.inTransaction());
+    }
+
+    /**
+     * Prepares {@code pinned} with transaction-local {@link #SETTINGS} and no save/restore suffix.
+     * Use only in internal Varde transactions that never run user {@code CommitHook}s; later statements
+     * in the same transaction inherit {@link #SETTINGS} automatically and can prepare {@link Pinned#raw()}.
+     */
+    static PreparedStatement prepareNoRestore(Connection conn, Pinned pinned) throws SQLException {
+        return conn.prepareStatement(pinned.autoCommit());
     }
 
     /** Executes a statement prepared by {@link #prepare} and returns the result set of the pinned statement. */

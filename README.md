@@ -394,6 +394,7 @@ does not process the topic (a separate admin service or UI pod).
 | Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
 | Stop a topic | `pause` / `resume` (cluster-wide; queued tasks keep their place) |
 | Retire a topic | `deleteTopic` (removes the topic row, its dead letters, outcomes and their task bodies) |
+| Audit trail | `Varde.Builder.adminObserver(VardeAdminObserver)` (or Spring `@Bean`), `VardeAdmin.withActor(actor)`, `Varde.Builder.adminActorResolver(Supplier)` |
 | Cluster state | `topics`, `nodes`, `queueSnapshots` |
 
 Every mutation takes explicit task ids or a `VardeAdmin.Selector`: one topic, optional filters (exact identifier,

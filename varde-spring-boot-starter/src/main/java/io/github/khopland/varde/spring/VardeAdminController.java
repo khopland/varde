@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -74,70 +75,79 @@ public class VardeAdminController {
     }
 
     @PostMapping("/topics/{topic}/pause")
-    public Map<String, Boolean> pause(@PathVariable String topic) {
-        return Map.of("paused", admin.pause(topic));
+    public Map<String, Boolean> pause(@PathVariable String topic, @Nullable Principal principal) {
+        return Map.of("paused", adminFor(principal).pause(topic));
     }
 
     @PostMapping("/topics/{topic}/resume")
-    public Map<String, Boolean> resume(@PathVariable String topic) {
-        return Map.of("resumed", admin.resume(topic));
+    public Map<String, Boolean> resume(@PathVariable String topic, @Nullable Principal principal) {
+        return Map.of("resumed", adminFor(principal).resume(topic));
     }
 
     @PostMapping("/topics/{topic}/dead-letters/revive")
     public Map<String, Integer> reviveDeadLetters(
         @PathVariable String topic,
-        @RequestBody(required = false) @Nullable BulkActionRequest body
+        @RequestBody(required = false) @Nullable BulkActionRequest body,
+        @Nullable Principal principal
     ) {
+        VardeAdmin scoped = adminFor(principal);
         int revived = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.reviveDeadLetters(toLongArray(body.taskIds()))
-            : admin.reviveDeadLetters(toSelector(topic, body));
+            ? scoped.reviveDeadLetters(toLongArray(body.taskIds()))
+            : scoped.reviveDeadLetters(toSelector(topic, body));
         return Map.of("revived", revived);
     }
 
     @PostMapping("/topics/{topic}/dead-letters/discard")
     public Map<String, Integer> discardDeadLetters(
         @PathVariable String topic,
-        @RequestBody(required = false) @Nullable BulkActionRequest body
+        @RequestBody(required = false) @Nullable BulkActionRequest body,
+        @Nullable Principal principal
     ) {
+        VardeAdmin scoped = adminFor(principal);
         int discarded = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.discardDeadLetters(toLongArray(body.taskIds()))
-            : admin.discardDeadLetters(toSelector(topic, body));
+            ? scoped.discardDeadLetters(toLongArray(body.taskIds()))
+            : scoped.discardDeadLetters(toSelector(topic, body));
         return Map.of("discarded", discarded);
     }
 
     @PostMapping("/topics/{topic}/cancel")
     public Map<String, Integer> cancel(
         @PathVariable String topic,
-        @RequestBody(required = false) @Nullable BulkActionRequest body
+        @RequestBody(required = false) @Nullable BulkActionRequest body,
+        @Nullable Principal principal
     ) {
+        VardeAdmin scoped = adminFor(principal);
         int cancelled = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.cancel(toLongArray(body.taskIds()))
-            : admin.cancel(toSelector(topic, body));
+            ? scoped.cancel(toLongArray(body.taskIds()))
+            : scoped.cancel(toSelector(topic, body));
         return Map.of("cancelled", cancelled);
     }
 
     @PostMapping("/topics/{topic}/run-now")
     public Map<String, Integer> runNow(
         @PathVariable String topic,
-        @RequestBody(required = false) @Nullable BulkActionRequest body
+        @RequestBody(required = false) @Nullable BulkActionRequest body,
+        @Nullable Principal principal
     ) {
+        VardeAdmin scoped = adminFor(principal);
         int promoted = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.runNow(toLongArray(body.taskIds()))
-            : admin.runNow(toSelector(topic, body));
+            ? scoped.runNow(toLongArray(body.taskIds()))
+            : scoped.runNow(toSelector(topic, body));
         return Map.of("promoted", promoted);
     }
 
     @PostMapping("/topics/{topic}/reschedule")
     public Map<String, Integer> reschedule(
         @PathVariable String topic,
-        @RequestBody RescheduleRequest body
+        @RequestBody RescheduleRequest body,
+        @Nullable Principal principal
     ) {
         Objects.requireNonNull(body.runAt(), "runAt");
         VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic)
             .identifier(body.identifier())
             .limit(body.limit() != null ? body.limit() : 100)
             .build();
-        return Map.of("rescheduled", admin.reschedule(selector, body.runAt()));
+        return Map.of("rescheduled", adminFor(principal).reschedule(selector, body.runAt()));
     }
 
     @GetMapping("/nodes")
@@ -201,18 +211,23 @@ public class VardeAdminController {
     @PutMapping("/rate-limits/{topic}")
     public VardeAdmin.RateLimitOverride setRateLimit(
         @PathVariable String topic,
-        @RequestBody RateLimitRequest body
+        @RequestBody RateLimitRequest body,
+        @Nullable Principal principal
     ) {
         if (body == null || body.per() == null) {
             throw new IllegalArgumentException("per is required");
         }
         int burst = body.burst() != null ? body.burst() : body.permits();
-        return admin.setRateLimit(topic, body.permits(), body.per(), burst);
+        return adminFor(principal).setRateLimit(topic, body.permits(), body.per(), burst);
     }
 
     @DeleteMapping("/rate-limits/{topic}")
-    public Map<String, Boolean> clearRateLimit(@PathVariable String topic) {
-        return Map.of("cleared", admin.clearRateLimit(topic));
+    public Map<String, Boolean> clearRateLimit(@PathVariable String topic, @Nullable Principal principal) {
+        return Map.of("cleared", adminFor(principal).clearRateLimit(topic));
+    }
+
+    private VardeAdmin adminFor(@Nullable Principal principal) {
+        return principal != null ? admin.withActor(principal.getName()) : admin;
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

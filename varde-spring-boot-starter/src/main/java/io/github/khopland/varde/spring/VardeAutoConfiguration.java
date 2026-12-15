@@ -4,6 +4,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdminObserver;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
@@ -46,6 +47,7 @@ public class VardeAutoConfiguration {
         @Nullable VardeHeartbeatPool heartbeatPool,
         ObjectProvider<PayloadCodecs> codecProviders,
         ObjectProvider<VardeObserver> observerProviders,
+        ObjectProvider<VardeAdminObserver> adminObserverProviders,
         ObjectProvider<TopicExtension> extensionProviders,
         ObjectProvider<BatchContextRegistration<?>> batchContextProviders,
         ObjectProvider<Varde.TopicRegistration<?>> topicRegistrations,
@@ -85,9 +87,10 @@ public class VardeAutoConfiguration {
             builder.nodeName(properties.getNodeName());
         }
 
-        // Register ALL PayloadCodecs, VardeObserver, TopicExtension, BatchContextRegistration, and TopicRegistration beans
+        // Register ALL PayloadCodecs, VardeObserver, VardeAdminObserver, TopicExtension, BatchContextRegistration, and TopicRegistration beans
         codecProviders.orderedStream().forEach(builder::codecs);
         observerProviders.orderedStream().forEach(builder::observer);
+        adminObserverProviders.orderedStream().forEach(builder::adminObserver);
         extensionProviders.orderedStream().forEach(builder::extension);
         batchContextProviders.orderedStream().forEach(builder::batchContext);
         topicRegistrations.orderedStream().forEach(builder::topic);

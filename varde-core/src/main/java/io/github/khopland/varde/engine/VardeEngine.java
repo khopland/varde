@@ -40,6 +40,7 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeAdminObserver;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
@@ -95,6 +96,9 @@ public final class VardeEngine implements Varde {
     /** False when no observer is configured, so the hot path builds no {@link TaskEvent}s. */
     @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
     final boolean eventsEnabled;
+    final VardeAdminObserver adminObserver;
+    final boolean adminAuditEnabled;
+    final Supplier<@Nullable String> adminActorResolver;
     final List<TopicExtension> extensions;
     /** Push interceptors per topic name, resolved on the first push to that topic. */
     final Map<String, List<PushInterceptor>> pushInterceptorsByTopic = new ConcurrentHashMap<>();
@@ -176,6 +180,8 @@ public final class VardeEngine implements Varde {
         TransactionBinding transactionBinding,
         Supplier<Duration> clockOffsetSupplier,
         VardeObserver observer,
+        VardeAdminObserver adminObserver,
+        Supplier<@Nullable String> adminActorResolver,
         List<TopicExtension> extensions,
         PayloadCodecs codecs,
         List<TopicRegistration<?>> registrations,
@@ -211,6 +217,9 @@ public final class VardeEngine implements Varde {
         this.clockOffsetSupplier = clockOffsetSupplier;
         this.observer = observer;
         this.eventsEnabled = !isNoop(observer);
+        this.adminObserver = adminObserver;
+        this.adminAuditEnabled = !isNoop(adminObserver);
+        this.adminActorResolver = adminActorResolver;
         this.extensions = extensions;
         this.codecs = codecs;
         this.protocol = new PostgresProtocol(clockOffsetSupplier);
@@ -621,6 +630,11 @@ public final class VardeEngine implements Varde {
         return observer == VardeObserver.NOOP;
     }
 
+    @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
+    static boolean isNoop(VardeAdminObserver observer) {
+        return observer == VardeAdminObserver.NOOP;
+    }
+
     /** Listener notified after a push transaction commits (used by {@code VardeTester}). */
     @FunctionalInterface
     public interface PushCaptureListener {
@@ -632,6 +646,17 @@ public final class VardeEngine implements Varde {
 
     void emit(TaskEvent event) {
         safeObserve(() -> observer.onEvent(event));
+    }
+
+    void emitAdmin(VardeAdminObserver.Event event) {
+        try {
+            adminObserver.onAdminAction(event);
+        } catch (Throwable t) {
+            if (EngineSupport.isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.warn("Admin observer callback failed: {}", t.getMessage());
+        }
     }
 
     void wakeTopic(short topicId) {

@@ -19,6 +19,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeAdminObserver;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -33,9 +34,11 @@ class VardeUiTest {
 
     private final AtomicBoolean failOnce = new AtomicBoolean(true);
     private final List<String> handled = new CopyOnWriteArrayList<>();
+    private final List<VardeAdminObserver.Event> adminEvents = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
+        .adminObserver(adminEvents::add)
         .topic(UI_TOPIC, TopicOptions.builder()
             .retryPolicy(RetryPolicy.none())
             .concurrency(1)
@@ -322,6 +325,36 @@ class VardeUiTest {
             assertThat(deleted.body()).contains("\"deleted\":true", "\"outcomes\":1");
             assertThat(get(client, base + "/api/topics").body()).doesNotContain("ui-retired");
             assertThat(post(client, base + "/api/topics/ui-retired/delete").statusCode()).isEqualTo(404);
+        }
+    }
+
+    @Test
+    void propagatesResolvedActorToAdminObserverOnPostMutations() throws Exception {
+        adminEvents.clear();
+        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0)
+            .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
+            .actorResolver(ex -> ex.getRequestHeaders().getFirst("X-Operator"))
+            .build()) {
+            ui.start();
+            String base = "http://127.0.0.1:" + ui.port();
+            HttpClient client = HttpClient.newHttpClient();
+
+            HttpResponse<String> paused = client.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/topics/ui+orders/pause"))
+                    .header("Authorization", "Bearer secret")
+                    .header("X-Varde-Csrf", "1")
+                    .header("X-Operator", "operator-ida")
+                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(paused.statusCode()).isEqualTo(200);
+            assertThat(adminEvents).hasSize(1);
+            assertThat(adminEvents.getFirst().actor()).isEqualTo("operator-ida");
+            assertThat(adminEvents.getFirst().action()).isEqualTo(VardeAdminObserver.Action.PAUSE);
+            assertThat(adminEvents.getFirst().topic()).isEqualTo("ui+orders");
+            assertThat(adminEvents.getFirst().affected()).isEqualTo(1);
         }
     }
 

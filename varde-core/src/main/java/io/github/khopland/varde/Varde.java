@@ -163,6 +163,8 @@ public interface Varde extends AutoCloseable {
         private SqlSchema schema = SqlSchema.DEFAULT;
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
         private final List<VardeObserver> observers = new ArrayList<>();
+        private final List<VardeAdminObserver> adminObservers = new ArrayList<>();
+        private Supplier<@Nullable String> adminActorResolver = () -> null;
         private final List<TopicExtension> extensions = new ArrayList<>();
         private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
@@ -382,6 +384,21 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /** Registers an audit observer notified after every mutating {@link VardeAdmin} operation. */
+        public Builder adminObserver(VardeAdminObserver observer) {
+            this.adminObservers.add(Objects.requireNonNull(observer, "observer"));
+            return this;
+        }
+
+        /**
+         * Resolves the default actor identity recorded in {@link VardeAdminObserver.Event#actor()} when
+         * {@link VardeAdmin#withActor(String)} is not used (for example from a security context or MDC).
+         */
+        public Builder adminActorResolver(Supplier<@Nullable String> resolver) {
+            this.adminActorResolver = Objects.requireNonNull(resolver, "resolver");
+            return this;
+        }
+
         /**
          * Registers a topic-scoped JVM extension (pre-claim gate, task/batch interceptor, lifecycle).
          * Extensions execute in registration order (first registered = outermost interceptor and first
@@ -576,6 +593,8 @@ public interface Varde extends AutoCloseable {
                 transactionBinding,
                 clockOffsetSupplier,
                 VardeObserver.composite(observers),
+                VardeAdminObserver.composite(adminObservers),
+                adminActorResolver,
                 List.copyOf(extensions),
                 PayloadCodecs.chain(allCodecs),
                 List.copyOf(resolved.values()),

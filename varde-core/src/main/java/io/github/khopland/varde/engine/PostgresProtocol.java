@@ -425,6 +425,19 @@ public final class PostgresProtocol {
         return adminQueries.outcomeCounts(conn, topicId, from, to);
     }
 
+    long count(Connection conn, AdminTarget target, AdminTarget.Kind kind) throws SQLException {
+        return adminQueries.count(conn, target, kind);
+    }
+
+    List<VardeAdmin.TaskSummary> preview(Connection conn, AdminTarget target, AdminTarget.Kind kind)
+            throws SQLException {
+        return adminQueries.preview(conn, target, kind);
+    }
+
+    List<VardeAdmin.TaskSummary> lineage(Connection conn, long taskId, int limit) throws SQLException {
+        return adminQueries.lineage(conn, taskId, limit);
+    }
+
     VardeAdmin.RateLimitOverride setRateLimit(
         Connection conn, String topic, int permits, Duration per, int burst
     ) throws SQLException {

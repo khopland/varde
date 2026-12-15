@@ -348,6 +348,39 @@ public interface VardeAdmin {
         return List.of();
     }
 
+    /**
+     * Dry-run count of all tasks matching {@code selector} in {@code scope}, ignoring {@link Selector#limit()}.
+     * Validates that {@code selector} only uses filters applicable to {@code scope}.
+     */
+    long count(SelectorScope scope, Selector selector);
+
+    /**
+     * Dry-run preview of up to {@link Selector#limit()} tasks matching {@code selector} in {@code scope},
+     * ordered by ascending task id. Validates that {@code selector} only uses filters applicable to {@code scope}.
+     */
+    List<TaskSummary> preview(SelectorScope scope, Selector selector);
+
+    /**
+     * Returns the lineage tree (root and all descendants, ordered by ascending task id) containing {@code taskId},
+     * up to 1,000 tasks. Returns an empty list if {@code taskId} is unknown or already pruned.
+     */
+    List<TaskSummary> lineage(long taskId);
+
+    /**
+     * Returns up to {@code limit} tasks in the lineage tree containing {@code taskId}, ordered by ascending task id.
+     */
+    List<TaskSummary> lineage(long taskId, int limit);
+
+    /** Which table a {@link Selector} targets during dry-run {@link #count} and {@link #preview} calls. */
+    enum SelectorScope {
+        /** Ready, active, and scheduled tasks in {@code varde.run_queue}. */
+        QUEUE,
+        /** Dead-lettered tasks in {@code varde.dead_letter}. */
+        DEAD_LETTER,
+        /** Replayable finished tasks in {@code varde.task_outcome} whose {@code task_body} is still retained. */
+        OUTCOME
+    }
+
     /** One persisted live rate-limit override from {@code varde.topic_rate_limit}. */
     record RateLimitOverride(String topic, int permits, Duration per, int burst, Instant updatedAt) {}
 

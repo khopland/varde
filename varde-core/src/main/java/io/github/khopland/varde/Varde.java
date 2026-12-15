@@ -463,6 +463,16 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /** Registers a standalone {@link TopicRegistration} descriptor (also used by Spring {@code @Bean} discovery). */
+        public <T> Builder topic(TopicRegistration<T> registration) {
+            Objects.requireNonNull(registration, "registration");
+            if (topics.containsKey(registration.ref().name())) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + registration.ref().name());
+            }
+            topics.put(registration.ref().name(), registration);
+            return this;
+        }
+
         /**
          * Registers a non-owning producer-only topic (no local worker threads). Creates a topic stub if
          * missing without overwriting settings configured by consumer nodes, and skips config drift checks.
@@ -667,13 +677,60 @@ public interface Varde extends AutoCloseable {
         }
     }
 
-    /** Internal registration descriptor passed to {@link VardeEngine}. */
-    record TopicRegistration<T>(
+    /**
+     * Standalone topic registration descriptor that can be declared as a Spring {@code @Bean} (auto-discovered
+     * by {@code varde-spring-boot-starter}) or passed to {@link Builder#topic(TopicRegistration)}.
+     */
+    public record TopicRegistration<T>(
         TopicRef<T> ref,
         @Nullable TopicOptions options,
         @Nullable TaskHandler<T> singleHandler,
         @Nullable BatchHandler<T> batchHandler
     ) {
+        public TopicRegistration {
+            Objects.requireNonNull(ref, "ref");
+            if (singleHandler != null && batchHandler != null) {
+                throw new IllegalArgumentException("TopicRegistration cannot have both singleHandler and batchHandler");
+            }
+        }
+
+        public static <T> TopicRegistration<T> of(TopicRef<T> ref, TaskHandler<T> handler) {
+            return of(ref, TopicOptions.defaults(), handler);
+        }
+
+        public static <T> TopicRegistration<T> of(TopicRef<T> ref, TopicOptions options, TaskHandler<T> handler) {
+            return new TopicRegistration<>(
+                Objects.requireNonNull(ref, "ref"),
+                Objects.requireNonNull(options, "options"),
+                Objects.requireNonNull(handler, "handler"),
+                null);
+        }
+
+        public static <T> TopicRegistration<T> batch(TopicRef<T> ref, TopicOptions options, BatchHandler<T> handler) {
+            return new TopicRegistration<>(
+                Objects.requireNonNull(ref, "ref"),
+                Objects.requireNonNull(options, "options"),
+                null,
+                Objects.requireNonNull(handler, "handler"));
+        }
+
+        public static <T> TopicRegistration<T> pipeline(
+            TopicRef<T> ref,
+            TopicOptions options,
+            Pipeline.Fragment<T> fragment
+        ) {
+            Objects.requireNonNull(fragment, "fragment");
+            return new TopicRegistration<>(
+                Objects.requireNonNull(ref, "ref"),
+                Objects.requireNonNull(options, "options"),
+                null,
+                new Builder.PendingFragmentHandler<>(fragment));
+        }
+
+        public static <T> TopicRegistration<T> producerOnly(TopicRef<T> ref) {
+            return new TopicRegistration<>(Objects.requireNonNull(ref, "ref"), null, null, null);
+        }
+
         public boolean hasWorker() {
             return singleHandler != null || batchHandler != null;
         }

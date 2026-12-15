@@ -26,6 +26,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
@@ -139,7 +141,7 @@ class VardeAdminEndpointsTest {
                 assertThat(actuator.topic("admin-demo")).containsKeys("stats", "deadLetters", "activeTasks");
 
                 Map<String, Object> updated = actuator.action(
-                    "admin-demo", "rate-limit", 50, Duration.ofSeconds(1), 20, null);
+                    "admin-demo", "rate-limit", 50, Duration.ofSeconds(1), 20, null, null);
                 VardeAdmin.RateLimitOverride rl = (VardeAdmin.RateLimitOverride) updated.get("rateLimit");
                 assertThat(rl.permits()).isEqualTo(50);
                 assertThat(rl.burst()).isEqualTo(20);
@@ -149,6 +151,120 @@ class VardeAdminEndpointsTest {
                 mvc.perform(delete("/varde/admin/rate-limits/admin-demo"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.cleared").value(false));
+
+                // MVC: 400 Bad Request on invalid rate-limit & dry-run inputs
+                mvc.perform(put("/varde/admin/rate-limits/admin-demo")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":0,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").exists());
+
+                mvc.perform(put("/varde/admin/rate-limits/admin-demo")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":10}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").exists());
+
+                mvc.perform(post("/varde/admin/topics/admin-demo/dry-run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").exists());
+            });
+    }
+
+    @Test
+    void dryRunLineageTopicBeanDiscoveryAndHealthIndicatorDown() throws Exception {
+        TopicRef<String> parentTopic = TopicRef.of("bean-parent", String.class);
+        TopicRef<String> childTopic = TopicRef.of("bean-child", String.class);
+        TopicRef<String> backlogTopic = TopicRef.of("bean-backlog", String.class);
+
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(
+                VardeAutoConfiguration.class,
+                VardeAdminAutoConfiguration.class,
+                VardeHealthAutoConfiguration.class))
+            .withBean("dataSource", DataSource.class, () -> dataSource, bd -> bd.setDestroyMethodName(""))
+            .withBean("parentTopicReg", Varde.TopicRegistration.class, () ->
+                Varde.TopicRegistration.of(
+                    parentTopic,
+                    TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
+                    task -> {
+                        task.push(TaskDraft.of(childTopic, task.identifier() + "-child", "child-payload"));
+                        return Decision.success();
+                    }))
+            .withBean("childTopicReg", Varde.TopicRegistration.class, () ->
+                Varde.TopicRegistration.of(
+                    childTopic,
+                    TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
+                    _ -> Decision.success()))
+            .withBean("backlogTopicReg", Varde.TopicRegistration.class, () ->
+                Varde.TopicRegistration.of(
+                    backlogTopic,
+                    TopicOptions.builder().pollInterval(Duration.ofSeconds(30)).build(),
+                    _ -> Decision.success()))
+            .withPropertyValues(
+                "varde.admin.enabled=true",
+                "varde.dedicated-heartbeat-pool=false",
+                "varde.topics.bean-backlog.health.max-backlog=1"
+            )
+            .run(ctx -> {
+                Varde varde = ctx.getBean(Varde.class);
+                VardeAdmin admin = varde.admin();
+                VardeAdminController controller = ctx.getBean(VardeAdminController.class);
+                VardeActuatorEndpoint actuator = ctx.getBean(VardeActuatorEndpoint.class);
+                VardeHealthIndicator healthIndicator = ctx.getBean(VardeHealthIndicator.class);
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+                // Push parent -> child lineage via auto-discovered @Bean TopicRegistration
+                long parentId = varde.push(TaskDraft.of(parentTopic, "lin-1", "root-payload")).taskId();
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (admin.lineage(parentId).size() < 2 && System.nanoTime() < deadline) {
+                    Thread.sleep(25);
+                }
+                List<VardeAdmin.TaskSummary> tree = admin.lineage(parentId);
+                assertThat(tree).hasSize(2);
+                long childId = tree.get(1).taskId();
+                // Querying from child also returns the full tree
+                assertThat(admin.lineage(childId)).extracting(VardeAdmin.TaskSummary::taskId)
+                    .containsExactly(parentId, childId);
+
+                mvc.perform(get("/varde/admin/tasks/" + childId + "/lineage"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(2))
+                    .andExpect(jsonPath("$[0].taskId").value(parentId))
+                    .andExpect(jsonPath("$[1].parentId").value(parentId));
+
+                // Pause backlogTopic and push 3 tasks to test dry-run count/preview AND health DOWN
+                admin.pause(backlogTopic);
+                varde.push(TaskDraft.of(backlogTopic, "b1", "1"));
+                varde.push(TaskDraft.of(backlogTopic, "b2", "2"));
+                varde.push(TaskDraft.of(backlogTopic, "b3", "3"));
+
+                VardeAdmin.Selector sel = VardeAdmin.Selector.builder(backlogTopic).limit(2).build();
+                assertThat(admin.count(VardeAdmin.SelectorScope.QUEUE, sel)).isEqualTo(3);
+                assertThat(admin.preview(VardeAdmin.SelectorScope.QUEUE, sel)).hasSize(2);
+
+                mvc.perform(post("/varde/admin/topics/bean-backlog/dry-run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"scope\":\"QUEUE\",\"limit\":2}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.count").value(3))
+                    .andExpect(jsonPath("$.preview.length()").value(2));
+
+                Map<String, Object> actDryRun = actuator.action(
+                    "bean-backlog", "dry-run", null, null, null, 2, VardeAdmin.SelectorScope.QUEUE);
+                assertThat(actDryRun.get("count")).isEqualTo(3L);
+
+                // VardeHealthIndicator maps DEGRADED to UP with degraded=true and topic breach details
+                Health health = healthIndicator.health();
+                assertThat(health.getStatus()).isEqualTo(Status.UP);
+                assertThat(health.getDetails()).containsEntry("degraded", true);
+                assertThat(health.getDetails()).containsKey("topics");
+                @SuppressWarnings("unchecked")
+                Map<String, io.github.khopland.varde.VardeHealth.TopicHealth> topics =
+                    (Map<String, io.github.khopland.varde.VardeHealth.TopicHealth>) health.getDetails().get("topics");
+                assertThat(topics.get("bean-backlog").violations()).isNotEmpty();
             });
     }
 

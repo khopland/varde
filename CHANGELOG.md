@@ -39,6 +39,25 @@ schema; the release's section says what changed and what to do about it.
   `Decision.later`, so a signal is not held behind a pending timer. `RunHandle.await` is woken by
   `NOTIFY` on `<schema>_flow_done`, with a one-second polling fallback; the `LISTEN` connection opens
   on a node's first await.
+- `varde-core`, `varde-spring-boot-starter`: auto-discovered `BatchContext` plugins (`BatchContext`
+  and `BatchContextRegistration`) for `Pipeline`s. Registering a `BatchContextRegistration` via
+  `Varde.Builder.batchContext(...)` or as a Spring `@Bean` binds shared read/write helpers to
+  matching `Pipeline.Fragment` topics (`Varde.Builder.topicPipeline(...)` or
+  `Varde.TopicRegistration.pipeline(...)`) and runs `apply(tasks, decisions)` once per batch after
+  step decisions settle so staged side effects flush only for continued tasks. Standalone
+  `Varde.TopicRegistration<T>` Spring beans are also auto-discovered alongside `VardeConfigurer`.
+- `varde-core`, `varde-resilience`, `varde-spring-boot-starter`: DB-backed live rate-limit overrides
+  (`V002__varde_rate_limit.sql`, `VardeAdmin.setRateLimit` / `clearRateLimit` / `rateLimits`, and
+  `RateLimit.Builder.syncFromDatabase(...)`), `VardeAdmin` dry-run (`count`, `preview`) and
+  `lineage(taskId)` queries, plus Spring-native admin endpoints: `VardeActuatorEndpoint`
+  (`/actuator/varde`) and opt-in `VardeAdminController` (`varde.admin.enabled=true`, default
+  `/varde/admin`).
+- `varde-core`, `varde-spring-boot-starter`: per-topic health thresholds (`TopicHealthThresholds`
+  for `maxReadyAge`, `maxBacklog`, `maxFailureRate`, `failureWindow`, `minSampleSize`, and
+  `maxIdleTime`, configurable via `TopicOptions` or `varde.topics.<name>.health.*` and surfaced in
+  `VardeHealth.topicHealth()` / `VardeHealthIndicator`) and official Liquibase/Flyway schema
+  packaging (`SchemaMigrator.FLYWAY_LOCATION`, `SchemaMigrator.LIQUIBASE_CHANGELOG`,
+  `SchemaMigrator.scriptNames()`, and `io/github/khopland/varde/db/liquibase/varde-changelog.xml`).
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived
   task came from.

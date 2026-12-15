@@ -58,7 +58,8 @@ public class VardeActuatorEndpoint {
         @Nullable Integer permits,
         @Nullable Duration per,
         @Nullable Integer burst,
-        @Nullable Integer limit
+        @Nullable Integer limit,
+        VardeAdmin.@Nullable SelectorScope scope
     ) {
         Objects.requireNonNull(action, "action");
         int effectiveLimit = limit != null ? limit : 100;
@@ -69,6 +70,13 @@ public class VardeActuatorEndpoint {
                 admin.reviveDeadLetters(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()));
             case "discard" -> Map.of("discarded",
                 admin.discardDeadLetters(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()));
+            case "dry-run" -> {
+                VardeAdmin.SelectorScope effectiveScope = scope != null ? scope : VardeAdmin.SelectorScope.DEAD_LETTER;
+                VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build();
+                yield Map.of(
+                    "count", admin.count(effectiveScope, selector),
+                    "preview", admin.preview(effectiveScope, selector));
+            }
             case "rate-limit" -> {
                 if (permits == null || per == null) {
                     throw new IllegalArgumentException("permits and per are required for action 'rate-limit'");
@@ -77,7 +85,7 @@ public class VardeActuatorEndpoint {
                 yield Map.of("rateLimit", admin.setRateLimit(topic, permits, per, effectiveBurst));
             }
             default -> throw new IllegalArgumentException(
-                "Unknown action '" + action + "' (expected: pause, resume, revive, discard, rate-limit)");
+                "Unknown action '" + action + "' (expected: pause, resume, revive, discard, dry-run, rate-limit)");
         };
     }
 

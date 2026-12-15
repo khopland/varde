@@ -13,6 +13,7 @@ import io.github.khopland.varde.VardeHealth;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -156,6 +157,42 @@ public class VardeAdminController {
             .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
+    @GetMapping("/tasks/{taskId}/lineage")
+    public List<VardeAdmin.TaskSummary> lineage(
+        @PathVariable long taskId,
+        @RequestParam(defaultValue = "1000") int limit
+    ) {
+        return admin.lineage(taskId, limit);
+    }
+
+    @PostMapping("/topics/{topic}/dry-run")
+    public DryRunResponse dryRun(
+        @PathVariable String topic,
+        @RequestBody DryRunRequest body
+    ) {
+        if (body == null || body.scope() == null) {
+            throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
+        }
+        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
+            .limit(body.limit() != null ? body.limit() : 50);
+        if (body.identifier() != null) {
+            b.identifier(body.identifier());
+        }
+        if (body.state() != null) {
+            b.state(body.state());
+        }
+        if (body.errorContains() != null) {
+            b.errorContains(body.errorContains());
+        }
+        if (body.outcome() != null) {
+            b.outcome(body.outcome());
+        }
+        VardeAdmin.Selector selector = b.build();
+        long count = admin.count(body.scope(), selector);
+        List<VardeAdmin.TaskSummary> preview = admin.preview(body.scope(), selector);
+        return new DryRunResponse(count, preview);
+    }
+
     @GetMapping("/rate-limits")
     public List<VardeAdmin.RateLimitOverride> rateLimits() {
         return admin.rateLimits();
@@ -166,6 +203,9 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestBody RateLimitRequest body
     ) {
+        if (body == null || body.per() == null) {
+            throw new IllegalArgumentException("per is required");
+        }
         int burst = body.burst() != null ? body.burst() : body.permits();
         return admin.setRateLimit(topic, body.permits(), body.per(), burst);
     }
@@ -173,6 +213,12 @@ public class VardeAdminController {
     @DeleteMapping("/rate-limits/{topic}")
     public Map<String, Boolean> clearRateLimit(@PathVariable String topic) {
         return Map.of("cleared", admin.clearRateLimit(topic));
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> handleBadRequest(IllegalArgumentException ex) {
+        String message = ex.getMessage() != null ? ex.getMessage() : "Invalid request";
+        return ResponseEntity.badRequest().body(Map.of("error", message));
     }
 
     private static long[] toLongArray(List<Long> ids) {
@@ -212,7 +258,21 @@ public class VardeAdminController {
 
     public record RateLimitRequest(
         int permits,
-        Duration per,
+        @Nullable Duration per,
         @Nullable Integer burst
+    ) {}
+
+    public record DryRunRequest(
+        VardeAdmin.@Nullable SelectorScope scope,
+        @Nullable String identifier,
+        VardeAdmin.@Nullable QueueState state,
+        @Nullable String errorContains,
+        VardeAdmin.@Nullable Outcome outcome,
+        @Nullable Integer limit
+    ) {}
+
+    public record DryRunResponse(
+        long count,
+        List<VardeAdmin.TaskSummary> preview
     ) {}
 }

@@ -516,6 +516,57 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
+    public long count(SelectorScope scope, Selector selector) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(selector, "selector");
+        AdminTarget.Kind kind = toKind(scope);
+        AdminTarget.validate(selector, kind);
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            if (tid == null) {
+                return 0L;
+            }
+            return engine.protocol.count(conn, AdminTarget.selector(tid, selector), kind);
+        });
+    }
+
+    @Override
+    public List<TaskSummary> preview(SelectorScope scope, Selector selector) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(selector, "selector");
+        AdminTarget.Kind kind = toKind(scope);
+        AdminTarget.validate(selector, kind);
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            if (tid == null) {
+                return List.of();
+            }
+            return engine.protocol.preview(conn, AdminTarget.selector(tid, selector), kind);
+        });
+    }
+
+    @Override
+    public List<TaskSummary> lineage(long taskId) {
+        return lineage(taskId, 1_000);
+    }
+
+    @Override
+    public List<TaskSummary> lineage(long taskId, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1");
+        }
+        return engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.lineage(conn, taskId, limit));
+    }
+
+    private static AdminTarget.Kind toKind(SelectorScope scope) {
+        return switch (scope) {
+            case QUEUE -> AdminTarget.Kind.QUEUE;
+            case DEAD_LETTER -> AdminTarget.Kind.DEAD_LETTER;
+            case OUTCOME -> AdminTarget.Kind.OUTCOME;
+        };
+    }
+
+    @Override
     public RateLimitOverride setRateLimit(String topic, int permits, java.time.Duration per, int burst) {
         Objects.requireNonNull(topic, "topic");
         if (topic.isBlank()) {

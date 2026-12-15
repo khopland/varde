@@ -316,21 +316,18 @@ class WorkflowIntegrationTest {
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger transacts = new AtomicInteger();
         body.set((flow, order) -> {
-            flow.run("pause", () -> {
-                if (inStep.getCount() > 0) {
-                    inStep.countDown();
-                    assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
-                }
-            });
+            flow.run("pause", () -> {});
+            inStep.countDown();
+            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
             flow.transactVoid("book", conn -> transacts.incrementAndGet());
             return new Receipt(order.id(), "x", 0);
         });
         RunHandle<Receipt> run = tester.start(ORDERS, "fenced-tx", new Order("fenced-tx", 1));
         CompletableFuture<Integer> stale = CompletableFuture.supplyAsync(() -> ext.tester().step(DRIVER));
         assertThat(inStep.await(10, TimeUnit.SECONDS)).isTrue();
-        // Whichever write comes after the bump (the step's or the transaction's) is fenced out.
-        release.countDown();
+        // Bump the fence after the preceding step commits and before transactVoid enters its transaction.
         sql("UPDATE varde.flow_run SET activation = activation + 1 WHERE id = '" + run.id() + "'");
+        release.countDown();
         stale.get(10, TimeUnit.SECONDS);
         assertThat(transacts).hasValue(0);
     }

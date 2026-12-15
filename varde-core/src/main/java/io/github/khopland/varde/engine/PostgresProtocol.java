@@ -107,6 +107,12 @@ public final class PostgresProtocol {
         return pusher.pushBatch(conn, topicId, items);
     }
 
+    List<PushResult> pushBatch(
+        Connection conn, short topicId, List<EncodedPush> items, @Nullable Long batchId, boolean held
+    ) throws SQLException {
+        return pusher.pushBatch(conn, topicId, items, batchId, held);
+    }
+
     public List<ClaimedRow> claim(Connection conn, short topicId, long nodeId, int limit, int startShard)
             throws SQLException {
         return claimer.claim(conn, topicId, nodeId, limit, startShard);
@@ -353,6 +359,10 @@ public final class PostgresProtocol {
 
     int purgeDroppedTopicOutcomes(Connection conn, short topicId, int limit) throws SQLException {
         return adminStore.purgeDroppedTopicOutcomes(conn, topicId, limit);
+    }
+
+    int purgeDroppedTopicAttemptErrors(Connection conn, short topicId, int limit) throws SQLException {
+        return adminStore.purgeDroppedTopicAttemptErrors(conn, topicId, limit);
     }
 
     Optional<VardeAdmin.TaskSummary> findTask(Connection conn, long taskId) throws SQLException {

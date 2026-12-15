@@ -2,12 +2,10 @@ WITH target AS (%s),
 src AS MATERIALIZED (
     SELECT s.*, nextval('varde.task_id_seq') AS new_id
     FROM (
-        SELECT o.task_id, o.topic_id, o.identifier, b.content_type, b.payload, b.headers,
-               b.system_meta, b.root_id
+        SELECT tg.task_id, tg.topic_id, tg.identifier, tg.content_type, tg.payload,
+               tg.headers, tg.system_meta, tg.root_id
         FROM target tg
-        JOIN varde.task_outcome o ON o.completed_at = tg.completed_at AND o.task_id = tg.task_id
-        JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
-        ORDER BY o.task_id ASC
+        ORDER BY tg.task_id ASC
     ) s
 ),
 body AS (

@@ -519,4 +519,9 @@ document.getElementById('searchForm').addEventListener('submit', (event) => {
 });
 
 refresh(false);
-setInterval(() => refresh(true), 5000);
+setInterval(() => {
+  if (!document.hidden) refresh(true);
+}, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refresh(true);
+});

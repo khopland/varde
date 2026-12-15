@@ -47,30 +47,22 @@ final class BatchStore {
     }
 
     /**
-     * Links the children and holds the callbacks. {@code slots} holds the callback task id for
+     * Records a batch whose children and held callbacks were already inserted with {@code batch_id}
+     * and {@code state = 3} in this transaction. {@code slots} holds the callback task id for
      * completed, exhausted, discarded and cancelled (null where no callback applies).
      */
-    void create(Connection conn, long batchId, long[] childIds, @Nullable Long[] slots, long[] callbackIds)
+    void create(Connection conn, long batchId, int childCount, @Nullable Long[] slots)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(SQL_CREATE)) {
             int i = 1;
             ps.setLong(i++, batchId);
             ps.setLong(i++, clock.offsetMicros());
-            ps.setInt(i++, childIds.length);
-            ps.setInt(i++, childIds.length);
+            ps.setInt(i++, childCount);
+            ps.setInt(i++, childCount);
             for (Long slot : slots) {
                 setNullableLong(ps, i++, slot);
             }
-            ps.setLong(i++, batchId);
-            ps.setArray(i++, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(childIds)));
-            ps.setArray(i, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(callbackIds)));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                if (rs.getInt(1) != childIds.length || rs.getInt(2) != callbackIds.length) {
-                    throw new SQLException("Batch " + batchId + " linked " + rs.getInt(1) + "/" + childIds.length
-                        + " children and held " + rs.getInt(2) + "/" + callbackIds.length + " callbacks");
-                }
-            }
+            ps.executeUpdate();
         }
     }
 

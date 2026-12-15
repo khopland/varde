@@ -29,6 +29,12 @@ final class UiHttp {
     private UiHttp() {}
 
     static boolean isAllowedHost(@Nullable String hostHeader, String configuredHost, int boundPort) {
+        return isAllowedHost(hostHeader, configuredHost, isLoopbackHost(configuredHost), boundPort);
+    }
+
+    static boolean isAllowedHost(
+        @Nullable String hostHeader, String configuredHost, boolean configuredIsLoopback, int boundPort
+    ) {
         if (hostHeader == null || hostHeader.isBlank()) {
             return false;
         }
@@ -37,7 +43,7 @@ final class UiHttp {
         if (matchesHostPort(normalized, cfg, boundPort)) {
             return true;
         }
-        if (isLoopbackHost(configuredHost)) {
+        if (configuredIsLoopback) {
             return matchesHostPort(normalized, "127.0.0.1", boundPort)
                 || matchesHostPort(normalized, "localhost", boundPort)
                 || matchesHostPort(normalized, "[::1]", boundPort);
@@ -46,6 +52,12 @@ final class UiHttp {
     }
 
     static boolean isAllowedOrigin(@Nullable String originHeader, String configuredHost, int boundPort) {
+        return isAllowedOrigin(originHeader, configuredHost, isLoopbackHost(configuredHost), boundPort);
+    }
+
+    static boolean isAllowedOrigin(
+        @Nullable String originHeader, String configuredHost, boolean configuredIsLoopback, int boundPort
+    ) {
         if (originHeader == null || originHeader.isBlank()) {
             return true;
         }
@@ -61,7 +73,7 @@ final class UiHttp {
             }
             int originPort = uri.getPort();
             String authority = originPort > 0 ? originHost + ":" + originPort : originHost;
-            return isAllowedHost(authority, configuredHost, boundPort);
+            return isAllowedHost(authority, configuredHost, configuredIsLoopback, boundPort);
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -102,6 +114,8 @@ final class UiHttp {
                 }
                 out.write((hi << 4) | lo);
                 i += 2;
+            } else if (c < 0x80) {
+                out.write(c);
             } else {
                 byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
                 out.write(utf8, 0, utf8.length);

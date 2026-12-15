@@ -122,7 +122,7 @@ final class TaskClaimer {
                       AND q.lane_shard = ls.shard
                       AND q.state = 0
                       AND q.lane_shard IS NOT NULL
-                      AND NOT (q.identifier = ANY (SELECT a.identifier FROM active_idents a))
+                      AND NOT EXISTS (SELECT 1 FROM active_idents a WHERE a.identifier = q.identifier)
                       AND (
                           NOT (SELECT any_waiting FROM has_waiting)
                           OR NOT EXISTS (

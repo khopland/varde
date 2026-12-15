@@ -32,12 +32,12 @@ final class ActiveTaskHandle<T> implements Task<T> {
     final BatchDeadline batchDeadline;
     final boolean interruptOnCancel;
     final AtomicBoolean cancelRequested = new AtomicBoolean();
-    private final Set<Thread> scopeOpenThreads = ConcurrentHashMap.newKeySet();
+    private volatile @Nullable Set<Thread> scopeOpenThreads;
     private final Object threadLock = new Object();
     private @Nullable Thread runningThread;
-    final List<CommitHook> hooks = new CopyOnWriteArrayList<>();
-    final List<PushPath.StagedPush<?>> staged = new CopyOnWriteArrayList<>();
-    final List<PushPath.StagedBatch> batches = new CopyOnWriteArrayList<>();
+    private volatile @Nullable List<CommitHook> hooks;
+    private volatile @Nullable List<PushPath.StagedPush<?>> staged;
+    private volatile @Nullable List<PushPath.StagedBatch> batches;
 
     ActiveTaskHandle(
         VardeEngine engine,
@@ -92,27 +92,94 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     List<CommitHook> commitHooks() {
-        return hooks;
+        List<CommitHook> h = hooks;
+        return h != null ? h : List.of();
     }
 
     List<PushPath.StagedPush<?>> stagedPushes() {
-        return staged;
+        List<PushPath.StagedPush<?>> s = staged;
+        return s != null ? s : List.of();
     }
 
     List<PushPath.StagedBatch> stagedBatches() {
-        return batches;
+        List<PushPath.StagedBatch> b = batches;
+        return b != null ? b : List.of();
+    }
+
+    private List<CommitHook> writableHooks() {
+        List<CommitHook> h = hooks;
+        if (h == null) {
+            synchronized (threadLock) {
+                h = hooks;
+                if (h == null) {
+                    h = new CopyOnWriteArrayList<>();
+                    hooks = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private List<PushPath.StagedPush<?>> writableStaged() {
+        List<PushPath.StagedPush<?>> s = staged;
+        if (s == null) {
+            synchronized (threadLock) {
+                s = staged;
+                if (s == null) {
+                    s = new CopyOnWriteArrayList<>();
+                    staged = s;
+                }
+            }
+        }
+        return s;
+    }
+
+    private List<PushPath.StagedBatch> writableBatches() {
+        List<PushPath.StagedBatch> b = batches;
+        if (b == null) {
+            synchronized (threadLock) {
+                b = batches;
+                if (b == null) {
+                    b = new CopyOnWriteArrayList<>();
+                    batches = b;
+                }
+            }
+        }
+        return b;
+    }
+
+    private Set<Thread> scopeThreads() {
+        Set<Thread> s = scopeOpenThreads;
+        if (s == null) {
+            synchronized (threadLock) {
+                s = scopeOpenThreads;
+                if (s == null) {
+                    s = ConcurrentHashMap.newKeySet(2);
+                    scopeOpenThreads = s;
+                }
+            }
+        }
+        return s;
     }
 
     PushPath.StagedMark stagedMark() {
-        return new PushPath.StagedMark(staged.size(), batches.size());
+        List<PushPath.StagedPush<?>> s = staged;
+        List<PushPath.StagedBatch> b = batches;
+        return new PushPath.StagedMark(s != null ? s.size() : 0, b != null ? b.size() : 0);
     }
 
     void truncateStaged(PushPath.StagedMark mark) {
-        while (staged.size() > mark.pushes()) {
-            staged.removeLast();
+        List<PushPath.StagedPush<?>> s = staged;
+        if (s != null) {
+            while (s.size() > mark.pushes()) {
+                s.removeLast();
+            }
         }
-        while (batches.size() > mark.batches()) {
-            batches.removeLast();
+        List<PushPath.StagedBatch> b = batches;
+        if (b != null) {
+            while (b.size() > mark.batches()) {
+                b.removeLast();
+            }
         }
     }
 
@@ -141,15 +208,19 @@ final class ActiveTaskHandle<T> implements Task<T> {
      */
     @Override
     public VardeObserver.Scope openScope() {
+        if (VardeObserver.NOOP.equals(engine.observer)) {
+            return VardeObserver.Scope.NOOP;
+        }
+        Set<Thread> open = scopeThreads();
         Thread current = Thread.currentThread();
-        if (!scopeOpenThreads.add(current)) {
+        if (!open.add(current)) {
             return VardeObserver.Scope.NOOP;
         }
         VardeObserver.Scope scope;
         try {
             scope = engine.safeOpenScope(this);
         } catch (Throwable t) {
-            scopeOpenThreads.remove(current);
+            open.remove(current);
             throw t;
         }
         return new VardeObserver.Scope() {
@@ -163,7 +234,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
                 try {
                     scope.close();
                 } finally {
-                    scopeOpenThreads.remove(current);
+                    open.remove(current);
                 }
             }
         };
@@ -245,7 +316,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
 
     @Override
     public void onCommit(CommitHook hook) {
-        hooks.add(Objects.requireNonNull(hook, "hook"));
+        writableHooks().add(Objects.requireNonNull(hook, "hook"));
     }
 
     @Override
@@ -254,7 +325,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
         long root = row.rootId() != null ? row.rootId() : row.taskId();
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(List.of(draft), new PushInterceptor.PushContext(row.taskId(), root));
         Map<String, String> meta = engine.safeCaptureSystemMeta(draft.topic().name());
-        staged.add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
+        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
     }
 
     @Override
@@ -272,7 +343,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
                 metaByTopic.computeIfAbsent(cb.topic().name(), engine::safeCaptureSystemMeta);
             }
         }
-        batches.add(new PushPath.StagedBatch(intercepted, row.taskId(), root, Map.copyOf(metaByTopic)));
+        writableBatches().add(new PushPath.StagedBatch(intercepted, row.taskId(), root, Map.copyOf(metaByTopic)));
     }
 
     @Override
@@ -291,6 +362,6 @@ final class ActiveTaskHandle<T> implements Task<T> {
         long root = row.rootId() != null ? row.rootId() : row.taskId();
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(copy, new PushInterceptor.PushContext(row.taskId(), root));
         Map<String, String> meta = engine.safeCaptureSystemMeta(firstTopic);
-        staged.add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
+        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
     }
 }

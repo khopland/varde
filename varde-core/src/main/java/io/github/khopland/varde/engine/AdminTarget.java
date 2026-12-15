@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -40,9 +41,13 @@ public final class AdminTarget {
         this.selector = selector;
     }
 
-    /** Explicit task ids (unbounded, exactly as given). */
+    /** Explicit task ids (sorted ascending so bulk row locks acquire in deterministic order without deadlocking). */
     public static AdminTarget ids(long... taskIds) {
-        return new AdminTarget(Objects.requireNonNull(taskIds, "taskIds").clone(), (short) 0, null);
+        long[] copy = Objects.requireNonNull(taskIds, "taskIds").clone();
+        if (copy.length > 1) {
+            Arrays.sort(copy);
+        }
+        return new AdminTarget(copy, (short) 0, null);
     }
 
     /** A bounded selection on the topic with id {@code topicId} (the selector's topic name is not re-resolved). */
@@ -135,7 +140,8 @@ public final class AdminTarget {
 
     /**
      * Renders the {@code target} CTE body for replayable {@code task_outcome} rows (those whose {@code task_body} is
-     * still retained), yielding {@code task_id, completed_at}. Outcomes are immutable, so no row locks are taken.
+     * still retained), yielding the columns needed by {@code admin/replay.sql}. Outcomes are immutable, so no row locks
+     * are taken.
      */
     String outcomeSql(List<Object> params) {
         if (selector == null) {
@@ -143,7 +149,8 @@ public final class AdminTarget {
         }
         validate(selector, Kind.OUTCOME);
         StringBuilder sql = new StringBuilder("""
-            SELECT o.task_id, o.completed_at
+            SELECT o.task_id, o.topic_id, o.identifier, b.content_type, b.payload,
+                   b.headers, b.system_meta, b.root_id
             FROM varde.task_outcome o
             JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
             WHERE o.topic_id = ? AND o.task_id > ?""");

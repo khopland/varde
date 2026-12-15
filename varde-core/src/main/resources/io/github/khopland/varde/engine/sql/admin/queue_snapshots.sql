@@ -5,7 +5,8 @@ SELECT t.name,
        COALESCE(d.dead_letter, 0)                            AS dead_letter,
        COALESCE(q.failing, 0) + COALESCE(d.dead_letter, 0)   AS failing,
        q.oldest_ready_at,
-       LEAST(q.oldest_failing_at, d.oldest_dead_at)          AS oldest_failing_at
+       LEAST(q.oldest_failing_at, d.oldest_dead_at)          AS oldest_failing_at,
+       now() + (? * interval '1 microsecond')                AS taken_at
 FROM varde.topic t
 LEFT JOIN (
     SELECT topic_id,

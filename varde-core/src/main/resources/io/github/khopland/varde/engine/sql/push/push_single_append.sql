@@ -57,13 +57,13 @@ ins_body AS (
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
-        dedup_key, coalescable, state, priority, run_at, expires_at
+        dedup_key, coalescable, state, priority, run_at, expires_at, batch_id
     )
     SELECT
         id, created_at, ?, lane_shard, identifier,
         NULL, false,
-        CASE WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
-        priority, run_at, expires_at
+        CASE WHEN ?::boolean THEN 3::smallint WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
+        priority, run_at, expires_at, ?::bigint
     FROM item
     RETURNING task_id
 )

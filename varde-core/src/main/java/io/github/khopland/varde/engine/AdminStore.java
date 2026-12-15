@@ -292,11 +292,6 @@ final class AdminStore {
             }
         }
 
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.task_attempt_error WHERE topic_id = ?")) {
-            ps.setShort(1, topicId);
-            ps.executeUpdate();
-        }
-
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.topic WHERE id = ?")) {
             ps.setShort(1, topicId);
             ps.executeUpdate();
@@ -342,14 +337,41 @@ final class AdminStore {
         }
     }
 
+    /**
+     * Phase two of topic deletion: deletes up to {@code limit} attempt-error rows of an already-dropped topic id.
+     * Runs outside the {@code varde.topic FOR UPDATE} lock in bounded batches.
+     */
+    int purgeDroppedTopicAttemptErrors(Connection conn, short topicId, int limit) throws SQLException {
+        String sql = """
+            WITH victim AS (
+                SELECT task_id, attempt
+                FROM varde.task_attempt_error
+                WHERE topic_id = ?
+                LIMIT ?
+            )
+            DELETE FROM varde.task_attempt_error e
+            USING victim v
+            WHERE e.task_id = v.task_id AND e.attempt = v.attempt
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setShort(1, topicId);
+            ps.setInt(2, limit);
+            return ps.executeUpdate();
+        }
+    }
+
     record DroppedTopic(short topicId, long deadLetters) {}
 
     Optional<NewTask> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
         List<Object> params = new ArrayList<>();
         params.add(taskId);
         params.add(Timestamp.from(completedAt));
-        List<Replayed> replayed = replay(conn,
-            "SELECT CAST(? AS bigint) AS task_id, CAST(? AS timestamptz) AS completed_at", params);
+        List<Replayed> replayed = replay(conn, """
+            SELECT o.task_id, o.topic_id, o.identifier, b.content_type, b.payload,
+                   b.headers, b.system_meta, b.root_id
+            FROM varde.task_outcome o
+            JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
+            WHERE o.task_id = ? AND o.completed_at = ?""", params);
         return replayed.isEmpty()
             ? Optional.empty()
             : Optional.of(new NewTask(replayed.getFirst().newTaskId(), replayed.getFirst().topicId()));

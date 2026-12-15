@@ -175,6 +175,12 @@ final class PushPath {
     }
 
     <T> PushOutcome executePush(Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId) {
+        return executePush(conn, prepared, allowCacheTopicId, null, false);
+    }
+
+    <T> PushOutcome executePush(
+        Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId, @Nullable Long batchId, boolean held
+    ) {
         TopicRef<T> topic = prepared.topic();
         List<PostgresProtocol.EncodedPush> encoded = prepared.encoded();
         try {
@@ -182,7 +188,7 @@ final class PushPath {
             List<PushResult> results = new ArrayList<>(encoded.size());
             for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
                 int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
-                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to)));
+                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), batchId, held));
             }
 
             emitPushed(topic.name(), encoded, results);
@@ -326,19 +332,17 @@ final class PushPath {
                     drafts.add(erase(children.get(idx)));
                 }
                 Map<String, String> meta = metaByTopic != null ? metaByTopic.get(group.getKey()) : null;
-                PushOutcome out = executePush(conn, preparePush(drafts, parentId, rootId, meta), false);
+                PushOutcome out = executePush(conn, preparePush(drafts, parentId, rootId, meta), false, batchId, false);
                 outcomes.add(out);
                 for (int k = 0; k < drafts.size(); k++) {
                     results[group.getValue().get(k)] = out.results().get(k);
                 }
             }
-            long[] childIds = new long[children.size()];
             for (int i = 0; i < results.length; i++) {
                 if (results[i].status() != PushResult.Status.ENQUEUED) {
                     throw new VardeException("Batch child " + children.get(i).identifier() + " was not enqueued: "
                         + results[i].status());
                 }
-                childIds[i] = results[i].taskId();
             }
 
             if (children.isEmpty()) {
@@ -346,7 +350,7 @@ final class PushPath {
                 TaskDraft<?> cb = batch.callback(BatchDraft.Result.COMPLETED);
                 Long cbId = null;
                 if (cb != null) {
-                    PushOutcome out = pushBatchCallback(conn, cb, batchId, parentId, rootId, metaByTopic);
+                    PushOutcome out = pushBatchCallback(conn, cb, batchId, false, parentId, rootId, metaByTopic);
                     outcomes.add(out);
                     cbId = out.results().getFirst().taskId();
                 }
@@ -356,7 +360,6 @@ final class PushPath {
 
             IdentityHashMap<TaskDraft<?>, Long> idByDraft = new IdentityHashMap<>();
             @Nullable Long[] slots = new @Nullable Long[VardeEngine.BATCH_SLOTS.length];
-            List<Long> held = new ArrayList<>();
             for (int s = 0; s < VardeEngine.BATCH_SLOTS.length; s++) {
                 TaskDraft<?> cb = batch.callback(VardeEngine.BATCH_SLOTS[s]);
                 if (cb == null) {
@@ -364,17 +367,12 @@ final class PushPath {
                 }
                 Long id = idByDraft.get(cb);
                 if (id == null) {
-                    id = pushBatchCallback(conn, cb, batchId, parentId, rootId, metaByTopic).results().getFirst().taskId();
+                    id = pushBatchCallback(conn, cb, batchId, true, parentId, rootId, metaByTopic).results().getFirst().taskId();
                     idByDraft.put(cb, id);
-                    held.add(id);
                 }
                 slots[s] = id;
             }
-            long[] heldIds = new long[held.size()];
-            for (int i = 0; i < heldIds.length; i++) {
-                heldIds[i] = held.get(i);
-            }
-            engine.batchStore.create(conn, batchId, childIds, slots, heldIds);
+            engine.batchStore.create(conn, batchId, children.size(), slots);
             return new BatchResult(batchId, Arrays.asList(results));
         } catch (SQLException e) {
             throw new VardeException("Failed to push batch", e);
@@ -385,6 +383,7 @@ final class PushPath {
         Connection conn,
         TaskDraft<?> callback,
         long batchId,
+        boolean held,
         @Nullable Long parentId,
         @Nullable Long rootId,
         @Nullable Map<String, Map<String, String>> metaByTopic
@@ -397,7 +396,7 @@ final class PushPath {
             .header(BatchDraft.BATCH_ID_HEADER, Long.toString(batchId))
             .build();
         Map<String, String> meta = metaByTopic != null ? metaByTopic.get(base.topic().name()) : null;
-        return executePush(conn, preparePush(List.of(stamped), parentId, rootId, meta), false);
+        return executePush(conn, preparePush(List.of(stamped), parentId, rootId, meta), false, null, held);
     }
 
     @SuppressWarnings("unchecked")

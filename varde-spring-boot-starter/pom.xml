@@ -50,6 +50,11 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-flow</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-ui</artifactId>
       <optional>true</optional>
     </dependency>

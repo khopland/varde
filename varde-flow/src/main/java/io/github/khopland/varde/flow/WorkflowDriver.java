@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import io.github.khopland.varde.Decision;
@@ -39,16 +40,27 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
     private final WorkflowDefinition<I, O> def;
     private final Supplier<FlowRuntime> runtime;
     private final FlowTestHooks hooks;
+    private final Consumer<FlowRuntime> afterActivation;
 
-    WorkflowDriver(WorkflowDefinition<I, O> def, Supplier<FlowRuntime> runtime, FlowTestHooks hooks) {
+    WorkflowDriver(WorkflowDefinition<I, O> def, Supplier<FlowRuntime> runtime, FlowTestHooks hooks,
+                   Consumer<FlowRuntime> afterActivation) {
         this.def = def;
         this.runtime = runtime;
         this.hooks = hooks;
+        this.afterActivation = afterActivation;
     }
 
     @Override
     public Decision handle(Task<String> task) throws Exception {
         FlowRuntime rt = runtime.get();
+        try {
+            return activateAndRun(rt, task);
+        } finally {
+            afterActivation.accept(rt);
+        }
+    }
+
+    private Decision activateAndRun(FlowRuntime rt, Task<String> task) throws Exception {
         UUID runId;
         try {
             runId = UUID.fromString(task.identifier());
@@ -61,9 +73,12 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         if (activation == null) {
             return Decision.success();
         }
+        Outcome outcome = new Outcome(rt, task, runId, activation.activation());
+        if (activation.cancelRequested()) {
+            return outcome.cancelled();
+        }
         Map<Integer, FlowStore.Event> journal = store.loadEvents(runId, activation.generation());
         FlowContext flow = new FlowContext(def, rt, hooks, task, runId, activation, journal);
-        Outcome outcome = new Outcome(rt, task, runId, activation.activation());
 
         I input;
         try {
@@ -141,16 +156,27 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             return Decision.success();
         }
 
+        Decision cancelled() throws SQLException {
+            Instant now = rt.now();
+            if (!rt.flowStore().finish(runId, activation, RunStatus.CANCELLED, null, null, now, expiry(now))) {
+                return superseded();
+            }
+            return Decision.success();
+        }
+
         /**
          * Parks the run by finishing the driver task, not with {@code Decision.later}: a later-ed task keeps its place
          * in the run's {@code SINGULAR} lane, so a signal's wake-up would queue behind it until the timer fired. The
          * timer's wake-up is instead a delayed {@code COALESCE} task pushed with the completion. A delayed task that
          * never ran does not block the lane, and a signal's push merges into it and makes it due at once.
          */
-        Decision exited(ActivationExit exit) {
+        Decision exited(ActivationExit exit) throws SQLException {
             if (exit.isCrash()) {
                 // A simulated crash: run the activation again, as a lease expiry would.
                 return Decision.retryUncounted(Duration.ZERO, new IllegalStateException(exit.getMessage()));
+            }
+            if (rt.flowStore().isCancelRequested(runId)) {
+                return cancelled();
             }
             Instant now = rt.now();
             task.onCommit(conn -> rt.flowStore().park(conn, runId, activation, now));
@@ -175,6 +201,9 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         }
 
         Decision failed(Exception e) throws SQLException {
+            if (rt.flowStore().isCancelRequested(runId)) {
+                return cancelled();
+            }
             RetryPolicy policy = def.options().retryPolicy();
             RetryPolicy.FailureKind kind = policy.classify(e);
             FlowError error = errorOf(e);

@@ -41,6 +41,14 @@ public interface RunHandle<O> {
     /** Sends {@code signal} once per {@code dedupKey}; see {@link VardeFlows#signal(UUID, SignalRef, Object, String)}. */
     <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload, String dedupKey);
 
+    /** Requests cancellation of this run; see {@link VardeFlows#cancel(UUID, String)}. */
+    default boolean cancel() {
+        return cancel(null);
+    }
+
+    /** Requests cancellation of this run with {@code reason}; see {@link VardeFlows#cancel(UUID, String)}. */
+    boolean cancel(@Nullable String reason);
+
     /**
      * Waits up to {@code timeout} for the run to finish and returns its output. Woken by a {@code NOTIFY} from the
      * node that finished the run (the first await on a node opens one {@code LISTEN} connection), and re-reads the run

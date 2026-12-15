@@ -66,7 +66,7 @@ final class FlowStore {
         UPDATE varde.flow_run
            SET activation = activation + 1, status = 0, updated_at = ?
          WHERE id = ? AND workflow_name = ? AND status IN (0, 1, 2, 7)
-        RETURNING activation, generation, workflow_version, business_key, uniqueness_mode, unique_window_ms,
+        RETURNING activation, generation, workflow_version, business_key, cancel_requested, cancel_reason,
                   input_content_type, input_payload
         """;
 
@@ -178,6 +178,34 @@ final class FlowStore {
          WHERE t.name = ? AND q.identifier = ? AND q.state = 2
         """;
 
+    private static final String REQUEST_CANCEL = """
+        UPDATE varde.flow_run
+           SET cancel_requested = true,
+               cancel_reason = COALESCE(cancel_reason, ?),
+               updated_at = ?
+         WHERE id = ? AND status IN %s
+        """.formatted(OPEN_STATUSES);
+
+    private static final String IS_CANCEL_REQUESTED = """
+        SELECT cancel_requested FROM varde.flow_run WHERE id = ?
+        """;
+
+    private static final String CANCEL_REASON = """
+        SELECT cancel_reason FROM varde.flow_run WHERE id = ?
+        """;
+
+    private static final String PRUNE_EXPIRED_RUNS = """
+        WITH doomed AS (
+            SELECT id
+              FROM varde.flow_run
+             WHERE expires_at IS NOT NULL AND expires_at <= ?
+             LIMIT ?
+        )
+        DELETE FROM varde.flow_run r
+         USING doomed
+         WHERE r.id = doomed.id
+        """;
+
     private final DataSource dataSource;
     private final SqlSchema schema;
     private final String doneChannel;
@@ -214,8 +242,8 @@ final class FlowStore {
 
     /** What an activation starts from. */
     @SuppressWarnings("ArrayRecordComponent")
-    record Activation(long activation, int generation, int version, String businessKey, String inputContentType,
-                      byte[] input) {}
+    record Activation(long activation, int generation, int version, String businessKey, boolean cancelRequested,
+                      @Nullable String cancelReason, String inputContentType, byte[] input) {}
 
     /** A journal entry. */
     record Event(int seq, EventKind kind, String name, CheckpointValues.Stored value) {}
@@ -312,6 +340,8 @@ final class FlowStore {
                     rs.getInt("generation"),
                     rs.getInt("workflow_version"),
                     rs.getString("business_key"),
+                    rs.getBoolean("cancel_requested"),
+                    rs.getString("cancel_reason"),
                     rs.getString("input_content_type"),
                     input != null ? input : new byte[0]);
             }
@@ -572,6 +602,46 @@ final class FlowStore {
                 Timestamp at = rs.next() ? rs.getTimestamp(1) : null;
                 return at != null ? at.toInstant() : null;
             }
+        }
+    }
+
+    /** Marks an open run for cancellation; false if the run does not exist or is already terminal. */
+    boolean requestCancel(Connection conn, UUID runId, @Nullable String reason, Instant now) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(REQUEST_CANCEL))) {
+            ps.setString(1, reason);
+            ps.setTimestamp(2, Timestamp.from(now));
+            ps.setObject(3, runId);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    boolean isCancelRequested(UUID runId) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(IS_CANCEL_REQUESTED))) {
+            ps.setObject(1, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        }
+    }
+
+    @Nullable String cancelReason(UUID runId) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(CANCEL_REASON))) {
+            ps.setObject(1, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    /** Deletes up to {@code limit} expired terminal runs ({@code expires_at <= now}); returns how many. */
+    int pruneExpiredRuns(Instant now, int limit) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(PRUNE_EXPIRED_RUNS))) {
+            ps.setTimestamp(1, Timestamp.from(now));
+            ps.setInt(2, limit);
+            return ps.executeUpdate();
         }
     }
 

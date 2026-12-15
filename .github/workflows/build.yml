@@ -45,15 +45,16 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           lookup-only: true
       - name: Restore prior Maven cache
         if: steps.check-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            varde-maven-v2-${{ runner.os }}-
             varde-maven-${{ runner.os }}-
       - name: Set up Java 25
         if: steps.check-cache.outputs.cache-hit != 'true'
@@ -64,14 +65,15 @@ jobs:
       - name: Warm Maven repository
         if: steps.check-cache.outputs.cache-hit != 'true'
         run: |
-          mvn -B -ntp -T 1C test-compile
+          mvn -B -ntp -T 1C test-compile install -DskipTests
           mvn -B -ntp -pl varde-core surefire:test -Dtest=NonExistent -Dsurefire.failIfNoSpecifiedTests=false
+          rm -rf ~/.m2/repository/io/github/khopland/varde
       - name: Save Maven cache
         if: steps.check-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
       - name: Find changed and affected test classes
         if: github.event_name == 'pull_request'
         id: changed
@@ -94,9 +96,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Compile and test varde-core
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-core -am test-compile install -DskipTests
@@ -123,9 +125,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Compile and test varde-junit
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -152,9 +154,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Compile and test addon modules
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' test-compile install -DskipTests
@@ -181,9 +183,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Compile and test varde-bench
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-bench -am test-compile install -DskipTests
@@ -210,9 +212,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Install all modules (skip tests)
         run: mvn -B -ntp -T 1C install -DskipTests
       # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
@@ -267,9 +269,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/10)
         run: scripts/flake-hunt.sh --fail-fast --fast-compile 1 "${{ needs.prepare.outputs.modules }}" "${{ needs.prepare.outputs.classes }}"
       - name: Upload failing reports
@@ -295,9 +297,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Extended SqlStateMachineRandomTest soak for core changes
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -327,9 +329,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            varde-maven-${{ runner.os }}-
+            varde-maven-v2-${{ runner.os }}-
       - name: Run Postgres 17 benchmark harness
         run: |
           mvn -B -ntp -pl varde-bench -am test-compile exec:java \

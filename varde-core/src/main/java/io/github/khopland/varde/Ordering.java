@@ -30,7 +30,14 @@ public enum Ordering {
      * <p>Claims are spread over 64 shards of the identifier hash, so different identifiers are claimed in
      * parallel across workers and nodes.
      */
-    SINGULAR((short) 1);
+    SINGULAR((short) 1),
+    /**
+     * Newest-first concurrent execution with no per-identifier restriction.
+     *
+     * <p>Claims ready tasks ordered by {@code priority DESC, task_id DESC} so the most recently pushed
+     * tasks at the highest priority run first.
+     */
+    LIFO((short) 2);
 
     private final short code;
 
@@ -40,5 +47,14 @@ public enum Ordering {
 
     public short code() {
         return code;
+    }
+
+    public static Ordering fromCode(short code) {
+        return switch (code) {
+            case 0 -> FIFO;
+            case 1 -> SINGULAR;
+            case 2 -> LIFO;
+            default -> throw new IllegalArgumentException("Unknown ordering code: " + code);
+        };
     }
 }

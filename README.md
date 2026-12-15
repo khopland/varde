@@ -188,10 +188,14 @@ builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
   the other tasks go on untouched. If the step fails, only the matching tasks are retried. The wrapped step can
   require and cache keys but not provide them, because tasks that don't match would reach later steps without
   the value.
-- **Duplicate identifiers in one batch:** On `FIFO` topics pushed with `APPEND`, a batch can hold the same
-  identifier more than once. Put `.withBatch(Steps.latestPerIdentifier(Decision.filtered("superseded")))` first to
-  keep only the newest task (highest id) per identifier. The other overload receives both the older task and the
-  newer one, so the reason can name the newer task.
+- **Duplicate identifiers in one batch:** On `FIFO` or `LIFO` topics pushed with `APPEND`, a batch can hold the same
+  identifier more than once. Put `.withBatch(Steps.deduplicateByIdentifier(Steps.Keep.NEWEST))` (or `Keep.OLDEST`)
+  first to keep one task per identifier and filter duplicates (`Steps.latestPerIdentifier(...)` is a shorthand for
+  `Keep.NEWEST`). The `DuplicateFn` overload receives both the duplicate task and the kept task.
+- **Post-decision hooks:** Register `.afterEach((task, decision, sup) -> ...)` for per-task hooks or
+  `.finallyStep((tasks, decisions, sup) -> ...)` for batch-wide hooks. Both run after all pipeline steps and
+  `BatchContext.apply(...)` finish — even for tasks that stopped early with `FILTER`, `RETRY`, `LATER`, or
+  `DEAD_LETTER` — and before `BatchContext.close()`.
 - **Per-step timings:** `Pipeline.builder()...observer(run -> ...)` gets a `StepRun` for each step of each run:
   its number (as in validation errors), its name (`Steps.each(...).named("score")`, or its keys such as
   `provides score, requires customer`), how many tasks it was given, the decisions of the tasks it stopped, and its
@@ -459,9 +463,11 @@ These are deliberate choices, not omissions:
   longest retention.
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
-- **Ordering model.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the
-  only orderings in the core state machine; there are no groups, lanes, or `suspendedUntil` (durable feed ingestion
-  lives in `varde-feed` on top of `SINGULAR` topics). Topic-level traffic
+- **Ordering and insertion modes.** `FIFO`, `LIFO` (newest-first: `priority DESC, task_id DESC`), and 64-shard
+  `SINGULAR` (with `blockLaneOnDeadLetter`) are the orderings in the core state machine, paired with
+  `Insertion.APPEND`, `Insertion.COALESCE`, and `Insertion.REPLACE` (atomically supersedes waiting `READY`/`SCHEDULED`
+  tasks for the same `(topic, identifier)` as `CANCELLED` and inserts the new task). There are no groups, lanes, or
+  `suspendedUntil` (durable feed ingestion lives in `varde-feed` on top of `SINGULAR` topics). Topic-level traffic
   controls are built on top via the JVM `TopicExtension` API (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`)
   without modifying SQL claiming. `varde-core` ships one, and `varde-resilience` adds two more:
   - `NodeTaskLimit` (core) caps how many tasks the node runs at once across topics, and free capacity goes to

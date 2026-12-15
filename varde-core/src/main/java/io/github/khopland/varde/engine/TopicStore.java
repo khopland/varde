@@ -104,12 +104,16 @@ final class TopicStore {
                 ps.executeUpdate();
             }
             if (existing.ordering() != options.ordering().code()) {
-                String backfillSql = options.ordering() == Ordering.SINGULAR
-                    ? "UPDATE varde.run_queue SET lane_shard = (hashtext(identifier) & 63)::smallint WHERE topic_id = ? AND lane_shard IS NULL"
-                    : "UPDATE varde.run_queue SET lane_shard = NULL WHERE topic_id = ? AND lane_shard IS NOT NULL";
-                try (PreparedStatement ps = conn.prepareStatement(backfillSql)) {
-                    ps.setShort(1, existing.id());
-                    ps.executeUpdate();
+                boolean wasSingular = existing.ordering() == Ordering.SINGULAR.code();
+                boolean isSingular = options.ordering() == Ordering.SINGULAR;
+                if (wasSingular != isSingular) {
+                    String backfillSql = isSingular
+                        ? "UPDATE varde.run_queue SET lane_shard = (hashtext(identifier) & 63)::smallint WHERE topic_id = ? AND lane_shard IS NULL"
+                        : "UPDATE varde.run_queue SET lane_shard = NULL WHERE topic_id = ? AND lane_shard IS NOT NULL";
+                    try (PreparedStatement ps = conn.prepareStatement(backfillSql)) {
+                        ps.setShort(1, existing.id());
+                        ps.executeUpdate();
+                    }
                 }
             }
             return existing.id();
@@ -255,7 +259,7 @@ final class TopicStore {
         Long localBudget = rp.budget() != null ? rp.budget().toMillis() : null;
 
         if (db.ordering() != opts.ordering().code()) {
-            Ordering dbOrdering = db.ordering() == 1 ? Ordering.SINGULAR : Ordering.FIFO;
+            Ordering dbOrdering = Ordering.fromCode(db.ordering());
             diffs.add("ordering (local=" + opts.ordering() + ", db=" + dbOrdering + ")");
         }
         if (db.blockLaneOnDeadLetter() != opts.blockLaneOnDeadLetter()) {

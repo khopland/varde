@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
 
@@ -56,9 +57,19 @@ final class TaskPusher {
      */
     static final String SQL_PUSH_COALESCE_BATCH = Sql.load("push/push_coalesce_batch");
 
+    /**
+     * Single-RTT batched {@code REPLACE} CTE (input identifiers are pre-collapsed in Java so the last
+     * draft per identifier wins). Locks and deletes existing waiting ({@code READY}/{@code SCHEDULED})
+     * rows in canonical {@code task_id} order, records them as {@code CANCELLED} in {@code task_outcome}
+     * (updating fan-in batch counters), and inserts the replacement tasks.
+     */
+    static final String SQL_PUSH_REPLACE_BATCH =
+        Sql.load("push/push_replace_batch").formatted(BatchSql.track("superseded", BatchSql.CANCELLED));
+
     private static final int KIND_APPEND = 0;
     private static final int KIND_DEDUP = 1;
     private static final int KIND_COALESCE = 2;
+    private static final int KIND_REPLACE = 3;
 
     private final DbClock clock;
 
@@ -68,9 +79,9 @@ final class TaskPusher {
 
     /**
      * True when {@link #pushBatch} writes {@code items} with exactly one data-modifying statement (all
-     * items are of one kind: plain appends, {@code dedupKey} pushes or {@code COALESCE} pushes), so the
-     * push is atomic on its own and may run with {@code autoCommit = true}. The rare dedup race lookup that
-     * may follow is read-only.
+     * items are of one kind: plain appends, {@code dedupKey} pushes, {@code COALESCE} pushes, or
+     * {@code REPLACE} pushes), so the push is atomic on its own and may run with {@code autoCommit = true}.
+     * The rare dedup race lookup that may follow is read-only.
      */
     static boolean isSingleStatement(List<EncodedPush> items) {
         if (items.isEmpty()) {
@@ -89,7 +100,11 @@ final class TaskPusher {
         if (item.dedupKey() != null) {
             return KIND_DEDUP;
         }
-        return item.coalescable() ? KIND_COALESCE : KIND_APPEND;
+        return switch (item.insertion()) {
+            case APPEND -> KIND_APPEND;
+            case COALESCE -> KIND_COALESCE;
+            case REPLACE -> KIND_REPLACE;
+        };
     }
 
     List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
@@ -101,38 +116,50 @@ final class TaskPusher {
         // Fast path: single plain append (no JDBC Array allocations)
         if (items.size() == 1) {
             EncodedPush only = items.getFirst();
-            if (only.dedupKey() == null && !only.coalescable()) {
+            if (only.dedupKey() == null && only.insertion() == Insertion.APPEND) {
                 return List.of(pushSingleAppend(conn, topicId, only, offsetMicros));
             }
         }
 
-        // Partition into plain appends, dedup pushes, and coalesce pushes (preserving first-seen partition order)
+        // Partition into plain appends, dedup, coalesce, and replace pushes (preserving first-seen partition order)
         List<IndexedItem> appends = null;
         List<IndexedItem> dedups = null;
         List<IndexedItem> coalesces = null;
-        int[] kindOrder = new int[3];
+        List<IndexedItem> replaces = null;
+        int[] kindOrder = new int[4];
         int kindCount = 0;
 
         for (int i = 0; i < items.size(); i++) {
             EncodedPush item = items.get(i);
-            if (item.dedupKey() != null) {
-                if (dedups == null) {
-                    dedups = new ArrayList<>();
-                    kindOrder[kindCount++] = KIND_DEDUP;
+            switch (kindOf(item)) {
+                case KIND_DEDUP -> {
+                    if (dedups == null) {
+                        dedups = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_DEDUP;
+                    }
+                    dedups.add(new IndexedItem(i, item));
                 }
-                dedups.add(new IndexedItem(i, item));
-            } else if (item.coalescable()) {
-                if (coalesces == null) {
-                    coalesces = new ArrayList<>();
-                    kindOrder[kindCount++] = KIND_COALESCE;
+                case KIND_COALESCE -> {
+                    if (coalesces == null) {
+                        coalesces = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_COALESCE;
+                    }
+                    coalesces.add(new IndexedItem(i, item));
                 }
-                coalesces.add(new IndexedItem(i, item));
-            } else {
-                if (appends == null) {
-                    appends = new ArrayList<>();
-                    kindOrder[kindCount++] = KIND_APPEND;
+                case KIND_REPLACE -> {
+                    if (replaces == null) {
+                        replaces = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_REPLACE;
+                    }
+                    replaces.add(new IndexedItem(i, item));
                 }
-                appends.add(new IndexedItem(i, item));
+                default -> {
+                    if (appends == null) {
+                        appends = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_APPEND;
+                    }
+                    appends.add(new IndexedItem(i, item));
+                }
             }
         }
 
@@ -162,6 +189,7 @@ final class TaskPusher {
                 }
                 case KIND_DEDUP -> pushDedupBatch(conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, results);
                 case KIND_COALESCE -> pushCoalesceBatch(conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, results);
+                case KIND_REPLACE -> pushReplaceBatch(conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, results);
                 default -> throw new AssertionError("Unknown push partition kind: " + kindOrder[k]);
             }
         }
@@ -484,6 +512,104 @@ final class TaskPusher {
                     }
                 }
             }
+        }
+    }
+
+    /** Batched {@code REPLACE} push with in-batch identifier pre-collapse (last draft per identifier wins, 1 RTT). */
+    private static void pushReplaceBatch(
+        Connection conn,
+        short topicId,
+        List<IndexedItem> items,
+        long offsetMicros,
+        PushResult[] results
+    ) throws SQLException {
+        Map<String, ReplaceGroup> byIdent = new LinkedHashMap<>();
+        for (IndexedItem ii : items) {
+            EncodedPush e = ii.item();
+            ReplaceGroup g = byIdent.get(e.identifier());
+            if (g == null) {
+                byIdent.put(e.identifier(), new ReplaceGroup(ii.originalIdx(), e));
+            } else {
+                g.replaceWith(ii.originalIdx(), e);
+            }
+        }
+
+        List<ReplaceGroup> groups = new ArrayList<>(byIdent.values());
+        int n = groups.size();
+        String[] identifiers = new String[n];
+        String[] contentTypes = new String[n];
+        byte[] @Nullable [] payloads = new byte[n][];
+        String[] headers = new String[n];
+        String[] systemMetas = new String[n];
+        Short[] priorities = new Short[n];
+        @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
+        @Nullable Long[] delayMicros = new @Nullable Long[n];
+        @Nullable Timestamp[] expiresAts = new @Nullable Timestamp[n];
+        @Nullable Long[] ttlMicros = new @Nullable Long[n];
+        @Nullable Long[] parentIds = new @Nullable Long[n];
+        @Nullable Long[] rootIds = new @Nullable Long[n];
+
+        for (int i = 0; i < n; i++) {
+            EncodedPush e = groups.get(i).winner;
+            identifiers[i] = e.identifier();
+            contentTypes[i] = e.contentType();
+            payloads[i] = e.payload();
+            headers[i] = e.headersJson();
+            systemMetas[i] = e.systemMetaJson();
+            priorities[i] = e.priority();
+            runAts[i] = e.runAt() != null ? Timestamp.from(e.runAt()) : null;
+            delayMicros[i] = e.delayMicros();
+            expiresAts[i] = e.expiresAt() != null ? Timestamp.from(e.expiresAt()) : null;
+            ttlMicros[i] = e.ttlMicros();
+            parentIds[i] = e.parentId();
+            rootIds[i] = e.rootId();
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement(SQL_PUSH_REPLACE_BATCH)) {
+            ps.setLong(1, offsetMicros);
+            ps.setShort(2, topicId);
+            ps.setArray(3, conn.createArrayOf("text", identifiers));
+            ps.setArray(4, conn.createArrayOf("text", contentTypes));
+            ps.setArray(5, conn.createArrayOf("bytea", payloads));
+            ps.setArray(6, conn.createArrayOf("text", headers));
+            ps.setArray(7, conn.createArrayOf("text", systemMetas));
+            ps.setArray(8, conn.createArrayOf("int2", priorities));
+            ps.setArray(9, conn.createArrayOf("timestamptz", runAts));
+            ps.setArray(10, conn.createArrayOf("bigint", delayMicros));
+            ps.setArray(11, conn.createArrayOf("timestamptz", expiresAts));
+            ps.setArray(12, conn.createArrayOf("bigint", ttlMicros));
+            ps.setArray(13, conn.createArrayOf("bigint", parentIds));
+            ps.setArray(14, conn.createArrayOf("bigint", rootIds));
+            ps.setShort(15, topicId);
+            ps.setShort(16, topicId);
+            ps.setShort(17, topicId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int idx = rs.getInt(1) - 1;
+                    long taskId = rs.getLong(2);
+                    ReplaceGroup g = groups.get(idx);
+                    PushResult res = new PushResult(taskId, PushResult.Status.ENQUEUED);
+                    for (int origIdx : g.allIndices) {
+                        results[origIdx] = res;
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class ReplaceGroup {
+        final List<Integer> allIndices = new ArrayList<>();
+        EncodedPush winner;
+
+        ReplaceGroup(int originalIdx, EncodedPush first) {
+            this.allIndices.add(originalIdx);
+            this.winner = first;
+        }
+
+        void replaceWith(int originalIdx, EncodedPush next) {
+            this.allIndices.add(originalIdx);
+            this.winner = next;
         }
     }
 

@@ -54,6 +54,7 @@
     <maven.compiler.release>25</maven.compiler.release>
     <!-- Match GitHub Actions 2-vCPU runners locally by default; -Pstress narrows this to 1. -->
     <varde.test.cpus>2</varde.test.cpus>
+    <varde.test.forks>1</varde.test.forks>
     <!-- Release profile: true builds the Central bundle without uploading it, to check it locally. -->
     <central.skipPublishing>false</central.skipPublishing>
 
@@ -303,6 +304,8 @@
           <artifactId>maven-surefire-plugin</artifactId>
           <version>3.6.1</version>
           <configuration>
+            <forkCount>${varde.test.forks}</forkCount>
+            <reuseForks>true</reuseForks>
             <argLine>-XX:ActiveProcessorCount=${varde.test.cpus}</argLine>
             <trimStackTrace>false</trimStackTrace>
             <systemPropertyVariables>
@@ -379,6 +382,7 @@
       <id>stress</id>
       <properties>
         <varde.test.cpus>1</varde.test.cpus>
+        <varde.test.forks>1</varde.test.forks>
       </properties>
       <build>
         <pluginManagement>

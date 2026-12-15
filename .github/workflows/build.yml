@@ -27,9 +27,9 @@ env:
     -Dmaven.artifact.threads=3
 
 jobs:
-  build:
+  test-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -37,11 +37,99 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
-      - name: Build, test, and install all modules
-        run: mvn -B -ntp install
+      - name: Compile and test varde-core
+        run: |
+          mvn -B -ntp -T 1C -pl varde-core -am test-compile install -DskipTests
+          mvn -B -ntp -pl varde-core surefire:test -Dvarde.test.forks=2
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-core
+          path: 'varde-core/target/surefire-reports/'
+          retention-days: 7
+
+  test-junit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Compile and test varde-junit
+        run: |
+          mvn -B -ntp -T 1C -pl varde-junit -am test-compile install -DskipTests
+          mvn -B -ntp -pl varde-junit surefire:test -Dvarde.test.forks=2
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-junit
+          path: 'varde-junit/target/surefire-reports/'
+          retention-days: 7
+
+  test-modules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Compile and test addon modules
+        run: |
+          mvn -B -ntp -T 1C -pl '!varde-bench' test-compile install -DskipTests
+          mvn -B -ntp -T 2 -pl '!varde-core,!varde-junit,!varde-bench' surefire:test
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-modules
+          path: '**/target/surefire-reports/'
+          retention-days: 7
+
+  test-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Compile and test varde-bench
+        run: |
+          mvn -B -ntp -T 1C -pl varde-bench -am test-compile install -DskipTests
+          mvn -B -ntp -pl varde-bench surefire:test -Dvarde.test.forks=2
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-bench
+          path: 'varde-bench/target/surefire-reports/'
+          retention-days: 7
+
+  javadoc-and-examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Install all modules (skip tests)
+        run: mvn -B -ntp -T 1C install -DskipTests
       # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
       - name: Check Javadoc
-        run: mvn -B -ntp -q -Ddoclint=all,-missing javadoc:jar
+        run: mvn -B -ntp -T 1C -q -Ddoclint=all,-missing javadoc:jar
       - name: Test standalone examples against installed snapshot
         run: |
           version=$(mvn -B -ntp help:evaluate -Dexpression=project.version -q -DforceStdout)
@@ -51,51 +139,96 @@ jobs:
             mvn -B -ntp verify -f "$example" -Dvarde.version="$version"
             echo "::endgroup::"
           done
-      - name: Upload test reports on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-reports
-          path: '**/target/surefire-reports/'
-          retention-days: 7
 
-  # Re-runs every test class this PR adds or changes 10 times on one pinned CPU core, so timing
-  # assumptions that only hold on a fast machine fail here instead of flaking later on main.
-  changed-tests-under-stress:
+  # Required status check aggregator for branch protection on main.
+  build:
+    needs: [test-core, test-junit, test-modules, test-bench, javadoc-and-examples]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all build jobs succeeded
+        run: |
+          results="${{ needs.test-core.result }} ${{ needs.test-junit.result }} ${{ needs.test-modules.result }} ${{ needs.test-bench.result }} ${{ needs.javadoc-and-examples.result }}"
+          echo "Job results: $results"
+          for r in $results; do
+            if [ "$r" != "success" ]; then
+              echo "Build failed (job result: $r)" >&2
+              exit 1
+            fi
+          done
+
+  stress-plan:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      modules: ${{ steps.changed.outputs.modules }}
+      classes: ${{ steps.changed.outputs.classes }}
+      run_random_soak: ${{ steps.changed.outputs.run_random_soak }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: maven
       - name: Find changed and affected test classes
         id: changed
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
           scripts/stress-targets.sh "origin/$BASE_REF" | tee -a "$GITHUB_OUTPUT"
-      - name: Run changed and affected tests 10x on one CPU core
-        if: steps.changed.outputs.classes != ''
-        run: scripts/flake-hunt.sh 10 "${{ steps.changed.outputs.modules }}" "${{ steps.changed.outputs.classes }}"
+
+  # Re-runs every test class this PR adds or changes 10 times total (5 parallel shards x 2 runs)
+  # on one pinned CPU core, so timing assumptions that only hold on a fast machine fail here
+  # instead of flaking later on main.
+  changed-tests-under-stress:
+    needs: stress-plan
+    if: github.event_name == 'pull_request' && needs.stress-plan.outputs.classes != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Run changed and affected tests 2x on one CPU core (shard ${{ matrix.shard }}/5)
+        run: scripts/flake-hunt.sh --fail-fast 2 "${{ needs.stress-plan.outputs.modules }}" "${{ needs.stress-plan.outputs.classes }}"
+      - name: Upload failing reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-reports-shard-${{ matrix.shard }}
+          path: target/flake-hunt/
+          retention-days: 7
+
+  random-soak:
+    needs: stress-plan
+    if: github.event_name == 'pull_request' && needs.stress-plan.outputs.run_random_soak == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
       - name: Extended SqlStateMachineRandomTest soak for core changes
-        if: steps.changed.outputs.run_random_soak == 'true'
         run: |
-          mvn -B -ntp -pl varde-junit -am test-compile install -DskipTests
-          mvn -B -ntp -pl varde-junit test -Dtest=SqlStateMachineRandomTest \
+          mvn -B -ntp -T 1C -pl varde-junit -am test-compile install -DskipTests
+          mvn -B -ntp -pl varde-junit surefire:test -Dtest=SqlStateMachineRandomTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             -Dvarde.random.seeds=count:25 -Dvarde.random.steps=2000
       - name: Upload failing reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: stress-reports
-          path: target/flake-hunt/
+          name: random-soak-reports
+          path: 'varde-junit/target/surefire-reports/'
           retention-days: 7
 
   benchmark:

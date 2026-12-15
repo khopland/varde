@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Repeats tests under CPU starvation to surface timing-dependent failures before CI does.
 #
-#   scripts/flake-hunt.sh [runs] [modules] [test-filter]
+#   scripts/flake-hunt.sh [--fail-fast] [runs] [modules] [test-filter]
 #   scripts/flake-hunt.sh 10 varde-junit 'VardeTesterTest,AdminBulkSelectorTest'
 #
 # Uses the `stress` Maven profile (JVM sized for one CPU). On Linux with taskset, the whole
@@ -9,6 +9,23 @@
 # Elsewhere (macOS), set FLAKE_HUNT_HOGS=N to keep N busy-loop processes running alongside the
 # tests, e.g. FLAKE_HUNT_HOGS=$(sysctl -n hw.ncpu) to make every core contended.
 set -euo pipefail
+
+fail_fast="${FLAKE_HUNT_FAIL_FAST:-false}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --fail-fast)
+      fail_fast=true
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 runs="${1:-5}"
 modules="${2:-varde-core,varde-junit}"
@@ -21,13 +38,13 @@ if command -v taskset >/dev/null 2>&1; then
   pin=(taskset -c 0)
 fi
 
-args=(-B -ntp -Pstress -pl "$modules" test)
+args=(-B -ntp -Pstress -pl "$modules" surefire:test)
 if [ -n "$filter" ]; then
   args+=("-Dtest=$filter" "-Dsurefire.failIfNoSpecifiedTests=false")
 fi
 
-# Install sibling modules once (into the shared local repository) so each iteration only runs tests
-mvn -B -ntp -q -pl "$modules" -am install -DskipTests
+# Compile tests and install sibling modules once in parallel so each iteration only invokes Surefire
+mvn -B -ntp -T 1C -q -pl "$modules" -am test-compile install -DskipTests
 
 hogs=()
 stop_hogs() {
@@ -50,6 +67,10 @@ for i in $(seq 1 "$runs"); do
     mkdir -p "target/flake-hunt/run-$i"
     grep -rlE "FAILURE|<<< ERROR" --include='*.txt' . 2>/dev/null | grep surefire-reports \
       | xargs -I{} cp {} "target/flake-hunt/run-$i/" || true
+    if [ "$fail_fast" = "true" ]; then
+      echo "flake-hunt: stopping early on failure (--fail-fast)"
+      break
+    fi
   fi
 done
 

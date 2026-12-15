@@ -56,7 +56,8 @@ public class VardeRecurringAutoConfiguration {
     public SmartLifecycle vardeSchedulerLifecycle(
         VardeScheduler scheduler,
         VardeProperties properties,
-        ObjectProvider<RecurringSchedule<?>> schedules
+        ObjectProvider<RecurringSchedule<?>> schedules,
+        ObjectProvider<RecurringConfigurer> configurers
     ) {
         return new SmartLifecycle() {
             private volatile boolean running = false;
@@ -69,8 +70,10 @@ public class VardeRecurringAutoConfiguration {
             @Override
             public void start() {
                 scheduler.start();
+                List<RecurringSchedule<?>> all = new ArrayList<>(schedules.orderedStream().toList());
+                configurers.orderedStream().forEach(configurer -> configurer.configure(all::add));
                 List<String> registered = new ArrayList<>();
-                schedules.orderedStream().forEach(s -> {
+                all.forEach(s -> {
                     scheduler.register(s);
                     registered.add(s.name());
                 });

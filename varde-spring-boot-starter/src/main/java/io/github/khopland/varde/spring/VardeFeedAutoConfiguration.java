@@ -23,13 +23,16 @@ public class VardeFeedAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public VardeFeeds vardeFeeds(VardeProperties properties, ObjectProvider<Feed<?>> feedBeans) {
+    public VardeFeeds vardeFeeds(VardeProperties properties,
+                                 ObjectProvider<Feed<?>> feedBeans,
+                                 ObjectProvider<FeedConfigurer> feedConfigurers) {
         VardeProperties.Feed cfg = properties.getFeed();
         VardeFeeds.Builder builder = VardeFeeds.builder()
             .autoStart(cfg.isAutoStart())
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
             .keeperInterval(cfg.getKeeperInterval());
         feedBeans.orderedStream().forEach(builder::feed);
+        feedConfigurers.orderedStream().forEach(configurer -> configurer.configure(builder));
         return builder.build();
     }
 

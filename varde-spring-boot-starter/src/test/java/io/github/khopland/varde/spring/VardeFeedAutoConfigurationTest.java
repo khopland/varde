@@ -51,28 +51,49 @@ class VardeFeedAutoConfigurationTest {
         });
     }
 
+    @Test
+    void collectsFeedConfigurers() {
+        runner.withUserConfiguration(FeedConfigurerConfig.class).run(ctx -> {
+            VardeFeeds feeds = ctx.getBean(VardeFeeds.class);
+            assertThat(feeds.feeds()).extracting(Feed::name)
+                .containsExactlyInAnyOrder("sample", "from-configurer");
+        });
+    }
+
+    static CursorSource<String, Long> emptySource() {
+        return new CursorSource<>() {
+            @Override
+            public CursorCodec<Long> cursors() {
+                return CursorCodec.number();
+            }
+
+            @Override
+            public Long beginning(String partition) {
+                return 0L;
+            }
+
+            @Override
+            public Page<String, Long> read(String partition, Long cursor, int max) {
+                return Page.empty(cursor);
+            }
+        };
+    }
+
     @Configuration
     static class FeedConfig {
         @Bean
         Feed<String> sampleFeed() {
             TopicRef<String> target = TopicRef.of("sample-target", String.class);
-            CursorSource<String, Long> empty = new CursorSource<>() {
-                @Override
-                public CursorCodec<Long> cursors() {
-                    return CursorCodec.number();
-                }
+            return Feed.of("sample", emptySource()).to(target, s -> s);
+        }
+    }
 
-                @Override
-                public Long beginning(String partition) {
-                    return 0L;
-                }
-
-                @Override
-                public Page<String, Long> read(String partition, Long cursor, int max) {
-                    return Page.empty(cursor);
-                }
-            };
-            return Feed.of("sample", empty).to(target, s -> s);
+    @Configuration
+    static class FeedConfigurerConfig {
+        @Bean
+        FeedConfigurer extraFeed() {
+            TopicRef<String> target = TopicRef.of("extra-target", String.class);
+            return builder -> builder.feed(Feed.of("from-configurer", emptySource()).to(target, s -> s));
         }
     }
 }

@@ -19,6 +19,8 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.TopicExtension;
+import io.github.khopland.varde.steps.BatchContextRegistration;
+import io.github.khopland.varde.steps.Pipeline;
 
 import org.jspecify.annotations.Nullable;
 
@@ -162,6 +164,7 @@ public interface Varde extends AutoCloseable {
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
         private final List<VardeObserver> observers = new ArrayList<>();
         private final List<TopicExtension> extensions = new ArrayList<>();
+        private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
         private final Map<String, TopicRegistration<?>> topics = new LinkedHashMap<>();
 
@@ -394,6 +397,17 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /**
+         * Registers a per-batch context plugin ({@link BatchContextRegistration}) that is automatically
+         * attached to every matching {@link Pipeline} / {@link #topicPipeline} topic at build time.
+         * Contexts are created in registration order, bound into each batch's supplement before steps
+         * run, applied in order after steps finish, and closed in reverse order.
+         */
+        public Builder batchContext(BatchContextRegistration<?> registration) {
+            this.batchContexts.add(Objects.requireNonNull(registration, "registration"));
+            return this;
+        }
+
         /** Applies a reusable module or topic configurer (e.g. {@code VardeFeeds}) to this builder. */
         public Builder configure(Consumer<? super Builder> configurer) {
             Objects.requireNonNull(configurer, "configurer").accept(this);
@@ -423,6 +437,39 @@ public interface Varde extends AutoCloseable {
                 throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
             }
             topics.put(ref.name(), new TopicRegistration<>(ref, options, null, handler));
+            return this;
+        }
+
+        /**
+         * Registers a topic backed by a {@link Pipeline.Fragment} whose open {@link io.github.khopland.varde.steps.BatchKey}
+         * requirements are satisfied by matching {@link #batchContext} registrations at {@link #build()} time.
+         */
+        public <T> Builder topicPipeline(TopicRef<T> ref, Pipeline.Fragment<T> fragment) {
+            return topicPipeline(ref, TopicOptions.defaults(), fragment);
+        }
+
+        /**
+         * Registers a topic backed by a {@link Pipeline.Fragment} whose open {@link io.github.khopland.varde.steps.BatchKey}
+         * requirements are satisfied by matching {@link #batchContext} registrations at {@link #build()} time.
+         */
+        public <T> Builder topicPipeline(TopicRef<T> ref, TopicOptions options, Pipeline.Fragment<T> fragment) {
+            Objects.requireNonNull(ref, "ref");
+            Objects.requireNonNull(options, "options");
+            Objects.requireNonNull(fragment, "fragment");
+            if (topics.containsKey(ref.name())) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
+            }
+            topics.put(ref.name(), new TopicRegistration<>(ref, options, null, new PendingFragmentHandler<>(fragment)));
+            return this;
+        }
+
+        /** Registers a standalone {@link TopicRegistration} descriptor (also used by Spring {@code @Bean} discovery). */
+        public <T> Builder topic(TopicRegistration<T> registration) {
+            Objects.requireNonNull(registration, "registration");
+            if (topics.containsKey(registration.ref().name())) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + registration.ref().name());
+            }
+            topics.put(registration.ref().name(), registration);
             return this;
         }
 
@@ -476,6 +523,14 @@ public interface Varde extends AutoCloseable {
                     updated = Objects.requireNonNull(fn.apply(updated), "TopicOptions override returned null for " + name);
                 }
                 resolved.put(name, existing.withOptions(updated));
+            }
+
+            // Bind matching BatchContextRegistrations to Pipeline / Pipeline.Fragment topics
+            for (Map.Entry<String, TopicRegistration<?>> entry : resolved.entrySet()) {
+                TopicRegistration<?> reg = entry.getValue();
+                if (reg.batchHandler() != null && reg.options() != null) {
+                    entry.setValue(bindBatchContexts(reg, batchContexts));
+                }
             }
 
             // Resolve and validate include/exclude topic routing patterns (fail fast on unmatched patterns)
@@ -579,18 +634,103 @@ public interface Varde extends AutoCloseable {
             return false;
         }
 
+        private static <T> TopicRegistration<T> bindBatchContexts(
+            TopicRegistration<T> reg,
+            List<BatchContextRegistration<?>> allContexts
+        ) {
+            BatchHandler<T> handler = reg.batchHandler();
+            TopicOptions options = reg.options();
+            if (handler == null || options == null) {
+                return reg;
+            }
+            List<BatchContextRegistration<?>> matching = new ArrayList<>();
+            for (BatchContextRegistration<?> ctx : allContexts) {
+                if (ctx.appliesTo(reg.ref().name(), options)) {
+                    matching.add(ctx);
+                }
+            }
+            if (handler instanceof PendingFragmentHandler<T> pending) {
+                Pipeline<T> bound = pending.fragment.withContexts(matching);
+                return new TopicRegistration<>(reg.ref(), options, null, bound);
+            }
+            if (!matching.isEmpty() && handler instanceof Pipeline<T> pipeline) {
+                return new TopicRegistration<>(reg.ref(), options, null, pipeline.withAdditionalContexts(matching));
+            }
+            return reg;
+        }
+
+        private static final class PendingFragmentHandler<T> implements BatchHandler<T> {
+            final Pipeline.Fragment<T> fragment;
+
+            PendingFragmentHandler(Pipeline.Fragment<T> fragment) {
+                this.fragment = fragment;
+            }
+
+            @Override
+            public Map<Long, Decision> handle(List<Task<T>> batch) {
+                throw new IllegalStateException("PendingFragmentHandler must be resolved during Varde.Builder.build()");
+            }
+        }
+
         private static String defaultNodeName() {
             return "varde-" + ProcessHandle.current().pid();
         }
     }
 
-    /** Internal registration descriptor passed to {@link VardeEngine}. */
-    record TopicRegistration<T>(
+    /**
+     * Standalone topic registration descriptor that can be declared as a Spring {@code @Bean} (auto-discovered
+     * by {@code varde-spring-boot-starter}) or passed to {@link Builder#topic(TopicRegistration)}.
+     */
+    public record TopicRegistration<T>(
         TopicRef<T> ref,
         @Nullable TopicOptions options,
         @Nullable TaskHandler<T> singleHandler,
         @Nullable BatchHandler<T> batchHandler
     ) {
+        public TopicRegistration {
+            Objects.requireNonNull(ref, "ref");
+            if (singleHandler != null && batchHandler != null) {
+                throw new IllegalArgumentException("TopicRegistration cannot have both singleHandler and batchHandler");
+            }
+        }
+
+        public static <T> TopicRegistration<T> of(TopicRef<T> ref, TaskHandler<T> handler) {
+            return of(ref, TopicOptions.defaults(), handler);
+        }
+
+        public static <T> TopicRegistration<T> of(TopicRef<T> ref, TopicOptions options, TaskHandler<T> handler) {
+            return new TopicRegistration<>(
+                Objects.requireNonNull(ref, "ref"),
+                Objects.requireNonNull(options, "options"),
+                Objects.requireNonNull(handler, "handler"),
+                null);
+        }
+
+        public static <T> TopicRegistration<T> batch(TopicRef<T> ref, TopicOptions options, BatchHandler<T> handler) {
+            return new TopicRegistration<>(
+                Objects.requireNonNull(ref, "ref"),
+                Objects.requireNonNull(options, "options"),
+                null,
+                Objects.requireNonNull(handler, "handler"));
+        }
+
+        public static <T> TopicRegistration<T> pipeline(
+            TopicRef<T> ref,
+            TopicOptions options,
+            Pipeline.Fragment<T> fragment
+        ) {
+            Objects.requireNonNull(fragment, "fragment");
+            return new TopicRegistration<>(
+                Objects.requireNonNull(ref, "ref"),
+                Objects.requireNonNull(options, "options"),
+                null,
+                new Builder.PendingFragmentHandler<>(fragment));
+        }
+
+        public static <T> TopicRegistration<T> producerOnly(TopicRef<T> ref) {
+            return new TopicRegistration<>(Objects.requireNonNull(ref, "ref"), null, null, null);
+        }
+
         public boolean hasWorker() {
             return singleHandler != null || batchHandler != null;
         }

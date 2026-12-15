@@ -245,6 +245,51 @@ final class AdminStore {
         }
     }
 
+    VardeAdmin.RateLimitOverride setRateLimit(
+        Connection conn,
+        String topic,
+        int permits,
+        java.time.Duration per,
+        int burst
+    ) throws SQLException {
+        Instant now = clock.txNow(conn);
+        String sql = """
+            INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (topic_name) DO UPDATE
+               SET permits = EXCLUDED.permits,
+                   per_ms = EXCLUDED.per_ms,
+                   burst = EXCLUDED.burst,
+                   updated_at = EXCLUDED.updated_at
+            RETURNING topic_name, permits, per_ms, burst, updated_at
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, topic);
+            ps.setInt(2, permits);
+            ps.setLong(3, per.toMillis());
+            ps.setInt(4, burst);
+            ps.setTimestamp(5, Timestamp.from(now));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return new VardeAdmin.RateLimitOverride(
+                    rs.getString(1),
+                    rs.getInt(2),
+                    java.time.Duration.ofMillis(rs.getLong(3)),
+                    rs.getInt(4),
+                    rs.getTimestamp(5).toInstant()
+                );
+            }
+        }
+    }
+
+    boolean clearRateLimit(Connection conn, String topic) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "DELETE FROM varde.topic_rate_limit WHERE topic_name = ?")) {
+            ps.setString(1, topic);
+            return ps.executeUpdate() > 0;
+        }
+    }
+
     /**
      * Phase one of topic deletion: locks the topic row, refuses while the topic still has queue rows or a
      * {@code varde.schedule} targets it, then deletes its dead letters (with their task bodies) and the topic row.

@@ -168,6 +168,65 @@ public final class AdminTarget {
         return sql.toString();
     }
 
+    /**
+     * Renders a read-only {@code SELECT task_id ...} query for dry-run {@code count} and {@code preview} calls
+     * without taking row locks.
+     */
+    String readOnlySql(Kind kind, boolean applyLimit, List<Object> params) {
+        if (selector == null) {
+            throw new IllegalStateException("readOnlySql requires a selector target");
+        }
+        validate(selector, kind);
+        StringBuilder sql = new StringBuilder();
+        switch (kind) {
+            case QUEUE -> {
+                sql.append("SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = ?");
+                params.add(topicId);
+                if (selector.state() != null) {
+                    sql.append(" AND q.state = ?");
+                    params.add(selector.state().code());
+                }
+                appendCommon(sql, params, "q");
+                if (applyLimit) {
+                    sql.append(" ORDER BY q.task_id ASC LIMIT ?");
+                    params.add(selector.limit());
+                }
+            }
+            case DEAD_LETTER -> {
+                sql.append("SELECT d.task_id FROM varde.dead_letter d WHERE d.topic_id = ?");
+                params.add(topicId);
+                appendCommon(sql, params, "d");
+                range(sql, params, "d.dead_at", selector.deadAfter(), selector.deadBefore());
+                errorFilter(sql, params, "d");
+                if (applyLimit) {
+                    sql.append(" ORDER BY d.task_id ASC LIMIT ?");
+                    params.add(selector.limit());
+                }
+            }
+            case OUTCOME -> {
+                sql.append("""
+                    SELECT o.task_id
+                    FROM varde.task_outcome o
+                    JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
+                    WHERE o.topic_id = ? AND o.task_id > ?""");
+                params.add(topicId);
+                params.add(selector.afterTaskId());
+                appendCommon(sql, params, "o");
+                range(sql, params, "o.completed_at", selector.completedAfter(), selector.completedBefore());
+                if (selector.outcome() != null) {
+                    sql.append(" AND o.outcome = ?");
+                    params.add(selector.outcome().code());
+                }
+                errorFilter(sql, params, "o");
+                if (applyLimit) {
+                    sql.append(" ORDER BY o.task_id ASC LIMIT ?");
+                    params.add(selector.limit());
+                }
+            }
+        }
+        return sql.toString();
+    }
+
     private void appendCommon(StringBuilder sql, List<Object> params, String alias) {
         VardeAdmin.Selector s = Objects.requireNonNull(selector);
         if (s.identifier() != null) {

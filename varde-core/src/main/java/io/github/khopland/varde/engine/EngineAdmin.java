@@ -519,6 +519,101 @@ final class EngineAdmin implements VardeAdmin {
             .toList();
     }
 
+    @Override
+    public long count(SelectorScope scope, Selector selector) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(selector, "selector");
+        AdminTarget.Kind kind = toKind(scope);
+        AdminTarget.validate(selector, kind);
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            if (tid == null) {
+                return 0L;
+            }
+            return engine.protocol.count(conn, AdminTarget.selector(tid, selector), kind);
+        });
+    }
+
+    @Override
+    public List<TaskSummary> preview(SelectorScope scope, Selector selector) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(selector, "selector");
+        AdminTarget.Kind kind = toKind(scope);
+        AdminTarget.validate(selector, kind);
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            if (tid == null) {
+                return List.of();
+            }
+            return engine.protocol.preview(conn, AdminTarget.selector(tid, selector), kind);
+        });
+    }
+
+    @Override
+    public List<TaskSummary> lineage(long taskId) {
+        return lineage(taskId, 1_000);
+    }
+
+    @Override
+    public List<TaskSummary> lineage(long taskId, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1");
+        }
+        return engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.lineage(conn, taskId, limit));
+    }
+
+    private static AdminTarget.Kind toKind(SelectorScope scope) {
+        return switch (scope) {
+            case QUEUE -> AdminTarget.Kind.QUEUE;
+            case DEAD_LETTER -> AdminTarget.Kind.DEAD_LETTER;
+            case OUTCOME -> AdminTarget.Kind.OUTCOME;
+        };
+    }
+
+    @Override
+    public RateLimitOverride setRateLimit(String topic, int permits, java.time.Duration per, int burst) {
+        Objects.requireNonNull(topic, "topic");
+        if (topic.isBlank()) {
+            throw new IllegalArgumentException("topic must not be blank");
+        }
+        if (permits < 1) {
+            throw new IllegalArgumentException("permits must be >= 1");
+        }
+        Objects.requireNonNull(per, "per");
+        if (per.toMillis() < 1) {
+            throw new IllegalArgumentException("per must be >= 1ms");
+        }
+        if (burst < 1) {
+            throw new IllegalArgumentException("burst must be >= 1");
+        }
+        RateLimitOverride saved = engine.tx.inTransaction(engine.dataSource,
+            conn -> engine.protocol.setRateLimit(conn, topic, permits, per, burst));
+        Short tid = engine.topicIds.get(topic);
+        if (tid != null) {
+            engine.wakeTopic(tid);
+        }
+        return saved;
+    }
+
+    @Override
+    public boolean clearRateLimit(String topic) {
+        Objects.requireNonNull(topic, "topic");
+        boolean cleared = engine.tx.inTransaction(engine.dataSource,
+            conn -> engine.protocol.clearRateLimit(conn, topic));
+        if (cleared) {
+            Short tid = engine.topicIds.get(topic);
+            if (tid != null) {
+                engine.wakeTopic(tid);
+            }
+        }
+        return cleared;
+    }
+
+    @Override
+    public List<RateLimitOverride> rateLimits() {
+        return engine.tx.inTransaction(engine.dataSource, engine.protocol::rateLimits);
+    }
+
     @FunctionalInterface
     interface TargetWork {
         PostgresProtocol.TopicEffect apply(Connection conn, AdminTarget target) throws SQLException;

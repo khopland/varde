@@ -21,14 +21,26 @@ import io.github.khopland.varde.VardeException;
  */
 public final class SchemaMigrator {
 
+    /** Classpath location to pass to Flyway's {@code locations(...)} when managing Varde's schema externally. */
+    public static final String FLYWAY_LOCATION = "classpath:io/github/khopland/varde/db";
+
+    /** Classpath master changelog to include from Liquibase when managing Varde's schema externally. */
+    public static final String LIQUIBASE_CHANGELOG = "classpath:io/github/khopland/varde/db/liquibase/varde-changelog.xml";
+
     private static final String DB_DIR = "/io/github/khopland/varde/db/";
 
     /** Versioned scripts in order; each records its own row in {@code varde.schema_version}. */
     private static final List<Versioned> VERSIONED = List.of(
-        new Versioned(1, "V001__varde_schema.sql")
+        new Versioned(1, "V001__varde_schema.sql"),
+        new Versioned(2, "V002__varde_rate_limit.sql")
     );
 
     private SchemaMigrator() {}
+
+    /** Ordered list of versioned SQL script filenames under {@code /io/github/khopland/varde/db/}. */
+    public static List<String> scriptNames() {
+        return VERSIONED.stream().map(Versioned::resource).toList();
+    }
 
     public static void migrate(DataSource dataSource) {
         migrate(dataSource, SqlSchema.DEFAULT);

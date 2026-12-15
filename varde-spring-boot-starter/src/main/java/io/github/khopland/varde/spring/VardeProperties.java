@@ -9,6 +9,7 @@ import java.util.Map;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TopicHealthThresholds;
 import io.github.khopland.varde.TopicOptions;
 
 import org.jspecify.annotations.Nullable;
@@ -43,6 +44,7 @@ public class VardeProperties {
     private final Map<String, TopicOverride> topics = new LinkedHashMap<>();
     private final Metrics metrics = new Metrics();
     private final Ui ui = new Ui();
+    private final Admin admin = new Admin();
     private final Recurring recurring = new Recurring();
     private final Feed feed = new Feed();
 
@@ -78,12 +80,40 @@ public class VardeProperties {
         return ui;
     }
 
+    public Admin getAdmin() {
+        return admin;
+    }
+
     public Recurring getRecurring() {
         return recurring;
     }
 
     public Feed getFeed() {
         return feed;
+    }
+
+    /** Spring MVC admin HTTP endpoint configuration under {@code varde.admin.*}. */
+    public static final class Admin {
+        /** Opt-in: mount {@link VardeAdminController} on the app's own Spring MVC dispatcher. */
+        private boolean enabled = false;
+        /** Base path for the Spring MVC admin controller (default {@code /varde/admin}). */
+        private String path = "/varde/admin";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getPath() {
+            return path;
+        }
+
+        public void setPath(String path) {
+            this.path = path;
+        }
     }
 
     /** Configuration properties for {@code varde-feed} under {@code varde.feed.*}. */
@@ -173,6 +203,7 @@ public class VardeProperties {
         private @Nullable Integer settingsVersion;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
+        private final HealthOverride health = new HealthOverride();
 
         public @Nullable Ordering getOrdering() {
             return ordering;
@@ -246,10 +277,15 @@ public class VardeProperties {
             return retention;
         }
 
+        public HealthOverride getHealth() {
+            return health;
+        }
+
         TopicOptions applyTo(TopicOptions base) {
             TopicOptions.Builder b = base.toBuilder()
                 .retryPolicy(retry.applyTo(base.retryPolicy()))
-                .retention(retention.applyTo(base.retention()));
+                .retention(retention.applyTo(base.retention()))
+                .healthThresholds(health.applyTo(base.healthThresholds()));
             if (ordering != null) {
                 b.ordering(ordering);
             }
@@ -273,6 +309,89 @@ public class VardeProperties {
             }
             if (listeningPollInterval != null) {
                 b.listeningPollInterval(listeningPollInterval);
+            }
+            return b.build();
+        }
+    }
+
+    /**
+     * Per-topic health threshold overrides under {@code varde.topics.<name>.health.*}.
+     */
+    public static final class HealthOverride {
+        private @Nullable Duration maxReadyAge;
+        private @Nullable Long maxBacklog;
+        private @Nullable Double maxFailureRate;
+        private @Nullable Duration failureWindow;
+        private @Nullable Integer minSampleSize;
+        private @Nullable Duration maxIdleTime;
+
+        public @Nullable Duration getMaxReadyAge() {
+            return maxReadyAge;
+        }
+
+        public void setMaxReadyAge(@Nullable Duration maxReadyAge) {
+            this.maxReadyAge = maxReadyAge;
+        }
+
+        public @Nullable Long getMaxBacklog() {
+            return maxBacklog;
+        }
+
+        public void setMaxBacklog(@Nullable Long maxBacklog) {
+            this.maxBacklog = maxBacklog;
+        }
+
+        public @Nullable Double getMaxFailureRate() {
+            return maxFailureRate;
+        }
+
+        public void setMaxFailureRate(@Nullable Double maxFailureRate) {
+            this.maxFailureRate = maxFailureRate;
+        }
+
+        public @Nullable Duration getFailureWindow() {
+            return failureWindow;
+        }
+
+        public void setFailureWindow(@Nullable Duration failureWindow) {
+            this.failureWindow = failureWindow;
+        }
+
+        public @Nullable Integer getMinSampleSize() {
+            return minSampleSize;
+        }
+
+        public void setMinSampleSize(@Nullable Integer minSampleSize) {
+            this.minSampleSize = minSampleSize;
+        }
+
+        public @Nullable Duration getMaxIdleTime() {
+            return maxIdleTime;
+        }
+
+        public void setMaxIdleTime(@Nullable Duration maxIdleTime) {
+            this.maxIdleTime = maxIdleTime;
+        }
+
+        TopicHealthThresholds applyTo(TopicHealthThresholds base) {
+            TopicHealthThresholds.Builder b = base.toBuilder();
+            if (maxReadyAge != null) {
+                b.maxReadyAge(maxReadyAge);
+            }
+            if (maxBacklog != null) {
+                b.maxBacklog(maxBacklog);
+            }
+            if (maxFailureRate != null) {
+                b.maxFailureRate(maxFailureRate);
+            }
+            if (failureWindow != null) {
+                b.failureWindow(failureWindow);
+            }
+            if (minSampleSize != null) {
+                b.minSampleSize(minSampleSize);
+            }
+            if (maxIdleTime != null) {
+                b.maxIdleTime(maxIdleTime);
             }
             return b.build();
         }

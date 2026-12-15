@@ -382,7 +382,9 @@ does not process the topic (a separate admin service or UI pod).
 |---|---|
 | Inspect a topic | `stats`, `queuedTasks` (ready / scheduled / active, keyset-paged by task id), `activeTasks`, `deadLetters` (newest first, or keyset-paged by task id), `recentOutcomes` |
 | Look back in time | `outcomes` (finished tasks in a `[from, to)` window, optional outcome filter, keyset-paged newest first), `outcomeCounts` (per outcome for one topic or every topic) |
-| Find a task anywhere | `find(taskId)`, `searchByIdentifier` (queue, dead letters and outcomes, via `varde.task_view`) |
+| Find a task anywhere | `find(taskId)`, `lineage(taskId)` (full parent/root tree across queue, dead letters, and outcomes), `searchByIdentifier` |
+| Dry-run bulk actions | `count(SelectorScope, Selector)` (total matching rows), `preview(SelectorScope, Selector)` (up to `limit` matching `TaskSummary` rows) |
+| Live rate limits | `setRateLimit(topic, permits, per, burst)`, `clearRateLimit(topic)`, `rateLimits()` (persisted in `varde.topic_rate_limit`, synced by `RateLimit.builder().syncFromDatabase(...)`) |
 | Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task) |
 | Move work | `reschedule(runAt)` (ready/scheduled tasks; never active ones), `reprioritize(priority)` (`FIFO` topics only) |
 | Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
@@ -595,7 +597,7 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.auto-start` | `true` | Auto-start workers, scheduler, and UI via `SmartLifecycle` |
 | `varde.node-name` | hostname + PID | Identifier recorded in `varde.node` |
 | `varde.schema` | `varde` | Postgres schema holding Varde's tables; engines with different schemas share a database without seeing each other (see below) |
-| `varde.migrate-schema` | `true` | Apply built-in SQL schema on startup (`false` for Flyway/DML-only) |
+| `varde.migrate-schema` | `true` | Apply built-in SQL schema on startup (`false` for Flyway/Liquibase; use `SchemaMigrator.FLYWAY_LOCATION` or `SchemaMigrator.LIQUIBASE_CHANGELOG`) |
 | `varde.manage-partitions` | `true` | Auto-create/detach daily partitions (`false` when DBA/`pg_partman` manages DDL) |
 | `varde.listen-notifications` | `true` | Cross-node debounced `LISTEN/NOTIFY` wake-ups |
 | `varde.dedicated-heartbeat-pool` | `true` | Isolate heartbeats on a dedicated 2-connection Hikari pool |
@@ -608,7 +610,9 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys propagated across task hops via `system_meta` (headers stay untouched) |
 | `varde.processing.enabled` | `true` | Set `false` for push-only pods (no local workers or `LISTEN` connection) |
 | `varde.processing.include` / `exclude` | `[]` | Topic names or `*` globs processed by this deployment (`exclude` wins; unmatched fails fast) |
-| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, `retention.*` such as `retention.succeeded=14d` or `retention.dead-letters=90d`, etc.; unknown topic fails fast) |
+| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, `retention.*`, `health.max-ready-age`, `health.max-backlog`, `health.max-failure-rate`, `health.failure-window`, `health.min-sample-size`, `health.max-idle-time`; unknown topic fails fast) |
+| `varde.admin.enabled` | `false` | Expose `VardeAdminController` on the app's own Spring MVC container (inherits app security) |
+| `varde.admin.path` | `/varde/admin` | Base path for `VardeAdminController` (Actuator endpoint `/actuator/varde` is also registered when `spring-boot-actuator` is present) |
 | `varde.metrics.queue-gauges-enabled` | `true` | Expose cached per-topic queue depth and `oldest.ready`/`oldest.failing` gauges |
 | `varde.metrics.queue-refresh-interval` | `10s` | Minimum interval between DB snapshots backing queue gauges |
 | `varde.recurring.enabled` | `true` | Auto-configure `VardeScheduler` when `varde-recurring` is on classpath |

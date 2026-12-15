@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
 
 import io.github.khopland.varde.TopicOptions;
@@ -64,14 +65,18 @@ public final class RateLimit implements TopicExtension {
     private final BiPredicate<String, TopicOptions> appliesTo;
     private final boolean shared;
     private final @Nullable Duration recountEvery;
+    private final @Nullable Duration syncOverridesEvery;
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
     private volatile Settings settings;
+    private volatile Map<String, Settings> dbOverrides = Map.of();
     private final AtomicBoolean recounting = new AtomicBoolean();
+    private final ReentrantLock overrideSyncLock = new ReentrantLock();
     private volatile InstantSource clock = InstantSource.system();
     private volatile @Nullable ExtensionContext context;
     private volatile int liveNodes = 1;
     private volatile Instant nextRecount = Instant.MIN;
+    private volatile Instant nextOverrideSync = Instant.MIN;
 
     private RateLimit(Builder builder) {
         this.name = builder.name;
@@ -79,6 +84,7 @@ public final class RateLimit implements TopicExtension {
         this.settings = new Settings(builder.permits, builder.per, builder.burst);
         this.shared = builder.shared;
         this.recountEvery = builder.recountEvery;
+        this.syncOverridesEvery = builder.syncOverridesEvery;
     }
 
     /** Allows {@code permits} tasks per {@code per}, for example {@code builder(100, Duration.ofSeconds(1))}. */
@@ -102,6 +108,8 @@ public final class RateLimit implements TopicExtension {
         this.clock = context.clock();
         this.liveNodes = 1;
         this.nextRecount = Instant.MIN;
+        this.nextOverrideSync = Instant.MIN;
+        this.dbOverrides = Map.of();
         // Buckets made before start used the system clock; start them full on the engine clock
         buckets.clear();
     }
@@ -119,6 +127,7 @@ public final class RateLimit implements TopicExtension {
             @Override
             public ClaimPermit beforeClaim(int maxTasks) {
                 recountIfDue();
+                syncOverridesIfDue();
                 return bucket(key).take(maxTasks);
             }
 
@@ -193,6 +202,17 @@ public final class RateLimit implements TopicExtension {
         return bucket(shared ? SHARED : topic).available();
     }
 
+    /** Returns true if a persisted DB override is currently active for {@code topic} (or this shared limit's name). */
+    public boolean hasOverride(String topic) {
+        String lookup = shared ? name : Objects.requireNonNull(topic, "topic");
+        return dbOverrides.containsKey(lookup);
+    }
+
+    /** Forces an immediate reload of DB overrides when {@link Builder#syncFromDatabase()} is enabled. */
+    public void refreshOverrides() {
+        syncOverrides(true);
+    }
+
     @Override
     public Map<String, String> diagnostics() {
         Map<String, String> out = new LinkedHashMap<>();
@@ -200,11 +220,21 @@ public final class RateLimit implements TopicExtension {
         if (recountEvery != null) {
             out.put("nodes", liveNodes + " live; this node takes 1/" + liveNodes + " of the rate");
         }
-        int capacity = (int) Math.floor(capacity());
+        if (syncOverridesEvery != null) {
+            out.put("dbOverrides", dbOverrides.isEmpty() ? "none" : dbOverrides.size() + " active");
+        }
         buckets.entrySet().stream()
             .sorted(Map.Entry.comparingByKey())
-            .forEach(e -> out.put(e.getKey().isEmpty() ? "shared" : e.getKey(),
-                String.format(Locale.ROOT, "%d/%d tokens", e.getValue().available(), capacity)));
+            .forEach(e -> {
+                int cap = (int) Math.floor(capacity(e.getKey()));
+                String label = e.getKey().isEmpty() ? "shared" : e.getKey();
+                Settings override = dbOverrides.get(e.getKey().isEmpty() ? name : e.getKey());
+                String value = override == null
+                    ? String.format(Locale.ROOT, "%d/%d tokens", e.getValue().available(), cap)
+                    : String.format(Locale.ROOT, "%d/%d tokens (override: %s)",
+                        e.getValue().available(), cap, override.describe());
+                out.put(label, value);
+            });
         return out;
     }
 
@@ -239,18 +269,68 @@ public final class RateLimit implements TopicExtension {
         }
     }
 
+    private void syncOverridesIfDue() {
+        syncOverrides(false);
+    }
+
+    private void syncOverrides(boolean force) {
+        Duration every = syncOverridesEvery;
+        ExtensionContext ctx = context;
+        if (every == null || ctx == null) {
+            return;
+        }
+        Instant now = clock.instant();
+        if (!force) {
+            if (now.isBefore(nextOverrideSync) || !overrideSyncLock.tryLock()) {
+                return;
+            }
+        } else {
+            overrideSyncLock.lock();
+        }
+        try {
+            Map<String, Settings> loaded = new LinkedHashMap<>();
+            for (VardeAdmin.RateLimitOverride o : ctx.admin().rateLimits()) {
+                loaded.put(o.topic(), new Settings(o.permits(), o.per(), o.burst()));
+            }
+            Map<String, Settings> next = Map.copyOf(loaded);
+            if (!next.equals(dbOverrides)) {
+                synchronized (this) {
+                    for (Bucket bucket : buckets.values()) {
+                        bucket.available();
+                    }
+                    dbOverrides = next;
+                }
+                log.info("Rate limit '{}' synced {} DB override(s)", name, next.size());
+                for (String topic : gatedTopics) {
+                    ctx.wakeTopic(topic);
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Rate limit '{}' could not sync DB overrides: {}", name, e.toString());
+        } finally {
+            nextOverrideSync = clock.instant().plus(every);
+            overrideSyncLock.unlock();
+        }
+    }
+
+    private Settings effectiveSettings(String key) {
+        String lookup = key.isEmpty() ? name : key;
+        Settings override = dbOverrides.get(lookup);
+        return override != null ? override : settings;
+    }
+
     /** This node's refill rate: the whole rate, or its share of it. */
-    private double rate() {
-        return settings.tokensPerNano() / liveNodes;
+    private double rate(String key) {
+        return effectiveSettings(key).tokensPerNano() / liveNodes;
     }
 
     /** This node's bucket size: the whole burst, or its share of it (at least one task). */
-    private double capacity() {
-        return Math.max(1.0, settings.burst() / (double) liveNodes);
+    private double capacity(String key) {
+        return Math.max(1.0, effectiveSettings(key).burst() / (double) liveNodes);
     }
 
     private Bucket bucket(String key) {
-        return buckets.computeIfAbsent(key, _ -> new Bucket(clock.instant()));
+        return buckets.computeIfAbsent(key, k -> new Bucket(k, clock.instant()));
     }
 
     /** The configured rate; {@code burst} 0 on input means "follow permits". */
@@ -299,18 +379,20 @@ public final class RateLimit implements TopicExtension {
     }
 
     private final class Bucket {
+        private final String key;
         private double tokens;
         private Instant refilledAt;
 
-        Bucket(Instant now) {
-            this.tokens = capacity();
+        Bucket(String key, Instant now) {
+            this.key = key;
+            this.tokens = capacity(key);
             this.refilledAt = now;
         }
 
         synchronized ClaimGate.ClaimPermit take(int maxTasks) {
             refill();
             if (tokens < 1.0) {
-                long nanos = (long) Math.ceil((1.0 - tokens) / rate());
+                long nanos = (long) Math.ceil((1.0 - tokens) / rate(key));
                 return ClaimGate.ClaimPermit.defer(Duration.ofNanos(Math.max(1_000_000L, nanos)));
             }
             int granted = (int) Math.min(maxTasks, Math.floor(tokens));
@@ -320,7 +402,7 @@ public final class RateLimit implements TopicExtension {
 
         synchronized void refund(int unused) {
             refill();
-            tokens = Math.min(capacity(), tokens + unused);
+            tokens = Math.min(capacity(key), tokens + unused);
         }
 
         synchronized int available() {
@@ -333,10 +415,10 @@ public final class RateLimit implements TopicExtension {
             Instant now = clock.instant();
             long elapsed = Duration.between(refilledAt, now).toNanos();
             if (elapsed > 0) {
-                tokens += elapsed * rate();
+                tokens += elapsed * rate(key);
                 refilledAt = now;
             }
-            tokens = Math.min(capacity(), tokens);
+            tokens = Math.min(capacity(key), tokens);
         }
     }
 
@@ -348,6 +430,7 @@ public final class RateLimit implements TopicExtension {
         private int burst;
         private boolean shared;
         private @Nullable Duration recountEvery;
+        private @Nullable Duration syncOverridesEvery;
 
         private Builder(int permits, Duration per) {
             this.permits = checkPermits(permits);
@@ -405,6 +488,25 @@ public final class RateLimit implements TopicExtension {
                 throw new IllegalArgumentException("recountEvery must be > 0");
             }
             this.recountEvery = recountEvery;
+            return this;
+        }
+
+        /**
+         * Syncs live per-topic (or shared-name) rate-limit overrides from {@code varde.topic_rate_limit} every
+         * 5 seconds via {@link VardeAdmin#rateLimits()}. Overrides set via {@link VardeAdmin#setRateLimit} take
+         * effect across all nodes without restarts; clearing an override reverts to this builder's defaults.
+         */
+        public Builder syncFromDatabase() {
+            return syncFromDatabase(Duration.ofSeconds(5));
+        }
+
+        /** Like {@link #syncFromDatabase()}, polling {@code varde.topic_rate_limit} every {@code refreshEvery}. */
+        public Builder syncFromDatabase(Duration refreshEvery) {
+            Objects.requireNonNull(refreshEvery, "refreshEvery");
+            if (refreshEvery.isNegative() || refreshEvery.isZero()) {
+                throw new IllegalArgumentException("refreshEvery must be > 0");
+            }
+            this.syncOverridesEvery = refreshEvery;
             return this;
         }
 

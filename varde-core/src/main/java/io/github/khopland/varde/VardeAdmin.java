@@ -1,5 +1,6 @@
 package io.github.khopland.varde;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -320,6 +321,68 @@ public interface VardeAdmin {
      * {@code valid} is false while a concurrent build or rebuild is incomplete or after one failed.
      */
     record IndexStats(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
+
+    /**
+     * Sets or updates a cluster-wide live rate-limit override for {@code topic} (or a shared {@code RateLimit}
+     * name). Nodes running a {@code RateLimit} with {@code syncFromDatabase()} pick up the override automatically.
+     */
+    default RateLimitOverride setRateLimit(TopicRef<?> topic, int permits, Duration per, int burst) {
+        return setRateLimit(Objects.requireNonNull(topic, "topic").name(), permits, per, burst);
+    }
+
+    default RateLimitOverride setRateLimit(String topic, int permits, Duration per, int burst) {
+        throw new UnsupportedOperationException("setRateLimit is not supported by this VardeAdmin implementation");
+    }
+
+    /** Clears the live rate-limit override for {@code topic}, reverting nodes to their code-configured default. */
+    default boolean clearRateLimit(TopicRef<?> topic) {
+        return clearRateLimit(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    default boolean clearRateLimit(String topic) {
+        return false;
+    }
+
+    /** Lists all persisted cluster-wide rate-limit overrides, ordered by topic name. */
+    default List<RateLimitOverride> rateLimits() {
+        return List.of();
+    }
+
+    /**
+     * Dry-run count of all tasks matching {@code selector} in {@code scope}, ignoring {@link Selector#limit()}.
+     * Validates that {@code selector} only uses filters applicable to {@code scope}.
+     */
+    long count(SelectorScope scope, Selector selector);
+
+    /**
+     * Dry-run preview of up to {@link Selector#limit()} tasks matching {@code selector} in {@code scope},
+     * ordered by ascending task id. Validates that {@code selector} only uses filters applicable to {@code scope}.
+     */
+    List<TaskSummary> preview(SelectorScope scope, Selector selector);
+
+    /**
+     * Returns the lineage tree (root and all descendants, ordered by ascending task id) containing {@code taskId},
+     * up to 1,000 tasks. Returns an empty list if {@code taskId} is unknown or already pruned.
+     */
+    List<TaskSummary> lineage(long taskId);
+
+    /**
+     * Returns up to {@code limit} tasks in the lineage tree containing {@code taskId}, ordered by ascending task id.
+     */
+    List<TaskSummary> lineage(long taskId, int limit);
+
+    /** Which table a {@link Selector} targets during dry-run {@link #count} and {@link #preview} calls. */
+    enum SelectorScope {
+        /** Ready, active, and scheduled tasks in {@code varde.run_queue}. */
+        QUEUE,
+        /** Dead-lettered tasks in {@code varde.dead_letter}. */
+        DEAD_LETTER,
+        /** Replayable finished tasks in {@code varde.task_outcome} whose {@code task_body} is still retained. */
+        OUTCOME
+    }
+
+    /** One persisted live rate-limit override from {@code varde.topic_rate_limit}. */
+    record RateLimitOverride(String topic, int permits, Duration per, int burst, Instant updatedAt) {}
 
     record TopicStats(long ready, long active, long scheduled, long deadLetter) {}
 

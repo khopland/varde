@@ -19,9 +19,42 @@ final class PipelineValidator {
     ) {}
 
     static <T> Summary validate(List<PipelineNode<T>> steps, boolean allowOpenRequires) {
+        return validate(steps, Set.of(), allowOpenRequires);
+    }
+
+    static <T> Summary validate(
+        List<PipelineNode<T>> steps,
+        List<BatchContextRegistration<?>> contexts,
+        boolean allowOpenRequires
+    ) {
+        List<String> violations = new ArrayList<>();
+        Set<SupplementKey<?>> initialProvided = new LinkedHashSet<>();
+        for (BatchContextRegistration<?> reg : contexts) {
+            for (BatchKey<?> key : reg.keys()) {
+                if (!initialProvided.add(key)) {
+                    violations.add("BatchContextRegistration '" + reg.name() + "' binds duplicate key " + key);
+                }
+            }
+        }
+        int[] stepCounter = new int[] {0};
+        Set<SupplementKey<?>> providedSoFar = new LinkedHashSet<>(initialProvided);
+        Set<SupplementKey<?>> cachedSoFar = new LinkedHashSet<>();
+        Summary summary = validateSequence(
+            steps, providedSoFar, cachedSoFar, Set.of(), allowOpenRequires, stepCounter, violations);
+        if (!violations.isEmpty()) {
+            throw new PipelineValidationException(violations);
+        }
+        return summary;
+    }
+
+    static <T> Summary validate(
+        List<PipelineNode<T>> steps,
+        Set<SupplementKey<?>> initialProvided,
+        boolean allowOpenRequires
+    ) {
         List<String> violations = new ArrayList<>();
         int[] stepCounter = new int[] {0};
-        Set<SupplementKey<?>> providedSoFar = new LinkedHashSet<>();
+        Set<SupplementKey<?>> providedSoFar = new LinkedHashSet<>(initialProvided);
         Set<SupplementKey<?>> cachedSoFar = new LinkedHashSet<>();
         Summary summary = validateSequence(
             steps, providedSoFar, cachedSoFar, Set.of(), allowOpenRequires, stepCounter, violations);

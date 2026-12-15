@@ -36,6 +36,16 @@ final class PipelineExecutor {
         SupplementStore store,
         @Nullable PipelineObserver observer
     ) throws Exception {
+        return execute(steps, List.of(), tasks, store, observer);
+    }
+
+    static <T> Pipeline.Result execute(
+        List<PipelineNode<T>> steps,
+        List<BatchContextRegistration<?>> contextRegistrations,
+        List<Task<T>> tasks,
+        SupplementStore store,
+        @Nullable PipelineObserver observer
+    ) throws Exception {
         Objects.requireNonNull(tasks, "tasks");
         Set<Long> ids = new HashSet<>();
         for (Task<T> task : tasks) {
@@ -43,8 +53,66 @@ final class PipelineExecutor {
                 throw new IllegalArgumentException("Task " + task.id() + " is in the batch twice");
             }
         }
-        Map<Long, Decision> decisions = runSequence(steps, List.copyOf(tasks), new Run(store, observer));
-        return new Pipeline.Result(Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
+        List<Task<T>> immutableTasks = List.copyOf(tasks);
+        if (contextRegistrations.isEmpty() || immutableTasks.isEmpty()) {
+            Map<Long, Decision> decisions = runSequence(steps, immutableTasks, new Run(store, observer));
+            return new Pipeline.Result(Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
+        }
+
+        String topic = immutableTasks.getFirst().topic();
+        List<BatchContext> created = new ArrayList<>(contextRegistrations.size());
+        try {
+            for (BatchContextRegistration<?> reg : contextRegistrations) {
+                BatchContext ctx = createAndBind(reg, topic, immutableTasks, store);
+                created.add(ctx);
+            }
+            Map<Long, Decision> decisions = new LinkedHashMap<>(
+                runSequence(steps, immutableTasks, new Run(store, observer)));
+            for (BatchContext ctx : created) {
+                try {
+                    Map<Long, Decision> delta = ctx.apply(immutableTasks, Collections.unmodifiableMap(decisions));
+                    if (delta != null && !delta.isEmpty()) {
+                        for (Map.Entry<Long, Decision> entry : delta.entrySet()) {
+                            Long taskId = entry.getKey();
+                            Decision update = entry.getValue();
+                            if (update != null && decisions.containsKey(taskId)) {
+                                decisions.put(taskId, Decision.merge(decisions.get(taskId), update));
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    if (e instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
+                    Decision retry = Decision.retry(e);
+                    for (Task<T> task : immutableTasks) {
+                        if (decisions.get(task.id()) instanceof Decision.Success) {
+                            decisions.put(task.id(), retry);
+                        }
+                    }
+                }
+            }
+            return new Pipeline.Result(Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
+        } finally {
+            for (int i = created.size() - 1; i >= 0; i--) {
+                try {
+                    created.get(i).close();
+                } catch (RuntimeException ignored) {
+                    // Cleanup must not mask batch results or earlier exceptions
+                }
+            }
+        }
+    }
+
+    private static <C extends BatchContext> C createAndBind(
+        BatchContextRegistration<C> reg,
+        String topic,
+        List<? extends Task<?>> tasks,
+        SupplementStore store
+    ) {
+        C ctx = reg.create(topic, tasks);
+        reg.bindInto(store, ctx);
+        return ctx;
     }
 
     /** One run's shared state: the supplement store and who to report steps to. */

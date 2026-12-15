@@ -9,4 +9,5 @@ io.github.khopland.varde.spring.VardeQueueMetricsAutoConfiguration
 io.github.khopland.varde.spring.VardeFeedMetricsAutoConfiguration
 io.github.khopland.varde.spring.VardeRecurringAutoConfiguration
 io.github.khopland.varde.spring.VardeUiAutoConfiguration
+io.github.khopland.varde.spring.VardeAdminAutoConfiguration
 io.github.khopland.varde.spring.VardeCryptoAutoConfiguration

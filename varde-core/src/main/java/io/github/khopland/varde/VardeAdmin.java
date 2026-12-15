@@ -1,5 +1,6 @@
 package io.github.khopland.varde;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -320,6 +321,35 @@ public interface VardeAdmin {
      * {@code valid} is false while a concurrent build or rebuild is incomplete or after one failed.
      */
     record IndexStats(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
+
+    /**
+     * Sets or updates a cluster-wide live rate-limit override for {@code topic} (or a shared {@code RateLimit}
+     * name). Nodes running a {@code RateLimit} with {@code syncFromDatabase()} pick up the override automatically.
+     */
+    default RateLimitOverride setRateLimit(TopicRef<?> topic, int permits, Duration per, int burst) {
+        return setRateLimit(Objects.requireNonNull(topic, "topic").name(), permits, per, burst);
+    }
+
+    default RateLimitOverride setRateLimit(String topic, int permits, Duration per, int burst) {
+        throw new UnsupportedOperationException("setRateLimit is not supported by this VardeAdmin implementation");
+    }
+
+    /** Clears the live rate-limit override for {@code topic}, reverting nodes to their code-configured default. */
+    default boolean clearRateLimit(TopicRef<?> topic) {
+        return clearRateLimit(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    default boolean clearRateLimit(String topic) {
+        return false;
+    }
+
+    /** Lists all persisted cluster-wide rate-limit overrides, ordered by topic name. */
+    default List<RateLimitOverride> rateLimits() {
+        return List.of();
+    }
+
+    /** One persisted live rate-limit override from {@code varde.topic_rate_limit}. */
+    record RateLimitOverride(String topic, int permits, Duration per, int burst, Instant updatedAt) {}
 
     record TopicStats(long ready, long active, long scheduled, long deadLetter) {}
 

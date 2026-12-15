@@ -47,5 +47,8 @@ public final class VardeHealthIndicator extends AbstractHealthIndicator {
         if (!h.extensionDiagnostics().isEmpty()) {
             builder.withDetail("extensions", h.extensionDiagnostics());
         }
+        if (!h.topicHealth().isEmpty()) {
+            builder.withDetail("topics", h.topicHealth());
+        }
     }
 }

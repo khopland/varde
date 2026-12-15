@@ -456,6 +456,28 @@ final class AdminQueries {
         );
     }
 
+    List<VardeAdmin.RateLimitOverride> rateLimits(Connection conn) throws SQLException {
+        String sql = """
+            SELECT topic_name, permits, per_ms, burst, updated_at
+            FROM varde.topic_rate_limit
+            ORDER BY topic_name
+            """;
+        List<VardeAdmin.RateLimitOverride> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                out.add(new VardeAdmin.RateLimitOverride(
+                    rs.getString(1),
+                    rs.getInt(2),
+                    java.time.Duration.ofMillis(rs.getLong(3)),
+                    rs.getInt(4),
+                    rs.getTimestamp(5).toInstant()
+                ));
+            }
+        }
+        return out;
+    }
+
     static VardeAdmin.TaskSummary readTaskSummary(ResultSet rs) throws SQLException {
         long rawParent = rs.getLong(7);
         Long parentId = rs.wasNull() ? null : rawParent;

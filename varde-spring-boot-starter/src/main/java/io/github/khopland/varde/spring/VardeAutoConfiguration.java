@@ -7,6 +7,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
+import io.github.khopland.varde.steps.BatchContextRegistration;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
@@ -46,6 +47,7 @@ public class VardeAutoConfiguration {
         ObjectProvider<PayloadCodecs> codecProviders,
         ObjectProvider<VardeObserver> observerProviders,
         ObjectProvider<TopicExtension> extensionProviders,
+        ObjectProvider<BatchContextRegistration<?>> batchContextProviders,
         ObjectProvider<VardeConfigurer> configurers
     ) {
         Varde.Builder builder = Varde.builder(dataSource)
@@ -82,10 +84,11 @@ public class VardeAutoConfiguration {
             builder.nodeName(properties.getNodeName());
         }
 
-        // Register ALL PayloadCodecs, VardeObserver, and TopicExtension beans in order
+        // Register ALL PayloadCodecs, VardeObserver, TopicExtension, and BatchContextRegistration beans in order
         codecProviders.orderedStream().forEach(builder::codecs);
         observerProviders.orderedStream().forEach(builder::observer);
         extensionProviders.orderedStream().forEach(builder::extension);
+        batchContextProviders.orderedStream().forEach(builder::batchContext);
         configurers.orderedStream().forEach(c -> c.configure(builder));
 
         // Apply per-topic YAML overrides after all configurers have registered their topics

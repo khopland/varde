@@ -66,10 +66,16 @@ import org.jspecify.annotations.Nullable;
 public final class Pipeline<T> implements BatchHandler<T> {
 
     private final List<PipelineNode<T>> steps;
+    private final List<BatchContextRegistration<?>> contexts;
     private final @Nullable PipelineObserver observer;
 
-    private Pipeline(List<PipelineNode<T>> steps, @Nullable PipelineObserver observer) {
+    private Pipeline(
+        List<PipelineNode<T>> steps,
+        List<BatchContextRegistration<?>> contexts,
+        @Nullable PipelineObserver observer
+    ) {
         this.steps = PipelineNode.renumber(steps);
+        this.contexts = List.copyOf(contexts);
         this.observer = observer;
     }
 
@@ -102,7 +108,44 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
     /** Runs the pipeline over these tasks with a new, empty supplement store. */
     public Result run(List<Task<T>> tasks) throws Exception {
-        return PipelineExecutor.execute(steps, tasks, new SupplementStore(), observer);
+        return PipelineExecutor.execute(steps, contexts, tasks, new SupplementStore(), observer);
+    }
+
+    /**
+     * Returns a copy of this pipeline augmented with any additional {@link BatchContextRegistration}s
+     * whose keys are not already bound on this pipeline. Used by {@link io.github.khopland.varde.Varde}
+     * to attach auto-discovered engine-level contexts.
+     */
+    public Pipeline<T> withAdditionalContexts(List<BatchContextRegistration<?>> additional) {
+        Objects.requireNonNull(additional, "additional");
+        if (additional.isEmpty()) {
+            return this;
+        }
+        Set<SupplementKey<?>> alreadyBound = new LinkedHashSet<>();
+        for (BatchContextRegistration<?> existing : contexts) {
+            alreadyBound.addAll(existing.keys());
+        }
+        List<BatchContextRegistration<?>> merged = new ArrayList<>(contexts);
+        boolean added = false;
+        for (BatchContextRegistration<?> reg : additional) {
+            Objects.requireNonNull(reg, "context");
+            boolean overlaps = false;
+            for (BatchKey<?> k : reg.keys()) {
+                if (alreadyBound.contains(k)) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps) {
+                merged.add(reg);
+                alreadyBound.addAll(reg.keys());
+                added = true;
+            }
+        }
+        if (!added) {
+            return this;
+        }
+        return new Pipeline<>(steps, merged, observer);
     }
 
     /**
@@ -172,7 +215,24 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * the values earlier steps would have provided.
          */
         public Result run(List<Task<T>> tasks, BatchSupplement seed) throws Exception {
-            return PipelineExecutor.execute(steps, tasks, SupplementStore.copyOf(seed), null);
+            return PipelineExecutor.execute(steps, List.of(), tasks, SupplementStore.copyOf(seed), null);
+        }
+
+        /**
+         * Binds this fragment to the given {@link BatchContextRegistration}s and validates that all
+         * open requirements are satisfied, producing a runnable {@link Pipeline}.
+         *
+         * @throws PipelineValidationException if any open requirement is not satisfied or keys collide
+         */
+        public Pipeline<T> withContexts(List<BatchContextRegistration<?>> contexts) {
+            Objects.requireNonNull(contexts, "contexts");
+            PipelineValidator.validate(steps, contexts, false);
+            return new Pipeline<>(steps, contexts, null);
+        }
+
+        /** Convenience varargs overload of {@link #withContexts(List)}. */
+        public Pipeline<T> withContexts(BatchContextRegistration<?>... contexts) {
+            return withContexts(List.of(contexts));
         }
     }
 
@@ -354,9 +414,19 @@ public final class Pipeline<T> implements BatchHandler<T> {
     /** Builds a closed, validated top-level {@link Pipeline}. */
     public static final class Builder<T> extends AbstractBuilder<T, Builder<T>> {
 
+        private final List<BatchContextRegistration<?>> contexts = new ArrayList<>();
         private @Nullable PipelineObserver observer;
 
         private Builder() {}
+
+        /**
+         * Attaches a {@link BatchContextRegistration} to this pipeline. Its bound {@link BatchKey}s
+         * are available to all steps and its {@link BatchContext#apply} runs after all steps finish.
+         */
+        public Builder<T> withContext(BatchContextRegistration<?> context) {
+            this.contexts.add(Objects.requireNonNull(context, "context"));
+            return this;
+        }
 
         /**
          * Reports every step of every run to {@code observer} (timings, tasks stopped). Steps embedded
@@ -383,8 +453,8 @@ public final class Pipeline<T> implements BatchHandler<T> {
             if (built.isEmpty()) {
                 throw new IllegalStateException("A pipeline needs at least one step");
             }
-            PipelineValidator.validate(built, false);
-            return new Pipeline<>(built, observer);
+            PipelineValidator.validate(built, contexts, false);
+            return new Pipeline<>(built, contexts, observer);
         }
     }
 

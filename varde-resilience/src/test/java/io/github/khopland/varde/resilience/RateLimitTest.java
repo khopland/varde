@@ -321,6 +321,46 @@ class RateLimitTest {
     }
 
     @Nested
+    class DatabaseOverridesOnTheEngine {
+
+        private final TopicRef<String> emails = TopicRef.of("rl-db-override", String.class);
+        private final RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1))
+            .topics(emails)
+            .syncFromDatabase(Duration.ofMillis(50))
+            .build();
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create().configure(b -> b
+            .extension(limit)
+            .topic(emails, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), _ -> Decision.success()));
+
+        @Test
+        void persistsAndSyncsLiveOverridesFromPostgres() {
+            VardeAdmin admin = ext.varde().admin();
+            assertThat(admin.rateLimits()).isEmpty();
+            assertThat(limit.hasOverride(emails.name())).isFalse();
+
+            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(emails, 5, Duration.ofSeconds(2), 3);
+            assertThat(saved.topic()).isEqualTo(emails.name());
+            assertThat(saved.permits()).isEqualTo(5);
+            assertThat(saved.per()).isEqualTo(Duration.ofSeconds(2));
+            assertThat(saved.burst()).isEqualTo(3);
+            assertThat(admin.rateLimits()).containsExactly(saved);
+
+            limit.refreshOverrides();
+            assertThat(limit.hasOverride(emails.name())).isTrue();
+            assertThat(limit.available(emails.name())).isEqualTo(3);
+
+            assertThat(admin.clearRateLimit(emails)).isTrue();
+            assertThat(admin.clearRateLimit(emails)).isFalse();
+            assertThat(admin.rateLimits()).isEmpty();
+
+            limit.refreshOverrides();
+            assertThat(limit.hasOverride(emails.name())).isFalse();
+        }
+    }
+
+    @Nested
     class AcrossNodesOnTheEngine {
 
         private final TopicRef<String> emails = TopicRef.of("rl-across", String.class);

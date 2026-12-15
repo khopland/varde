@@ -515,6 +515,50 @@ final class EngineAdmin implements VardeAdmin {
             .toList();
     }
 
+    @Override
+    public RateLimitOverride setRateLimit(String topic, int permits, java.time.Duration per, int burst) {
+        Objects.requireNonNull(topic, "topic");
+        if (topic.isBlank()) {
+            throw new IllegalArgumentException("topic must not be blank");
+        }
+        if (permits < 1) {
+            throw new IllegalArgumentException("permits must be >= 1");
+        }
+        Objects.requireNonNull(per, "per");
+        if (per.toMillis() < 1) {
+            throw new IllegalArgumentException("per must be >= 1ms");
+        }
+        if (burst < 1) {
+            throw new IllegalArgumentException("burst must be >= 1");
+        }
+        RateLimitOverride saved = engine.tx.inTransaction(engine.dataSource,
+            conn -> engine.protocol.setRateLimit(conn, topic, permits, per, burst));
+        Short tid = engine.topicIds.get(topic);
+        if (tid != null) {
+            engine.wakeTopic(tid);
+        }
+        return saved;
+    }
+
+    @Override
+    public boolean clearRateLimit(String topic) {
+        Objects.requireNonNull(topic, "topic");
+        boolean cleared = engine.tx.inTransaction(engine.dataSource,
+            conn -> engine.protocol.clearRateLimit(conn, topic));
+        if (cleared) {
+            Short tid = engine.topicIds.get(topic);
+            if (tid != null) {
+                engine.wakeTopic(tid);
+            }
+        }
+        return cleared;
+    }
+
+    @Override
+    public List<RateLimitOverride> rateLimits() {
+        return engine.tx.inTransaction(engine.dataSource, engine.protocol::rateLimits);
+    }
+
     @FunctionalInterface
     interface TargetWork {
         PostgresProtocol.TopicEffect apply(Connection conn, AdminTarget target) throws SQLException;

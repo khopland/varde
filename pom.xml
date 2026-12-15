@@ -373,6 +373,37 @@
 
   <profiles>
     <!--
+      Skips ErrorProne and NullAway during compilation for CI test/stress jobs when another job
+      in the same workflow already runs the full static-analysis build with -Werror.
+    -->
+    <profile>
+      <id>fast-compile</id>
+      <build>
+        <pluginManagement>
+          <plugins>
+            <plugin>
+              <groupId>org.apache.maven.plugins</groupId>
+              <artifactId>maven-compiler-plugin</artifactId>
+              <configuration>
+                <annotationProcessorPaths combine.self="override" />
+              </configuration>
+              <executions>
+                <execution>
+                  <id>default-compile</id>
+                  <configuration>
+                    <compilerArgs combine.self="override">
+                      <arg>-Xlint:all,-serial,-processing,-try,-classfile</arg>
+                      <arg>-parameters</arg>
+                    </compilerArgs>
+                  </configuration>
+                </execution>
+              </executions>
+            </plugin>
+          </plugins>
+        </pluginManagement>
+      </build>
+    </profile>
+    <!--
       Reproduces slow-CI timing locally: the test JVM sizes its thread pools (and virtual-thread
       carriers) for one CPU, so background workers and the test thread contend like on a busy
       2-vCPU runner. Combine with scripts/flake-hunt.sh to repeat tests, which also pins the JVM

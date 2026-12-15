@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Repeats tests under CPU starvation to surface timing-dependent failures before CI does.
 #
-#   scripts/flake-hunt.sh [--fail-fast] [runs] [modules] [test-filter]
+#   scripts/flake-hunt.sh [--fail-fast] [--fast-compile] [runs] [modules] [test-filter]
 #   scripts/flake-hunt.sh 10 varde-junit 'VardeTesterTest,AdminBulkSelectorTest'
 #
 # Uses the `stress` Maven profile (JVM sized for one CPU). On Linux with taskset, the whole
@@ -11,10 +11,15 @@
 set -euo pipefail
 
 fail_fast="${FLAKE_HUNT_FAIL_FAST:-false}"
+fast_compile="${FLAKE_HUNT_FAST_COMPILE:-false}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --fail-fast)
       fail_fast=true
+      shift
+      ;;
+    --fast-compile)
+      fast_compile=true
       shift
       ;;
     --)
@@ -44,7 +49,11 @@ if [ -n "$filter" ]; then
 fi
 
 # Compile tests and install sibling modules once in parallel so each iteration only invokes Surefire
-mvn -B -ntp -T 1C -q -pl "$modules" -am test-compile install -DskipTests
+compile_args=(-B -ntp -T 1C -q -pl "$modules" -am test-compile install -DskipTests)
+if [ "$fast_compile" = "true" ]; then
+  compile_args+=(-Pfast-compile)
+fi
+mvn "${compile_args[@]}"
 
 hogs=()
 stop_hogs() {

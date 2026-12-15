@@ -39,7 +39,7 @@ jobs:
           cache: maven
       - name: Compile and test varde-core
         run: |
-          mvn -B -ntp -T 1C -pl varde-core -am test-compile install -DskipTests
+          mvn -B -ntp -T 1C -Pfast-compile -pl varde-core -am test-compile install -DskipTests
           mvn -B -ntp -pl varde-core surefire:test -Dvarde.test.forks=2
       - name: Upload test reports on failure
         if: failure()
@@ -61,7 +61,7 @@ jobs:
           cache: maven
       - name: Compile and test varde-junit
         run: |
-          mvn -B -ntp -T 1C -pl varde-junit -am test-compile install -DskipTests
+          mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
           mvn -B -ntp -pl varde-junit surefire:test -Dvarde.test.forks=2
       - name: Upload test reports on failure
         if: failure()
@@ -83,7 +83,7 @@ jobs:
           cache: maven
       - name: Compile and test addon modules
         run: |
-          mvn -B -ntp -T 1C -pl '!varde-bench' test-compile install -DskipTests
+          mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' test-compile install -DskipTests
           mvn -B -ntp -T 2 -pl '!varde-core,!varde-junit,!varde-bench' surefire:test
       - name: Upload test reports on failure
         if: failure()
@@ -105,7 +105,7 @@ jobs:
           cache: maven
       - name: Compile and test varde-bench
         run: |
-          mvn -B -ntp -T 1C -pl varde-bench -am test-compile install -DskipTests
+          mvn -B -ntp -T 1C -Pfast-compile -pl varde-bench -am test-compile install -DskipTests
           mvn -B -ntp -pl varde-bench surefire:test -Dvarde.test.forks=2
       - name: Upload test reports on failure
         if: failure()
@@ -176,18 +176,18 @@ jobs:
         run: |
           scripts/stress-targets.sh "origin/$BASE_REF" | tee -a "$GITHUB_OUTPUT"
 
-  # Re-runs every test class this PR adds or changes 10 times total (5 parallel shards x 2 runs)
+  # Re-runs every test class this PR adds or changes 10 times total (10 parallel shards x 1 run)
   # on one pinned CPU core, so timing assumptions that only hold on a fast machine fail here
   # instead of flaking later on main.
   changed-tests-under-stress:
     needs: stress-plan
     if: github.event_name == 'pull_request' && needs.stress-plan.outputs.classes != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: true
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -195,8 +195,8 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
-      - name: Run changed and affected tests 2x on one CPU core (shard ${{ matrix.shard }}/5)
-        run: scripts/flake-hunt.sh --fail-fast 2 "${{ needs.stress-plan.outputs.modules }}" "${{ needs.stress-plan.outputs.classes }}"
+      - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/10)
+        run: scripts/flake-hunt.sh --fail-fast --fast-compile 1 "${{ needs.stress-plan.outputs.modules }}" "${{ needs.stress-plan.outputs.classes }}"
       - name: Upload failing reports
         if: failure()
         uses: actions/upload-artifact@v4
@@ -219,7 +219,7 @@ jobs:
           cache: maven
       - name: Extended SqlStateMachineRandomTest soak for core changes
         run: |
-          mvn -B -ntp -T 1C -pl varde-junit -am test-compile install -DskipTests
+          mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
           mvn -B -ntp -pl varde-junit surefire:test -Dtest=SqlStateMachineRandomTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             -Dvarde.random.seeds=count:25 -Dvarde.random.steps=2000

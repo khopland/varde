@@ -43,13 +43,20 @@ final class TaskClaimer {
 
     /**
      * Single-RTT FIFO claim with fused node-liveness and topic-mode checks.
-     * If the topic is actually {@code SINGULAR} and claimable, performs no FIFO mutations and emits a single
-     * sentinel row ({@code task_id IS NULL}) carrying {@code block_lane_on_dead_letter} and {@code tx_now}.
+     * If the topic is not {@code FIFO} and is claimable, performs no FIFO mutations and emits a single
+     * sentinel row ({@code task_id IS NULL}) carrying {@code block_lane_on_dead_letter}, {@code tx_now},
+     * and the actual {@code ordering} code.
      */
     static final String SQL_CLAIM_FIFO_WITH_CONTEXT = Sql.load("claim/claim_fifo_with_context").formatted(BatchSql.track("cancelled", BatchSql.CANCELLED));
 
-    /** Fallback FIFO claim body used when a SINGULAR hint observes an ordering switch to FIFO. */
+    /** Fallback FIFO claim body used when another hint observes an ordering switch to FIFO. */
     static final String SQL_CLAIM_FIFO_BODY = Sql.load("claim/claim_fifo_body").formatted(BatchSql.track("cancelled", BatchSql.CANCELLED));
+
+    /** Single-RTT LIFO claim ({@code priority DESC, task_id DESC}) with fused node-liveness and topic-mode checks. */
+    static final String SQL_CLAIM_LIFO_WITH_CONTEXT = Sql.load("claim/claim_lifo_with_context").formatted(BatchSql.track("cancelled", BatchSql.CANCELLED));
+
+    /** Fallback LIFO claim body used when another hint observes an ordering switch to LIFO. */
+    static final String SQL_CLAIM_LIFO_BODY = Sql.load("claim/claim_lifo_body").formatted(BatchSql.track("cancelled", BatchSql.CANCELLED));
 
     /**
      * Statement 1 for SINGULAR claim: verifies node liveness + topic state, finds ready shards in
@@ -58,7 +65,7 @@ final class TaskClaimer {
      *
      * <p>{@code CASE WHEN EXISTS (...) THEN pg_try_advisory_xact_lock(...) ELSE false END} guarantees
      * short-circuit evaluation so empty shards are never locked; {@code generate_series(0, -1)} guarantees
-     * zero probes and zero locks when the node is dead, topic is paused, or ordering switched to FIFO.
+     * zero probes and zero locks when the node is dead, topic is paused, or ordering switched to FIFO/LIFO.
      */
     static final String SQL_LOCK_SHARDS_WITH_CONTEXT = Sql.load("claim/lock_shards_with_context");
 
@@ -71,6 +78,8 @@ final class TaskClaimer {
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned CLAIM_FIFO_WITH_CONTEXT = HotPlan.pin(SQL_CLAIM_FIFO_WITH_CONTEXT);
     private static final HotPlan.Pinned CLAIM_FIFO_BODY = HotPlan.pin(SQL_CLAIM_FIFO_BODY);
+    private static final HotPlan.Pinned CLAIM_LIFO_WITH_CONTEXT = HotPlan.pin(SQL_CLAIM_LIFO_WITH_CONTEXT);
+    private static final HotPlan.Pinned CLAIM_LIFO_BODY = HotPlan.pin(SQL_CLAIM_LIFO_BODY);
     private static final HotPlan.Pinned LOCK_SHARDS_WITH_CONTEXT = HotPlan.pin(SQL_LOCK_SHARDS_WITH_CONTEXT);
     private static final HotPlan.Pinned LOCK_SHARDS_RANGE = HotPlan.pin(SQL_LOCK_SHARDS_RANGE);
     private static final HotPlan.Pinned CLAIM_SINGULAR_BATCH_NO_DL = HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_NO_DL);
@@ -249,67 +258,78 @@ final class TaskClaimer {
             return List.of();
         }
         long offsetMicros = clock.offsetMicros();
-        if (orderingHint(topicId) == 1) {
+        short hint = orderingHint(topicId);
+        if (hint == 1) {
             return claimSingularWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros);
         }
-        return claimFifoWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros);
+        return claimUnshardedWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros, hint == 2);
     }
 
-    /** True when the (non-authoritative) ordering hint says the topic is FIFO, i.e. a claim is one statement. */
+    /** True when the (non-authoritative) ordering hint says the topic is FIFO or LIFO, i.e. a claim is one statement. */
     boolean isFifoHint(short topicId) {
-        return orderingHint(topicId) == 0;
+        return orderingHint(topicId) != 1;
     }
 
     /**
-     * Single-statement FIFO claim, safe to run with {@code autoCommit = true}: the whole claim (liveness
-     * and topic checks, cancel drain, lock and activate) is one atomic statement.
+     * Single-statement FIFO/LIFO claim, safe to run with {@code autoCommit = true}: the whole claim
+     * (liveness and topic checks, cancel drain, lock and activate) is one atomic statement.
      *
-     * @return the claimed rows, or {@code null} when the topic turned out to be {@code SINGULAR}; the
-     *     statement then made no changes, the ordering hint is updated, and the caller must claim again
-     *     inside an explicit transaction (SINGULAR claims hold transaction-scoped shard locks across statements)
+     * @return the claimed rows, or {@code null} when the topic's actual ordering did not match the hint;
+     *     the statement then made no changes, the ordering hint is updated, and the caller must claim again
      */
     @Nullable List<ClaimedRow> claimFifoSingleStatement(Connection conn, short topicId, long nodeId, int limit)
             throws SQLException {
         if (limit <= 0) {
             return List.of();
         }
-        FifoClaim res = runFifoWithContext(conn, topicId, nodeId, limit, clock.offsetMicros());
-        if (res.redirectTxNow() != null) {
-            recordOrderingHint(topicId, (short) 1);
+        boolean lifo = orderingHint(topicId) == 2;
+        UnshardedClaim res = runUnshardedWithContext(conn, topicId, nodeId, limit, clock.offsetMicros(), lifo);
+        Short redirectOrdering = res.redirectOrdering();
+        if (redirectOrdering != null) {
+            recordOrderingHint(topicId, redirectOrdering);
             return null;
         }
         return res.rows();
     }
 
-    private List<ClaimedRow> claimFifoWithContext(
+    private List<ClaimedRow> claimUnshardedWithContext(
         Connection conn,
         short topicId,
         long nodeId,
         int limit,
         int startShard,
-        long offsetMicros
+        long offsetMicros,
+        boolean lifo
     ) throws SQLException {
-        FifoClaim res = runFifoWithContext(conn, topicId, nodeId, limit, offsetMicros);
+        UnshardedClaim res = runUnshardedWithContext(conn, topicId, nodeId, limit, offsetMicros, lifo);
         Instant redirectTxNow = res.redirectTxNow();
-        if (redirectTxNow != null) {
-            recordOrderingHint(topicId, (short) 1);
-            return claimSingular(conn, topicId, res.redirectBlockDl(), nodeId, limit, startShard, redirectTxNow);
+        Short redirectOrdering = res.redirectOrdering();
+        if (redirectOrdering != null && redirectTxNow != null) {
+            recordOrderingHint(topicId, redirectOrdering);
+            if (redirectOrdering == 1) {
+                return claimSingular(conn, topicId, res.redirectBlockDl(), nodeId, limit, startShard, redirectTxNow);
+            }
+            return redirectOrdering == 2
+                ? claimLifoBody(conn, topicId, nodeId, limit, redirectTxNow)
+                : claimFifoBody(conn, topicId, nodeId, limit, redirectTxNow);
         }
         return res.rows();
     }
 
-    private static FifoClaim runFifoWithContext(
+    private static UnshardedClaim runUnshardedWithContext(
         Connection conn,
         short topicId,
         long nodeId,
         int limit,
-        long offsetMicros
+        long offsetMicros,
+        boolean lifo
     ) throws SQLException {
         List<ClaimedRow> rows = new ArrayList<>();
         boolean redirectBlockDl = false;
         Instant redirectTxNow = null;
+        Short redirectOrdering = null;
 
-        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_FIFO_WITH_CONTEXT)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, lifo ? CLAIM_LIFO_WITH_CONTEXT : CLAIM_FIFO_WITH_CONTEXT)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
@@ -325,17 +345,25 @@ final class TaskClaimer {
                     if (rs.wasNull()) {
                         redirectBlockDl = rs.getBoolean(12);
                         redirectTxNow = rs.getTimestamp(13).toInstant();
+                        redirectOrdering = rs.getShort(14);
                     } else {
                         rows.add(PostgresProtocol.readClaimedRow(rs));
                     }
                 }
             }
         }
-        rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-        return new FifoClaim(rows, redirectBlockDl, redirectTxNow);
+        rows.sort(lifo
+            ? Comparator.comparingLong(ClaimedRow::taskId).reversed()
+            : Comparator.comparingLong(ClaimedRow::taskId));
+        return new UnshardedClaim(rows, redirectBlockDl, redirectTxNow, redirectOrdering);
     }
 
-    private record FifoClaim(List<ClaimedRow> rows, boolean redirectBlockDl, @Nullable Instant redirectTxNow) {}
+    private record UnshardedClaim(
+        List<ClaimedRow> rows,
+        boolean redirectBlockDl,
+        @Nullable Instant redirectTxNow,
+        @Nullable Short redirectOrdering
+    ) {}
 
     List<ClaimedRow> claimFifoBody(
         Connection conn,
@@ -344,7 +372,28 @@ final class TaskClaimer {
         int limit,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_FIFO_BODY)) {
+        return runUnshardedBody(conn, CLAIM_FIFO_BODY, topicId, nodeId, limit, now);
+    }
+
+    List<ClaimedRow> claimLifoBody(
+        Connection conn,
+        short topicId,
+        long nodeId,
+        int limit,
+        Instant now
+    ) throws SQLException {
+        return runUnshardedBody(conn, CLAIM_LIFO_BODY, topicId, nodeId, limit, now);
+    }
+
+    private static List<ClaimedRow> runUnshardedBody(
+        Connection conn,
+        HotPlan.Pinned sql,
+        short topicId,
+        long nodeId,
+        int limit,
+        Instant now
+    ) throws SQLException {
+        try (PreparedStatement ps = HotPlan.prepare(conn, sql)) {
             ps.setShort(1, topicId);
             ps.setInt(2, limit);
             ps.setTimestamp(3, Timestamp.from(now));
@@ -404,6 +453,10 @@ final class TaskClaimer {
         if (ordering == 0) {
             recordOrderingHint(topicId, (short) 0);
             return claimFifoBody(conn, topicId, nodeId, limit, txNow);
+        }
+        if (ordering == 2) {
+            recordOrderingHint(topicId, (short) 2);
+            return claimLifoBody(conn, topicId, nodeId, limit, txNow);
         }
         return claimSingularFromLockedShards(
             conn, topicId, blockDeadLetter, nodeId, limit, start, txNow, lockedShards, lastOff, budget

@@ -6,6 +6,8 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.engine.SchemaMigrator;
@@ -22,6 +24,7 @@ import org.jspecify.annotations.Nullable;
 public final class EmbeddedVardePostgres {
 
     private static final AtomicInteger DB_SEQ = new AtomicInteger();
+    private static final Set<HikariDataSource> OPEN_POOLS = ConcurrentHashMap.newKeySet();
     private static volatile @Nullable Server server;
     private static volatile @Nullable String templateDb;
 
@@ -98,6 +101,16 @@ public final class EmbeddedVardePostgres {
                 .setServerConfig("full_page_writes", "off")
                 .start();
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                // Close tracked pools first so threads blocked in Hikari getConnection() fail immediately
+                // instead of retrying against the stopped postmaster until Surefire's 30s exit timeout.
+                for (HikariDataSource pool : OPEN_POOLS) {
+                    try {
+                        pool.close();
+                    } catch (RuntimeException ignored) {
+                        // JVM shutting down
+                    }
+                }
+                OPEN_POOLS.clear();
                 try {
                     pg.close();
                 } catch (IOException ignored) {
@@ -126,8 +139,11 @@ public final class EmbeddedVardePostgres {
             cfg.setPassword("");
             cfg.setMaximumPoolSize(maxPoolSize);
             cfg.setMinimumIdle(Math.min(2, maxPoolSize));
+            cfg.setConnectionTimeout(5_000);
             cfg.setPoolName("varde-test-" + db);
-            return new HikariDataSource(cfg);
+            HikariDataSource ds = new HikariDataSource(cfg);
+            OPEN_POOLS.add(ds);
+            return ds;
         }
     }
 
@@ -157,6 +173,7 @@ public final class EmbeddedVardePostgres {
 
         @Override
         public void close() {
+            OPEN_POOLS.remove(dataSource);
             dataSource.close();
             try (Connection conn = server.adminConnection(); Statement stmt = conn.createStatement()) {
                 stmt.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + name + "' AND pid <> pg_backend_pid()");

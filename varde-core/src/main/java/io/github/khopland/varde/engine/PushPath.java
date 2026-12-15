@@ -14,7 +14,6 @@ import java.util.Objects;
 
 import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.BatchResult;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
@@ -232,7 +231,7 @@ final class PushPath {
             bytes,
             HeadersJson.encode(draft.headers()),
             systemMetaJson,
-            draft.insertion() == Insertion.COALESCE,
+            draft.insertion(),
             draft.priority(),
             draft.dedupKey(),
             runAt,

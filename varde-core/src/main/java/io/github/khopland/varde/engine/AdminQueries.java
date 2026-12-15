@@ -216,7 +216,7 @@ final class AdminQueries {
                 Timestamp pausedTs = rs.getTimestamp(4);
                 out.add(new VardeAdmin.TopicInfo(
                     name,
-                    rs.getShort(2) == 1 ? Ordering.SINGULAR : Ordering.FIFO,
+                    Ordering.fromCode(rs.getShort(2)),
                     rs.getBoolean(3),
                     TopicStore.readRetention(rs, 5),
                     pausedTs != null ? pausedTs.toInstant() : null,

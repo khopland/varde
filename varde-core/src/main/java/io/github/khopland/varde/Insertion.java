@@ -10,5 +10,11 @@ public enum Insertion {
      * Merge into an existing never-claimed coalescable task for the same identifier if present;
      * otherwise enqueue a new task. Never mutates an already-claimed or retrying task.
      */
-    COALESCE
+    COALESCE,
+    /**
+     * Atomically supersede any existing waiting ({@code READY} or {@code SCHEDULED}) tasks for
+     * the same {@code (topic, identifier)} by cancelling them in {@code task_outcome}, then
+     * enqueue the new task. Active (currently running) tasks are left untouched.
+     */
+    REPLACE
 }

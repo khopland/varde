@@ -65,17 +65,52 @@ import org.jspecify.annotations.Nullable;
  */
 public final class Pipeline<T> implements BatchHandler<T> {
 
+    /**
+     * Post-decision per-task hook registered via {@link Builder#afterEach(AfterEachHook)}.
+     * Runs once for every task in the batch after all pipeline steps and {@link BatchContext#apply}
+     * calls finish — including tasks that stopped early with {@code FILTER}, {@code RETRY},
+     * {@code LATER}, or {@code DEAD_LETTER}.
+     *
+     * <p>Receives an unrestricted {@link TaskSupplement} view of whatever values were populated
+     * before the task finished (use {@link TaskSupplement#find} for keys that may not have been
+     * populated if the task stopped early).
+     */
+    @FunctionalInterface
+    public interface AfterEachHook<T> {
+        void run(Task<T> task, Decision decision, TaskSupplement supplement) throws Exception;
+    }
+
+    /**
+     * Post-decision batch hook registered via {@link Builder#finallyStep(FinallyStep)}.
+     * Runs once for the whole batch after all pipeline steps, {@link BatchContext#apply} calls,
+     * and {@link Builder#afterEach(AfterEachHook)} hooks finish — even if every task stopped early with
+     * {@code FILTER}, {@code RETRY}, {@code LATER}, or {@code DEAD_LETTER}.
+     *
+     * <p>Receives all tasks in batch order, an unmodifiable map of their decisions, and an
+     * unrestricted {@link BatchSupplement} view of values populated during the run.
+     */
+    @FunctionalInterface
+    public interface FinallyStep<T> {
+        void run(List<Task<T>> tasks, Map<Long, Decision> decisions, BatchSupplement supplement) throws Exception;
+    }
+
     private final List<PipelineNode<T>> steps;
     private final List<BatchContextRegistration<?>> contexts;
+    private final List<AfterEachHook<T>> afterEachHooks;
+    private final List<FinallyStep<T>> finallySteps;
     private final @Nullable PipelineObserver observer;
 
     private Pipeline(
         List<PipelineNode<T>> steps,
         List<BatchContextRegistration<?>> contexts,
+        List<AfterEachHook<T>> afterEachHooks,
+        List<FinallyStep<T>> finallySteps,
         @Nullable PipelineObserver observer
     ) {
         this.steps = PipelineNode.renumber(steps);
         this.contexts = List.copyOf(contexts);
+        this.afterEachHooks = List.copyOf(afterEachHooks);
+        this.finallySteps = List.copyOf(finallySteps);
         this.observer = observer;
     }
 
@@ -108,7 +143,8 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
     /** Runs the pipeline over these tasks with a new, empty supplement store. */
     public Result run(List<Task<T>> tasks) throws Exception {
-        return PipelineExecutor.execute(steps, contexts, tasks, new SupplementStore(), observer);
+        return PipelineExecutor.execute(
+            steps, contexts, afterEachHooks, finallySteps, tasks, new SupplementStore(), observer);
     }
 
     /**
@@ -145,7 +181,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
         if (!added) {
             return this;
         }
-        return new Pipeline<>(steps, merged, observer);
+        return new Pipeline<>(steps, merged, afterEachHooks, finallySteps, observer);
     }
 
     /**
@@ -227,7 +263,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
         public Pipeline<T> withContexts(List<BatchContextRegistration<?>> contexts) {
             Objects.requireNonNull(contexts, "contexts");
             PipelineValidator.validate(steps, contexts, false);
-            return new Pipeline<>(steps, contexts, null);
+            return new Pipeline<>(steps, contexts, List.of(), List.of(), null);
         }
 
         /** Convenience varargs overload of {@link #withContexts(List)}. */
@@ -415,6 +451,8 @@ public final class Pipeline<T> implements BatchHandler<T> {
     public static final class Builder<T> extends AbstractBuilder<T, Builder<T>> {
 
         private final List<BatchContextRegistration<?>> contexts = new ArrayList<>();
+        private final List<AfterEachHook<T>> afterEachHooks = new ArrayList<>();
+        private final List<FinallyStep<T>> finallySteps = new ArrayList<>();
         private @Nullable PipelineObserver observer;
 
         private Builder() {}
@@ -425,6 +463,35 @@ public final class Pipeline<T> implements BatchHandler<T> {
          */
         public Builder<T> withContext(BatchContextRegistration<?> context) {
             this.contexts.add(Objects.requireNonNull(context, "context"));
+            return this;
+        }
+
+        /**
+         * Registers a per-task post-decision hook that runs for every task in the batch after all
+         * pipeline steps and {@link BatchContext#apply} calls finish — even for tasks that stopped
+         * with {@code FILTER}, {@code RETRY}, {@code LATER}, or {@code DEAD_LETTER}.
+         *
+         * <p>Multiple hooks run in registration order before any {@link #finallyStep(FinallyStep)}
+         * hooks, and before {@link BatchContext#close()}. An exception thrown by a hook is merged
+         * into that task's decision as {@link Decision#retry(Throwable)}.
+         */
+        public Builder<T> afterEach(AfterEachHook<T> hook) {
+            this.afterEachHooks.add(Objects.requireNonNull(hook, "hook"));
+            return this;
+        }
+
+        /**
+         * Registers a batch-wide post-decision hook that runs after all pipeline steps,
+         * {@link BatchContext#apply} calls, and {@link #afterEach(AfterEachHook)} hooks finish —
+         * even if every task stopped with {@code FILTER}, {@code RETRY}, {@code LATER}, or
+         * {@code DEAD_LETTER}.
+         *
+         * <p>Multiple hooks run in registration order before {@link BatchContext#close()}. An
+         * exception thrown by a hook is merged into every task's decision as
+         * {@link Decision#retry(Throwable)}.
+         */
+        public Builder<T> finallyStep(FinallyStep<T> step) {
+            this.finallySteps.add(Objects.requireNonNull(step, "step"));
             return this;
         }
 
@@ -454,7 +521,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
                 throw new IllegalStateException("A pipeline needs at least one step");
             }
             PipelineValidator.validate(built, contexts, false);
-            return new Pipeline<>(built, contexts, observer);
+            return new Pipeline<>(built, contexts, afterEachHooks, finallySteps, observer);
         }
     }
 

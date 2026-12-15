@@ -62,12 +62,12 @@ claimed AS (
 )
 SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
        b.content_type, b.payload, b.headers, b.system_meta, b.parent_id, b.root_id,
-       NULL::boolean AS block_dl, NULL::timestamptz AS tx_now
+       NULL::boolean AS block_dl, NULL::timestamptz AS tx_now, NULL::smallint AS redirect_ordering
 FROM claimed c
 JOIN varde.task_body b ON b.created_at = c.created_at AND b.id = c.task_id
 UNION ALL
 SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int,
        NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint,
-       ctx.block_lane_on_dead_letter, ts.tx_now
+       ctx.block_lane_on_dead_letter, ts.tx_now, ctx.ordering
 FROM ctx, ts
-WHERE ctx.can_claim AND ctx.ordering = 1
+WHERE ctx.can_claim AND ctx.ordering <> 0

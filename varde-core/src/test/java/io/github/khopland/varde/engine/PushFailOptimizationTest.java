@@ -24,6 +24,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
@@ -210,7 +211,7 @@ class PushFailOptimizationTest {
             List<PushResult> res = protocol.pushBatch(counting, topic, List.of(
                 new EncodedPush(
                     "single-1", "text", "hello".getBytes(StandardCharsets.UTF_8), "{\"a\":\"1\"}", "{\"t\":\"x\"}",
-                    false, (short) 3, null, null, null, 10L, 5L, 60_000_000L, 120_000_000L
+                    Insertion.APPEND, (short) 3, null, null, null, 10L, 5L, 60_000_000L, 120_000_000L
                 )
             ));
 
@@ -292,7 +293,7 @@ class PushFailOptimizationTest {
             // Pre-seed "k-existing" delayed 1 hour, prio 1, parentId=10, rootId=1
             long existingId = protocol.pushBatch(raw, topic, List.of(
                 new EncodedPush("k-existing", "text", "v0".getBytes(StandardCharsets.UTF_8), "{\"h\":\"0\"}", "{\"m\":\"0\"}",
-                    true, (short) 1, null, null, null, 10L, 1L, 3_600_000_000L, null)
+                    Insertion.COALESCE, (short) 1, null, null, null, 10L, 1L, 3_600_000_000L, null)
             )).getFirst().taskId();
 
             AtomicInteger rtts = new AtomicInteger();
@@ -303,15 +304,15 @@ class PushFailOptimizationTest {
             // - 2 drafts for "k-existing" (delayed 10s prio 0 -> immediate prio 4, parent=null, root=null)
             List<EncodedPush> batch = List.of(
                 new EncodedPush("k-new", "text", "n1".getBytes(StandardCharsets.UTF_8), "{\"n\":\"1\"}", "{\"s\":\"1\"}",
-                    true, (short) 2, null, null, null, 20L, 2L, 30_000_000L, 500_000_000L),
+                    Insertion.COALESCE, (short) 2, null, null, null, 20L, 2L, 30_000_000L, 500_000_000L),
                 new EncodedPush("k-existing", "text", "e1".getBytes(StandardCharsets.UTF_8), "{\"e\":\"1\"}", "{\"s\":\"e1\"}",
-                    true, (short) 0, null, null, null, null, null, 10_000_000L, null),
+                    Insertion.COALESCE, (short) 0, null, null, null, null, null, 10_000_000L, null),
                 new EncodedPush("k-new", "text", "n2".getBytes(StandardCharsets.UTF_8), "{\"n\":\"2\"}", "{\"s\":\"2\"}",
-                    true, (short) 5, null, null, null, null, null, 5_000_000L, null),
+                    Insertion.COALESCE, (short) 5, null, null, null, null, null, 5_000_000L, null),
                 new EncodedPush("k-existing", "text", "e2".getBytes(StandardCharsets.UTF_8), "{\"e\":\"2\"}", "{\"s\":\"e2\"}",
-                    true, (short) 4, null, null, null, null, null, null, null),
+                    Insertion.COALESCE, (short) 4, null, null, null, null, null, null, null),
                 new EncodedPush("k-new", "text", "n3".getBytes(StandardCharsets.UTF_8), "{\"n\":\"3\"}", "{\"s\":\"3\"}",
-                    true, (short) 1, null, null, null, 30L, null, 60_000_000L, 90_000_000L)
+                    Insertion.COALESCE, (short) 1, null, null, null, 30L, null, 60_000_000L, 90_000_000L)
             );
 
             List<PushResult> res = protocol.pushBatch(counting, topic, batch);

@@ -151,6 +151,11 @@ public final class TaskDraft<T> {
             return this;
         }
 
+        public Builder<T> replace() {
+            this.insertion = Insertion.REPLACE;
+            return this;
+        }
+
         public Builder<T> priority(int priority) {
             if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
                 throw new IllegalArgumentException("priority out of smallint range: " + priority);

@@ -4,6 +4,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.crypto.VardeCrypto;
+import io.github.khopland.varde.flow.VardeFlows;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTestClock;
@@ -38,6 +39,7 @@ class VardeClasspathOptionalityTest {
             VardeHeartbeatPoolAutoConfiguration.class,
             VardeMicrometerAutoConfiguration.class,
             VardeObservationAutoConfiguration.class,
+            VardeFlowAutoConfiguration.class,
             VardeAutoConfiguration.class,
             VardeQueueMetricsAutoConfiguration.class,
             VardeRecurringAutoConfiguration.class,
@@ -58,6 +60,7 @@ class VardeClasspathOptionalityTest {
                 VardeScheduler.class,
                 VardeUiServer.class,
                 VardeCrypto.class,
+                VardeFlows.class,
                 tools.jackson.databind.json.JsonMapper.class
             ))
             .run(ctx -> {
@@ -71,6 +74,7 @@ class VardeClasspathOptionalityTest {
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(JacksonPayloadCodecs.class);
                 assertThat(ctx).doesNotHaveBean(VardeCryptoProperties.class);
+                assertThat(ctx).doesNotHaveBean(VardeFlows.class);
             });
     }
 

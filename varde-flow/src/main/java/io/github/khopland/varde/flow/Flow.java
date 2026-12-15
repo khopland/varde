@@ -77,6 +77,28 @@ public interface Flow {
     /** The {@link WorkflowOptions#version()} the run was started with. */
     int workflowVersion();
 
+    /**
+     * Marks a versioned change in workflow code so in-flight runs started before a deploy replay their original branch
+     * while new runs take the updated branch.
+     *
+     * <p>On first execution this records {@code maxSupported} under {@code changeId} and returns it. On replay it
+     * returns the recorded version, or throws {@link NonDeterminismException} if the recorded version falls outside
+     * {@code [minSupported, maxSupported]}.
+     *
+     * @throws IllegalArgumentException if {@code changeId} is blank or {@code minSupported > maxSupported}
+     */
+    int version(String changeId, int minSupported, int maxSupported);
+
+    /**
+     * True if cancellation has been requested for this run ({@link VardeFlows#cancel} or {@link RunHandle#cancel}).
+     * Runs parked in {@link RunStatus#WAITING} are cancelled automatically when woken; a running workflow can poll
+     * this between steps to stop early.
+     */
+    boolean isCancelRequested();
+
+    /** The reason passed to {@link VardeFlows#cancel(UUID, String)}, if cancellation was requested with one. */
+    Optional<String> cancelReason();
+
     // -------------------------------------------------------------------------
     // Steps
     // -------------------------------------------------------------------------

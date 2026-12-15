@@ -73,6 +73,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
     static final Duration DEFAULT_ORPHAN_RETENTION = Duration.ofDays(7);
     static final Duration DEFAULT_PRUNE_INTERVAL = Duration.ofHours(1);
+    static final Duration DEFAULT_RUN_PRUNE_INTERVAL = Duration.ofHours(1);
     private static final int PRUNE_BATCH = 1_000;
 
     private static final Logger log = LoggerFactory.getLogger(VardeFlows.class);
@@ -82,12 +83,14 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     private final CheckpointCodecs checkpointCodecs;
     private final Duration orphanRetention;
     private final Duration pruneInterval;
+    private final Duration runPruneInterval;
 
     private final Map<String, WorkflowDefinition<?, ?>> workflows;
     private final FlowTestHooks testHooks = new FlowTestHooks();
 
     private volatile @Nullable FlowRuntime runtime;
     private final AtomicReference<Instant> nextPrune = new AtomicReference<>(Instant.MIN);
+    private final AtomicReference<Instant> nextRunPrune = new AtomicReference<>(Instant.MIN);
 
     private VardeFlows(Builder builder) {
         this.migrateSchema = builder.migrateSchema;
@@ -96,6 +99,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         this.checkpointCodecs = builder.checkpointCodecs;
         this.orphanRetention = builder.orphanRetention;
         this.pruneInterval = builder.pruneInterval;
+        this.runPruneInterval = builder.runPruneInterval;
     }
 
     public static Builder builder() {
@@ -123,7 +127,8 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     private <I, O> void registerDriver(Varde.Builder builder, WorkflowDefinition<I, O> def) {
-        builder.topic(def.topic(), def.topicOptions(), new WorkflowDriver<>(def, this::requireRuntime, testHooks));
+        builder.topic(def.topic(), def.topicOptions(),
+            new WorkflowDriver<>(def, this::requireRuntime, testHooks, this::maybePruneRuns));
     }
 
     // -------------------------------------------------------------------------
@@ -184,6 +189,16 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                     return signalOn(requireRuntime(), connection, pusher, runId, signal, payload, dedupKey);
                 } catch (SQLException e) {
                     throw new VardeException("Failed to send signal '" + signal.name() + "' to run " + runId, e);
+                }
+            }
+
+            @Override
+            public boolean cancel(UUID runId, @Nullable String reason) {
+                Objects.requireNonNull(runId, "runId");
+                try {
+                    return cancelOn(requireRuntime(), connection, pusher, runId, reason);
+                } catch (SQLException e) {
+                    throw new VardeException("Failed to cancel run " + runId, e);
                 }
             }
 
@@ -289,6 +304,44 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             pusher.push(def.wakeUp(runId).build());
         }
         return SignalDelivery.DELIVERED;
+    }
+
+    /** {@link #cancel(UUID, String)} without a reason. */
+    public boolean cancel(UUID runId) {
+        return cancel(runId, null);
+    }
+
+    /**
+     * Requests cancellation of run {@code runId}. If the run is already terminal (or does not exist), this is a no-op
+     * and returns {@code false}. Otherwise it marks {@code cancel_requested = true} (recording {@code reason} if none
+     * was set) and wakes the driver task so the run transitions to {@link RunStatus#CANCELLED}. Runs in the caller's
+     * transaction when the engine's {@link TransactionBinding} has one, otherwise in a transaction of its own.
+     *
+     * @return {@code true} if the run was open and cancellation was recorded, {@code false} if already terminal or missing
+     */
+    public boolean cancel(UUID runId, @Nullable String reason) {
+        Objects.requireNonNull(runId, "runId");
+        return inTransaction("cancel run " + runId,
+            (rt, conn, pusher) -> cancelOn(rt, conn, pusher, runId, reason));
+    }
+
+    private boolean cancelOn(FlowRuntime rt, Connection conn, Varde.Pusher pusher, UUID runId, @Nullable String reason)
+        throws SQLException {
+        FlowStore store = rt.flowStore();
+        FlowStore.RunState run = store.runState(conn, runId);
+        if (run == null || run.status().isTerminal()) {
+            return false;
+        }
+        WorkflowDefinition<?, ?> def = workflows.get(run.workflow());
+        if (def == null) {
+            throw new IllegalArgumentException("Run " + runId + " belongs to workflow '" + run.workflow()
+                + "', which is not registered with this VardeFlows");
+        }
+        if (!store.requestCancel(conn, runId, reason, rt.now())) {
+            return false;
+        }
+        pusher.push(def.wakeUp(runId).build());
+        return true;
     }
 
     /** Work on one connection with a pusher for it. */
@@ -429,6 +482,13 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             return signal(runId, signal, payload, null);
         }
 
+        /** Requests cancellation on the connection; see {@link VardeFlows#cancel(UUID, String)}. */
+        boolean cancel(UUID runId, @Nullable String reason);
+
+        default boolean cancel(UUID runId) {
+            return cancel(runId, null);
+        }
+
         /** Wakes workers for the runs started since the last call; call it after committing the connection. */
         void afterCommit();
     }
@@ -512,6 +572,48 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         return total;
     }
 
+    /**
+     * Deletes finished workflow runs whose retention ({@code flow_run.expires_at}) has passed, along with their
+     * cascaded journal entries, signals and state. Safe to run at any time and on several nodes at once.
+     *
+     * @return the number of runs deleted
+     */
+    public int pruneExpiredRuns() {
+        FlowRuntime rt = requireRuntime();
+        Instant now = rt.now();
+        int total = 0;
+        try {
+            int deleted;
+            do {
+                deleted = rt.flowStore().pruneExpiredRuns(now, PRUNE_BATCH);
+                total += deleted;
+            } while (deleted == PRUNE_BATCH);
+        } catch (SQLException e) {
+            throw new VardeException("Failed to prune expired flow runs", e);
+        }
+        return total;
+    }
+
+    /** One bounded prune batch of expired runs, at most once per runPruneInterval on this node; never fails the activation. */
+    void maybePruneRuns(FlowRuntime rt) {
+        if (runPruneInterval.isZero()) {
+            return;
+        }
+        Instant now = rt.now();
+        Instant due = nextRunPrune.get();
+        if (now.isBefore(due) || !nextRunPrune.compareAndSet(due, now.plus(runPruneInterval))) {
+            return;
+        }
+        try {
+            int deleted = rt.flowStore().pruneExpiredRuns(now, PRUNE_BATCH);
+            if (deleted > 0) {
+                log.debug("Pruned {} expired flow runs", deleted);
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Pruning expired flow runs failed: {}", e.toString());
+        }
+    }
+
     /** One bounded prune batch, at most once per prune interval on this node; never fails the task. */
     private void maybePrune(FlowRuntime rt) {
         if (pruneInterval.isZero()) {
@@ -587,6 +689,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         private CheckpointCodecs checkpointCodecs = CheckpointCodecs.ENGINE;
         private Duration orphanRetention = DEFAULT_ORPHAN_RETENTION;
         private Duration pruneInterval = DEFAULT_PRUNE_INTERVAL;
+        private Duration runPruneInterval = DEFAULT_RUN_PRUNE_INTERVAL;
         private final Map<String, WorkflowDefinition<?, ?>> workflows = new LinkedHashMap<>();
 
         private Builder() {}
@@ -668,6 +771,19 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 throw new IllegalArgumentException("checkpointPruneInterval must not be negative");
             }
             this.pruneInterval = interval;
+            return this;
+        }
+
+        /**
+         * How often workflow activations on this node prune one batch of expired terminal runs (default 1 hour);
+         * {@link Duration#ZERO} turns automatic pruning off (use {@link VardeFlows#pruneExpiredRuns()}).
+         */
+        public Builder runPruneInterval(Duration interval) {
+            Objects.requireNonNull(interval, "interval");
+            if (interval.isNegative()) {
+                throw new IllegalArgumentException("runPruneInterval must not be negative");
+            }
+            this.runPruneInterval = interval;
             return this;
         }
 

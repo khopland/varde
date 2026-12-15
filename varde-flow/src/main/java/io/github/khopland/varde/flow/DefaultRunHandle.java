@@ -139,6 +139,11 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
         return flows.signal(id, signal, payload, Objects.requireNonNull(dedupKey, "dedupKey"));
     }
 
+    @Override
+    public boolean cancel(@Nullable String reason) {
+        return flows.cancel(id, reason);
+    }
+
     private FlowStore.Result read() {
         try {
             FlowStore.Result result = flows.runtime().flowStore().readResult(id);

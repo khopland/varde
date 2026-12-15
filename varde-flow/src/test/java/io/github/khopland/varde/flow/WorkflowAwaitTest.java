@@ -94,6 +94,28 @@ class WorkflowAwaitTest {
         assertThat(Duration.ofNanos(System.nanoTime() - sent)).isLessThan(Duration.ofMillis(900));
     }
 
+    @Test
+    void cancelUnblocksAwaitingCallerWithCancelledOutcome() throws Exception {
+        RunHandle<String> run = flows.start(GATE, "g-cancel", "gate");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (run.status() != RunStatus.WAITING && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(run.status()).isEqualTo(RunStatus.WAITING);
+
+        CompletableFuture<RunOutcome<String>> awaited = CompletableFuture.supplyAsync(() -> {
+            try {
+                return run.awaitOutcome(Duration.ofSeconds(20));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertThat(run.cancel("no longer needed")).isTrue();
+        assertThat(awaited.get(20, TimeUnit.SECONDS)).isEqualTo(new RunOutcome.Cancelled<>("no longer needed"));
+        assertThat(run.status()).isEqualTo(RunStatus.CANCELLED);
+    }
+
     private long flowListeners() throws Exception {
         try (Connection conn = ext.dataSource().getConnection();
              Statement st = conn.createStatement();

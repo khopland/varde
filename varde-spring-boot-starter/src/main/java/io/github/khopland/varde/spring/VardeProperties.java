@@ -47,6 +47,7 @@ public class VardeProperties {
     private final Admin admin = new Admin();
     private final Recurring recurring = new Recurring();
     private final Feed feed = new Feed();
+    private final Flow flow = new Flow();
 
     public boolean isDedicatedHeartbeatPool() {
         return dedicatedHeartbeatPool;
@@ -92,6 +93,10 @@ public class VardeProperties {
         return feed;
     }
 
+    public Flow getFlow() {
+        return flow;
+    }
+
     /** Spring MVC admin HTTP endpoint configuration under {@code varde.admin.*}. */
     public static final class Admin {
         /** Opt-in: mount {@link VardeAdminController} on the app's own Spring MVC dispatcher. */
@@ -113,6 +118,59 @@ public class VardeProperties {
 
         public void setPath(String path) {
             this.path = path;
+        }
+    }
+
+    /** Configuration properties for {@code varde-flow} under {@code varde.flow.*}. */
+    public static final class Flow {
+        private boolean enabled = true;
+        private @Nullable Boolean migrateSchema;
+        private Duration orphanedCheckpointRetention = Duration.ofDays(7);
+        private Duration checkpointPruneInterval = Duration.ofHours(1);
+        private Duration runPruneInterval = Duration.ofHours(1);
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public @Nullable Boolean getMigrateSchema() {
+            return migrateSchema;
+        }
+
+        public void setMigrateSchema(@Nullable Boolean migrateSchema) {
+            this.migrateSchema = migrateSchema;
+        }
+
+        public boolean resolveMigrateSchema(boolean fallback) {
+            return migrateSchema != null ? migrateSchema : fallback;
+        }
+
+        public Duration getOrphanedCheckpointRetention() {
+            return orphanedCheckpointRetention;
+        }
+
+        public void setOrphanedCheckpointRetention(Duration orphanedCheckpointRetention) {
+            this.orphanedCheckpointRetention = orphanedCheckpointRetention;
+        }
+
+        public Duration getCheckpointPruneInterval() {
+            return checkpointPruneInterval;
+        }
+
+        public void setCheckpointPruneInterval(Duration checkpointPruneInterval) {
+            this.checkpointPruneInterval = checkpointPruneInterval;
+        }
+
+        public Duration getRunPruneInterval() {
+            return runPruneInterval;
+        }
+
+        public void setRunPruneInterval(Duration runPruneInterval) {
+            this.runPruneInterval = runPruneInterval;
         }
     }
 

@@ -52,6 +52,7 @@ class WorkflowIntegrationTest {
     }
 
     static final WorkflowRef<Order, Receipt> ORDERS = WorkflowRef.of("orders", Order.class, Receipt.class);
+    static final WorkflowRef<Order, Receipt> SHORT_LIVED = WorkflowRef.of("short-lived", Order.class, Receipt.class);
     static final StateKey<String> STAGE = StateKey.of("stage", String.class);
     static final StateKey<Map<String, Integer>> COUNTS = StateKey.of("counts", new TypeRef<Map<String, Integer>>() {});
     static final TopicRef<String> DRIVER = TopicRef.of("flow.orders", String.class);
@@ -66,6 +67,9 @@ class WorkflowIntegrationTest {
                     .attempts(3)
                     .deadLetterAt(IllegalArgumentException.class))
                 .build(),
+            (flow, order) -> body.get().run(flow, order))
+        .workflow(SHORT_LIVED,
+            WorkflowOptions.builder().retention(Duration.ofHours(2)).build(),
             (flow, order) -> body.get().run(flow, order))
         .build();
 
@@ -581,6 +585,172 @@ class WorkflowIntegrationTest {
             .findFirst()
             .orElseThrow();
         assertThat(info.ordering()).isEqualTo(io.github.khopland.varde.Ordering.SINGULAR);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Retention pruning
+    // ---------------------------------------------------------------------------------------------
+
+    @Test
+    void pruneExpiredRunsDeletesExpiredTerminalRunsAndCascadesWhileKeepingActiveAndFreshRuns() throws Exception {
+        SignalRef<String> note = SignalRef.of("note", String.class);
+        body.set((flow, order) -> {
+            flow.publish(STAGE, "RUNNING");
+            flow.step("work", () -> order.id());
+            if (order.id().equals("open")) {
+                flow.sleep(Duration.ofHours(10));
+            }
+            return new Receipt(order.id(), "done", 1);
+        });
+
+        RunHandle<Receipt> expired = tester.start(SHORT_LIVED, "expired", new Order("expired", 1));
+        expired.signal(note, "hello");
+        assertThat(tester.runToEnd(expired)).isInstanceOf(RunOutcome.Completed.class);
+
+        tester.advance(Duration.ofHours(1));
+        RunHandle<Receipt> fresh = tester.start(SHORT_LIVED, "fresh", new Order("fresh", 2));
+        assertThat(tester.runToEnd(fresh)).isInstanceOf(RunOutcome.Completed.class);
+
+        RunHandle<Receipt> open = tester.start(SHORT_LIVED, "open", new Order("open", 3));
+        assertThat(tester.drive(open)).isEqualTo(RunStatus.WAITING);
+
+        // Now at T+2h10m: 'expired' passed its 2h retention, 'fresh' expires at T+3h, 'open' has no expires_at.
+        tester.advance(Duration.ofMinutes(70));
+        assertThat(flows.pruneExpiredRuns()).isEqualTo(1);
+        assertThat(flows.pruneExpiredRuns()).isZero();
+
+        assertThat(flows.run(SHORT_LIVED, expired.id())).isEmpty();
+        assertThat(count("SELECT count(*) FROM varde.flow_event WHERE run_id = '" + expired.id() + "'")).isZero();
+        assertThat(count("SELECT count(*) FROM varde.flow_signal WHERE run_id = '" + expired.id() + "'")).isZero();
+        assertThat(count("SELECT count(*) FROM varde.flow_state WHERE run_id = '" + expired.id() + "'")).isZero();
+
+        assertThat(flows.run(SHORT_LIVED, fresh.id())).isPresent();
+        assertThat(flows.run(SHORT_LIVED, open.id())).isPresent();
+
+        // Advance past 'fresh' retention (T+3h20m) and trigger a new activation to verify opportunistic pruning.
+        tester.advance(Duration.ofMinutes(70));
+        RunHandle<Receipt> trigger = tester.start(SHORT_LIVED, "trigger", new Order("trigger", 4));
+        assertThat(tester.runToEnd(trigger)).isInstanceOf(RunOutcome.Completed.class);
+        assertThat(flows.run(SHORT_LIVED, fresh.id())).isEmpty();
+        assertThat(flows.run(SHORT_LIVED, open.id())).isPresent();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Versioning
+    // ---------------------------------------------------------------------------------------------
+
+    @Test
+    void versionRecordsMaxSupportedAndReplaysRecordedVersionAfterUpgrade() throws Exception {
+        body.set((flow, order) -> {
+            int v = flow.version("pricing", 1, 1);
+            String step = flow.step("price-v1", () -> "v1-" + order.id());
+            flow.sleep(Duration.ofHours(1));
+            return new Receipt(order.id(), step, v);
+        });
+        RunHandle<Receipt> inFlight = tester.start(ORDERS, "ver-1", new Order("ver-1", 10));
+        assertThat(tester.drive(inFlight)).isEqualTo(RunStatus.WAITING);
+
+        // Deploy V2 supporting [1, 2]: in-flight run replays v1, new run records v2.
+        body.set((flow, order) -> {
+            int v = flow.version("pricing", 1, 2);
+            String step = v == 1
+                ? flow.step("price-v1", () -> "v1-" + order.id())
+                : flow.step("price-v2", () -> "v2-" + order.id());
+            flow.sleep(Duration.ofHours(1));
+            return new Receipt(order.id(), step, v);
+        });
+
+        RunHandle<Receipt> fresh = tester.start(ORDERS, "ver-2", new Order("ver-2", 20));
+        assertThat(tester.runToEnd(fresh)).isEqualTo(new RunOutcome.Completed<>(new Receipt("ver-2", "v2-ver-2", 2)));
+
+        assertThat(tester.runToEnd(inFlight)).isEqualTo(new RunOutcome.Completed<>(new Receipt("ver-1", "v1-ver-1", 1)));
+        assertThat(journal(inFlight.id())).containsExactly("10:pricing", "0:price-v1", "2:sleep");
+        assertThat(journal(fresh.id())).containsExactly("10:pricing", "0:price-v2", "2:sleep");
+    }
+
+    @Test
+    void versionOutsideSupportedRangeMarksRunStuck() {
+        body.set((flow, order) -> {
+            flow.version("pricing", 1, 1);
+            flow.sleep(Duration.ofHours(1));
+            return new Receipt(order.id(), "v1", 1);
+        });
+        RunHandle<Receipt> run = tester.start(ORDERS, "ver-old", new Order("ver-old", 10));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
+
+        // Drop v1 support
+        body.set((flow, order) -> {
+            flow.version("pricing", 2, 3);
+            flow.sleep(Duration.ofHours(1));
+            return new Receipt(order.id(), "v2", 2);
+        });
+        tester.advance(Duration.ofHours(2));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.STUCK);
+        ext.tester().assertDeadLettered(DRIVER, run.id().toString(),
+            error -> error.contains("NonDeterminismException") && error.contains("recorded version 1")
+                && error.contains("[2, 3]"));
+    }
+
+    @Test
+    void versionRejectsInvalidArguments() {
+        body.set((flow, order) -> {
+            flow.version("pricing", 3, 2);
+            return new Receipt(order.id(), "never", 0);
+        });
+        RunHandle<Receipt> run = tester.start(ORDERS, "ver-bad", new Order("ver-bad", 1));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.FAILED);
+        assertThat(run.outcome()).isPresent().get().isInstanceOfSatisfying(RunOutcome.Failed.class, failed ->
+            assertThat(failed.error().message()).contains("minSupported (3) must be <= maxSupported (2)"));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Cancellation
+    // ---------------------------------------------------------------------------------------------
+
+    @Test
+    void cancelTransitionsWaitingRunToCancelledAndIsNoOpOnTerminalRuns() {
+        body.set((flow, order) -> {
+            flow.step("prepare", () -> "ok");
+            flow.sleep(Duration.ofHours(24));
+            return new Receipt(order.id(), "never", 0);
+        });
+        RunHandle<Receipt> run = tester.start(ORDERS, "cancel-wait", new Order("cancel-wait", 1));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
+
+        assertThat(run.cancel("customer withdrew")).isTrue();
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.CANCELLED);
+        assertThat(run.status()).isEqualTo(RunStatus.CANCELLED);
+        assertThat(run.outcome()).contains(new RunOutcome.Cancelled<>("customer withdrew"));
+        assertThatThrownBy(() -> run.await(Duration.ofSeconds(1)))
+            .isInstanceOf(FlowFailedException.class)
+            .hasMessageContaining("customer withdrew")
+            .satisfies(e -> assertThat(((FlowFailedException) e).outcome())
+                .isEqualTo(new RunOutcome.Cancelled<>("customer withdrew")));
+
+        assertThat(run.cancel("too late")).isFalse();
+        assertThat(flows.cancel(UUID.randomUUID(), "missing")).isFalse();
+    }
+
+    @Test
+    void workflowCanObserveCancelRequestedDuringActivation() {
+        List<Boolean> observed = new CopyOnWriteArrayList<>();
+        AtomicReference<Optional<String>> reason = new AtomicReference<>(Optional.empty());
+        body.set((flow, order) -> {
+            observed.add(flow.isCancelRequested());
+            flow.step("work", () -> {
+                flows.cancel(flow.runId(), "mid-flight");
+                return "done";
+            });
+            observed.add(flow.isCancelRequested());
+            reason.set(flow.cancelReason());
+            flow.sleep(Duration.ofHours(1));
+            return new Receipt(order.id(), "never", 0);
+        });
+        RunHandle<Receipt> run = tester.start(ORDERS, "cancel-coop", new Order("cancel-coop", 1));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.CANCELLED);
+        assertThat(observed).containsExactly(false, true);
+        assertThat(reason.get()).contains("mid-flight");
+        assertThat(run.outcome()).contains(new RunOutcome.Cancelled<>("mid-flight"));
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -112,6 +112,68 @@ final class FlowContext implements Flow, StepRunner {
         return activation.version();
     }
 
+    @Override
+    public int version(String changeId, int minSupported, int maxSupported) {
+        Objects.requireNonNull(changeId, "changeId");
+        if (changeId.isBlank()) {
+            throw new IllegalArgumentException("changeId must not be blank");
+        }
+        if (minSupported > maxSupported) {
+            throw new IllegalArgumentException("minSupported (" + minSupported + ") must be <= maxSupported ("
+                + maxSupported + ")");
+        }
+        enter(changeId);
+        try {
+            int position = ++seq;
+            FlowStore.Event recorded = recorded(position, EventKind.VERSION, changeId);
+            if (recorded != null) {
+                int v;
+                try {
+                    v = Integer.parseInt(text(recorded));
+                } catch (NumberFormatException e) {
+                    throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                        + "' has an unreadable version marker '" + changeId + "' at position " + position + ": '"
+                        + text(recorded) + "'"));
+                }
+                if (v < minSupported || v > maxSupported) {
+                    throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                        + "' recorded version " + v + " for change '" + changeId + "' at position " + position
+                        + ", which is outside the supported range [" + minSupported + ", " + maxSupported + "]"));
+                }
+                return v;
+            }
+            record(position, EventKind.VERSION, changeId, textValue(Integer.class, String.valueOf(maxSupported)), 0,
+                null);
+            return maxSupported;
+        } finally {
+            exit();
+        }
+    }
+
+    @Override
+    public boolean isCancelRequested() {
+        if (activation.cancelRequested()) {
+            return true;
+        }
+        try {
+            return rt.flowStore().isCancelRequested(runId);
+        } catch (SQLException e) {
+            throw new VardeException("Failed to check cancellation of run " + runId, e);
+        }
+    }
+
+    @Override
+    public Optional<String> cancelReason() {
+        if (activation.cancelReason() != null) {
+            return Optional.of(activation.cancelReason());
+        }
+        try {
+            return Optional.ofNullable(rt.flowStore().cancelReason(runId));
+        } catch (SQLException e) {
+            throw new VardeException("Failed to read cancellation reason of run " + runId, e);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Steps
     // -------------------------------------------------------------------------

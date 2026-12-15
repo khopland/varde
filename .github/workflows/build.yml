@@ -27,7 +27,61 @@ env:
     -Dmaven.artifact.threads=3
 
 jobs:
+  # Single runner warms the Maven cache on miss (e.g. pom.xml changes) so downstream parallel
+  # jobs never stampede Maven Central with HTTP 429s. On cache hit, lookup-only exits in ~1s.
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      modules: ${{ steps.changed.outputs.modules }}
+      classes: ${{ steps.changed.outputs.classes }}
+      run_random_soak: ${{ steps.changed.outputs.run_random_soak }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - name: Check Maven cache
+        id: check-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          lookup-only: true
+      - name: Restore prior Maven cache
+        if: steps.check-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            varde-maven-${{ runner.os }}-
+      - name: Set up Java 25
+        if: steps.check-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Warm Maven repository
+        if: steps.check-cache.outputs.cache-hit != 'true'
+        run: |
+          mvn -B -ntp -T 1C test-compile
+          mvn -B -ntp -pl varde-core surefire:test -Dtest=NonExistent -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Save Maven cache
+        if: steps.check-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+      - name: Find changed and affected test classes
+        if: github.event_name == 'pull_request'
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          scripts/stress-targets.sh "origin/$BASE_REF" | tee -a "$GITHUB_OUTPUT"
+
   test-core:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -40,9 +94,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Compile and test varde-core
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-core -am test-compile install -DskipTests
@@ -56,6 +110,7 @@ jobs:
           retention-days: 7
 
   test-junit:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -68,9 +123,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Compile and test varde-junit
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -84,6 +139,7 @@ jobs:
           retention-days: 7
 
   test-modules:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -96,9 +152,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Compile and test addon modules
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' test-compile install -DskipTests
@@ -112,6 +168,7 @@ jobs:
           retention-days: 7
 
   test-bench:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -124,9 +181,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Compile and test varde-bench
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-bench -am test-compile install -DskipTests
@@ -140,6 +197,7 @@ jobs:
           retention-days: 7
 
   javadoc-and-examples:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -148,13 +206,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Cache Maven repository
-        uses: actions/cache@v4
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Install all modules (skip tests)
         run: mvn -B -ntp -T 1C install -DskipTests
       # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
@@ -187,31 +245,12 @@ jobs:
             fi
           done
 
-  stress-plan:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      modules: ${{ steps.changed.outputs.modules }}
-      classes: ${{ steps.changed.outputs.classes }}
-      run_random_soak: ${{ steps.changed.outputs.run_random_soak }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Find changed and affected test classes
-        id: changed
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          scripts/stress-targets.sh "origin/$BASE_REF" | tee -a "$GITHUB_OUTPUT"
-
   # Re-runs every test class this PR adds or changes 10 times total (10 parallel shards x 1 run)
   # on one pinned CPU core, so timing assumptions that only hold on a fast machine fail here
   # instead of flaking later on main.
   changed-tests-under-stress:
-    needs: stress-plan
-    if: github.event_name == 'pull_request' && needs.stress-plan.outputs.classes != ''
+    needs: prepare
+    if: github.event_name == 'pull_request' && needs.prepare.outputs.classes != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -228,11 +267,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/10)
-        run: scripts/flake-hunt.sh --fail-fast --fast-compile 1 "${{ needs.stress-plan.outputs.modules }}" "${{ needs.stress-plan.outputs.classes }}"
+        run: scripts/flake-hunt.sh --fail-fast --fast-compile 1 "${{ needs.prepare.outputs.modules }}" "${{ needs.prepare.outputs.classes }}"
       - name: Upload failing reports
         if: failure()
         uses: actions/upload-artifact@v4
@@ -242,8 +281,8 @@ jobs:
           retention-days: 7
 
   random-soak:
-    needs: stress-plan
-    if: github.event_name == 'pull_request' && needs.stress-plan.outputs.run_random_soak == 'true'
+    needs: prepare
+    if: github.event_name == 'pull_request' && needs.prepare.outputs.run_random_soak == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -256,9 +295,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Extended SqlStateMachineRandomTest soak for core changes
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -288,9 +327,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            setup-java-${{ runner.os }}-maven-
+            varde-maven-${{ runner.os }}-
       - name: Run Postgres 17 benchmark harness
         run: |
           mvn -B -ntp -pl varde-bench -am test-compile exec:java \

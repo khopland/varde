@@ -330,7 +330,7 @@ class RateLimitTest {
             .build();
 
         @RegisterExtension
-        final VardeExtension ext = VardeExtension.create().configure(b -> b
+        final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
             .extension(limit)
             .topic(emails, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), _ -> Decision.success()));
 

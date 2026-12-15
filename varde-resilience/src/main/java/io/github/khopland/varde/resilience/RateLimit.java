@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
 
 import io.github.khopland.varde.TopicOptions;
@@ -70,7 +71,7 @@ public final class RateLimit implements TopicExtension {
     private volatile Settings settings;
     private volatile Map<String, Settings> dbOverrides = Map.of();
     private final AtomicBoolean recounting = new AtomicBoolean();
-    private final AtomicBoolean syncingOverrides = new AtomicBoolean();
+    private final ReentrantLock overrideSyncLock = new ReentrantLock();
     private volatile InstantSource clock = InstantSource.system();
     private volatile @Nullable ExtensionContext context;
     private volatile int liveNodes = 1;
@@ -209,8 +210,7 @@ public final class RateLimit implements TopicExtension {
 
     /** Forces an immediate reload of DB overrides when {@link Builder#syncFromDatabase()} is enabled. */
     public void refreshOverrides() {
-        nextOverrideSync = Instant.MIN;
-        syncOverridesIfDue();
+        syncOverrides(true);
     }
 
     @Override
@@ -270,14 +270,22 @@ public final class RateLimit implements TopicExtension {
     }
 
     private void syncOverridesIfDue() {
+        syncOverrides(false);
+    }
+
+    private void syncOverrides(boolean force) {
         Duration every = syncOverridesEvery;
         ExtensionContext ctx = context;
         if (every == null || ctx == null) {
             return;
         }
         Instant now = clock.instant();
-        if (now.isBefore(nextOverrideSync) || !syncingOverrides.compareAndSet(false, true)) {
-            return;
+        if (!force) {
+            if (now.isBefore(nextOverrideSync) || !overrideSyncLock.tryLock()) {
+                return;
+            }
+        } else {
+            overrideSyncLock.lock();
         }
         try {
             Map<String, Settings> loaded = new LinkedHashMap<>();
@@ -300,8 +308,8 @@ public final class RateLimit implements TopicExtension {
         } catch (RuntimeException e) {
             log.warn("Rate limit '{}' could not sync DB overrides: {}", name, e.toString());
         } finally {
-            nextOverrideSync = now.plus(every);
-            syncingOverrides.set(false);
+            nextOverrideSync = clock.instant().plus(every);
+            overrideSyncLock.unlock();
         }
     }
 

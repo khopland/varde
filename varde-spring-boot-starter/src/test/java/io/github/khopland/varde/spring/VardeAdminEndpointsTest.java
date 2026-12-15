@@ -13,6 +13,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeAdminObserver;
 import io.github.khopland.varde.steps.BatchContext;
 import io.github.khopland.varde.steps.BatchContextRegistration;
 import io.github.khopland.varde.steps.BatchKey;
@@ -306,6 +307,41 @@ class VardeAdminEndpointsTest {
                     Thread.sleep(25);
                 }
                 assertThat(flushed).containsExactly("hello-context");
+            });
+    }
+
+    @Test
+    void autoDiscoversAdminObserverBeanAndPropagatesMvcPrincipalAsActor() throws Exception {
+        List<VardeAdminObserver.Event> audit = new CopyOnWriteArrayList<>();
+
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+            .withUserConfiguration(BaseConfig.class)
+            .withBean("auditObserver", VardeAdminObserver.class, () -> audit::add)
+            .withPropertyValues(
+                "varde.admin.enabled=true",
+                "varde.dedicated-heartbeat-pool=false"
+            )
+            .run(ctx -> {
+                VardeAdminController controller = ctx.getBean(VardeAdminController.class);
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+                mvc.perform(post("/varde/admin/topics/admin-demo/pause").principal(() -> "saksbehandler-42"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.paused").value(true));
+
+                mvc.perform(post("/varde/admin/topics/admin-demo/resume").principal(() -> "saksbehandler-42"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.resumed").value(true));
+
+                assertThat(audit).hasSize(2);
+                assertThat(audit.get(0).actor()).isEqualTo("saksbehandler-42");
+                assertThat(audit.get(0).action()).isEqualTo(VardeAdminObserver.Action.PAUSE);
+                assertThat(audit.get(0).topic()).isEqualTo("admin-demo");
+                assertThat(audit.get(0).affected()).isEqualTo(1);
+                assertThat(audit.get(1).actor()).isEqualTo("saksbehandler-42");
+                assertThat(audit.get(1).action()).isEqualTo(VardeAdminObserver.Action.RESUME);
+                assertThat(audit.get(1).affected()).isEqualTo(1);
             });
     }
 

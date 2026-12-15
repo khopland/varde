@@ -21,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
@@ -67,6 +68,7 @@ public final class VardeUiServer implements AutoCloseable {
     private final boolean configuredIsLoopback;
     private final int configuredPort;
     private final @Nullable Predicate<HttpExchange> authorizer;
+    private final Function<HttpExchange, @Nullable String> actorResolver;
     private final Semaphore inFlightRequests;
     private final byte[] indexHtml;
     private final byte[] appJs;
@@ -83,6 +85,7 @@ public final class VardeUiServer implements AutoCloseable {
         this.configuredIsLoopback = UiHttp.isLoopbackHost(b.host);
         this.configuredPort = b.port;
         this.authorizer = b.authorizer;
+        this.actorResolver = b.actorResolver;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
         this.indexHtml = UiHttp.loadResource(HTML_RESOURCE);
         this.appJs = UiHttp.loadResource(JS_RESOURCE);
@@ -324,7 +327,13 @@ public final class VardeUiServer implements AutoCloseable {
         return false;
     }
 
+    private VardeAdmin adminFor(HttpExchange ex) {
+        String actor = actorResolver.apply(ex);
+        return actor != null ? varde.admin().withActor(actor) : varde.admin();
+    }
+
     private boolean handlePost(HttpExchange ex, String path) throws IOException {
+        VardeAdmin admin = adminFor(ex);
         // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
         // the request until it returns 0
         String bulkReviveTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters/revive");
@@ -340,20 +349,20 @@ public final class VardeUiServer implements AutoCloseable {
                 .limit(UiHttp.parseQueryInt(query, "limit", 500))
                 .build();
             int n = revive
-                ? varde.admin().reviveDeadLetters(selector)
-                : varde.admin().discardDeadLetters(selector);
+                ? admin.reviveDeadLetters(selector)
+                : admin.discardDeadLetters(selector);
             UiHttp.sendJson(ex, 200, "{\"" + (revive ? "revived" : "discarded") + "\":" + n + "}");
             return true;
         }
         String reviveIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/revive");
         if (reviveIdStr != null) {
-            int revived = varde.admin().reviveDeadLetters(Long.parseLong(reviveIdStr));
+            int revived = admin.reviveDeadLetters(Long.parseLong(reviveIdStr));
             UiHttp.sendJson(ex, 200, "{\"revived\":" + revived + "}");
             return true;
         }
         String discardIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/discard");
         if (discardIdStr != null) {
-            int discarded = varde.admin().discardDeadLetters(Long.parseLong(discardIdStr));
+            int discarded = admin.discardDeadLetters(Long.parseLong(discardIdStr));
             UiHttp.sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
             return true;
         }
@@ -365,33 +374,33 @@ public final class VardeUiServer implements AutoCloseable {
                 UiHttp.sendJson(ex, 400, "{\"error\":\"missing completedAt\"}");
                 return true;
             }
-            Optional<Long> newId = varde.admin().replay(id, Instant.parse(completedAtStr));
+            Optional<Long> newId = admin.replay(id, Instant.parse(completedAtStr));
             UiHttp.sendJson(ex, newId.isPresent() ? 200 : 404,
                 newId.map(v -> "{\"replayedTaskId\":" + v + "}").orElse("{\"error\":\"not_found\"}"));
             return true;
         }
         String cancelIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/cancel");
         if (cancelIdStr != null) {
-            int cancelled = varde.admin().cancel(Long.parseLong(cancelIdStr));
+            int cancelled = admin.cancel(Long.parseLong(cancelIdStr));
             UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
             return true;
         }
         String runNowIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/run-now");
         if (runNowIdStr != null) {
-            int promoted = varde.admin().runNow(Long.parseLong(runNowIdStr));
+            int promoted = admin.runNow(Long.parseLong(runNowIdStr));
             UiHttp.sendJson(ex, 200, "{\"promoted\":" + promoted + "}");
             return true;
         }
         String pauseTopic = UiHttp.extractMiddle(path, "/api/topics/", "/pause");
         if (pauseTopic != null) {
-            boolean paused = varde.admin().pause(UiHttp.decodePathSegment(pauseTopic));
+            boolean paused = admin.pause(UiHttp.decodePathSegment(pauseTopic));
             UiHttp.sendJson(ex, 200, "{\"paused\":" + paused + "}");
             return true;
         }
         String deleteTopic = UiHttp.extractMiddle(path, "/api/topics/", "/delete");
         if (deleteTopic != null) {
             try {
-                Optional<VardeAdmin.DeletedTopic> deleted = varde.admin().deleteTopic(UiHttp.decodePathSegment(deleteTopic));
+                Optional<VardeAdmin.DeletedTopic> deleted = admin.deleteTopic(UiHttp.decodePathSegment(deleteTopic));
                 UiHttp.sendJson(ex, deleted.isPresent() ? 200 : 404, deleted
                     .map(d -> "{\"deleted\":true,\"deadLetters\":" + d.deadLetters() + ",\"outcomes\":" + d.outcomes() + "}")
                     .orElse("{\"error\":\"not_found\"}"));
@@ -402,7 +411,7 @@ public final class VardeUiServer implements AutoCloseable {
         }
         String resumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/resume");
         if (resumeTopic != null) {
-            boolean resumed = varde.admin().resume(UiHttp.decodePathSegment(resumeTopic));
+            boolean resumed = admin.resume(UiHttp.decodePathSegment(resumeTopic));
             UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
             return true;
         }
@@ -532,6 +541,8 @@ public final class VardeUiServer implements AutoCloseable {
         private String host = "127.0.0.1";
         private int port = 8085;
         private @Nullable Predicate<HttpExchange> authorizer;
+        private Function<HttpExchange, @Nullable String> actorResolver =
+            ex -> ex.getPrincipal() != null ? ex.getPrincipal().getUsername() : null;
         private int maxConcurrentRequests = 8;
 
         private Builder(Varde varde, DataSource dataSource) {
@@ -562,6 +573,16 @@ public final class VardeUiServer implements AutoCloseable {
 
         public Builder authorizer(Predicate<HttpExchange> authorizer) {
             this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
+            return this;
+        }
+
+        /**
+         * Extracts the actor identity passed to
+         * {@link io.github.khopland.varde.VardeAdmin#withActor(String)} on mutating
+         * {@code POST /api/*} requests. Defaults to {@code HttpExchange.getPrincipal().getUsername()}.
+         */
+        public Builder actorResolver(Function<HttpExchange, @Nullable String> actorResolver) {
+            this.actorResolver = Objects.requireNonNull(actorResolver, "actorResolver");
             return this;
         }
 

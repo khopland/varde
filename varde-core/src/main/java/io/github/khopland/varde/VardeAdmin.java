@@ -26,6 +26,15 @@ import org.jspecify.annotations.Nullable;
  */
 public interface VardeAdmin {
 
+    /**
+     * Returns a view of this {@code VardeAdmin} that attributes mutating operations to {@code actor}
+     * in {@link VardeAdminObserver.Event#actor()}. Passing {@code null} falls back to
+     * {@link Varde.Builder#adminActorResolver(java.util.function.Supplier)}.
+     */
+    default VardeAdmin withActor(@Nullable String actor) {
+        return this;
+    }
+
     TopicStats stats(TopicRef<?> topic);
 
     TopicStats stats(String topic);

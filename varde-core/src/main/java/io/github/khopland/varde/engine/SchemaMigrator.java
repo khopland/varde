@@ -32,7 +32,8 @@ public final class SchemaMigrator {
     /** Versioned scripts in order; each records its own row in {@code varde.schema_version}. */
     private static final List<Versioned> VERSIONED = List.of(
         new Versioned(1, "V001__varde_schema.sql"),
-        new Versioned(2, "V002__varde_rate_limit.sql")
+        new Versioned(2, "V002__varde_rate_limit.sql"),
+        new Versioned(3, "V003__varde_lifo_ordering.sql")
     );
 
     private SchemaMigrator() {}

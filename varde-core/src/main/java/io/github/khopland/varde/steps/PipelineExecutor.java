@@ -36,12 +36,24 @@ final class PipelineExecutor {
         SupplementStore store,
         @Nullable PipelineObserver observer
     ) throws Exception {
-        return execute(steps, List.of(), tasks, store, observer);
+        return execute(steps, List.of(), List.of(), List.of(), tasks, store, observer);
     }
 
     static <T> Pipeline.Result execute(
         List<PipelineNode<T>> steps,
         List<BatchContextRegistration<?>> contextRegistrations,
+        List<Task<T>> tasks,
+        SupplementStore store,
+        @Nullable PipelineObserver observer
+    ) throws Exception {
+        return execute(steps, contextRegistrations, List.of(), List.of(), tasks, store, observer);
+    }
+
+    static <T> Pipeline.Result execute(
+        List<PipelineNode<T>> steps,
+        List<BatchContextRegistration<?>> contextRegistrations,
+        List<Pipeline.AfterEachHook<T>> afterEachHooks,
+        List<Pipeline.FinallyStep<T>> finallySteps,
         List<Task<T>> tasks,
         SupplementStore store,
         @Nullable PipelineObserver observer
@@ -54,7 +66,10 @@ final class PipelineExecutor {
             }
         }
         List<Task<T>> immutableTasks = List.copyOf(tasks);
-        if (contextRegistrations.isEmpty() || immutableTasks.isEmpty()) {
+        if (immutableTasks.isEmpty()) {
+            return new Pipeline.Result(Map.of(), store.unrestrictedBatchView());
+        }
+        if (contextRegistrations.isEmpty() && afterEachHooks.isEmpty() && finallySteps.isEmpty()) {
             Map<Long, Decision> decisions = runSequence(steps, immutableTasks, new Run(store, observer));
             return new Pipeline.Result(Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
         }
@@ -92,6 +107,7 @@ final class PipelineExecutor {
                     }
                 }
             }
+            runPostHooks(afterEachHooks, finallySteps, immutableTasks, decisions, store);
             return new Pipeline.Result(Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
         } finally {
             for (int i = created.size() - 1; i >= 0; i--) {
@@ -99,6 +115,46 @@ final class PipelineExecutor {
                     created.get(i).close();
                 } catch (RuntimeException ignored) {
                     // Cleanup must not mask batch results or earlier exceptions
+                }
+            }
+        }
+    }
+
+    private static <T> void runPostHooks(
+        List<Pipeline.AfterEachHook<T>> afterEachHooks,
+        List<Pipeline.FinallyStep<T>> finallySteps,
+        List<Task<T>> tasks,
+        Map<Long, Decision> decisions,
+        SupplementStore store
+    ) {
+        for (Pipeline.AfterEachHook<T> hook : afterEachHooks) {
+            for (Task<T> task : tasks) {
+                Decision current = decisionFor(decisions, task);
+                TaskSupplement view = store.unrestrictedTaskView(task.id());
+                try (VardeObserver.Scope _ = task.openScope()) {
+                    hook.run(task, current, view);
+                } catch (SupplementException e) {
+                    throw e;
+                } catch (Exception e) {
+                    if (e instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
+                    decisions.put(task.id(), Decision.merge(current, Decision.retry(e)));
+                }
+            }
+        }
+        for (Pipeline.FinallyStep<T> step : finallySteps) {
+            try {
+                step.run(tasks, Collections.unmodifiableMap(decisions), store.unrestrictedBatchView());
+            } catch (SupplementException e) {
+                throw e;
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                Decision retry = Decision.retry(e);
+                for (Task<T> task : tasks) {
+                    decisions.put(task.id(), Decision.merge(decisionFor(decisions, task), retry));
                 }
             }
         }

@@ -87,7 +87,7 @@ misaligned_fifo AS (
         LIMIT ?
         FOR UPDATE SKIP LOCKED
     ) m
-    WHERE t.ordering = 0
+    WHERE t.ordering IN (0, 2)
     LIMIT ?
 ),
 repaired_singular AS (

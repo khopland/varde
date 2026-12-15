@@ -96,6 +96,9 @@ final class TaskCompleter {
      */
     static final String SQL_COMPLETE_AND_CLAIM_FIFO = Sql.load("complete/complete_and_claim_fifo").formatted(BatchSql.track("del", BatchSql.SUCCEEDED, "cancelled", BatchSql.CANCELLED));
 
+    /** Single-RTT E1 {@code completeAndClaim} for LIFO topics ({@code priority DESC, task_id DESC}). */
+    static final String SQL_COMPLETE_AND_CLAIM_LIFO = Sql.load("complete/complete_and_claim_lifo").formatted(BatchSql.track("del", BatchSql.SUCCEEDED, "cancelled", BatchSql.CANCELLED));
+
     /**
      * Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics: completes {@code doneTaskIds},
      * verifies node liveness + topic state, and only if all {@code expected} unique tasks completed,
@@ -106,6 +109,7 @@ final class TaskCompleter {
 
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO);
+    private static final HotPlan.Pinned COMPLETE_AND_CLAIM_LIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_LIFO);
     private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR = HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR);
 
     List<ClaimedRow> completeAndClaim(
@@ -129,17 +133,18 @@ final class TaskCompleter {
             return List.of();
         }
         long offsetMicros = clock.offsetMicros();
-        if (claimer.orderingHint(topicId) == 1) {
+        short hint = claimer.orderingHint(topicId);
+        if (hint == 1) {
             return completeAndClaimSingular(
                 conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
             );
         }
-        return completeAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
+        return completeAndClaimUnsharded(
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros, hint == 2
         );
     }
 
-    private List<ClaimedRow> completeAndClaimFifo(
+    private List<ClaimedRow> completeAndClaimUnsharded(
         Connection conn,
         long nodeId,
         long[] doneTaskIds,
@@ -148,27 +153,33 @@ final class TaskCompleter {
         short topicId,
         int claimLimit,
         int startShard,
-        long offsetMicros
+        long offsetMicros,
+        boolean lifo
     ) throws SQLException {
-        FifoCompleteAndClaim res = runCompleteAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, offsetMicros
+        UnshardedCompleteAndClaim res = runCompleteAndClaimUnsharded(
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, offsetMicros, lifo
         );
         Instant txNow = res.txNow();
-        if (res.redirectToSingular() && txNow != null) {
-            claimer.recordOrderingHint(topicId, (short) 1);
-            return claimer.claimSingular(conn, topicId, res.blockDl(), nodeId, claimLimit, startShard, txNow);
+        Short redirectOrdering = res.redirectOrdering();
+        if (redirectOrdering != null && txNow != null) {
+            claimer.recordOrderingHint(topicId, redirectOrdering);
+            if (redirectOrdering == 1) {
+                return claimer.claimSingular(conn, topicId, res.blockDl(), nodeId, claimLimit, startShard, txNow);
+            }
+            return redirectOrdering == 2
+                ? claimer.claimLifoBody(conn, topicId, nodeId, claimLimit, txNow)
+                : claimer.claimFifoBody(conn, topicId, nodeId, claimLimit, txNow);
         }
         return res.rows();
     }
 
     /**
-     * Single-statement FIFO E1 {@code completeAndClaim}, safe to run with {@code autoCommit = true}
-     * (see {@link #SQL_COMPLETE_AND_CLAIM_FIFO}). A fenced batch throws {@code SQLSTATE_FENCED} after the
-     * statement made zero changes.
+     * Single-statement FIFO/LIFO E1 {@code completeAndClaim}, safe to run with {@code autoCommit = true}.
+     * A fenced batch throws {@code SQLSTATE_FENCED} after the statement made zero changes.
      *
-     * @return the next claimed batch, or {@code null} when the batch was completed but the topic turned
-     *     out to be {@code SINGULAR}: the ordering hint is updated and the caller must claim separately
-     *     inside an explicit transaction
+     * @return the next claimed batch, or {@code null} when the batch was completed but the topic's
+     *     actual ordering did not match the hint: the ordering hint is updated and the caller must
+     *     claim separately
      */
     @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
         Connection conn,
@@ -182,11 +193,13 @@ final class TaskCompleter {
         if (expected == 0 || claimLimit <= 0) {
             throw new IllegalArgumentException("single-statement completeAndClaim needs tasks and a claim limit");
         }
-        FifoCompleteAndClaim res = runCompleteAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, clock.offsetMicros()
+        boolean lifo = claimer.orderingHint(topicId) == 2;
+        UnshardedCompleteAndClaim res = runCompleteAndClaimUnsharded(
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, clock.offsetMicros(), lifo
         );
-        if (res.redirectToSingular()) {
-            claimer.recordOrderingHint(topicId, (short) 1);
+        Short redirectOrdering = res.redirectOrdering();
+        if (redirectOrdering != null) {
+            claimer.recordOrderingHint(topicId, redirectOrdering);
             return null;
         }
         return res.rows();
@@ -215,7 +228,7 @@ final class TaskCompleter {
         return uniqueIds.size();
     }
 
-    private static FifoCompleteAndClaim runCompleteAndClaimFifo(
+    private static UnshardedCompleteAndClaim runCompleteAndClaimUnsharded(
         Connection conn,
         long nodeId,
         long[] doneTaskIds,
@@ -223,7 +236,8 @@ final class TaskCompleter {
         int expected,
         short topicId,
         int claimLimit,
-        long offsetMicros
+        long offsetMicros,
+        boolean lifo
     ) throws SQLException {
         int doneCount = 0;
         Short ordering = null;
@@ -231,8 +245,9 @@ final class TaskCompleter {
         boolean canClaim = false;
         Instant txNow = null;
         List<ClaimedRow> rows = new ArrayList<>();
+        short expectedOrdering = lifo ? (short) 2 : (short) 0;
 
-        try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_FIFO)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, lifo ? COMPLETE_AND_CLAIM_LIFO : COMPLETE_AND_CLAIM_FIFO)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
@@ -269,18 +284,20 @@ final class TaskCompleter {
             throw fencedException(expected, doneCount);
         }
         if (ordering == null || !canClaim || txNow == null) {
-            return new FifoCompleteAndClaim(List.of(), false, false, txNow);
+            return new UnshardedCompleteAndClaim(List.of(), null, false, txNow);
         }
-        if (ordering == 1) {
-            return new FifoCompleteAndClaim(List.of(), true, blockDl, txNow);
+        if (ordering != expectedOrdering) {
+            return new UnshardedCompleteAndClaim(List.of(), ordering, blockDl, txNow);
         }
-        rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-        return new FifoCompleteAndClaim(rows, false, blockDl, txNow);
+        rows.sort(lifo
+            ? Comparator.comparingLong(ClaimedRow::taskId).reversed()
+            : Comparator.comparingLong(ClaimedRow::taskId));
+        return new UnshardedCompleteAndClaim(rows, null, blockDl, txNow);
     }
 
-    private record FifoCompleteAndClaim(
+    private record UnshardedCompleteAndClaim(
         List<ClaimedRow> rows,
-        boolean redirectToSingular,
+        @Nullable Short redirectOrdering,
         boolean blockDl,
         @Nullable Instant txNow
     ) {}
@@ -342,6 +359,10 @@ final class TaskCompleter {
         if (ordering == 0) {
             claimer.recordOrderingHint(topicId, (short) 0);
             return claimer.claimFifoBody(conn, topicId, nodeId, claimLimit, txNow);
+        }
+        if (ordering == 2) {
+            claimer.recordOrderingHint(topicId, (short) 2);
+            return claimer.claimLifoBody(conn, topicId, nodeId, claimLimit, txNow);
         }
         return claimer.claimSingularFromLockedShards(
             conn, topicId, blockDl, nodeId, claimLimit, start, txNow, lockedShards, lastOff, budget

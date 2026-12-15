@@ -52,6 +52,18 @@ schema; the release's section says what changed and what to do about it.
   `lineage(taskId)` queries, plus Spring-native admin endpoints: `VardeActuatorEndpoint`
   (`/actuator/varde`) and opt-in `VardeAdminController` (`varde.admin.enabled=true`, default
   `/varde/admin`).
+- `varde-core`: queue semantics and pipeline polish:
+  - `Insertion.REPLACE` (`TaskDraft.Builder.replace()`): atomically supersedes any waiting (`READY`/`SCHEDULED`)
+    tasks for the same `(topic, identifier)` as `CANCELLED` in `task_outcome` (including fan-in batch tracking)
+    and inserts the new task without touching in-flight claimed tasks.
+  - `Ordering.LIFO` (`V003__varde_lifo_ordering.sql` + Liquibase changeset `varde-003-lifo-ordering`): newest-first
+    claiming (`ORDER BY priority DESC, task_id DESC`) backed by partial index `run_queue_lifo_ready_idx`, with
+    single-statement `autoCommit` claim and fused `completeAndClaim` support.
+  - `Steps.deduplicateByIdentifier(Steps.Keep, ...)`: built-in batch step keeping either `Keep.NEWEST` or
+    `Keep.OLDEST` per identifier and filtering duplicates (`Steps.latestPerIdentifier` now delegates to `Keep.NEWEST`).
+  - `Pipeline` post-decision hooks (`Pipeline.Builder.afterEach` and `Pipeline.Builder.finallyStep`): run after
+    step execution and `BatchContext.apply` (before `BatchContext.close`) for every task in the batch, including
+    tasks that returned `FILTER`, `RETRY`, `LATER`, or `DEAD_LETTER`.
 - `varde-core`, `varde-spring-boot-starter`: per-topic health thresholds (`TopicHealthThresholds`
   for `maxReadyAge`, `maxBacklog`, `maxFailureRate`, `failureWindow`, `minSampleSize`, and
   `maxIdleTime`, configurable via `TopicOptions` or `varde.topics.<name>.health.*` and surfaced in

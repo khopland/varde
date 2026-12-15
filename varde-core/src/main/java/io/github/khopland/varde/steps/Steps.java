@@ -124,44 +124,90 @@ public final class Steps {
 
     // -- batch filters --------------------------------------------------------------------------
 
+    /** Which task to keep when a batch contains multiple tasks with the same {@link Task#identifier()}. */
+    public enum Keep {
+        /** Keep the task with the highest {@link Task#id()} (most recently pushed). */
+        NEWEST,
+        /** Keep the task with the lowest {@link Task#id()} (earliest pushed). */
+        OLDEST
+    }
+
+    /**
+     * Deduplicates repeated {@link Task#identifier()} values within the active batch, keeping either
+     * the {@link Keep#NEWEST} or {@link Keep#OLDEST} task per identifier and stopping every other
+     * duplicate with {@link Decision#filtered(String) Decision.filtered("duplicate identifier")}.
+     *
+     * <p>Tasks keep their batch order.
+     */
+    public static <T> BatchStep<T> deduplicateByIdentifier(Keep keep) {
+        return deduplicateByIdentifier(keep, Decision.filtered("duplicate identifier"));
+    }
+
+    /**
+     * Deduplicates repeated {@link Task#identifier()} values within the active batch, keeping either
+     * the {@link Keep#NEWEST} or {@link Keep#OLDEST} task per identifier and stopping every other
+     * duplicate with {@code onDuplicate}, typically {@link Decision#filtered(String)}.
+     *
+     * <p>Tasks keep their batch order.
+     */
+    public static <T> BatchStep<T> deduplicateByIdentifier(Keep keep, Decision onDuplicate) {
+        Objects.requireNonNull(onDuplicate, "onDuplicate");
+        return deduplicateByIdentifier(keep, (_, _) -> onDuplicate);
+    }
+
+    /**
+     * Deduplicates repeated {@link Task#identifier()} values within the active batch, keeping either
+     * the {@link Keep#NEWEST} or {@link Keep#OLDEST} task per identifier and stopping every other
+     * duplicate with the decision {@code onDuplicate} computes from the duplicate task and the
+     * task that was kept.
+     *
+     * <p>Tasks keep their batch order.
+     */
+    public static <T> BatchStep<T> deduplicateByIdentifier(Keep keep, DuplicateFn<T> onDuplicate) {
+        Objects.requireNonNull(keep, "keep");
+        Objects.requireNonNull(onDuplicate, "onDuplicate");
+        return (tasks, _) -> {
+            Map<String, Task<T>> kept = new LinkedHashMap<>();
+            for (Task<T> task : tasks) {
+                kept.merge(task.identifier(), task, (a, b) -> switch (keep) {
+                    case NEWEST -> a.id() >= b.id() ? a : b;
+                    case OLDEST -> a.id() <= b.id() ? a : b;
+                });
+            }
+            if (kept.size() == tasks.size()) {
+                return Map.of();
+            }
+            Map<Long, Decision> decisions = new LinkedHashMap<>();
+            for (Task<T> task : tasks) {
+                Task<T> winner = kept.get(task.identifier());
+                if (winner != null && winner.id() != task.id()) {
+                    decisions.put(task.id(), Objects.requireNonNull(
+                        onDuplicate.apply(task, winner), "onDuplicate returned null decision"));
+                }
+            }
+            return decisions;
+        };
+    }
+
     /**
      * Keeps only the newest task (highest {@link Task#id()}) for each {@link Task#identifier()} in the batch and
      * stops every older duplicate with {@code onDuplicate}, typically {@link Decision#filtered(String)}.
      *
-     * <p>Useful on {@link io.github.khopland.varde.Ordering#FIFO} topics pushed with
-     * {@link io.github.khopland.varde.Insertion#APPEND}, where one batch can hold several versions of the same
-     * identifier and only the latest needs processing. Tasks keep their batch order.
+     * <p>Equivalent to {@link #deduplicateByIdentifier(Keep, Decision) deduplicateByIdentifier(Keep.NEWEST, onDuplicate)}.
      */
     public static <T> BatchStep<T> latestPerIdentifier(Decision onDuplicate) {
-        Objects.requireNonNull(onDuplicate, "onDuplicate");
-        return latestPerIdentifier((_, _) -> onDuplicate);
+        return deduplicateByIdentifier(Keep.NEWEST, onDuplicate);
     }
 
     /**
      * Keeps only the newest task (highest {@link Task#id()}) for each {@link Task#identifier()} in the batch and
      * stops every older duplicate with the decision {@code onDuplicate} computes from the older task and the
      * task that supersedes it.
+     *
+     * <p>Equivalent to {@link #deduplicateByIdentifier(Keep, DuplicateFn) deduplicateByIdentifier(Keep.NEWEST, onDuplicate)}.
      */
     public static <T> BatchStep<T> latestPerIdentifier(DuplicateFn<T> onDuplicate) {
-        Objects.requireNonNull(onDuplicate, "onDuplicate");
-        return (tasks, _) -> {
-            Map<String, Task<T>> latest = new LinkedHashMap<>();
-            for (Task<T> task : tasks) {
-                latest.merge(task.identifier(), task, (a, b) -> a.id() >= b.id() ? a : b);
-            }
-            if (latest.size() == tasks.size()) {
-                return Map.of();
-            }
-            Map<Long, Decision> decisions = new LinkedHashMap<>();
-            for (Task<T> task : tasks) {
-                Task<T> newest = latest.get(task.identifier());
-                if (newest != null && newest.id() != task.id()) {
-                    decisions.put(task.id(), Objects.requireNonNull(
-                        onDuplicate.apply(task, newest), "onDuplicate returned null decision"));
-                }
-            }
-            return decisions;
-        };
+        return deduplicateByIdentifier(Keep.NEWEST, onDuplicate);
     }
 
     // -- batch providers (total: missing tasks stop with onMissing) -----------------------------

@@ -13,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
@@ -521,7 +522,7 @@ public final class PostgresProtocol {
         byte @Nullable [] payload,
         String headersJson,
         String systemMetaJson,
-        boolean coalescable,
+        Insertion insertion,
         short priority,
         @Nullable String dedupKey,
         @Nullable Instant runAt,
@@ -531,6 +532,10 @@ public final class PostgresProtocol {
         @Nullable Long delayMicros,
         @Nullable Long ttlMicros
     ) {
+        public EncodedPush {
+            java.util.Objects.requireNonNull(insertion, "insertion");
+        }
+
         public EncodedPush(
             String identifier,
             String contentType,
@@ -545,8 +550,13 @@ public final class PostgresProtocol {
             @Nullable Long parentId,
             @Nullable Long rootId
         ) {
-            this(identifier, contentType, payload, headersJson, systemMetaJson, coalescable,
+            this(identifier, contentType, payload, headersJson, systemMetaJson,
+                coalescable ? Insertion.COALESCE : Insertion.APPEND,
                 priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null);
+        }
+
+        public boolean coalescable() {
+            return insertion == Insertion.COALESCE;
         }
     }
 

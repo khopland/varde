@@ -27,4 +27,11 @@
                  stripComments="false"/>
     </changeSet>
 
+    <changeSet id="varde-003-lifo-ordering" author="varde" dbms="postgresql">
+        <sqlFile path="../V003__varde_lifo_ordering.sql"
+                 relativeToChangelogFile="true"
+                 splitStatements="false"
+                 stripComments="false"/>
+    </changeSet>
+
 </databaseChangeLog>

@@ -4,6 +4,7 @@ import java.util.List;
 
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
+import org.jspecify.annotations.Nullable;
 
 /** Zero-dependency JSON encoders for {@link VardeUiServer} API responses. */
 final class UiJson {
@@ -67,13 +68,15 @@ final class UiJson {
         return sb.append(']').toString();
     }
 
-    static String deadLetters(List<VardeAdmin.DeadLetterTask> list) {
+    record DeadLetterRow(long taskId, String identifier, int failures, java.time.Instant deadAt, @Nullable String lastError) {}
+
+    static String deadLetterRows(List<DeadLetterRow> list) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < list.size(); i++) {
             if (i > 0) {
                 sb.append(',');
             }
-            VardeAdmin.DeadLetterTask d = list.get(i);
+            DeadLetterRow d = list.get(i);
             sb.append("{\"taskId\":").append(d.taskId())
                 .append(",\"identifier\":").append(quote(d.identifier()))
                 .append(",\"failures\":").append(d.failures())

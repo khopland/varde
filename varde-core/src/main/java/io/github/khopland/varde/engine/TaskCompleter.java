@@ -193,7 +193,22 @@ final class TaskCompleter {
     }
 
     private static int countUnique(long[] ids) {
-        Set<Long> uniqueIds = new HashSet<>();
+        int n = ids.length;
+        if (n <= 1) {
+            return n;
+        }
+        // Fast zero-allocation check: claimed batches are already unique and sorted ascending
+        boolean strictlyIncreasing = true;
+        for (int i = 1; i < n; i++) {
+            if (ids[i] <= ids[i - 1]) {
+                strictlyIncreasing = false;
+                break;
+            }
+        }
+        if (strictlyIncreasing) {
+            return n;
+        }
+        Set<Long> uniqueIds = HashSet.newHashSet(n);
         for (long id : ids) {
             uniqueIds.add(id);
         }

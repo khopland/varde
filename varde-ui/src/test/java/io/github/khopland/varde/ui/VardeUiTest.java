@@ -237,6 +237,14 @@ class VardeUiTest {
             assertThat(get(client, base + "/api/topics/ui+orders/outcome-counts?from=" + from).body())
                 .contains("\"total\":1", "\"DISCARDED\":1", "\"SUCCEEDED\":0");
             assertThat(get(client, base + "/api/topics/ui+orders/outcomes?from=yesterday").statusCode()).isEqualTo(400);
+            // Passing ?to=<past> without ?from anchors the default window at `to` instead of returning 400
+            String pastTo = URLEncoder.encode(Instant.now().minus(Duration.ofDays(30)).toString(), StandardCharsets.UTF_8);
+            HttpResponse<String> pastOutcomes = get(client, base + "/api/topics/ui+orders/outcomes?to=" + pastTo);
+            assertThat(pastOutcomes.statusCode()).isEqualTo(200);
+            assertThat(pastOutcomes.body()).isEqualTo("[]");
+            HttpResponse<String> pastCounts = get(client, base + "/api/topics/ui+orders/outcome-counts?to=" + pastTo);
+            assertThat(pastCounts.statusCode()).isEqualTo(200);
+            assertThat(pastCounts.body()).contains("\"total\":0");
 
             // Bulk dead-letter actions by topic, optionally narrowed to one identifier, in bounded batches
             assertThat(js).contains("/dead-letters/", "dlReviveAllBtn", "dlDiscardAllBtn");

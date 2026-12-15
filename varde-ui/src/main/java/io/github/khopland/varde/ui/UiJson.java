@@ -87,23 +87,6 @@ final class UiJson {
         return sb.append(']').toString();
     }
 
-    static String deadLetters(List<VardeAdmin.DeadLetterTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.DeadLetterTask d = list.get(i);
-            sb.append("{\"taskId\":").append(d.taskId())
-                .append(",\"identifier\":").append(quote(d.identifier()))
-                .append(",\"failures\":").append(d.failures())
-                .append(",\"deadAt\":").append(quote(d.deadAt().toString()))
-                .append(",\"lastError\":").append(d.lastError() != null ? quote(d.lastError()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
-    }
-
     static String outcomes(List<VardeAdmin.CompletedTask> list) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < list.size(); i++) {

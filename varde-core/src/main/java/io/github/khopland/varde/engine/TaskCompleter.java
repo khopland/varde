@@ -197,18 +197,16 @@ final class TaskCompleter {
         if (n <= 1) {
             return n;
         }
-        if (n <= 32) {
-            // Fast zero-allocation check: claimed batches are already unique and sorted ascending
-            boolean strictlyIncreasing = true;
-            for (int i = 1; i < n; i++) {
-                if (ids[i] <= ids[i - 1]) {
-                    strictlyIncreasing = false;
-                    break;
-                }
+        // Fast zero-allocation check: claimed batches are already unique and sorted ascending
+        boolean strictlyIncreasing = true;
+        for (int i = 1; i < n; i++) {
+            if (ids[i] <= ids[i - 1]) {
+                strictlyIncreasing = false;
+                break;
             }
-            if (strictlyIncreasing) {
-                return n;
-            }
+        }
+        if (strictlyIncreasing) {
+            return n;
         }
         Set<Long> uniqueIds = HashSet.newHashSet(n);
         for (long id : ids) {
@@ -309,7 +307,7 @@ final class TaskCompleter {
         Short[] lockedShards;
         int lastOff;
 
-        try (PreparedStatement ps = HotPlan.prepareNoRestore(conn, COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);

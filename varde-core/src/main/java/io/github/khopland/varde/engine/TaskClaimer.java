@@ -376,7 +376,7 @@ final class TaskClaimer {
         Short[] lockedShards;
         int lastOff;
 
-        try (PreparedStatement ps = HotPlan.prepareNoRestore(conn, LOCK_SHARDS_WITH_CONTEXT)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, LOCK_SHARDS_WITH_CONTEXT)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
@@ -494,7 +494,7 @@ final class TaskClaimer {
         int fromOffset,
         int budget
     ) throws SQLException {
-        try (PreparedStatement ps = HotPlan.prepareNoRestore(conn, LOCK_SHARDS_RANGE)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, LOCK_SHARDS_RANGE)) {
             ps.setInt(1, fromOffset);
             ps.setInt(2, start);
             ps.setShort(3, topicId);
@@ -518,7 +518,7 @@ final class TaskClaimer {
     ) throws SQLException {
         HotPlan.Pinned sql = blockDeadLetter ? CLAIM_SINGULAR_BATCH_WITH_DL : CLAIM_SINGULAR_BATCH_NO_DL;
         int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.length - 1) / lockedShards.length);
-        try (PreparedStatement ps = conn.prepareStatement(sql.raw())) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, sql)) {
             Array shardsArray = conn.createArrayOf("smallint", lockedShards);
             int idx = 1;
             ps.setShort(idx++, topicId);
@@ -536,7 +536,7 @@ final class TaskClaimer {
             ps.setTimestamp(idx++, Timestamp.from(txNow));
             ps.setLong(idx++, nodeId);
             ps.setInt(idx, remaining);
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 return PostgresProtocol.readClaimedRows(rs);
             }
         }

@@ -56,9 +56,9 @@ public final class VardeUiServer implements AutoCloseable {
     private static final String HTML_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.html";
     private static final String JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
     private static final String CSRF_HEADER = "X-Varde-Csrf";
+    private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
     private static final Duration DEFAULT_COUNTS_WINDOW = Duration.ofHours(24);
-    private static final Duration CLOCK_SKEW_MARGIN = Duration.ofHours(1);
     private static final int UI_QUERY_TIMEOUT_SECONDS = 5;
 
     private final Varde varde;
@@ -282,10 +282,15 @@ public final class VardeUiServer implements AutoCloseable {
             Instant now = Instant.now();
             Instant rawFrom = UiHttp.parseQueryInstant(query, "from");
             Instant rawTo = UiHttp.parseQueryInstant(query, "to");
-            Instant anchor = beforeAt != null && beforeAt.isBefore(now) ? beforeAt : now;
+            Instant anchor = now;
+            if (rawTo != null && rawTo.isBefore(anchor)) {
+                anchor = rawTo;
+            }
+            if (beforeAt != null && beforeAt.isBefore(anchor)) {
+                anchor = beforeAt;
+            }
             Instant from = rawFrom != null ? rawFrom : anchor.minus(DEFAULT_OUTCOMES_WINDOW);
-            Instant defaultTo = now.plus(CLOCK_SKEW_MARGIN);
-            Instant to = rawTo != null ? rawTo : (from.isAfter(defaultTo) ? from : defaultTo);
+            Instant to = rawTo != null ? rawTo : OPEN_END;
             UiHttp.sendJson(ex, 200, UiJson.outcomes(varde.admin().outcomes(topic, from, to, outcome, before, limit)));
             return true;
         }
@@ -295,9 +300,9 @@ public final class VardeUiServer implements AutoCloseable {
             Instant now = Instant.now();
             Instant rawFrom = UiHttp.parseQueryInstant(query, "from");
             Instant rawTo = UiHttp.parseQueryInstant(query, "to");
-            Instant from = rawFrom != null ? rawFrom : now.minus(DEFAULT_COUNTS_WINDOW);
-            Instant defaultTo = now.plus(CLOCK_SKEW_MARGIN);
-            Instant to = rawTo != null ? rawTo : (from.isAfter(defaultTo) ? from : defaultTo);
+            Instant anchor = rawTo != null && rawTo.isBefore(now) ? rawTo : now;
+            Instant from = rawFrom != null ? rawFrom : anchor.minus(DEFAULT_COUNTS_WINDOW);
+            Instant to = rawTo != null ? rawTo : OPEN_END;
             UiHttp.sendJson(ex, 200, UiJson.outcomeCounts(
                 varde.admin().outcomeCounts(UiHttp.decodePathSegment(countsTopic), from, to)));
             return true;
@@ -414,6 +419,9 @@ public final class VardeUiServer implements AutoCloseable {
                 } catch (CompletionException e) {
                     if (e.getCause() instanceof RuntimeException re) {
                         throw re;
+                    }
+                    if (e.getCause() instanceof Error err) {
+                        throw err;
                     }
                     throw new VardeException("Failed to list topics", e.getCause());
                 }

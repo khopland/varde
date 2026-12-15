@@ -140,7 +140,8 @@ public final class AdminTarget {
 
     /**
      * Renders the {@code target} CTE body for replayable {@code task_outcome} rows (those whose {@code task_body} is
-     * still retained), yielding {@code task_id, completed_at}. Outcomes are immutable, so no row locks are taken.
+     * still retained), yielding the columns needed by {@code admin/replay.sql}. Outcomes are immutable, so no row locks
+     * are taken.
      */
     String outcomeSql(List<Object> params) {
         if (selector == null) {

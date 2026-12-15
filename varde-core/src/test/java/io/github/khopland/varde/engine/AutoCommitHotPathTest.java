@@ -393,6 +393,60 @@ class AutoCommitHotPathTest {
         }
     }
 
+    @Test
+    void inTransactionHotPathsRestoreCallerPlannerSettings() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+        try (Connection conn = ds.getConnection()) {
+            short topic = protocol.ensureTopic(conn, "ac-guc-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long node = protocol.registerNode(conn, "ac-guc-node", Duration.ofSeconds(60));
+            protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2"), item("k3")));
+
+            conn.setAutoCommit(false);
+            try {
+                // SINGULAR claim inside a caller transaction must restore planner settings
+                List<ClaimedRow> claimed = protocol.claim(conn, topic, node, 1, 0);
+                assertThat(claimed).hasSize(1);
+                assertThat(plannerSettings(conn)).isEqualTo("auto/on");
+
+                // SINGULAR completeAndClaim inside a caller transaction must restore planner settings
+                List<ClaimedRow> next = protocol.completeAndClaim(
+                    conn, node,
+                    new long[] {claimed.getFirst().taskId()},
+                    new int[] {claimed.getFirst().claimToken()},
+                    topic, 1, 0
+                );
+                assertThat(next).hasSize(1);
+                assertThat(plannerSettings(conn)).isEqualTo("auto/on");
+
+                // failBatch inside a caller transaction must restore planner settings
+                protocol.failBatch(
+                    conn, node,
+                    new long[] {next.getFirst().taskId()},
+                    new int[] {next.getFirst().claimToken()},
+                    new short[] {topic},
+                    new String[] {"boom"},
+                    new Long[] {null}
+                );
+                assertThat(plannerSettings(conn)).isEqualTo("auto/on");
+                conn.commit();
+            } catch (Throwable t) {
+                conn.rollback();
+                throw t;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        }
+    }
+
+    private static String plannerSettings(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                 "SELECT current_setting('plan_cache_mode'), current_setting('enable_bitmapscan')")) {
+            rs.next();
+            return rs.getString(1) + "/" + rs.getString(2);
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------

@@ -166,8 +166,18 @@ final class TaskPusher {
                         }
                     }
                 }
-                case KIND_DEDUP -> pushDedupBatch(conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, results);
-                case KIND_COALESCE -> pushCoalesceBatch(conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, results);
+                case KIND_DEDUP -> {
+                    if (batchId != null || held) {
+                        throw new IllegalArgumentException("Batch and held pushes do not support dedupKey");
+                    }
+                    pushDedupBatch(conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, results);
+                }
+                case KIND_COALESCE -> {
+                    if (batchId != null || held) {
+                        throw new IllegalArgumentException("Batch and held pushes do not support coalescable items");
+                    }
+                    pushCoalesceBatch(conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, results);
+                }
                 default -> throw new AssertionError("Unknown push partition kind: " + kindOrder[k]);
             }
         }

@@ -36,7 +36,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Compile and test varde-core
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-core -am test-compile install -DskipTests
@@ -58,7 +64,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Compile and test varde-junit
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -80,7 +92,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Compile and test addon modules
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' test-compile install -DskipTests
@@ -102,7 +120,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Compile and test varde-bench
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-bench -am test-compile install -DskipTests
@@ -124,7 +148,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Install all modules (skip tests)
         run: mvn -B -ntp -T 1C install -DskipTests
       # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
@@ -194,7 +224,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/10)
         run: scripts/flake-hunt.sh --fail-fast --fast-compile 1 "${{ needs.stress-plan.outputs.modules }}" "${{ needs.stress-plan.outputs.classes }}"
       - name: Upload failing reports
@@ -216,7 +252,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Extended SqlStateMachineRandomTest soak for core changes
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -242,7 +284,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - name: Restore Maven cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: setup-java-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-maven-
       - name: Run Postgres 17 benchmark harness
         run: |
           mvn -B -ntp -pl varde-bench -am test-compile exec:java \

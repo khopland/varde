@@ -21,10 +21,10 @@ import io.github.khopland.varde.TopicRef;
  * {@link Pipeline.Builder#withContext(BatchContextRegistration)} for unit tests and local wiring.
  *
  * <pre>{@code
- * BatchContextRegistration<SkatteinfoContext> reg =
- *     BatchContextRegistration.builder("skatteinfo", (topic, tasks) -> new SkatteinfoContext(client))
- *         .bind(SKATTEINFO_PRODUCER)
- *         .bind(SKATTEINFO_CONSUMER)
+ * BatchContextRegistration<BillingContext> reg =
+ *     BatchContextRegistration.builder("billing", (topic, tasks) -> new BillingContext(client))
+ *         .bind(BILLING_PRODUCER)
+ *         .bind(BILLING_CONSUMER)
  *         .build();
  * }</pre>
  *

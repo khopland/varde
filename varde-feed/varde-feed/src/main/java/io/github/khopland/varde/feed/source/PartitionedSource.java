@@ -35,15 +35,15 @@ import org.slf4j.LoggerFactory;
  * reading and closes its child source — without duplicating key loops or restarting the feed.
  *
  * <pre>{@code
- * PartitionedSource<Year, SkattEvent, Long> source = PartitionedSource.dynamic(
- *     beregneTopics,
- *     year -> skattFeedFor(year.minusYears(1))
- * ).onReset(year -> beregneTopics.at(year).cancelPending(...));
+ * PartitionedSource<Year, InvoiceEvent, Long> source = PartitionedSource.dynamic(
+ *     billingTopics,
+ *     year -> invoiceFeedFor(year.minusYears(1))
+ * ).onReset(year -> billingTopics.at(year).cancelPending(...));
  *
- * Feed<SkattEvent> feed = Feed.of("skatt", source)
+ * Feed<InvoiceEvent> feed = Feed.of("invoices", source)
  *     .dispatch((event, sink) -> {
  *         Year year = source.keyOf(sink.partition());
- *         sink.replace(beregneTopics.at(year), event.partsnummer());
+ *         sink.replace(billingTopics.at(year), event.accountId());
  *     });
  * }</pre>
  *

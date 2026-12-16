@@ -13,7 +13,7 @@ import io.github.khopland.varde.steps.Pipeline;
 
 /**
  * First-class handle for a dynamic family of payload-less {@link KeyTopic}s keyed by {@code K}
- * (for example, per-{@link java.time.Year} {@code partsnummer} topics), avoiding {@code Void}/{@code null}
+ * (for example, per-{@link java.time.Year} {@code accountId} topics), avoiding {@code Void}/{@code null}
  * noise.
  *
  * <p>Obtained via {@link Varde#keyTopicFamily(String, Class)} or {@link Varde#yearlyKeyTopic(String)}.

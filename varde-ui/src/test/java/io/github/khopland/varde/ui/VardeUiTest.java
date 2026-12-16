@@ -368,7 +368,7 @@ class VardeUiTest {
             .concurrency(1)
             .pollInterval(Duration.ofMillis(20))
             .build());
-        KeyTopicFamily<Year> yearly = ext.varde().yearlyKeyTopic("ui-skattekort")
+        KeyTopicFamily<Year> yearly = ext.varde().yearlyKeyTopic("ui-billing")
             .options(TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build())
             .keys(Year.of(2025));
         List<String> processed = new CopyOnWriteArrayList<>();
@@ -393,26 +393,26 @@ class VardeUiTest {
             assertThat(topics.statusCode()).isEqualTo(200);
             assertThat(topics.body())
                 .contains("\"name\":\"ui-runtime-topic\"")
-                .contains("\"name\":\"ui-skattekort-2025\"");
+                .contains("\"name\":\"ui-billing-2025\"");
 
             // 2) GET /api/families lists the family and its active key
             HttpResponse<String> families = get(client, base + "/api/families");
             assertThat(families.statusCode()).isEqualTo(200);
             assertThat(families.body())
-                .contains("\"name\":\"ui-skattekort\"")
+                .contains("\"name\":\"ui-billing\"")
                 .contains("\"activeKeys\":[\"2025\"]");
 
             // 3) POST activate mounts 2026 live on the engine and processes tasks pushed to it
-            HttpResponse<String> activated = post(client, base + "/api/families/ui-skattekort/keys/2026/activate");
+            HttpResponse<String> activated = post(client, base + "/api/families/ui-billing/keys/2026/activate");
             assertThat(activated.statusCode()).isEqualTo(200);
             assertThat(activated.body()).contains("\"activated\":true");
             assertThat(yearly.activeKeys()).containsExactlyInAnyOrder(Year.of(2025), Year.of(2026));
 
-            yearly.at(Year.of(2026)).push("part-2026");
-            awaitTrue(() -> processed.contains("2026:part-2026"));
+            yearly.at(Year.of(2026)).push("acct-2026");
+            awaitTrue(() -> processed.contains("2026:acct-2026"));
 
             // 4) POST deactivate removes 2025 from activeKeys and updates GET /api/families
-            HttpResponse<String> deactivated = post(client, base + "/api/families/ui-skattekort/keys/2025/deactivate");
+            HttpResponse<String> deactivated = post(client, base + "/api/families/ui-billing/keys/2025/deactivate");
             assertThat(deactivated.statusCode()).isEqualTo(200);
             assertThat(deactivated.body()).contains("\"deactivated\":true");
             assertThat(yearly.activeKeys()).containsExactly(Year.of(2026));
@@ -421,6 +421,96 @@ class VardeUiTest {
             assertThat(afterDeactivate.body())
                 .contains("\"activeKeys\":[\"2026\"]")
                 .contains("\"key\":\"2025\",\"active\":false");
+        }
+    }
+
+    @Test
+    void servesSpaFallbackAndNewAdminEndpoints() throws Exception {
+        PushResult pushed = ext.varde().push(TaskDraft.builder(UI_TOPIC, "detail-key-1")
+            .payload("detail-payload")
+            .delay(Duration.ofHours(1))
+            .build());
+
+        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0)
+            .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
+            .build()) {
+            ui.start();
+            String base = "http://127.0.0.1:" + ui.port();
+            HttpClient client = HttpClient.newHttpClient();
+
+            // SPA deep route falls back to index.html with strict CSP
+            HttpResponse<String> spaRoute = client.send(
+                HttpRequest.newBuilder(URI.create(base + "/dags")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(spaRoute.statusCode()).isEqualTo(200);
+            assertThat(spaRoute.body()).contains("Varde Admin").contains("<div id=\"root\">");
+            assertThat(spaRoute.headers().firstValue("Content-Security-Policy")).isPresent()
+                .get().asString().contains("script-src 'self'");
+
+            // Capabilities reflect core-only schema (no optional flow/feed/schedule tables installed)
+            HttpResponse<String> caps = get(client, base + "/api/capabilities");
+            assertThat(caps.statusCode()).isEqualTo(200);
+            assertThat(caps.body())
+                .contains("\"flow\":false")
+                .contains("\"feed\":false")
+                .contains("\"recurring\":false")
+                .contains("\"writable\":true");
+
+            // Task detail includes payload and real queue metadata
+            HttpResponse<String> detail = get(client, base + "/api/tasks/" + pushed.taskId());
+            assertThat(detail.statusCode()).isEqualTo(200);
+            assertThat(detail.body())
+                .contains("detail-payload")
+                .contains("detail-key-1")
+                .contains("\"priority\":0")
+                .contains("\"runAt\":\"");
+
+            // Batch detail returns batch summary and real children (and child task detail includes batchId)
+            var batchRes = ext.varde().pushBatch(io.github.khopland.varde.BatchDraft.builder()
+                .add(TaskDraft.builder(UI_TOPIC, "batch-child-1").payload("c1").delay(Duration.ofHours(1)).priority(7).build())
+                .add(TaskDraft.builder(UI_TOPIC, "batch-child-2").payload("c2").delay(Duration.ofHours(1)).build())
+                .build());
+            HttpResponse<String> batchDetail = get(client, base + "/api/batches/" + batchRes.batchId());
+            assertThat(batchDetail.statusCode()).isEqualTo(200);
+            assertThat(batchDetail.body())
+                .contains("\"batchId\":" + batchRes.batchId())
+                .contains("\"identifier\":\"batch-child-1\"")
+                .contains("\"identifier\":\"batch-child-2\"");
+            HttpResponse<String> childDetail = get(client, base + "/api/tasks/" + batchRes.children().getFirst().taskId());
+            assertThat(childDetail.statusCode()).isEqualTo(200);
+            assertThat(childDetail.body())
+                .contains("\"batchId\":" + batchRes.batchId())
+                .contains("\"priority\":7");
+
+            // Task lineage returns at least the task itself
+            HttpResponse<String> lineage = get(client, base + "/api/tasks/" + pushed.taskId() + "/lineage");
+            assertThat(lineage.statusCode()).isEqualTo(200);
+            assertThat(lineage.body()).contains(String.valueOf(pushed.taskId()));
+
+            // Bulk preview returns matching count + samples without mutating
+            String encodedTopic = URLEncoder.encode(UI_TOPIC.name(), StandardCharsets.UTF_8);
+            HttpResponse<String> preview = get(client, base + "/api/topics/" + encodedTopic + "/preview?scope=QUEUE&state=SCHEDULED");
+            assertThat(preview.statusCode()).isEqualTo(200);
+            assertThat(preview.body()).contains("\"count\":").contains(String.valueOf(pushed.taskId()));
+
+            // Rate limit set, list, and clear
+            assertThat(post(client, base + "/api/topics/" + encodedTopic + "/rate-limit?permits=15&perMs=1000&burst=30").statusCode())
+                .isEqualTo(200);
+            HttpResponse<String> limits = get(client, base + "/api/rate-limits");
+            assertThat(limits.statusCode()).isEqualTo(200);
+            assertThat(limits.body()).contains("ui+orders").contains("\"burst\":30");
+            assertThat(post(client, base + "/api/topics/" + encodedTopic + "/rate-limit/clear").statusCode())
+                .isEqualTo(200);
+
+            // Index stats, snapshots, batches, and optional module lists return 200 JSON arrays
+            assertThat(get(client, base + "/api/index-stats").statusCode()).isEqualTo(200);
+            assertThat(get(client, base + "/api/snapshots").statusCode()).isEqualTo(200);
+            assertThat(get(client, base + "/api/batches").statusCode()).isEqualTo(200);
+            assertThat(get(client, base + "/api/flows").body()).isEqualTo("[]");
+            assertThat(get(client, base + "/api/feeds").body()).isEqualTo("[]");
+            assertThat(get(client, base + "/api/schedules").body()).isEqualTo("[]");
         }
     }
 

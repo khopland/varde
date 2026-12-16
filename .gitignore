@@ -6,3 +6,6 @@ target/
 .plans/
 model/states/
 model/*_TTrace_*
+varde-ui/frontend/node_modules/
+varde-ui/frontend/dist/
+varde-ui/frontend/tsconfig.tsbuildinfo

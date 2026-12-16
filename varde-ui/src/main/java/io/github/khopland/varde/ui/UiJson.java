@@ -1,13 +1,21 @@
 package io.github.khopland.varde.ui;
 
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
-/** Zero-dependency JSON encoders for {@link VardeUiServer} API responses. */
+/** Jackson-backed JSON encoders for {@link VardeUiServer} API responses. */
 final class UiJson {
+
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     private UiJson() {}
 
@@ -21,221 +29,396 @@ final class UiJson {
         boolean paused
     ) {}
 
-    record FamilyKeyRow(String key, boolean active, java.time.Instant updatedAt) {}
+    record FamilyKeyRow(String key, boolean active, Instant updatedAt) {}
 
     record FamilyRow(String name, List<FamilyKeyRow> keys) {}
 
+    record DeadLetterRow(long taskId, String identifier, int failures, Instant deadAt, @Nullable String lastError) {}
+
+    record FamilyDto(String name, List<String> activeKeys, List<FamilyKeyRow> keys) {}
+
+    record HealthDto(
+        String status,
+        long nodeId,
+        boolean running,
+        boolean fenced,
+        boolean lastHeartbeatOk,
+        List<String> missingPartitions,
+        List<String> topicConfigDrifts
+    ) {}
+
+    record AttemptDto(int attempt, Instant failedAt, @Nullable String node, String kind, @Nullable String error) {}
+
+    record OutcomeDto(
+        long taskId,
+        String identifier,
+        String outcome,
+        int failures,
+        Instant completedAt,
+        @Nullable String lastError
+    ) {}
+
+    record NodeDto(
+        long id,
+        String name,
+        boolean alive,
+        Instant startedAt,
+        Instant heartbeatAt,
+        Instant expiresAt,
+        @Nullable Instant stoppedAt
+    ) {}
+
+    record QueuedTaskDto(
+        long taskId,
+        String identifier,
+        String state,
+        int priority,
+        int claims,
+        int failures,
+        Instant runAt,
+        @Nullable String node,
+        @Nullable Integer progress,
+        boolean cancelRequested
+    ) {}
+
+    record TaskSummaryDto(
+        long taskId,
+        String topic,
+        String identifier,
+        String state,
+        int claims,
+        int failures,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        Instant createdAt,
+        @Nullable Instant completedAt,
+        @Nullable String lastError,
+        @Nullable Integer progress,
+        @Nullable String progressMessage
+    ) {}
+
+    record TaskPayloadDto(
+        String contentType,
+        @Nullable String payloadText,
+        int payloadBytes,
+        boolean payloadTruncated,
+        JsonNode headers,
+        @Nullable Long batchId,
+        @Nullable Integer priority,
+        @Nullable Instant runAt,
+        @Nullable String lockedBy,
+        List<UiQueries.CheckpointRow> checkpoints
+    ) {}
+
+    record TaskDetailDto(TaskSummaryDto summary, @Nullable TaskPayloadDto payload) {}
+
+    record SnapshotDto(
+        String topic,
+        long ready,
+        long active,
+        long scheduled,
+        long deadLetter,
+        long failing,
+        @Nullable Instant oldestReadyAt,
+        @Nullable Instant oldestFailingAt,
+        Instant takenAt
+    ) {}
+
+    record IndexStatsDto(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
+
+    record RateLimitDto(String topic, int permits, long perMs, int burst, Instant updatedAt) {}
+
+    record PreviewDto(long count, List<TaskSummaryDto> samples) {}
+
+    record BatchDetailDto(UiQueries.BatchSummaryRow batch, List<UiQueries.BatchChildRow> children) {}
+
+    record FlowRunDto(
+        String id,
+        String workflowName,
+        String businessKey,
+        String status,
+        int workflowVersion,
+        int generation,
+        int failedActivations,
+        @Nullable String parentRunId,
+        boolean cancelRequested,
+        @Nullable JsonNode errorJson,
+        Instant createdAt,
+        Instant updatedAt,
+        @Nullable Instant finishedAt
+    ) {}
+
+    record FlowEventDto(
+        int generation,
+        String branchPath,
+        int seq,
+        String kind,
+        String name,
+        String status,
+        int attempt,
+        @Nullable String valueType,
+        @Nullable String payloadText,
+        @Nullable JsonNode errorJson,
+        @Nullable Integer durationMs,
+        Instant createdAt
+    ) {}
+
+    record FlowRunDetailDto(
+        FlowRunDto run,
+        @Nullable String inputText,
+        @Nullable String outputText,
+        List<FlowEventDto> events,
+        List<UiQueries.FlowStateRow> state,
+        List<UiQueries.FlowSignalRow> signals,
+        List<FlowRunDto> children
+    ) {}
+
     static String families(List<FamilyRow> rows) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < rows.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            FamilyRow f = rows.get(i);
-            List<String> activeKeys = f.keys().stream()
-                .filter(FamilyKeyRow::active)
-                .map(FamilyKeyRow::key)
-                .toList();
-            sb.append("{\"name\":").append(quote(f.name()))
-                .append(",\"activeKeys\":").append(stringList(activeKeys))
-                .append(",\"keys\":[");
-            for (int j = 0; j < f.keys().size(); j++) {
-                if (j > 0) {
-                    sb.append(',');
-                }
-                FamilyKeyRow k = f.keys().get(j);
-                sb.append("{\"key\":").append(quote(k.key()))
-                    .append(",\"active\":").append(k.active())
-                    .append(",\"updatedAt\":").append(quote(k.updatedAt().toString()))
-                    .append('}');
-            }
-            sb.append("]}");
-        }
-        return sb.append(']').toString();
+        return write(rows.stream()
+            .map(f -> new FamilyDto(
+                f.name(),
+                f.keys().stream().filter(FamilyKeyRow::active).map(FamilyKeyRow::key).toList(),
+                f.keys()
+            ))
+            .toList());
     }
 
     static String health(VardeHealth h) {
-        return "{\"status\":" + quote(h.status().name())
-            + ",\"nodeId\":" + h.nodeId()
-            + ",\"running\":" + h.running()
-            + ",\"fenced\":" + h.fenced()
-            + ",\"lastHeartbeatOk\":" + h.lastHeartbeatOk()
-            + ",\"missingPartitions\":" + stringList(h.missingPartitions())
-            + ",\"topicConfigDrifts\":" + stringList(h.topicConfigDrifts())
-            + "}";
+        return write(new HealthDto(
+            h.status().name(),
+            h.nodeId(),
+            h.running(),
+            h.fenced(),
+            h.lastHeartbeatOk(),
+            h.missingPartitions(),
+            h.topicConfigDrifts()
+        ));
     }
 
     static String topics(List<TopicRow> rows) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < rows.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            TopicRow r = rows.get(i);
-            sb.append("{\"name\":").append(quote(r.name()))
-                .append(",\"ordering\":").append(quote(r.ordering()))
-                .append(",\"ready\":").append(r.ready())
-                .append(",\"active\":").append(r.active())
-                .append(",\"scheduled\":").append(r.scheduled())
-                .append(",\"deadLetter\":").append(r.deadLetter())
-                .append(",\"paused\":").append(r.paused())
-                .append('}');
-        }
-        return sb.append(']').toString();
+        return write(rows);
     }
 
     static String attempts(List<VardeAdmin.AttemptError> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.AttemptError a = list.get(i);
-            sb.append("{\"attempt\":").append(a.attempt())
-                .append(",\"failedAt\":").append(quote(a.failedAt().toString()))
-                .append(",\"node\":").append(a.node() != null ? quote(a.node()) : "null")
-                .append(",\"kind\":").append(quote(a.kind().name()))
-                .append(",\"error\":").append(a.error() != null ? quote(a.error()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
+        return write(list.stream()
+            .map(a -> new AttemptDto(a.attempt(), a.failedAt(), a.node(), a.kind().name(), a.error()))
+            .toList());
     }
 
-    record DeadLetterRow(long taskId, String identifier, int failures, java.time.Instant deadAt, @Nullable String lastError) {}
-
     static String deadLetterRows(List<DeadLetterRow> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            DeadLetterRow d = list.get(i);
-            sb.append("{\"taskId\":").append(d.taskId())
-                .append(",\"identifier\":").append(quote(d.identifier()))
-                .append(",\"failures\":").append(d.failures())
-                .append(",\"deadAt\":").append(quote(d.deadAt().toString()))
-                .append(",\"lastError\":").append(d.lastError() != null ? quote(d.lastError()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
+        return write(list);
     }
 
     static String outcomes(List<VardeAdmin.CompletedTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.CompletedTask o = list.get(i);
-            sb.append("{\"taskId\":").append(o.taskId())
-                .append(",\"identifier\":").append(quote(o.identifier()))
-                .append(",\"outcome\":").append(quote(o.outcome().name()))
-                .append(",\"failures\":").append(o.failures())
-                .append(",\"completedAt\":").append(quote(o.completedAt().toString()))
-                .append(",\"lastError\":").append(o.lastError() != null ? quote(o.lastError()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
+        return write(list.stream()
+            .map(o -> new OutcomeDto(
+                o.taskId(), o.identifier(), o.outcome().name(), o.failures(), o.completedAt(), o.lastError()
+            ))
+            .toList());
     }
 
     static String outcomeCounts(VardeAdmin.OutcomeCounts counts) {
-        StringBuilder sb = new StringBuilder("{\"total\":").append(counts.total());
-        counts.counts().forEach((outcome, n) -> sb.append(',').append(quote(outcome.name())).append(':').append(n));
-        return sb.append('}').toString();
+        Map<String, Long> result = new LinkedHashMap<>();
+        result.put("total", counts.total());
+        counts.counts().forEach((outcome, n) -> result.put(outcome.name(), n));
+        return write(result);
     }
 
     static String nodes(List<VardeAdmin.NodeInfo> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.NodeInfo n = list.get(i);
-            sb.append("{\"id\":").append(n.id())
-                .append(",\"name\":").append(quote(n.name()))
-                .append(",\"alive\":").append(n.alive())
-                .append(",\"startedAt\":").append(quote(n.startedAt().toString()))
-                .append(",\"heartbeatAt\":").append(quote(n.heartbeatAt().toString()))
-                .append(",\"expiresAt\":").append(quote(n.expiresAt().toString()))
-                .append(",\"stoppedAt\":").append(n.stoppedAt() != null ? quote(n.stoppedAt().toString()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
+        return write(list.stream()
+            .map(n -> new NodeDto(
+                n.id(), n.name(), n.alive(), n.startedAt(), n.heartbeatAt(), n.expiresAt(), n.stoppedAt()
+            ))
+            .toList());
     }
 
     static String queuedTasks(List<VardeAdmin.QueuedTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.QueuedTask t = list.get(i);
-            sb.append("{\"taskId\":").append(t.taskId())
-                .append(",\"identifier\":").append(quote(t.identifier()))
-                .append(",\"state\":").append(quote(t.state().name()))
-                .append(",\"priority\":").append(t.priority())
-                .append(",\"claims\":").append(t.claims())
-                .append(",\"failures\":").append(t.failures())
-                .append(",\"runAt\":").append(quote(t.runAt().toString()))
-                .append(",\"node\":").append(t.nodeName() != null ? quote(t.nodeName()) : "null")
-                .append(",\"progress\":").append(t.progress() != null ? t.progress().toString() : "null")
-                .append(",\"cancelRequested\":").append(t.cancelRequestedAt() != null)
-                .append('}');
-        }
-        return sb.append(']').toString();
+        return write(list.stream()
+            .map(t -> new QueuedTaskDto(
+                t.taskId(),
+                t.identifier(),
+                t.state().name(),
+                t.priority(),
+                t.claims(),
+                t.failures(),
+                t.runAt(),
+                t.nodeName(),
+                t.progress(),
+                t.cancelRequestedAt() != null
+            ))
+            .toList());
     }
 
     static String taskSummaries(List<VardeAdmin.TaskSummary> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.TaskSummary t = list.get(i);
-            sb.append("{\"taskId\":").append(t.taskId())
-                .append(",\"topic\":").append(quote(t.topic()))
-                .append(",\"identifier\":").append(quote(t.identifier()))
-                .append(",\"state\":").append(quote(t.state()))
-                .append(",\"claims\":").append(t.claims())
-                .append(",\"failures\":").append(t.failures())
-                .append(",\"createdAt\":").append(quote(t.createdAt().toString()))
-                .append(",\"completedAt\":").append(t.completedAt() != null ? quote(t.completedAt().toString()) : "null")
-                .append('}');
-        }
-        return sb.append(']').toString();
+        return write(list.stream().map(UiJson::toTaskSummary).toList());
+    }
+
+    static String taskDetail(VardeAdmin.TaskSummary summary, UiQueries.@Nullable TaskPayload payload) {
+        TaskPayloadDto payloadDto = payload == null
+            ? null
+            : new TaskPayloadDto(
+                payload.contentType(),
+                payload.payloadText(),
+                payload.payloadBytes(),
+                payload.payloadTruncated(),
+                parseRawJson(payload.headersJson()),
+                payload.batchId(),
+                payload.priority(),
+                payload.runAt(),
+                payload.lockedBy(),
+                payload.checkpoints()
+            );
+        return write(new TaskDetailDto(toTaskSummary(summary), payloadDto));
+    }
+
+    static String capabilities(UiQueries.Capabilities c) {
+        return write(c);
+    }
+
+    static String snapshots(List<VardeAdmin.TopicQueueSnapshot> list) {
+        return write(list.stream()
+            .map(s -> new SnapshotDto(
+                s.topic(),
+                s.ready(),
+                s.active(),
+                s.scheduled(),
+                s.deadLetter(),
+                s.failing(),
+                s.oldestReadyAt(),
+                s.oldestFailingAt(),
+                s.takenAt()
+            ))
+            .toList());
+    }
+
+    static String indexStats(List<VardeAdmin.IndexStats> list) {
+        return write(list.stream()
+            .map(s -> new IndexStatsDto(s.name(), s.sizeBytes(), s.estimatedBloat(), s.valid()))
+            .toList());
+    }
+
+    static String rateLimits(List<VardeAdmin.RateLimitOverride> list) {
+        return write(list.stream().map(UiJson::toRateLimit).toList());
+    }
+
+    static String rateLimit(VardeAdmin.RateLimitOverride r) {
+        return write(toRateLimit(r));
+    }
+
+    static String preview(long count, List<VardeAdmin.TaskSummary> samples) {
+        return write(new PreviewDto(count, samples.stream().map(UiJson::toTaskSummary).toList()));
+    }
+
+    static String batches(List<UiQueries.BatchSummaryRow> list) {
+        return write(list);
+    }
+
+    static String batchDetail(UiQueries.BatchSummaryRow batch, List<UiQueries.BatchChildRow> children) {
+        return write(new BatchDetailDto(batch, children));
+    }
+
+    static String flowRuns(List<UiQueries.FlowRunRow> list) {
+        return write(list.stream().map(UiJson::toFlowRun).toList());
+    }
+
+    static String flowRunDetail(UiQueries.FlowRunDetail d) {
+        return write(new FlowRunDetailDto(
+            toFlowRun(d.run()),
+            d.inputText(),
+            d.outputText(),
+            d.events().stream().map(UiJson::toFlowEvent).toList(),
+            d.state(),
+            d.signals(),
+            d.children().stream().map(UiJson::toFlowRun).toList()
+        ));
+    }
+
+    static String feeds(List<UiQueries.FeedSummaryRow> list) {
+        return write(list);
+    }
+
+    static String feedDetail(UiQueries.FeedDetail d) {
+        return write(d);
+    }
+
+    static String schedules(List<UiQueries.ScheduleRow> list) {
+        return write(list);
     }
 
     static String quote(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 4);
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        return sb.append('"').toString();
+        return MAPPER.writeValueAsString(s);
     }
 
-    private static String stringList(List<String> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(quote(list.get(i)));
+    private static TaskSummaryDto toTaskSummary(VardeAdmin.TaskSummary t) {
+        return new TaskSummaryDto(
+            t.taskId(),
+            t.topic(),
+            t.identifier(),
+            t.state(),
+            t.claims(),
+            t.failures(),
+            t.parentId(),
+            t.rootId(),
+            t.createdAt(),
+            t.completedAt(),
+            t.lastError(),
+            t.progress(),
+            t.progressMessage()
+        );
+    }
+
+    private static RateLimitDto toRateLimit(VardeAdmin.RateLimitOverride r) {
+        return new RateLimitDto(r.topic(), r.permits(), r.per().toMillis(), r.burst(), r.updatedAt());
+    }
+
+    private static FlowRunDto toFlowRun(UiQueries.FlowRunRow r) {
+        return new FlowRunDto(
+            r.id(),
+            r.workflowName(),
+            r.businessKey(),
+            r.status(),
+            r.workflowVersion(),
+            r.generation(),
+            r.failedActivations(),
+            r.parentRunId(),
+            r.cancelRequested(),
+            parseOptRawJson(r.errorJson()),
+            r.createdAt(),
+            r.updatedAt(),
+            r.finishedAt()
+        );
+    }
+
+    private static FlowEventDto toFlowEvent(UiQueries.FlowEventRow e) {
+        return new FlowEventDto(
+            e.generation(),
+            e.branchPath(),
+            e.seq(),
+            e.kind(),
+            e.name(),
+            e.status(),
+            e.attempt(),
+            e.valueType(),
+            e.payloadText(),
+            parseOptRawJson(e.errorJson()),
+            e.durationMs(),
+            e.createdAt()
+        );
+    }
+
+    private static @Nullable JsonNode parseOptRawJson(@Nullable String rawJson) {
+        return rawJson == null ? null : parseRawJson(rawJson);
+    }
+
+    private static JsonNode parseRawJson(String rawJson) {
+        try {
+            return MAPPER.readTree(rawJson);
+        } catch (JacksonException e) {
+            return MAPPER.getNodeFactory().stringNode(rawJson);
         }
-        return sb.append(']').toString();
+    }
+
+    private static String write(Object value) {
+        return MAPPER.writeValueAsString(value);
     }
 }

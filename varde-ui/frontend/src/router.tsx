@@ -1,0 +1,88 @@
+import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
+import { AppShell } from '@/components/varde/AppShell';
+import { OverviewPage } from '@/pages/OverviewPage';
+import { TopicsPage } from '@/pages/TopicsPage';
+import { TasksPage } from '@/pages/TasksPage';
+import { DagsPage } from '@/pages/DagsPage';
+import { FlowsPage } from '@/pages/FlowsPage';
+import { FeedsPage } from '@/pages/FeedsPage';
+import { SchedulesPage } from '@/pages/SchedulesPage';
+import { ClusterPage } from '@/pages/ClusterPage';
+
+const rootRoute = createRootRoute({
+  component: () => (
+    <AppShell>
+      <Outlet />
+    </AppShell>
+  ),
+});
+
+const overviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/',
+  component: OverviewPage,
+});
+
+const topicsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/topics',
+  component: TopicsPage,
+});
+
+const tasksRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/tasks',
+  component: TasksPage,
+});
+
+const dagsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/dags',
+  component: DagsPage,
+});
+
+const flowsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/flows',
+  component: FlowsPage,
+});
+
+const feedsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/feeds',
+  component: FeedsPage,
+});
+
+const schedulesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/schedules',
+  component: SchedulesPage,
+});
+
+const clusterRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/cluster',
+  component: ClusterPage,
+});
+
+const routeTree = rootRoute.addChildren([
+  overviewRoute,
+  topicsRoute,
+  tasksRoute,
+  dagsRoute,
+  flowsRoute,
+  feedsRoute,
+  schedulesRoute,
+  clusterRoute,
+]);
+
+export const router = createRouter({
+  routeTree,
+  defaultNotFoundComponent: OverviewPage,
+});
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router;
+  }
+}

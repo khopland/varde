@@ -73,11 +73,17 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         if (activation == null) {
             return Decision.success();
         }
-        Outcome outcome = new Outcome(rt, task, runId, activation.activation());
-        if (activation.cancelRequested()) {
-            return outcome.cancelled();
+        Outcome outcome = new Outcome(rt, task, runId, activation.activation(), activation.generation());
+        Map<String, Map<Integer, FlowStore.Event>> journal = store.loadEvents(runId, activation.generation());
+        if (activation.compensating()) {
+            return runCompensationActivation(rt, task, runId, activation, journal, outcome);
         }
-        Map<Integer, FlowStore.Event> journal = store.loadEvents(runId, activation.generation());
+        if (activation.cancelRequested()) {
+            if (journal.isEmpty()) {
+                return outcome.cancelled();
+            }
+            return runCancelWithPotentialCompensation(rt, task, runId, activation, journal, outcome);
+        }
         FlowContext flow = new FlowContext(def, rt, hooks, task, runId, activation, journal);
 
         I input;
@@ -120,12 +126,111 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
 
         return switch (thrown) {
             case null -> outcome.completed(stored);
-            case ActivationExit exit -> outcome.exited(exit);
+            case ActivationExit exit -> outcome.exited(exit, flow);
             case FenceLostException lost -> outcome.fenceLost(lost);
             case CheckpointException code -> outcome.stuck(code);
-            case Exception failure -> outcome.failed(failure);
+            case Exception failure -> outcome.failed(failure, flow);
             default -> throw new IllegalStateException("Unexpected activation failure", thrown);
         };
+    }
+
+    private Decision runCancelWithPotentialCompensation(FlowRuntime rt, Task<String> task, UUID runId,
+                                                        FlowStore.Activation activation,
+                                                        Map<String, Map<Integer, FlowStore.Event>> journal,
+                                                        Outcome outcome) throws Exception {
+        I input;
+        try {
+            input = decodeInput(rt, activation);
+        } catch (CheckpointException e) {
+            return outcome.stuck(e);
+        }
+        FlowContext replayFlow = new FlowContext(def, rt, hooks, task, runId, activation, journal, true);
+        Decision replayFailure = replayForCompensations(replayFlow, input, outcome);
+        if (replayFailure != null) {
+            return replayFailure;
+        }
+        if (!replayFlow.hasCompensations()) {
+            return outcome.cancelled();
+        }
+        if (!rt.flowStore().beginCompensation(runId, activation.activation(), activation.generation(), null, rt.now())) {
+            return outcome.superseded();
+        }
+        return executeCompensations(replayFlow, outcome, true, null);
+    }
+
+    private Decision runCompensationActivation(FlowRuntime rt, Task<String> task, UUID runId,
+                                               FlowStore.Activation activation,
+                                               Map<String, Map<Integer, FlowStore.Event>> journal,
+                                               Outcome outcome) throws Exception {
+        I input;
+        try {
+            input = decodeInput(rt, activation);
+        } catch (CheckpointException e) {
+            return outcome.stuck(e);
+        }
+        FlowContext replayFlow = new FlowContext(def, rt, hooks, task, runId, activation, journal, true);
+        Decision replayFailure = replayForCompensations(replayFlow, input, outcome);
+        if (replayFailure != null) {
+            return replayFailure;
+        }
+        FlowStore.Event triggerEvent = journal.getOrDefault("comp", Map.of()).get(0);
+        FlowError forwardError = triggerEvent != null && triggerEvent.error() != null
+            ? triggerEvent.error()
+            : activation.error();
+        return executeCompensations(replayFlow, outcome, activation.cancelRequested(), forwardError);
+    }
+
+    /**
+     * Replays already-recorded steps in {@code replayOnly} mode to collect registered compensations.
+     * Returns null when replay finished normally or stopped at the first unrecorded step; returns a
+     * {@link Decision} if replay aborted due to fence loss, crash hook, or non-determinism.
+     */
+    private @Nullable Decision replayForCompensations(FlowContext replayFlow, I input, Outcome outcome)
+        throws Exception {
+        Throwable thrown = null;
+        try {
+            ScopedValue.where(FlowScope.CURRENT_FLOW, replayFlow)
+                .call(() -> def.workflow().run(replayFlow, input));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (Exception | ActivationExit e) {
+            thrown = e;
+        }
+        Throwable abort = replayFlow.abort();
+        if (abort != null) {
+            thrown = abort;
+        }
+        return switch (thrown) {
+            case null -> null;
+            case ActivationExit exit -> exit.isReplayStopped() ? null : outcome.exited(exit, replayFlow);
+            case FenceLostException lost -> outcome.fenceLost(lost);
+            case CheckpointException code -> outcome.stuck(code);
+            case Exception ignored -> null; // forward failure reached during replay; compensations are collected
+            default -> throw new IllegalStateException("Unexpected replay failure", thrown);
+        };
+    }
+
+    private Decision executeCompensations(FlowContext flow, Outcome outcome, boolean cancelled,
+                                          @Nullable FlowError forwardError) throws Exception {
+        try {
+            flow.runCompensations();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (ActivationExit exit) {
+            return outcome.exited(exit, flow);
+        } catch (FenceLostException lost) {
+            return outcome.fenceLost(lost);
+        } catch (CheckpointException code) {
+            return outcome.stuck(code);
+        } catch (Exception compFailure) {
+            return outcome.compensationFailed(compFailure);
+        }
+        if (cancelled) {
+            return outcome.cancelled();
+        }
+        return outcome.finishFailed(forwardError != null ? forwardError : errorOf(new IllegalStateException("Run failed")));
     }
 
     @SuppressWarnings({"unchecked", "NullAway"}) // a workflow's input may be null
@@ -141,27 +246,42 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         private final Task<String> task;
         private final UUID runId;
         private final long activation;
+        private final int generation;
 
-        Outcome(FlowRuntime rt, Task<String> task, UUID runId, long activation) {
+        Outcome(FlowRuntime rt, Task<String> task, UUID runId, long activation, int generation) {
             this.rt = rt;
             this.task = task;
             this.runId = runId;
             this.activation = activation;
+            this.generation = generation;
         }
 
         Decision completed(CheckpointValues.@Nullable Stored output) throws SQLException {
             Instant now = rt.now();
-            if (!rt.flowStore().finish(runId, activation, RunStatus.COMPLETED, output, null, now, expiry(now))) {
+            FlowStore.FinishResult result = rt.flowStore().finish(runId, activation, RunStatus.COMPLETED, output, null,
+                now, expiry(now));
+            if (!result.finished()) {
                 return superseded();
             }
+            wakeParent(result.parent());
             return Decision.success();
         }
 
         Decision cancelled() throws SQLException {
             Instant now = rt.now();
-            if (!rt.flowStore().finish(runId, activation, RunStatus.CANCELLED, null, null, now, expiry(now))) {
+            FlowStore.FinishResult result = rt.flowStore().finish(runId, activation, RunStatus.CANCELLED, null, null,
+                now, expiry(now));
+            if (!result.finished()) {
                 return superseded();
             }
+            String reason = rt.flowStore().cancelReason(runId);
+            for (FlowStore.RunRef child : rt.flowStore().propagateCancel(runId, reason, now)) {
+                WorkflowDefinition<?, ?> childDef = rt.definition(child.workflow());
+                if (childDef != null) {
+                    task.push(childDef.wakeUp(child.id()).build());
+                }
+            }
+            wakeParent(result.parent());
             return Decision.success();
         }
 
@@ -171,13 +291,30 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
          * timer's wake-up is instead a delayed {@code COALESCE} task pushed with the completion. A delayed task that
          * never ran does not block the lane, and a signal's push merges into it and makes it due at once.
          */
-        Decision exited(ActivationExit exit) throws SQLException {
+        Decision exited(ActivationExit exit, FlowContext flow) throws Exception {
             if (exit.isCrash()) {
                 // A simulated crash: run the activation again, as a lease expiry would.
                 return Decision.retryUncounted(Duration.ZERO, new IllegalStateException(exit.getMessage()));
             }
             if (rt.flowStore().isCancelRequested(runId)) {
+                if (flow.hasCompensations()) {
+                    if (!rt.flowStore().beginCompensation(runId, activation, generation, null, rt.now())) {
+                        return superseded();
+                    }
+                    return executeCompensations(flow, this, true, null);
+                }
                 return cancelled();
+            }
+            if (exit.isContinueAsNew()) {
+                CheckpointValues.Stored nextInput = exit.continueAsNewInput();
+                if (nextInput == null) {
+                    throw new IllegalStateException("continueAsNew exit missing input");
+                }
+                if (!rt.flowStore().continueAsNew(runId, activation, nextInput, rt.now())) {
+                    return superseded();
+                }
+                task.push(def.wakeUp(runId).build());
+                return Decision.success();
             }
             Instant now = rt.now();
             task.onCommit(conn -> rt.flowStore().park(conn, runId, activation, now));
@@ -201,8 +338,14 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             return Decision.deadLetter(e);
         }
 
-        Decision failed(Exception e) throws SQLException {
+        Decision failed(Exception e, FlowContext flow) throws Exception {
             if (rt.flowStore().isCancelRequested(runId)) {
+                if (flow.hasCompensations()) {
+                    if (!rt.flowStore().beginCompensation(runId, activation, generation, null, rt.now())) {
+                        return superseded();
+                    }
+                    return executeCompensations(flow, this, true, null);
+                }
                 return cancelled();
             }
             RetryPolicy policy = def.options().retryPolicy();
@@ -218,12 +361,59 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             if (kind == RetryPolicy.FailureKind.DEAD_LETTER || exhausted) {
                 log.warn("Run {} of workflow '{}' failed after {} failed activation(s): {}", runId, def.name(),
                     failures, error);
-                if (!rt.flowStore().finish(runId, activation, RunStatus.FAILED, null, error, now, expiry(now))) {
-                    return superseded();
+                if (flow.hasCompensations()) {
+                    if (!rt.flowStore().beginCompensation(runId, activation, generation, error, now)) {
+                        return superseded();
+                    }
+                    return executeCompensations(flow, this, false, error);
                 }
-                return Decision.success();
+                return finishFailed(error);
             }
             return Decision.retryUncounted(backoff(policy, Math.max(1, failures)), e);
+        }
+
+        Decision finishFailed(FlowError error) throws SQLException {
+            Instant now = rt.now();
+            FlowStore.FinishResult result = rt.flowStore().finish(runId, activation, RunStatus.FAILED, null, error,
+                now, expiry(now));
+            if (!result.finished()) {
+                return superseded();
+            }
+            wakeParent(result.parent());
+            return Decision.success();
+        }
+
+        Decision compensationFailed(Exception e) throws SQLException {
+            RetryPolicy policy = def.options().retryPolicy();
+            RetryPolicy.FailureKind kind = policy.classify(e);
+            FlowError error = errorOf(e);
+            Instant now = rt.now();
+            Integer failures = rt.flowStore().recordFailure(runId, activation,
+                kind != RetryPolicy.FailureKind.NOT_COUNTED, error, now);
+            if (failures == null) {
+                return superseded();
+            }
+            boolean exhausted = kind == RetryPolicy.FailureKind.COUNTED && failures >= policy.maxAttempts();
+            if (kind == RetryPolicy.FailureKind.DEAD_LETTER || exhausted) {
+                log.warn("Run {} of workflow '{}' failed compensation after {} failed activation(s): {}",
+                    runId, def.name(), failures, error);
+                if (!rt.flowStore().compensationFailed(runId, activation, error, now)) {
+                    return superseded();
+                }
+                return Decision.deadLetter(e);
+            }
+            return Decision.retryUncounted(backoff(policy, Math.max(1, failures)), e);
+        }
+
+        private void wakeParent(FlowStore.@Nullable ParentRef parent) {
+            if (parent == null || parent.status().isTerminal()
+                || parent.status() == RunStatus.STUCK || parent.status() == RunStatus.COMPENSATION_FAILED) {
+                return;
+            }
+            WorkflowDefinition<?, ?> parentDef = rt.definition(parent.workflow());
+            if (parentDef != null) {
+                task.push(parentDef.wakeUp(parent.id()).build());
+            }
         }
 
         private Decision superseded() {

@@ -1,7 +1,7 @@
 package io.github.khopland.varde.flow;
 
 /** {@code flow_event.kind}: what a journal entry records. */
-enum EventKind {
+public enum EventKind {
     STEP((short) 0, "step"),
     TRANSACT((short) 1, "transaction step"),
     TIMER((short) 2, "timer"),
@@ -27,6 +27,11 @@ enum EventKind {
 
     short code() {
         return code;
+    }
+
+    /** Human-readable label for this event kind. */
+    public String label() {
+        return label;
     }
 
     /** E.g. {@code step 'charge'}. */

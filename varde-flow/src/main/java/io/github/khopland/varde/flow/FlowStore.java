@@ -50,6 +50,15 @@ final class FlowStore {
         ON CONFLICT DO NOTHING
         """;
 
+    private static final String INSERT_CHILD_RUN = """
+        INSERT INTO varde.flow_run
+            (id, workflow_name, business_key, uniqueness_mode, unique_window_ms, status, workflow_version,
+             parent_run_id, parent_branch_path, parent_seq, on_parent_cancel,
+             input_content_type, input_payload, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT DO NOTHING
+        """;
+
     private static final String FIND_RUN = """
         SELECT id, workflow_name, business_key FROM varde.flow_run WHERE id = ?
         """;
@@ -61,20 +70,26 @@ final class FlowStore {
          LIMIT 1
         """;
 
-    /** Starts an activation; a stuck run is resumed when its revived driver task runs. */
+    /** Starts an activation; a stuck run is resumed when its revived driver task runs, and COMPENSATING stays COMPENSATING. */
     private static final String ACTIVATE = """
         UPDATE varde.flow_run
-           SET activation = activation + 1, status = 0, updated_at = ?
+           SET activation = activation + 1,
+               status = CASE WHEN status = 2 THEN 2 ELSE 0 END,
+               updated_at = ?
          WHERE id = ? AND workflow_name = ? AND status IN (0, 1, 2, 7)
-        RETURNING activation, generation, workflow_version, business_key, cancel_requested, cancel_reason,
-                  input_content_type, input_payload
+        RETURNING activation, generation, status, workflow_version, business_key, cancel_requested, cancel_reason,
+                  input_content_type, input_payload,
+                  error_json->>'type' AS error_type, error_json->>'message' AS error_message,
+                  error_json->>'stackTrace' AS error_stack
         """;
 
     private static final String LOAD_EVENTS = """
-        SELECT seq, kind, name, value_type, content_type, payload
+        SELECT branch_path, seq, kind, name, status, value_type, content_type, payload,
+               error_json->>'type' AS error_type, error_json->>'message' AS error_message,
+               error_json->>'stackTrace' AS error_stack
           FROM varde.flow_event
-         WHERE run_id = ? AND generation = ? AND branch_path = ''
-         ORDER BY seq
+         WHERE run_id = ? AND generation = ?
+         ORDER BY branch_path, seq
         """;
 
     /** The fence of every write; a write also resets the failed-activation count, since the run made progress. */
@@ -86,8 +101,8 @@ final class FlowStore {
     private static final String INSERT_EVENT = """
         INSERT INTO varde.flow_event
             (run_id, generation, branch_path, seq, kind, name, status, attempt, value_type, content_type, payload,
-             duration_ms, created_at)
-        VALUES (?, ?, '', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?)
+             error_json, duration_ms, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?::jsonb, ?, ?)
         """;
 
     private static final String UPSERT_STATE = """
@@ -148,6 +163,28 @@ final class FlowStore {
         UPDATE varde.flow_run SET status = 7, error_json = ?::jsonb, updated_at = ? WHERE id = ? AND activation = ?
         """;
 
+    private static final String BEGIN_COMPENSATION = """
+        UPDATE varde.flow_run
+           SET status = 2, failed_activations = 0, error_json = COALESCE(?::jsonb, error_json), updated_at = ?
+         WHERE id = ? AND activation = ?
+        """;
+
+    private static final String COMPENSATION_FAILED = """
+        UPDATE varde.flow_run SET status = 8, error_json = ?::jsonb, updated_at = ? WHERE id = ? AND activation = ?
+        """;
+
+    private static final String CONTINUE_AS_NEW = """
+        UPDATE varde.flow_run
+           SET generation = generation + 1,
+               input_content_type = ?,
+               input_payload = ?,
+               status = 0,
+               failed_activations = 0,
+               error_json = NULL,
+               updated_at = ?
+         WHERE id = ? AND activation = ?
+        """;
+
     /** Finishes a run and tells {@code RunHandle.await} on every node, in one statement. */
     private static final String FINISH = """
         WITH finished AS (
@@ -157,9 +194,11 @@ final class FlowStore {
                    unique_until = CASE WHEN uniqueness_mode = 2
                                        THEN ?::timestamptz + unique_window_ms * interval '1 millisecond' END
              WHERE id = ? AND activation = ?
-            RETURNING id
+            RETURNING id, parent_run_id
         )
-        SELECT pg_notify(?, id::text) FROM finished
+        SELECT pg_notify(?, f.id::text), p.id AS parent_id, p.workflow_name AS parent_workflow, p.status AS parent_status
+          FROM finished f
+          LEFT JOIN varde.flow_run p ON p.id = f.parent_run_id
         """;
 
     private static final String READ_RESULT = """
@@ -186,6 +225,25 @@ final class FlowStore {
          WHERE id = ? AND status IN %s
         """.formatted(OPEN_STATUSES);
 
+    /** Marks open descendants whose on_parent_cancel = PROPAGATE (0) as cancel_requested. */
+    private static final String PROPAGATE_CANCEL = """
+        WITH RECURSIVE descendants AS (
+            SELECT id FROM varde.flow_run
+             WHERE parent_run_id = ? AND on_parent_cancel = 0 AND status IN %s
+            UNION ALL
+            SELECT c.id FROM varde.flow_run c
+              JOIN descendants d ON c.parent_run_id = d.id
+             WHERE c.on_parent_cancel = 0 AND c.status IN %s
+        )
+        UPDATE varde.flow_run r
+           SET cancel_requested = true,
+               cancel_reason = COALESCE(r.cancel_reason, ?),
+               updated_at = ?
+          FROM descendants d
+         WHERE r.id = d.id AND r.status IN %s
+        RETURNING r.id, r.workflow_name, r.business_key
+        """.formatted(OPEN_STATUSES, OPEN_STATUSES, OPEN_STATUSES);
+
     private static final String IS_CANCEL_REQUESTED = """
         SELECT cancel_requested FROM varde.flow_run WHERE id = ?
         """;
@@ -204,6 +262,117 @@ final class FlowStore {
         DELETE FROM varde.flow_run r
          USING doomed
          WHERE r.id = doomed.id
+        """;
+
+    private static final String RUN_INFO_COLUMNS = """
+        id, workflow_name, business_key, status, activation, generation, workflow_version,
+        parent_run_id, parent_branch_path, parent_seq, cancel_requested, cancel_reason,
+        failed_activations,
+        error_json->>'type' AS error_type, error_json->>'message' AS error_message,
+        error_json->>'stackTrace' AS error_stack,
+        created_at, updated_at, finished_at, expires_at
+        """;
+
+    private static final String READ_RUN_INFO =
+        "SELECT " + RUN_INFO_COLUMNS + " FROM varde.flow_run WHERE id = ?";
+
+    private static final String READ_CHILDREN =
+        "SELECT " + RUN_INFO_COLUMNS + " FROM varde.flow_run WHERE parent_run_id = ? ORDER BY created_at ASC, id ASC";
+
+    private static final String STATUS_COUNTS_ALL = """
+        SELECT status, count(*) FROM varde.flow_run GROUP BY status
+        """;
+
+    private static final String STATUS_COUNTS_BY_WORKFLOW = """
+        SELECT status, count(*) FROM varde.flow_run WHERE workflow_name = ? GROUP BY status
+        """;
+
+    private static final String READ_JOURNAL = """
+        SELECT generation, branch_path, seq, kind, name, status, attempt, value_type, content_type,
+               COALESCE(octet_length(payload), 0) AS payload_bytes,
+               error_json->>'type' AS error_type, error_json->>'message' AS error_message,
+               error_json->>'stackTrace' AS error_stack,
+               duration_ms, created_at
+          FROM varde.flow_event
+         WHERE run_id = ? AND generation = ?
+         ORDER BY branch_path ASC, seq ASC
+        """;
+
+    private static final String READ_SIGNALS = """
+        SELECT id, signal_name, dedup_key, content_type,
+               COALESCE(octet_length(payload), 0) AS payload_bytes,
+               received_at, consumed_at, consumed_seq
+          FROM varde.flow_signal
+         WHERE run_id = ?
+         ORDER BY id ASC
+        """;
+
+    private static final String READ_STATE_ENTRIES = """
+        SELECT state_key, content_type, COALESCE(octet_length(payload), 0) AS payload_bytes, updated_at
+          FROM varde.flow_state
+         WHERE run_id = ?
+         ORDER BY state_key ASC
+        """;
+
+    /** Immediately terminates an open run, fencing out any in-flight activation and notifying awaiters. */
+    private static final String TERMINATE = """
+        WITH ended AS (
+            UPDATE varde.flow_run
+               SET status = 6,
+                   activation = activation + 1,
+                   cancel_requested = true,
+                   cancel_reason = COALESCE(?, cancel_reason),
+                   finished_at = ?,
+                   updated_at = ?,
+                   expires_at = ?,
+                   unique_until = CASE WHEN uniqueness_mode = 2
+                                       THEN ?::timestamptz + unique_window_ms * interval '1 millisecond' END
+             WHERE id = ? AND status IN %s
+            RETURNING id, parent_run_id
+        )
+        SELECT pg_notify(?, e.id::text), p.id AS parent_id, p.workflow_name AS parent_workflow, p.status AS parent_status
+          FROM ended e
+          LEFT JOIN varde.flow_run p ON p.id = e.parent_run_id
+        """.formatted(OPEN_STATUSES);
+
+    private static final String REVIVE = """
+        UPDATE varde.flow_run
+           SET status = ?, failed_activations = 0, error_json = NULL, updated_at = ?
+         WHERE id = ? AND status = ?
+        """;
+
+    private static final String REOPEN_SAME_GEN = """
+        UPDATE varde.flow_run
+           SET status = 0, failed_activations = 0, cancel_requested = false, cancel_reason = NULL,
+               error_json = NULL, output_content_type = NULL, output_payload = NULL,
+               finished_at = NULL, expires_at = NULL, unique_until = NULL, updated_at = ?
+         WHERE id = ? AND status IN (4, 5, 6, 7)
+        """;
+
+    private static final String REOPEN_NEXT_GEN = """
+        UPDATE varde.flow_run
+           SET status = 0, generation = generation + 1, failed_activations = 0,
+               cancel_requested = false, cancel_reason = NULL,
+               error_json = NULL, output_content_type = NULL, output_payload = NULL,
+               finished_at = NULL, expires_at = NULL, unique_until = NULL, updated_at = ?
+         WHERE id = ? AND status IN (4, 5, 6, 7)
+        """;
+
+    private static final String CLEAR_ALL_STATE = "DELETE FROM varde.flow_state WHERE run_id = ?";
+
+    private static final String TRUNCATE_EVENTS_AFTER = """
+        DELETE FROM varde.flow_event
+         WHERE run_id = ? AND generation = ?
+           AND (
+                (branch_path = '' AND seq > ?)
+                OR (branch_path <> '' AND split_part(branch_path, '/', 1)::integer > ?)
+           )
+        """;
+
+    private static final String UNCONSUME_SIGNALS_AFTER = """
+        UPDATE varde.flow_signal
+           SET consumed_at = NULL, consumed_seq = NULL
+         WHERE run_id = ? AND consumed_seq IS NOT NULL AND consumed_seq > ?
         """;
 
     private final DataSource dataSource;
@@ -237,16 +406,33 @@ final class FlowStore {
     record NewRun(UUID id, String workflow, String businessKey, short uniquenessMode, @Nullable Long uniqueWindowMs,
                   int version, CheckpointValues.Stored input, Instant now) {}
 
+    /** A new child run as inserted by {@link #insertChildRun}. */
+    record NewChildRun(UUID id, String workflow, String businessKey, short uniquenessMode, @Nullable Long uniqueWindowMs,
+                       int version, UUID parentRunId, String parentBranchPath, int parentSeq, short onParentCancel,
+                       CheckpointValues.Stored input, Instant now) {}
+
     /** A run's identity. */
     record RunRef(UUID id, String workflow, String businessKey) {}
 
+    /** A parent run to wake when a child reaches a terminal state. */
+    record ParentRef(UUID id, String workflow, RunStatus status) {}
+
+    /** Outcome of {@link #finish} or {@link #terminate}. */
+    record FinishResult(boolean finished, @Nullable ParentRef parent) {}
+
     /** What an activation starts from. */
     @SuppressWarnings("ArrayRecordComponent")
-    record Activation(long activation, int generation, int version, String businessKey, boolean cancelRequested,
-                      @Nullable String cancelReason, String inputContentType, byte[] input) {}
+    record Activation(long activation, int generation, RunStatus status, int version, String businessKey,
+                      boolean cancelRequested, @Nullable String cancelReason, String inputContentType, byte[] input,
+                      @Nullable FlowError error) {
+        boolean compensating() {
+            return status == RunStatus.COMPENSATING;
+        }
+    }
 
     /** A journal entry. */
-    record Event(int seq, EventKind kind, String name, CheckpointValues.Stored value) {}
+    record Event(int seq, EventKind kind, String name, short status, CheckpointValues.Stored value,
+                 @Nullable FlowError error) {}
 
     /** A finished or current run as {@link RunHandle} reads it. */
     @SuppressWarnings("ArrayRecordComponent")
@@ -287,6 +473,31 @@ final class FlowStore {
             ps.setBytes(8, run.input().payload());
             ps.setTimestamp(9, Timestamp.from(run.now()));
             ps.setTimestamp(10, Timestamp.from(run.now()));
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    /** Inserts a child run linked to {@code run.parentRunId()}; false when another run claims its key. */
+    boolean insertChildRun(Connection conn, NewChildRun run) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(INSERT_CHILD_RUN))) {
+            ps.setObject(1, run.id());
+            ps.setString(2, run.workflow());
+            ps.setString(3, run.businessKey());
+            ps.setShort(4, run.uniquenessMode());
+            if (run.uniqueWindowMs() != null) {
+                ps.setLong(5, run.uniqueWindowMs());
+            } else {
+                ps.setNull(5, Types.BIGINT);
+            }
+            ps.setInt(6, run.version());
+            ps.setObject(7, run.parentRunId());
+            ps.setString(8, run.parentBranchPath());
+            ps.setInt(9, run.parentSeq());
+            ps.setShort(10, run.onParentCancel());
+            ps.setString(11, run.input().contentType());
+            ps.setBytes(12, run.input().payload());
+            ps.setTimestamp(13, Timestamp.from(run.now()));
+            ps.setTimestamp(14, Timestamp.from(run.now()));
             return ps.executeUpdate() == 1;
         }
     }
@@ -335,41 +546,52 @@ final class FlowStore {
                     return null;
                 }
                 byte[] input = rs.getBytes("input_payload");
+                String errorType = rs.getString("error_type");
+                FlowError error = errorType == null ? null
+                    : new FlowError(errorType, rs.getString("error_message"), rs.getString("error_stack"));
                 return new Activation(
                     rs.getLong("activation"),
                     rs.getInt("generation"),
+                    RunStatus.of(rs.getShort("status")),
                     rs.getInt("workflow_version"),
                     rs.getString("business_key"),
                     rs.getBoolean("cancel_requested"),
                     rs.getString("cancel_reason"),
                     rs.getString("input_content_type"),
-                    input != null ? input : new byte[0]);
+                    input != null ? input : new byte[0],
+                    error);
             }
         }
     }
 
-    Map<Integer, Event> loadEvents(UUID runId, int generation) throws SQLException {
-        Map<Integer, Event> events = new HashMap<>();
+    Map<String, Map<Integer, Event>> loadEvents(UUID runId, int generation) throws SQLException {
+        Map<String, Map<Integer, Event>> byBranch = new HashMap<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(LOAD_EVENTS))) {
             ps.setObject(1, runId);
             ps.setInt(2, generation);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
+                    String branchPath = rs.getString("branch_path");
                     byte[] payload = rs.getBytes("payload");
                     String contentType = rs.getString("content_type");
+                    String errorType = rs.getString("error_type");
+                    FlowError error = errorType == null ? null
+                        : new FlowError(errorType, rs.getString("error_message"), rs.getString("error_stack"));
                     Event event = new Event(
                         rs.getInt("seq"),
                         EventKind.of(rs.getShort("kind")),
                         rs.getString("name"),
+                        rs.getShort("status"),
                         new CheckpointValues.Stored(rs.getString("value_type"),
                             contentType != null ? contentType : CheckpointValues.VOID,
-                            payload != null ? payload : new byte[0]));
-                    events.put(event.seq(), event);
+                            payload != null ? payload : new byte[0]),
+                        error);
+                    byBranch.computeIfAbsent(branchPath, _ -> new HashMap<>()).put(event.seq(), event);
                 }
             }
         }
-        return events;
+        return byBranch;
     }
 
     /** Runs the fence of an activation on {@code conn}; false when a newer activation took over. */
@@ -382,19 +604,28 @@ final class FlowStore {
         }
     }
 
-    void insertEvent(Connection conn, UUID runId, int generation, int seq, EventKind kind, String name,
-                     CheckpointValues.Stored value, long durationMs, Instant now) throws SQLException {
+    void insertEvent(Connection conn, UUID runId, int generation, String branchPath, int seq, EventKind kind,
+                     String name, CheckpointValues.Stored value, long durationMs, Instant now) throws SQLException {
+        insertEvent(conn, runId, generation, branchPath, seq, kind, name, (short) 0, value, null, durationMs, now);
+    }
+
+    void insertEvent(Connection conn, UUID runId, int generation, String branchPath, int seq, EventKind kind,
+                     String name, short status, CheckpointValues.Stored value, @Nullable FlowError error,
+                     long durationMs, Instant now) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(render(INSERT_EVENT))) {
             ps.setObject(1, runId);
             ps.setInt(2, generation);
-            ps.setInt(3, seq);
-            ps.setShort(4, kind.code());
-            ps.setString(5, name);
-            ps.setString(6, value.valueType());
-            ps.setString(7, value.contentType());
-            ps.setBytes(8, value.payload());
-            ps.setInt(9, (int) Math.min(Integer.MAX_VALUE, Math.max(0, durationMs)));
-            ps.setTimestamp(10, Timestamp.from(now));
+            ps.setString(3, branchPath);
+            ps.setInt(4, seq);
+            ps.setShort(5, kind.code());
+            ps.setString(6, name);
+            ps.setShort(7, status);
+            ps.setString(8, value.valueType());
+            ps.setString(9, value.contentType());
+            ps.setBytes(10, value.payload());
+            ps.setString(11, error != null ? toJson(error) : null);
+            ps.setInt(12, (int) Math.min(Integer.MAX_VALUE, Math.max(0, durationMs)));
+            ps.setTimestamp(13, Timestamp.from(now));
             ps.executeUpdate();
         }
     }
@@ -550,9 +781,71 @@ final class FlowStore {
         }
     }
 
-    /** Finishes the run as completed (with {@code output}) or failed (with {@code error}); false when fenced out. */
-    boolean finish(UUID runId, long activation, RunStatus status, CheckpointValues.@Nullable Stored output,
-                   @Nullable FlowError error, Instant now, Instant expiresAt) throws SQLException {
+    /** Transitions the run to COMPENSATING, resetting failed_activations for compensation retries; false when fenced out. */
+    boolean beginCompensation(UUID runId, long activation, int generation, @Nullable FlowError forwardError,
+                              Instant now) throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = conn.prepareStatement(render(BEGIN_COMPENSATION))) {
+                    ps.setString(1, forwardError != null ? toJson(forwardError) : null);
+                    ps.setTimestamp(2, Timestamp.from(now));
+                    ps.setObject(3, runId);
+                    ps.setLong(4, activation);
+                    if (ps.executeUpdate() != 1) {
+                        conn.rollback();
+                        return false;
+                    }
+                }
+                if (forwardError != null) {
+                    insertEvent(conn, runId, generation, "comp", 0, EventKind.STEP, "forward-error",
+                        (short) 1, CheckpointValues.voidResult(), forwardError, 0, now);
+                }
+                conn.commit();
+                return true;
+            } catch (SQLException | RuntimeException | Error e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                throw e;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        }
+    }
+
+    /** Marks the run COMPENSATION_FAILED; false when fenced out. */
+    boolean compensationFailed(UUID runId, long activation, FlowError error, Instant now) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(COMPENSATION_FAILED))) {
+            ps.setString(1, toJson(error));
+            ps.setTimestamp(2, Timestamp.from(now));
+            ps.setObject(3, runId);
+            ps.setLong(4, activation);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    /** Advances the run to the next journal generation with new input; false when fenced out. */
+    boolean continueAsNew(UUID runId, long activation, CheckpointValues.Stored nextInput, Instant now)
+        throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(CONTINUE_AS_NEW))) {
+            ps.setString(1, nextInput.contentType());
+            ps.setBytes(2, nextInput.payload());
+            ps.setTimestamp(3, Timestamp.from(now));
+            ps.setObject(4, runId);
+            ps.setLong(5, activation);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    /** Finishes the run as completed (with {@code output}) or failed (with {@code error}); reports any parent to wake. */
+    FinishResult finish(UUID runId, long activation, RunStatus status, CheckpointValues.@Nullable Stored output,
+                        @Nullable FlowError error, Instant now, Instant expiresAt) throws SQLException {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(FINISH))) {
             ps.setShort(1, status.code());
@@ -567,9 +860,21 @@ final class FlowStore {
             ps.setLong(10, activation);
             ps.setString(11, doneChannel);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next();
+                return readFinishResult(rs);
             }
         }
+    }
+
+    private static FinishResult readFinishResult(ResultSet rs) throws SQLException {
+        if (!rs.next()) {
+            return new FinishResult(false, null);
+        }
+        UUID parentId = rs.getObject("parent_id", UUID.class);
+        if (parentId == null) {
+            return new FinishResult(true, null);
+        }
+        return new FinishResult(true, new ParentRef(parentId, rs.getString("parent_workflow"),
+            RunStatus.of(rs.getShort("parent_status"))));
     }
 
     @Nullable Result readResult(UUID runId) throws SQLException {
@@ -615,6 +920,30 @@ final class FlowStore {
         }
     }
 
+    /** Marks all open propagating descendants of {@code parentRunId} for cancellation and returns them. */
+    List<RunRef> propagateCancel(Connection conn, UUID parentRunId, @Nullable String reason, Instant now)
+        throws SQLException {
+        List<RunRef> cancelled = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(render(PROPAGATE_CANCEL))) {
+            ps.setObject(1, parentRunId);
+            ps.setString(2, reason);
+            ps.setTimestamp(3, Timestamp.from(now));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    cancelled.add(new RunRef(rs.getObject("id", UUID.class), rs.getString("workflow_name"),
+                        rs.getString("business_key")));
+                }
+            }
+        }
+        return cancelled;
+    }
+
+    List<RunRef> propagateCancel(UUID parentRunId, @Nullable String reason, Instant now) throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            return propagateCancel(conn, parentRunId, reason, now);
+        }
+    }
+
     boolean isCancelRequested(UUID runId) throws SQLException {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(IS_CANCEL_REQUESTED))) {
@@ -643,6 +972,310 @@ final class FlowStore {
             ps.setInt(2, limit);
             return ps.executeUpdate();
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin queries and mutations
+    // -------------------------------------------------------------------------
+
+    FlowAdmin.@Nullable RunInfo readRunInfo(UUID runId) throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            return readRunInfo(conn, runId);
+        }
+    }
+
+    FlowAdmin.@Nullable RunInfo readRunInfo(Connection conn, UUID runId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(READ_RUN_INFO))) {
+            ps.setObject(1, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? mapRunInfo(rs) : null;
+            }
+        }
+    }
+
+    List<FlowAdmin.RunInfo> readChildren(UUID parentRunId) throws SQLException {
+        List<FlowAdmin.RunInfo> result = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(READ_CHILDREN))) {
+            ps.setObject(1, parentRunId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(mapRunInfo(rs));
+                }
+            }
+        }
+        return result;
+    }
+
+    List<FlowAdmin.RunInfo> listRuns(FlowAdmin.RunQuery query) throws SQLException {
+        List<Object> params = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("SELECT ").append(RUN_INFO_COLUMNS).append(" FROM varde.flow_run");
+        appendRunQueryWhere(sql, params, query);
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?");
+        params.add(query.limit());
+        params.add(query.offset());
+
+        List<FlowAdmin.RunInfo> result = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(sql.toString()))) {
+            bindParams(conn, ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(mapRunInfo(rs));
+                }
+            }
+        }
+        return result;
+    }
+
+    long countRuns(FlowAdmin.RunQuery query) throws SQLException {
+        List<Object> params = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("SELECT count(*) FROM varde.flow_run");
+        appendRunQueryWhere(sql, params, query);
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(sql.toString()))) {
+            bindParams(conn, ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+    }
+
+    Map<RunStatus, Long> statusCounts(@Nullable String workflowName) throws SQLException {
+        Map<RunStatus, Long> counts = new java.util.EnumMap<>(RunStatus.class);
+        String sql = workflowName == null ? STATUS_COUNTS_ALL : STATUS_COUNTS_BY_WORKFLOW;
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(sql))) {
+            if (workflowName != null) {
+                ps.setString(1, workflowName);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    counts.put(RunStatus.of(rs.getShort(1)), rs.getLong(2));
+                }
+            }
+        }
+        return counts;
+    }
+
+    List<FlowAdmin.JournalEntry> readJournal(UUID runId, int generation) throws SQLException {
+        List<FlowAdmin.JournalEntry> entries = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(READ_JOURNAL))) {
+            ps.setObject(1, runId);
+            ps.setInt(2, generation);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String errType = rs.getString("error_type");
+                    FlowError error = errType == null ? null
+                        : new FlowError(errType, rs.getString("error_message"), rs.getString("error_stack"));
+                    int durRaw = rs.getInt("duration_ms");
+                    Integer durationMs = rs.wasNull() ? null : durRaw;
+                    entries.add(new FlowAdmin.JournalEntry(
+                        rs.getInt("generation"),
+                        rs.getString("branch_path"),
+                        rs.getInt("seq"),
+                        EventKind.of(rs.getShort("kind")),
+                        rs.getString("name"),
+                        rs.getShort("status"),
+                        rs.getInt("attempt"),
+                        rs.getString("value_type"),
+                        rs.getString("content_type"),
+                        rs.getInt("payload_bytes"),
+                        error,
+                        durationMs,
+                        rs.getTimestamp("created_at").toInstant()));
+                }
+            }
+        }
+        return entries;
+    }
+
+    List<FlowAdmin.SignalInfo> readSignals(UUID runId) throws SQLException {
+        List<FlowAdmin.SignalInfo> signals = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(READ_SIGNALS))) {
+            ps.setObject(1, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp consumedAt = rs.getTimestamp("consumed_at");
+                    int consumedSeqRaw = rs.getInt("consumed_seq");
+                    Integer consumedSeq = rs.wasNull() ? null : consumedSeqRaw;
+                    signals.add(new FlowAdmin.SignalInfo(
+                        rs.getLong("id"),
+                        rs.getString("signal_name"),
+                        rs.getString("dedup_key"),
+                        rs.getString("content_type"),
+                        rs.getInt("payload_bytes"),
+                        rs.getTimestamp("received_at").toInstant(),
+                        consumedAt != null ? consumedAt.toInstant() : null,
+                        consumedSeq));
+                }
+            }
+        }
+        return signals;
+    }
+
+    List<FlowAdmin.StateEntry> readStateEntries(UUID runId) throws SQLException {
+        List<FlowAdmin.StateEntry> entries = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(READ_STATE_ENTRIES))) {
+            ps.setObject(1, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    entries.add(new FlowAdmin.StateEntry(
+                        rs.getString("state_key"),
+                        rs.getString("content_type"),
+                        rs.getInt("payload_bytes"),
+                        rs.getTimestamp("updated_at").toInstant()));
+                }
+            }
+        }
+        return entries;
+    }
+
+    FinishResult terminate(Connection conn, UUID runId, @Nullable String reason, Instant now, Instant expiresAt)
+        throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(TERMINATE))) {
+            ps.setString(1, reason);
+            ps.setTimestamp(2, Timestamp.from(now));
+            ps.setTimestamp(3, Timestamp.from(now));
+            ps.setTimestamp(4, Timestamp.from(expiresAt));
+            ps.setTimestamp(5, Timestamp.from(now));
+            ps.setObject(6, runId);
+            ps.setString(7, doneChannel);
+            try (ResultSet rs = ps.executeQuery()) {
+                return readFinishResult(rs);
+            }
+        }
+    }
+
+    boolean revive(Connection conn, UUID runId, RunStatus expected, RunStatus target, Instant now) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(REVIVE))) {
+            ps.setShort(1, target.code());
+            ps.setTimestamp(2, Timestamp.from(now));
+            ps.setObject(3, runId);
+            ps.setShort(4, expected.code());
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    boolean reopen(Connection conn, UUID runId, boolean nextGeneration, Instant now) throws SQLException {
+        String sql = nextGeneration ? REOPEN_NEXT_GEN : REOPEN_SAME_GEN;
+        try (PreparedStatement ps = conn.prepareStatement(render(sql))) {
+            ps.setTimestamp(1, Timestamp.from(now));
+            ps.setObject(2, runId);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    void clearAllState(Connection conn, UUID runId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(CLEAR_ALL_STATE))) {
+            ps.setObject(1, runId);
+            ps.executeUpdate();
+        }
+    }
+
+    void truncateEventsAfter(Connection conn, UUID runId, int generation, int upToSeq) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(TRUNCATE_EVENTS_AFTER))) {
+            ps.setObject(1, runId);
+            ps.setInt(2, generation);
+            ps.setInt(3, upToSeq);
+            ps.setInt(4, upToSeq);
+            ps.executeUpdate();
+        }
+    }
+
+    void unconsumeSignalsAfter(Connection conn, UUID runId, int upToSeq) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(render(UNCONSUME_SIGNALS_AFTER))) {
+            ps.setObject(1, runId);
+            ps.setInt(2, upToSeq);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void appendRunQueryWhere(StringBuilder sql, List<Object> params, FlowAdmin.RunQuery query) {
+        List<String> clauses = new ArrayList<>();
+        if (query.workflowName() != null) {
+            clauses.add("workflow_name = ?");
+            params.add(query.workflowName());
+        }
+        if (!query.statuses().isEmpty()) {
+            clauses.add("status = ANY (?)");
+            Short[] codes = query.statuses().stream().map(RunStatus::code).toArray(Short[]::new);
+            params.add(codes);
+        }
+        if (query.businessKey() != null) {
+            clauses.add("business_key = ?");
+            params.add(query.businessKey());
+        }
+        if (query.businessKeyPrefix() != null) {
+            clauses.add("business_key LIKE ? ESCAPE '\\'");
+            params.add(escapeLike(query.businessKeyPrefix()) + "%");
+        }
+        if (query.parentRunId() != null) {
+            clauses.add("parent_run_id = ?");
+            params.add(query.parentRunId());
+        }
+        if (query.createdAfter() != null) {
+            clauses.add("created_at >= ?");
+            params.add(query.createdAfter());
+        }
+        if (query.createdBefore() != null) {
+            clauses.add("created_at < ?");
+            params.add(query.createdBefore());
+        }
+        if (!clauses.isEmpty()) {
+            sql.append(" WHERE ").append(String.join(" AND ", clauses));
+        }
+    }
+
+    private static String escapeLike(String prefix) {
+        return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static void bindParams(Connection conn, PreparedStatement ps, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            Object p = params.get(i);
+            int idx = i + 1;
+            switch (p) {
+                case String s -> ps.setString(idx, s);
+                case Integer n -> ps.setInt(idx, n);
+                case UUID u -> ps.setObject(idx, u);
+                case Instant t -> ps.setTimestamp(idx, Timestamp.from(t));
+                case Short[] arr -> ps.setArray(idx, conn.createArrayOf("smallint", arr));
+                default -> ps.setObject(idx, p);
+            }
+        }
+    }
+
+    private static FlowAdmin.RunInfo mapRunInfo(ResultSet rs) throws SQLException {
+        String errorType = rs.getString("error_type");
+        FlowError error = errorType == null ? null
+            : new FlowError(errorType, rs.getString("error_message"), rs.getString("error_stack"));
+        int parentSeqRaw = rs.getInt("parent_seq");
+        Integer parentSeq = rs.wasNull() ? null : parentSeqRaw;
+        Timestamp finishedAt = rs.getTimestamp("finished_at");
+        Timestamp expiresAt = rs.getTimestamp("expires_at");
+        return new FlowAdmin.RunInfo(
+            rs.getObject("id", UUID.class),
+            rs.getString("workflow_name"),
+            rs.getString("business_key"),
+            RunStatus.of(rs.getShort("status")),
+            rs.getLong("activation"),
+            rs.getInt("generation"),
+            rs.getInt("workflow_version"),
+            rs.getObject("parent_run_id", UUID.class),
+            rs.getString("parent_branch_path"),
+            parentSeq,
+            rs.getBoolean("cancel_requested"),
+            rs.getString("cancel_reason"),
+            rs.getInt("failed_activations"),
+            error,
+            rs.getTimestamp("created_at").toInstant(),
+            rs.getTimestamp("updated_at").toInstant(),
+            finishedAt != null ? finishedAt.toInstant() : null,
+            expiresAt != null ? expiresAt.toInstant() : null);
     }
 
     // -------------------------------------------------------------------------

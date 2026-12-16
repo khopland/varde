@@ -2,6 +2,7 @@ package io.github.khopland.varde.flow;
 
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.function.Function;
 
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
@@ -20,7 +21,8 @@ record FlowRuntime(
     InstantSource clock,
     TransactionBinding transactionBinding,
     @Nullable Varde varde,
-    RunWatcher watcher
+    RunWatcher watcher,
+    Function<String, @Nullable WorkflowDefinition<?, ?>> definitionLookup
 ) {
 
     Instant now() {
@@ -29,5 +31,9 @@ record FlowRuntime(
 
     PayloadCodecs codecsFor(Task<?> task) {
         return checkpointCodecs.codecsFor(task, engineCodecs);
+    }
+
+    @Nullable WorkflowDefinition<?, ?> definition(String name) {
+        return definitionLookup.apply(name);
     }
 }

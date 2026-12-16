@@ -1,0 +1,245 @@
+package io.github.khopland.varde.flow;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
+import io.github.khopland.varde.junit.VardeExtension;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.json.JsonMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class FlowAdminTest {
+
+    static final WorkflowRef<String, String> ORDERS = WorkflowRef.of("orders", String.class, String.class);
+    static final SignalRef<String> APPROVAL = SignalRef.of("approval", String.class);
+    static final StateKey<String> PHASE = StateKey.of("phase", String.class);
+
+    private final AtomicReference<WorkflowHandler<String, String>> body = new AtomicReference<>((flow, in) -> in);
+
+    private final VardeFlows flows = VardeFlows.builder()
+        .workflow(ORDERS,
+            WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
+            (flow, in) -> body.get().run(flow, in))
+        .build();
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create()
+        .manualProcessing()
+        .configure(b -> b
+            .codecs(new JacksonPayloadCodecs(JsonMapper.builder().build()))
+            .configure(flows));
+
+    private FlowTester tester;
+    private FlowAdmin admin;
+
+    @BeforeEach
+    void setUp() {
+        tester = FlowTester.of(flows, ext.tester());
+        admin = flows.admin();
+    }
+
+    @Test
+    void listsFiltersCountsAndInspectsRunsJournalSignalsAndState() throws Exception {
+        body.set((flow, in) -> {
+            flow.publish(PHASE, "awaiting");
+            String who = flow.await(APPROVAL);
+            String res = flow.step("finalize", () -> in + ":" + who);
+            flow.publish(PHASE, "done");
+            return res;
+        });
+
+        RunHandle<String> r1 = tester.start(ORDERS, "order-1", "a");
+        RunHandle<String> r2 = tester.start(ORDERS, "order-2", "b");
+        RunHandle<String> r3 = tester.start(ORDERS, "other-1", "c");
+
+        tester.drive(r1);
+        tester.drive(r2);
+        tester.drive(r3);
+
+        r1.signal(APPROVAL, "alice", "sig-1");
+        tester.runToEnd(r1);
+
+        assertThat(admin.registeredWorkflows()).containsExactly("orders");
+        assertThat(admin.statusCounts("orders"))
+            .containsEntry(RunStatus.COMPLETED, 1L)
+            .containsEntry(RunStatus.WAITING, 2L);
+
+        FlowAdmin.RunQuery waitingOrders = FlowAdmin.RunQuery.builder()
+            .workflowName("orders")
+            .status(RunStatus.WAITING)
+            .businessKeyPrefix("order-")
+            .build();
+        assertThat(admin.countRuns(waitingOrders)).isEqualTo(1L);
+        assertThat(admin.runs(waitingOrders)).extracting(FlowAdmin.RunInfo::businessKey)
+            .containsExactly("order-2");
+
+        FlowAdmin.RunInfo info = admin.run(r1.id()).orElseThrow();
+        assertThat(info.status()).isEqualTo(RunStatus.COMPLETED);
+        assertThat(info.generation()).isZero();
+        assertThat(info.finishedAt()).isNotNull();
+
+        List<FlowAdmin.JournalEntry> journal = admin.journal(r1.id());
+        assertThat(journal).extracting(FlowAdmin.JournalEntry::kind)
+            .containsExactly(EventKind.STATE, EventKind.WAIT_ANY, EventKind.SIGNAL, EventKind.STEP, EventKind.STATE);
+
+        List<FlowAdmin.SignalInfo> signals = admin.signals(r1.id());
+        assertThat(signals).hasSize(1);
+        assertThat(signals.getFirst().signalName()).isEqualTo("approval");
+        assertThat(signals.getFirst().dedupKey()).isEqualTo("sig-1");
+        assertThat(signals.getFirst().consumedAt()).isNotNull();
+        assertThat(signals.getFirst().consumedSeq()).isEqualTo(3);
+
+        List<FlowAdmin.StateEntry> state = admin.state(r1.id());
+        assertThat(state).extracting(FlowAdmin.StateEntry::stateKey).containsExactly("phase");
+    }
+
+    @Test
+    void terminateEndsWaitingRunAndPreventsFurtherActivations() {
+        body.set((flow, in) -> {
+            flow.await(APPROVAL);
+            return "done";
+        });
+
+        RunHandle<String> run = tester.start(ORDERS, "term-1", "x");
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
+
+        assertThat(admin.terminate(run.id(), "operator stop")).isTrue();
+        assertThat(admin.terminate(run.id(), "again")).isFalse();
+
+        assertThat(run.status()).isEqualTo(RunStatus.TERMINATED);
+        assertThat(run.outcome()).contains(new RunOutcome.Terminated<>("operator stop"));
+        assertThatThrownBy(() -> run.await(Duration.ofSeconds(1)))
+            .isInstanceOf(FlowFailedException.class)
+            .hasMessageContaining("operator stop");
+    }
+
+    @Test
+    void reviveResumesStuckRunAfterFix() {
+        AtomicBoolean broken = new AtomicBoolean(false);
+        body.set((flow, in) -> {
+            if (broken.get()) {
+                flow.step("wrong-name", () -> "oops");
+            } else {
+                flow.step("first", () -> "ok");
+            }
+            flow.sleep(Duration.ofMinutes(5));
+            return flow.step("second", () -> in + "-done");
+        });
+
+        RunHandle<String> run = tester.start(ORDERS, "stuck-1", "v");
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
+
+        // Diverge code so replay gets stuck.
+        broken.set(true);
+        tester.advance(Duration.ofMinutes(6));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.STUCK);
+        assertThat(admin.run(run.id()).orElseThrow().error()).isNotNull();
+
+        // Deploy fix and revive via FlowAdmin.
+        broken.set(false);
+        assertThat(admin.revive(run.id())).isTrue();
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("v-done"));
+    }
+
+    @Test
+    void retryFromFailureReplaysCompletedStepsAndRetriesFailedStep() {
+        AtomicInteger step1Calls = new AtomicInteger();
+        AtomicBoolean failStep2 = new AtomicBoolean(true);
+
+        body.set((flow, in) -> {
+            String a = flow.step("step-1", () -> {
+                step1Calls.incrementAndGet();
+                return "A";
+            });
+            String b = flow.step("step-2", () -> {
+                if (failStep2.get()) {
+                    throw new IllegalStateException("downstream down");
+                }
+                return "B";
+            });
+            return a + b;
+        });
+
+        RunHandle<String> run = tester.start(ORDERS, "retry-1", "x");
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(step1Calls.get()).isEqualTo(1);
+
+        failStep2.set(false);
+        assertThat(admin.retryFromFailure(run.id())).isTrue();
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("AB"));
+        assertThat(step1Calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void rerunFromStartIncrementsGenerationClearsStateAndPreservesAuditJournal() {
+        AtomicInteger step1Calls = new AtomicInteger();
+        AtomicBoolean shouldFail = new AtomicBoolean(true);
+
+        body.set((flow, in) -> {
+            int n = flow.step("step-1", step1Calls::incrementAndGet);
+            if (shouldFail.get()) {
+                flow.publish(PHASE, "failed-attempt");
+                throw new IllegalStateException("boom");
+            }
+            return "gen-" + n;
+        });
+
+        RunHandle<String> run = tester.start(ORDERS, "rerun-1", "x");
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(run.query(PHASE)).contains("failed-attempt");
+
+        shouldFail.set(false);
+        assertThat(admin.rerunFromStart(run.id())).isTrue();
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("gen-2"));
+
+        FlowAdmin.RunInfo info = admin.run(run.id()).orElseThrow();
+        assertThat(info.generation()).isEqualTo(1);
+        assertThat(run.query(PHASE)).isEmpty();
+        assertThat(admin.journal(run.id(), 0)).hasSize(2);
+        assertThat(admin.journal(run.id(), 1)).hasSize(1);
+    }
+
+    @Test
+    void resetToSeqTruncatesJournalAndUnconsumesLaterSignals() {
+        AtomicInteger step1Calls = new AtomicInteger();
+        AtomicBoolean failAfterSignal = new AtomicBoolean(true);
+
+        body.set((flow, in) -> {
+            String first = flow.step("step-1", () -> {
+                step1Calls.incrementAndGet();
+                return "S1";
+            });
+            String sig = flow.await(APPROVAL);
+            String last = flow.step("step-2", () -> {
+                if (failAfterSignal.get()) {
+                    throw new IllegalStateException("bad processing");
+                }
+                return first + "+" + sig;
+            });
+            return last;
+        });
+
+        RunHandle<String> run = tester.start(ORDERS, "reset-1", "x");
+        tester.drive(run);
+        run.signal(APPROVAL, "yes");
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(step1Calls.get()).isEqualTo(1);
+
+        // Keep seq 1 (step-1), discard seq 2 (WAIT_ANY) and seq 3 (SIGNAL), un-consume signal.
+        failAfterSignal.set(false);
+        assertThat(admin.resetToSeq(run.id(), 1)).isTrue();
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("S1+yes"));
+        assertThat(step1Calls.get()).isEqualTo(1);
+    }
+}

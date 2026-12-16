@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -13,6 +14,7 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.flow.FlowFn.ThrowingBiFunction;
 import io.github.khopland.varde.flow.FlowFn.ThrowingConsumer;
 import io.github.khopland.varde.flow.FlowFn.ThrowingFunction;
 import io.github.khopland.varde.flow.FlowFn.ThrowingRunnable;
@@ -125,11 +127,20 @@ public interface Flow {
     /** Like {@link #step(String, ThrowingSupplier)}, storing and replaying the result as {@code type}. */
     <T> T step(String name, TypeRef<T> type, ThrowingSupplier<T> action) throws Exception;
 
+    /** Like {@link #step(String, ThrowingSupplier)} with per-step retry, timeout, and catchable failure options. */
+    <T> T step(String name, StepOptions options, ThrowingSupplier<T> action) throws Exception;
+
+    /** Like {@link #step(String, TypeRef, ThrowingSupplier)} with per-step options. */
+    <T> T step(String name, StepOptions options, TypeRef<T> type, ThrowingSupplier<T> action) throws Exception;
+
     /** A step without a result named {@code "run"}. */
     void run(ThrowingRunnable action) throws Exception;
 
     /** Runs {@code action} once per run; replays skip it. */
     void run(String name, ThrowingRunnable action) throws Exception;
+
+    /** Like {@link #run(String, ThrowingRunnable)} with per-step retry, timeout, and catchable failure options. */
+    void run(String name, StepOptions options, ThrowingRunnable action) throws Exception;
 
     /** A step named {@code "call"}; see {@link #call(String, ThrowingFunction)}. */
     <T> T call(ThrowingFunction<String, T> action) throws Exception;
@@ -287,4 +298,119 @@ public interface Flow {
      * entry so replays return the recorded {@link PushResult} without pushing again.
      */
     <T> PushResult push(TaskDraft<T> draft);
+
+    // -------------------------------------------------------------------------
+    // Parallel execution (fan-out / fan-in)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Runs every branch concurrently on virtual threads, each with its own scoped {@link Flow} journal
+     * ({@code branch_path}), and returns their results in input order. Completed steps in one branch survive retries
+     * or parks in sibling branches.
+     */
+    <T> List<T> all(List<ThrowingFunction<Flow, T>> branches) throws Exception;
+
+    /**
+     * Maps {@code items} concurrently with a default concurrency bound of 16, returning results in input order.
+     * See {@link #mapParallel(List, int, ThrowingBiFunction)}.
+     */
+    default <A, B> List<B> mapParallel(List<A> items, ThrowingBiFunction<Flow, A, B> mapper) throws Exception {
+        return mapParallel(items, 16, mapper);
+    }
+
+    /**
+     * Maps {@code items} concurrently on virtual threads (at most {@code maxConcurrency} at once), each item with its
+     * own scoped {@link Flow} journal, and returns results in input order.
+     */
+    <A, B> List<B> mapParallel(List<A> items, int maxConcurrency, ThrowingBiFunction<Flow, A, B> mapper)
+        throws Exception;
+
+    /**
+     * Runs {@code branches} concurrently and returns the result of the first branch to complete. The winning branch
+     * index is recorded in the journal so replays deterministically return the same winner.
+     */
+    <T> @Nullable T race(List<ThrowingFunction<Flow, T>> branches) throws Exception;
+
+    // -------------------------------------------------------------------------
+    // Child workflows
+    // -------------------------------------------------------------------------
+
+    /** Starts a child workflow run linked to this parent run with default {@link ChildOptions}. */
+    default <I, O> ChildHandle<O> startChild(Workflow<I, O> child, @Nullable I input) {
+        return startChild(Objects.requireNonNull(child, "child").ref(), input, ChildOptions.defaults());
+    }
+
+    /** Starts a child workflow run linked to this parent run with {@code options}. */
+    default <I, O> ChildHandle<O> startChild(Workflow<I, O> child, @Nullable I input, ChildOptions options) {
+        return startChild(Objects.requireNonNull(child, "child").ref(), input, options);
+    }
+
+    /** Starts a child workflow run linked to this parent run with default {@link ChildOptions}. */
+    default <I, O> ChildHandle<O> startChild(WorkflowRef<I, O> child, @Nullable I input) {
+        return startChild(child, input, ChildOptions.defaults());
+    }
+
+    /**
+     * Starts a child workflow run atomically with a journal entry so replays return the same {@link ChildHandle}
+     * without starting a second child.
+     */
+    <I, O> ChildHandle<O> startChild(WorkflowRef<I, O> child, @Nullable I input, ChildOptions options);
+
+    /**
+     * Waits until {@code child} reaches a terminal state and returns its {@link RunOutcome}, recording the outcome
+     * in the parent's journal for deterministic replay.
+     */
+    <O> RunOutcome<O> awaitChildOutcome(ChildHandle<O> child);
+
+    /**
+     * Waits until {@code child} completes and returns its output, or throws {@link FlowFailedException} if the child
+     * failed, was cancelled, or was terminated.
+     */
+    <O> @Nullable O awaitChild(ChildHandle<O> child);
+
+    /** Convenience for {@code awaitChild(startChild(child, input))}. */
+    default <I, O> @Nullable O runChild(Workflow<I, O> child, @Nullable I input) {
+        return awaitChild(startChild(child, input));
+    }
+
+    /** Convenience for {@code awaitChild(startChild(child, input, options))}. */
+    default <I, O> @Nullable O runChild(Workflow<I, O> child, @Nullable I input, ChildOptions options) {
+        return awaitChild(startChild(child, input, options));
+    }
+
+    /** Convenience for {@code awaitChild(startChild(child, input))}. */
+    default <I, O> @Nullable O runChild(WorkflowRef<I, O> child, @Nullable I input) {
+        return awaitChild(startChild(child, input));
+    }
+
+    /** Convenience for {@code awaitChild(startChild(child, input, options))}. */
+    default <I, O> @Nullable O runChild(WorkflowRef<I, O> child, @Nullable I input, ChildOptions options) {
+        return awaitChild(startChild(child, input, options));
+    }
+
+    // -------------------------------------------------------------------------
+    // Sagas / compensations
+    // -------------------------------------------------------------------------
+
+    /**
+     * Registers a compensation action to run in reverse (LIFO) order if this run fails terminally or is cancelled.
+     *
+     * <p>Each compensation runs at most once and is recorded in the journal ({@link EventKind#COMPENSATION}), so a
+     * crash or retry mid-compensation skips actions that already succeeded. If a compensation exhausts retries, the
+     * run enters {@link RunStatus#COMPENSATION_FAILED} and can be resumed with {@link FlowAdmin#revive(UUID)}.
+     */
+    void compensate(String name, ThrowingRunnable action);
+
+    // -------------------------------------------------------------------------
+    // Continue-as-new
+    // -------------------------------------------------------------------------
+
+    /**
+     * Restarts this run in a fresh journal generation with {@code nextInput}, keeping the same {@link #runId()},
+     * {@link #businessKey()}, and any unconsumed signals.
+     *
+     * <p>Use this in long-running entity or loop workflows so the journal stays bounded. This method never returns
+     * normally.
+     */
+    void continueAsNew(@Nullable Object nextInput);
 }

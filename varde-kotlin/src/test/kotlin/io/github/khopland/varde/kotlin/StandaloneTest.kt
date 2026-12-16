@@ -5,6 +5,7 @@ import io.github.khopland.varde.feed.source.CursorCodec
 import io.github.khopland.varde.feed.source.CursorSource
 import io.github.khopland.varde.feed.source.Page
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import java.io.PrintWriter
 import java.sql.Connection
@@ -54,5 +55,28 @@ class StandaloneTest {
         }
 
         assertThat(engine.isRunning()).isFalse()
+    }
+
+    @Test
+    fun `a block with recurring schedules must use the application form`() {
+        val digest = topicRef<String>("digest")
+
+        assertThatThrownBy {
+            varde(unusedDataSource()) {
+                tasks { topic<Order>("orders") { handle { } } }
+                recurring { fixedRate("nightly", digest, "daily", 1.hours) }
+            }
+        }.isInstanceOf(IllegalStateException::class.java)
+            .hasMessageContaining("vardeApplication")
+    }
+
+    @Test
+    fun `the application form exposes the scheduler only when schedules are declared`() {
+        val app = vardeApplication(unusedDataSource()) {
+            tasks { topic<Order>("orders") { handle { } } }
+        }
+
+        assertThat(app.scheduler).isNull()
+        assertThat(app.isRunning()).isFalse()
     }
 }

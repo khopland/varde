@@ -91,6 +91,47 @@ class OptionsTest {
     }
 
     @Test
+    fun `copy changes one field and keeps the rest`() {
+        val topic = topicOptions {
+            ordering = Ordering.SINGULAR
+            concurrency = 4
+            batchSize = 10
+        }.copy { concurrency = 8 }
+
+        assertThat(topic.ordering()).isEqualTo(Ordering.SINGULAR)
+        assertThat(topic.concurrency()).isEqualTo(8)
+        assertThat(topic.batchSize()).isEqualTo(10)
+
+        val feed = feedOptions {
+            pageSize = 50
+            concurrency = 2
+        }.copy { pollInterval = 5.seconds }
+
+        assertThat(feed.pageSize()).isEqualTo(50)
+        assertThat(feed.concurrency()).isEqualTo(2)
+        assertThat(feed.pollInterval()).isEqualTo(5.seconds)
+
+        val workflow = workflowOptions {
+            concurrency = 3
+            version = 2
+        }.copy { retention = 7.days }
+
+        assertThat(workflow.concurrency()).isEqualTo(3)
+        assertThat(workflow.version()).isEqualTo(2)
+        assertThat(workflow.retention()).isEqualTo(7.days)
+
+        val start = startOptions { delay = 5.seconds }.copy { runAt = java.time.Instant.EPOCH }
+
+        assertThat(start.runAt()).isEqualTo(java.time.Instant.EPOCH)
+        assertThat(start.delay()).isNull()
+
+        val delayed = startOptions { runAt = java.time.Instant.EPOCH }.copy { delay = 5.seconds }
+
+        assertThat(delayed.delay()).isEqualTo(5.seconds)
+        assertThat(delayed.runAt()).isNull()
+    }
+
+    @Test
     fun `start options cover every field`() {
         val options = startOptions {
             keyUniqueness = KeyUniqueness.WHILE_OPEN

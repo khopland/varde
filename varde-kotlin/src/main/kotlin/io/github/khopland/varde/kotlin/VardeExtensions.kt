@@ -10,6 +10,10 @@ import io.github.khopland.varde.Varde
 fun <T : Any> Varde.push(topic: TopicRef<T>, identifier: String, payload: T?): PushResult =
     push(TaskDraft.of(topic, identifier, payload))
 
+/** Pushes a payload-free task: `varde.push(NOTES, "note-1")`. */
+fun <T : Any> Varde.push(topic: TopicRef<T>, identifier: String): PushResult =
+    push(TaskDraft.of(topic, identifier, null))
+
 /**
  * Pushes a task and configures the draft in the same expression:
  *
@@ -42,6 +46,15 @@ fun <T : Any> Varde.pushAll(topic: TopicRef<T>, drafts: List<Pair<String, T?>>):
 
 /** `task.payload` as a property; the Java method stays `payload()`. */
 val <T : Any> Task<T>.payload: T? get() = payload()
+
+/** `task.id` as a property. */
+val <T : Any> Task<T>.id: Long get() = id()
+
+/** `task.identifier` as a property. */
+val <T : Any> Task<T>.identifier: String get() = identifier()
+
+/** `task.topic` as a property. */
+val <T : Any> Task<T>.topic: String get() = topic()
 
 /**
  * The payload of a task that is known to have one, with a clear error instead of `payload()!!`.

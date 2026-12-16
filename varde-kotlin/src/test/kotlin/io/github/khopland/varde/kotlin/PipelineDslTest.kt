@@ -13,7 +13,7 @@ class PipelineDslTest {
     @Test
     fun `records a pipeline topic with steps and names`() {
         val dsl = TaskDsl().apply {
-            topic<Order>("orders", ordering = Ordering.SINGULAR) {
+            topic<Order>("orders", topicOptions { ordering = Ordering.SINGULAR }) {
                 pipeline {
                     step { _, _ -> Decision.success() }
                     step("charge") { _, _ -> Decision.success() }

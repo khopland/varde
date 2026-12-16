@@ -14,7 +14,13 @@ class TaskDslTest {
     @Test
     fun `records a single-handler topic with options`() {
         val dsl = TaskDsl().apply {
-            topic<Order>("orders", ordering = Ordering.SINGULAR, concurrency = 4) {
+            topic<Order>(
+                "orders",
+                topicOptions {
+                    ordering = Ordering.SINGULAR
+                    concurrency = 4
+                },
+            ) {
                 handle { Decision.success() }
             }
         }

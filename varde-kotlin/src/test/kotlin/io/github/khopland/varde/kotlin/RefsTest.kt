@@ -28,4 +28,22 @@ class RefsTest {
         assertThat(ref.name()).isEqualTo("approval")
         assertThat(ref.payloadType().type().typeName).contains("String")
     }
+
+    @Test
+    fun `a Topic handle is the same typed ref with a property name`() {
+        val orders: Topic<String> = Topic("orders")
+
+        assertThat(orders.name).isEqualTo("orders")
+        assertThat(orders.name()).isEqualTo("orders")
+        assertThat(orders.payloadType.type().typeName).contains("String")
+    }
+
+    @Test
+    fun `a declaration returns the handle that was registered`() {
+        val orders = Topic<String>("orders")
+
+        val returned = TaskDsl().apply { topic(orders) { handle { } } }.registrations.single().ref()
+
+        assertThat(returned).isSameAs(orders)
+    }
 }

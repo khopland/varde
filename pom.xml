@@ -44,6 +44,7 @@
     <module>varde-feed</module>
     <module>varde-flow</module>
     <module>varde-kotlin</module>
+    <module>varde-kotlin-spring</module>
     <module>varde-micrometer</module>
     <module>varde-resilience</module>
     <module>varde-ui</module>
@@ -146,6 +147,11 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-kotlin</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-kotlin-spring</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

@@ -26,9 +26,7 @@ import java.time.Instant
  * })
  * ```
  */
-class TopicOptionsBuilder internal constructor() {
-    private val defaults = TopicOptions.defaults()
-
+class TopicOptionsBuilder internal constructor(defaults: TopicOptions = TopicOptions.defaults()) {
     var ordering: Ordering = defaults.ordering()
     var blockLaneOnDeadLetter: Boolean = defaults.blockLaneOnDeadLetter()
     var retryPolicy: RetryPolicy = defaults.retryPolicy()
@@ -60,10 +58,12 @@ class TopicOptionsBuilder internal constructor() {
 fun topicOptions(block: TopicOptionsBuilder.() -> Unit): TopicOptions =
     TopicOptionsBuilder().apply(block).build()
 
-/** Property-style builder for [FeedOptions]. */
-class FeedOptionsBuilder internal constructor() {
-    private val defaults = FeedOptions.defaults()
+/** A copy of these options with [block] applied on top. */
+fun TopicOptions.copy(block: TopicOptionsBuilder.() -> Unit): TopicOptions =
+    TopicOptionsBuilder(this).apply(block).build()
 
+/** Property-style builder for [FeedOptions]. */
+class FeedOptionsBuilder internal constructor(defaults: FeedOptions = FeedOptions.defaults()) {
     var pageSize: Int = defaults.pageSize()
     var pollInterval: Duration = defaults.pollInterval()
     var concurrency: Int = defaults.concurrency()
@@ -76,10 +76,12 @@ class FeedOptionsBuilder internal constructor() {
 fun feedOptions(block: FeedOptionsBuilder.() -> Unit): FeedOptions =
     FeedOptionsBuilder().apply(block).build()
 
-/** Property-style builder for [WorkflowOptions]. */
-class WorkflowOptionsBuilder internal constructor() {
-    private val defaults = WorkflowOptions.defaults()
+/** A copy of these options with [block] applied on top, keeping everything not assigned. */
+fun FeedOptions.copy(block: FeedOptionsBuilder.() -> Unit): FeedOptions =
+    FeedOptionsBuilder(this).apply(block).build()
 
+/** Property-style builder for [WorkflowOptions]. */
+class WorkflowOptionsBuilder internal constructor(defaults: WorkflowOptions = WorkflowOptions.defaults()) {
     var concurrency: Int = defaults.concurrency()
     var keyUniqueness: KeyUniqueness = defaults.keyUniqueness()
     var retention: Duration = defaults.retention()
@@ -101,11 +103,30 @@ class WorkflowOptionsBuilder internal constructor() {
 fun workflowOptions(block: WorkflowOptionsBuilder.() -> Unit): WorkflowOptions =
     WorkflowOptionsBuilder().apply(block).build()
 
-/** Property-style builder for [StartOptions]. */
-class StartOptionsBuilder internal constructor() {
-    var keyUniqueness: KeyUniqueness? = null
-    var delay: Duration? = null
-    var runAt: Instant? = null
+/** A copy of these options with [block] applied on top. */
+fun WorkflowOptions.copy(block: WorkflowOptionsBuilder.() -> Unit): WorkflowOptions =
+    WorkflowOptionsBuilder(this).apply(block).build()
+
+/**
+ * Property-style builder for [StartOptions].
+ *
+ * [delay] and [runAt] are mutually exclusive in the engine, so assigning one clears the other: the
+ * last assignment wins. That keeps `startOptions { }.copy { runAt = ... }` usable.
+ */
+class StartOptionsBuilder internal constructor(defaults: StartOptions = StartOptions.defaults()) {
+    var keyUniqueness: KeyUniqueness? = defaults.keyUniqueness()
+
+    var delay: Duration? = defaults.delay()
+        set(value) {
+            field = value
+            if (value != null) runAt = null
+        }
+
+    var runAt: Instant? = defaults.runAt()
+        set(value) {
+            field = value
+            if (value != null) delay = null
+        }
 
     internal fun build(): StartOptions = StartOptions(keyUniqueness, delay, runAt)
 }
@@ -113,3 +134,7 @@ class StartOptionsBuilder internal constructor() {
 /** Builds [StartOptions] with named properties; see [StartOptionsBuilder]. */
 fun startOptions(block: StartOptionsBuilder.() -> Unit): StartOptions =
     StartOptionsBuilder().apply(block).build()
+
+/** A copy of these options with [block] applied on top. */
+fun StartOptions.copy(block: StartOptionsBuilder.() -> Unit): StartOptions =
+    StartOptionsBuilder(this).apply(block).build()

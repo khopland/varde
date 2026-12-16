@@ -1,0 +1,8 @@
+varde:
+  migrate-schema: true
+  manage-partitions: true
+  dedicated-heartbeat-pool: true
+  ui:
+    enabled: false
+    host: 127.0.0.1
+    port: 8085

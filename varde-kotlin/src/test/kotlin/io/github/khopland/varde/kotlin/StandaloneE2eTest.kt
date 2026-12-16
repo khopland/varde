@@ -17,10 +17,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * End-to-end proof that the standalone `varde(dataSource) { }` block is a complete runtime: typed
- * payloads survive the database round trip with Kotlin data-class semantics, feeds create typed
- * tasks, pipelines run steps, workflow steps are journaled, and a payload-free topic uses the void
- * codec.
+ * End-to-end proof that the standalone `vardeApplication(dataSource) { }` block is a complete
+ * runtime: typed handles are shared between declarations and producers, data-class payloads survive
+ * the database round trip, feeds create typed tasks, pipelines run steps, workflow steps are
+ * journaled, a payload-free topic uses the void codec, and recurring schedules start and stop with
+ * the application.
  */
 class StandaloneE2eTest {
 
@@ -43,34 +44,26 @@ class StandaloneE2eTest {
     @BeforeEach
     fun start() {
         db = EmbeddedVardePostgres.createDatabase()
-        app = vardeApplication(db.dataSource()) {
+        app = vardeApplication(db.dataSource(), clockOffset = clock) {
             configure {
                 migrateSchema(false)
                 managePartitions(false)
-                clockOffsetSupplier(clock)
                 heartbeatInterval(200.milliseconds)
                 nodeLease(2.seconds)
             }
             tasks {
-                topic<Order>(ORDERS.name()) {
-                    handle { task ->
-                        orders += task.requirePayload()
-                        Decision.success()
-                    }
+                topic(ORDERS) {
+                    handle { task -> orders += task.requirePayload() }
                 }
-                topic<Release>(RELEASED.name()) {
+                topic(RELEASED) {
                     pipeline {
-                        step("record") { task, _ ->
-                            releases += task.requirePayload()
-                            Decision.success()
-                        }
+                        step("record") { task, _ -> releases += task.requirePayload() }
                         step("check-title") { task, _ ->
                             check(task.requirePayload().title.isNotBlank())
-                            Decision.success()
                         }
                     }
                 }
-                topic<Unit>(NOTES.name()) {
+                topic(NOTES) {
                     handle {
                         noteHandlerCalls.incrementAndGet()
                         Decision.success()
@@ -81,9 +74,12 @@ class StandaloneE2eTest {
                 feed("releases", source) { to(RELEASED, Release::id) }
             }
             workflows {
-                workflow<Order, Receipt>(FULFIL.name()) { flow, order ->
+                workflow(FULFIL) { flow, order ->
                     flow.step("charge") { Receipt(order.id, order.total) }
                 }
+            }
+            recurring {
+                fixedRate("digest", DIGEST, "daily", 1.hours)
             }
         }
         tester = VardeTester.of(listOf(app.engine), clock::advance, clock::reset)
@@ -99,7 +95,7 @@ class StandaloneE2eTest {
     }
 
     @Test
-    fun `a typed push survives the database round trip`() {
+    fun `a typed handle is shared by the declaration and the producer`() {
         app.push(ORDERS, "order-1", Order("order-1", 2500)) {
             dedupKey("order-1")
             delay(30.seconds)
@@ -112,7 +108,7 @@ class StandaloneE2eTest {
 
     @Test
     fun `a payload-free topic pushes without a codec`() {
-        app.push(NOTES, "note-1", null)
+        app.push(NOTES, "note-1")
 
         tester.drain(NOTES)
 
@@ -156,10 +152,38 @@ class StandaloneE2eTest {
         assertThat(orders).containsExactly(Order("order-2", 99))
     }
 
+    @Test
+    fun `recurring schedules start with the application and are stored`() {
+        assertThat(app.scheduler).isNotNull()
+        assertThat(app.scheduler!!.isRunning()).isTrue()
+
+        val stored = db.dataSource().connection.use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("select count(*) from varde.schedule").use { rows ->
+                    rows.next()
+                    rows.getInt(1)
+                }
+            }
+        }
+
+        assertThat(stored).isEqualTo(1)
+    }
+
+    @Test
+    fun `closing the application stops the scheduler`() {
+        val scheduler = app.scheduler!!
+        assertThat(scheduler.isRunning()).isTrue()
+
+        app.close()
+
+        assertThat(scheduler.isRunning()).isFalse()
+    }
+
     private companion object {
-        val ORDERS = topicRef<Order>("orders")
-        val RELEASED = topicRef<Release>("released")
-        val NOTES = topicRef<Unit>("notes")
+        val ORDERS: Topic<Order> = Topic("orders")
+        val RELEASED: Topic<Release> = Topic("released")
+        val NOTES: Topic<Unit> = Topic("notes")
+        val DIGEST: Topic<String> = Topic("digest")
         val FULFIL = workflowRef<Order, Receipt>("fulfil")
     }
 }

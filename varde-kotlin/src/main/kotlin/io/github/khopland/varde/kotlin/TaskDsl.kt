@@ -2,8 +2,6 @@ package io.github.khopland.varde.kotlin
 
 import io.github.khopland.varde.BatchHandler
 import io.github.khopland.varde.Decision
-import io.github.khopland.varde.Ordering
-import io.github.khopland.varde.RetryPolicy
 import io.github.khopland.varde.Task
 import io.github.khopland.varde.TaskHandler
 import io.github.khopland.varde.TopicOptions
@@ -12,14 +10,17 @@ import io.github.khopland.varde.Varde
 import io.github.khopland.varde.flow.Checkpoints
 import io.github.khopland.varde.flow.VardeFlows
 import io.github.khopland.varde.steps.Pipeline
-import io.github.khopland.varde.spring.VardeConfigurer
-import java.time.Duration
 
 /** Marks a receiver as part of the Varde DSL, so nested blocks cannot leak into each other. */
 @DslMarker
 annotation class VardeDsl
 
-/** Handler declarations inside [TaskDsl.topic]. */
+/**
+ * Handler declarations inside [TaskDsl.topic].
+ *
+ * Each handler is a lambda that may return a [Decision], or nothing at all. Returning normally is
+ * success; a returned decision wins; anything else is a declaration bug and fails with a message.
+ */
 @VardeDsl
 class TaskScope<T : Any> internal constructor(
     private val topicName: String,
@@ -29,16 +30,34 @@ class TaskScope<T : Any> internal constructor(
     internal var batch: BatchHandler<T>? = null
     internal var pipeline: Pipeline.Fragment<T>? = null
 
-    /** Handles one claimed task; the lambda may throw, exactly like [TaskHandler]. */
-    fun handle(handler: (Task<T>) -> Decision) {
+    /**
+     * Handles one claimed task. Returning normally is success; return a [Decision] to retry,
+     * dead-letter, filter or defer. A thrown exception follows the topic's retry policy.
+     *
+     * ```
+     * handle { task -> orders.markPaid(task.requirePayload().id) }
+     * handle { task -> if (ok) Decision.success() else Decision.retry(cause) }
+     * ```
+     */
+    fun handle(handler: (Task<T>) -> Any?) {
         requireEmpty()
-        single = TaskHandler { handler(it) }
+        single = TaskHandler { handler(it).toDecision("handle on topic '$topicName'") }
     }
 
-    /** Handles a claimed batch together. */
-    fun batch(handler: (List<Task<T>>) -> Map<Long, Decision>) {
+    /**
+     * Handles a claimed batch together. Return a `Map<Long, Decision>` to decide per task, or
+     * nothing for "all succeeded".
+     *
+     * ```
+     * batch { tasks -> tasks.allSucceeded() }
+     * batch { tasks -> tasks.decidedBy { decide(it) } }
+     * ```
+     */
+    fun batch(handler: (List<Task<T>>) -> Any?) {
         requireEmpty()
-        batch = BatchHandler { handler(it) }
+        batch = BatchHandler { tasks ->
+            handler(tasks).toBatchDecisions(tasks, "batch on topic '$topicName'")
+        }
     }
 
     /**
@@ -46,19 +65,21 @@ class TaskScope<T : Any> internal constructor(
      * Requires a [VardeFlows] instance: use `vardeTasks(flows) { }`, or the standalone
      * `varde(dataSource) { tasks { } }` block.
      */
-    fun checkpointed(handler: (Task<T>, Checkpoints) -> Decision) {
+    fun checkpointed(handler: (Task<T>, Checkpoints) -> Any?) {
         requireEmpty()
         val flowEngine = flows ?: throw IllegalStateException(
             "Topic '$topicName' uses checkpointed { }, which needs a VardeFlows instance; " +
                 "use vardeTasks(flows) { } or varde(dataSource) { tasks { } }",
         )
-        single = flowEngine.checkpointed { task, checkpoints -> handler(task, checkpoints) }
+        single = flowEngine.checkpointed { task, checkpoints ->
+            handler(task, checkpoints).toDecision("checkpointed handler on topic '$topicName'")
+        }
     }
 
     /** Handles a task through a multi-step [Pipeline]. */
     fun pipeline(block: PipelineScope<T>.() -> Unit) {
         requireEmpty()
-        pipeline = PipelineScope(Pipeline.fragment<T>()).apply(block).build()
+        pipeline = PipelineScope(Pipeline.fragment<T>(), topicName).apply(block).build()
     }
 
     private fun requireEmpty() {
@@ -69,21 +90,36 @@ class TaskScope<T : Any> internal constructor(
     }
 }
 
-/** Task/topic declarations, applied to a [Varde.Builder]. */
+/**
+ * Task/topic declarations, applied to a [Varde.Builder].
+ *
+ * Declare the typed handle once and register it, so producers and workers cannot drift apart:
+ *
+ * ```
+ * val Orders = Topic<Order>("orders")
+ *
+ * vardeTasks {
+ *     topic(Orders) {
+ *         handle { task -> charge(task.requirePayload()) }
+ *     }
+ * }
+ * ```
+ */
 @VardeDsl
-class TaskDsl internal constructor(private val flows: VardeFlows? = null) {
+class TaskDsl(private val flows: VardeFlows? = null) {
     internal val registrations = mutableListOf<Varde.TopicRegistration<*>>()
     private val names = mutableSetOf<String>()
 
+    /** Registers [ref] with [options] and a handler; returns the same handle for chaining. */
     fun <T : Any> topic(
         ref: TopicRef<T>,
         options: TopicOptions = TopicOptions.defaults(),
         block: TaskScope<T>.() -> Unit,
-    ) {
+    ): TopicRef<T> {
         if (!names.add(ref.name())) {
             throw IllegalArgumentException("Duplicate topic registration: '${ref.name()}'")
         }
-        val scope = TaskScope<T>(ref.name(), flows).apply(block)
+        val scope = TaskScope<T>(ref.name, flows).apply(block)
         val single = scope.single
         val batch = scope.batch
         val pipeline = scope.pipeline
@@ -93,57 +129,31 @@ class TaskDsl internal constructor(private val flows: VardeFlows? = null) {
             pipeline != null -> Varde.TopicRegistration.pipeline(ref, options, pipeline)
             else -> throw IllegalArgumentException("Topic '${ref.name()}' declares no handler")
         }
+        return ref
     }
 
+    /** Registers a topic declared by name; prefer the [Topic] handle form to avoid repeating the name. */
     inline fun <reified T : Any> topic(
         name: String,
-        options: TopicOptions,
+        options: TopicOptions = TopicOptions.defaults(),
         noinline block: TaskScope<T>.() -> Unit,
-    ) = topic(topicRef<T>(name), options, block)
-
-    inline fun <reified T : Any> topic(
-        name: String,
-        ordering: Ordering? = null,
-        concurrency: Int? = null,
-        batchSize: Int? = null,
-        pollInterval: Duration? = null,
-        retryPolicy: RetryPolicy? = null,
-        noinline block: TaskScope<T>.() -> Unit,
-    ) = topic(
-        topicRef<T>(name),
-        topicOptions {
-            ordering?.let { this.ordering = it }
-            concurrency?.let { this.concurrency = it }
-            batchSize?.let { this.batchSize = it }
-            pollInterval?.let { this.pollInterval = it }
-            retryPolicy?.let { this.retryPolicy = it }
-        },
-        block,
-    )
+    ): TopicRef<T> = topic(topicRef<T>(name), options, block)
 
     /** A non-owning producer-only topic: no local worker threads. */
-    fun <T : Any> producerTopic(ref: TopicRef<T>) {
+    fun <T : Any> producerTopic(ref: TopicRef<T>): TopicRef<T> {
         if (!names.add(ref.name())) {
             throw IllegalArgumentException("Duplicate topic registration: '${ref.name()}'")
         }
         registrations += Varde.TopicRegistration.producerOnly(ref)
+        return ref
     }
 
     /** A non-owning producer-only topic, declared by name. */
-    inline fun <reified T : Any> producerTopic(name: String) = producerTopic(topicRef<T>(name))
+    inline fun <reified T : Any> producerTopic(name: String): TopicRef<T> = producerTopic(topicRef<T>(name))
 }
 
-/**
- * Spring-facing entry point: a [VardeConfigurer] bean holding task/topic declarations.
- *
- * [flows] is only needed for [TaskScope.checkpointed].
- */
-fun vardeTasks(flows: VardeFlows? = null, block: TaskDsl.() -> Unit): VardeConfigurer {
-    val dsl = TaskDsl(flows).apply(block)
-    return VardeConfigurer { builder -> dsl.applyTo(builder) }
-}
-
-internal fun TaskDsl.applyTo(builder: Varde.Builder) {
+/** Applies every declaration to [builder]. */
+fun TaskDsl.applyTo(builder: Varde.Builder) {
     registrations.forEach { builder.register(it) }
 }
 

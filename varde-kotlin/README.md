@@ -2,15 +2,37 @@
 
 Kotlin extensions and DSLs for Varde's three tiers — tasks, feeds and workflows — with no new runtime.
 Everything compiles down to the Java API you already know, so a Kotlin application can use
-`TopicRef<Order>` instead of `new TypeRef<Order>() {}` and `vardeTasks { }` instead of a
-`VardeConfigurer` lambda.
+`Topic<Order>` instead of `new TypeRef<Order>() {}` and `tasks { }` instead of a `VardeConfigurer`
+lambda.
 
 ```kotlin
 dependencies {
     implementation("io.github.khopland.varde:varde-kotlin")
-    // For the Spring entry points (vardeTasks / vardeFeeds / vardeWorkflows):
-    implementation("io.github.khopland.varde:varde-spring-boot-starter")
+    // For the Spring entry points (vardeTasks / vardeFeeds / vardeWorkflows / vardeRecurring):
+    implementation("io.github.khopland.varde:varde-kotlin-spring")
 }
+```
+
+`varde-kotlin` has no Spring dependency, so a plain `main` can use the standalone API and nothing else.
+
+## Typed handles
+
+Declare a handle once, then use the same value to register the topic, push to it, route feed entries
+into it and schedule it. Producers and workers cannot drift apart, and a typo is a compile error.
+
+```kotlin
+val Orders: Topic<Order> = Topic("orders")
+val FULFIL = workflowRef<Order, Receipt>("fulfil")
+val CANCELLED = signalRef<OrderId>("cancelled")
+val BATCH: TypeRef<List<OrderId>> = typeRef()   // generics preserved
+```
+
+`Topic<T>` is the engine's `TopicRef<T>` under a shorter name, so it is accepted everywhere a
+`TopicRef` is. `Orders.name` and `Orders.payloadType` are properties, and `topic(Orders) { }` returns
+the same handle, so a declaration can be written inline:
+
+```kotlin
+val Notes = Topic<Unit>("notes")        // Unit maps to the void codec
 ```
 
 ## Standalone
@@ -18,36 +40,50 @@ dependencies {
 ```kotlin
 val app = vardeApplication(dataSource) {
     tasks {
-        topic<Order>("orders") {
-            handle { task ->
-                charge(task.requirePayload())
-                Decision.success()
-            }
+        topic(Orders) {
+            handle { task -> charge(task.requirePayload()) }   // returning normally is success
         }
     }
     feeds {
         feed("releases", atom(url)) { to(RELEASES, Release::id) }
     }
     workflows {
-        workflow<Order, Receipt>("fulfil") { flow, order ->
+        workflow(FULFIL) { flow, order ->
             flow.step("charge") { payments.charge(order.id) }
         }
+    }
+    recurring {
+        fixedRate("nightly-digest", DIGEST, "daily", 1.days)
     }
 }
 app.start()
 ```
 
-JSON payloads — Kotlin data classes included — are registered by default with a
-`JsonMapper` that has `KotlinModule`. Pass your own mapper as the second argument to share
-configuration: `vardeApplication(dataSource, jsonMapper) { }`. `varde(dataSource) { }` is the
-one-line form that returns just the `Varde` engine.
+`app` is a `Varde` — it delegates to the engine — plus the `feeds`, `flows` and `scheduler` it built.
+`start()` starts the engine and, when the block declared `recurring { }`, starts the scheduler and
+registers the schedules; `close()` stops the scheduler, the feeds and the engine, in that order.
+
+`tasks { }`, `feeds { }`, `workflows { }`, `recurring { }` and `configure { }` may each be called more
+than once; the blocks accumulate. Declaring the same topic or feed name twice is still an error.
+
+JSON payloads — Kotlin data classes included — are registered by default with a `JsonMapper` that has
+`KotlinModule`. Pass your own mapper as the second argument to share configuration, and a
+`Supplier<Duration>` as the third to move the engine's and scheduler's clock (tests):
+
+```kotlin
+vardeApplication(dataSource, jsonMapper, clockOffset = myTestClock) { }
+```
+
+`varde(dataSource) { }` is the one-line form that returns just the `Varde` engine. It rejects a block
+that declares `recurring { }`, because a bare engine has no way to start and close the scheduler — use
+`vardeApplication` there.
 
 `configure { }` gives the raw `Varde.Builder` for observers, topic extensions, batch contexts,
 schema, node name, include/exclude, and processing flags.
 
 ## Spring
 
-The three entry points return beans that the starter's auto-configuration collects:
+The entry points return beans that the starter's auto-configuration collects:
 
 ```kotlin
 @Configuration(proxyBeanMethods = false)
@@ -55,8 +91,8 @@ class VardeConfig {
 
     @Bean
     fun orderTopics() = vardeTasks {
-        topic<Order>("orders") {
-            handle { task -> Decision.success() }
+        topic(Orders) {
+            handle { task -> charge(task.requirePayload()) }
         }
     }
 
@@ -67,7 +103,7 @@ class VardeConfig {
 
     @Bean
     fun fulfilment() = vardeWorkflows {
-        workflow<Order, Receipt>("fulfil") { flow, order ->
+        workflow(FULFIL) { flow, order ->
             flow.step("charge") { payments.charge(order.id) }
         }
     }
@@ -80,74 +116,47 @@ class VardeConfig {
 }
 ```
 
-`varde-kotlin` also registers a `KotlinModule` bean, so Spring Boot's `JsonMapper` — and therefore
-Varde's Jackson codec — understands data classes without further setup. When there is no Jackson
-auto-configuration at all, it contributes a Kotlin-aware `JsonMapper`.
+`varde-kotlin-spring` also registers a `KotlinModule` bean, so Spring Boot's `JsonMapper` — and
+therefore Varde's Jackson codec — understands data classes without further setup. When there is no
+Jackson auto-configuration at all, it contributes a Kotlin-aware `JsonMapper`.
 
 A handler that needs the engine (a task that pushes a follow-up) cannot take `Varde` in its
 constructor without a cycle. Inject `ObjectProvider<Varde>` and resolve it on use, or push through
 the `Pusher` available in the handler's `Task`.
 
-## Typed references
+## Handlers
+
+A handler returns a `Decision` when it has something to say, and nothing at all when the task simply
+succeeded:
 
 ```kotlin
-val ORDERS: TopicRef<Order> = topicRef("orders")     // same as topic("orders")
-val FULFIL = workflowRef<Order, Receipt>("fulfil")
-val CANCELLED = signalRef<OrderId>("cancelled")
-val BATCH: TypeRef<List<OrderId>> = typeRef()        // generics preserved
-```
-
-`typeRef<Unit>()` maps to `Void`, so a payload-free topic uses the built-in void codec.
-
-## Pushing
-
-```kotlin
-varde.push(ORDERS, order.id, order)
-
-varde.push(ORDERS, order.id, order) {
-    dedupKey("order-${order.id}")
-    delay(30.seconds)
-    priority(5)
-    header("trace-id", traceId)
+topic(Orders) {
+    handle { task -> orders.markPaid(task.requirePayload().id) }             // success
+    handle { task -> if (ok) Decision.success() else Decision.retry(cause) } // honored
 }
 ```
 
-`Task.payload` is a nullable property, and `task.requirePayload()` throws a message naming the task
-when a payload was expected but absent.
+A stray value — typically a domain object left as the last expression of the lambda — throws an
+`IllegalStateException` naming the topic and the type, instead of being silently treated as success.
+The same rule applies to `batch`, `checkpointed` and pipeline `step`/`batch`.
 
-## Options and durations
-
-Every option type has a property-style builder that starts from the documented defaults:
+Batch helpers cover the two common shapes without a hand-built map:
 
 ```kotlin
-topic<Order>(
-    "orders",
-    topicOptions {
-        ordering = Ordering.SINGULAR
-        concurrency = 4
-        pollInterval = 250.milliseconds
-        retryPolicy = RetryPolicy.exponential(1.seconds, 1.minutes)
-        retention = Retention.allOutcomes(30.days)
-    },
-) {
-    handle { Decision.success() }
-}
+batch { tasks -> tasks.allSucceeded() }
+batch { tasks -> tasks.decidedBy { decide(it) } }
+batch { tasks -> tasks.succeededExcept { task -> if (task.payload.isBad) Decision.deadLetter(cause) else null } }
+batch { tasks -> emptyMap() }        // a returned map wins, keyed by task id
 ```
-
-`feedOptions { }`, `workflowOptions { }` and `startOptions { }` work the same way, and
-`1.milliseconds` … `7.days` are available on `Int` and `Long`.
 
 ## Tasks
 
 ```kotlin
-topic<Order>("orders") {
+topic(Orders, topicOptions { ordering = Ordering.SINGULAR; concurrency = 4 }) {
     handle { task -> Decision.success() }                 // one task
-
-    batch { tasks -> tasks.associate { it.id() to Decision.success() } }
 
     checkpointed { task, checkpoints ->                   // needs a VardeFlows
         checkpoints.use(payments).charge(task.requirePayload().id)
-        Decision.success()
     }
 
     pipeline {                                            // multi-step, journaled per batch
@@ -156,15 +165,55 @@ topic<Order>("orders") {
             branch { step("charge") { _, _ -> Decision.success() } }
             branch { step("reserve") { _, _ -> Decision.success() } }
         }
-        batch("settle") { tasks, _ -> tasks.associate { it.id() to Decision.success() } }
+        batch("settle") { tasks, _ -> tasks.allSucceeded() }
     }
 }
 
-producerTopic<String>("outbox")                           // no local workers
+producerTopic("outbox")                                   // no local workers
 ```
 
 Exactly one of `handle`, `batch`, `checkpointed` and `pipeline` is allowed; a second one fails the
 declaration immediately instead of being silently ignored.
+
+`task.payload`, `task.id`, `task.identifier` and `task.topic` are properties.
+`task.requirePayload()` throws a message naming the task when a payload was expected but absent.
+
+## Pushing
+
+```kotlin
+varde.push(Orders, order.id, order)
+varde.push(Notes, "note-1")                     // payload-free
+
+varde.push(Orders, order.id, order) {
+    dedupKey("order-${order.id}")
+    delay(30.seconds)
+    priority(5)
+    header("trace-id", traceId)
+}
+```
+
+## Options and durations
+
+Every option type has a property-style builder that starts from the documented defaults, and a `copy`
+helper that starts from the current value:
+
+```kotlin
+topic(Orders, topicOptions {
+    ordering = Ordering.SINGULAR
+    concurrency = 4
+    pollInterval = 250.milliseconds
+    retryPolicy = RetryPolicy.exponential(1.seconds, 1.minutes)
+    retention = Retention.allOutcomes(30.days)
+}) {
+    handle { }
+}
+
+topic(Other, TopicOptions.defaults().copy { concurrency = 8 }) { handle { } }
+```
+
+`feedOptions { }`, `workflowOptions { }` and `startOptions { }` work the same way, and
+`1.milliseconds` … `7.days` are available on `Int` and `Long`. Inside a feed, `options { }` merges into
+whatever the feed already has, so it never resets an earlier assignment.
 
 ## Feeds
 
@@ -188,14 +237,17 @@ feed("releases", atom(url)) {
 }
 ```
 
+`feed(...)` returns the handle it registered. A feed with no sink — none of `to`, `toDraft`, `route`,
+`onEntry`, `onPage` — is rejected when it is declared, not when the application starts.
+
 ## Workflows
 
 ```kotlin
-workflow<Order, Receipt>("fulfil") { flow, order -> ... }        // generic body
+workflow(FULFIL) { flow, order -> ... }                          // declared from a handle
+workflow<Order, Receipt>("fulfil") { flow, order -> ... }        // by name
 workflow<Order>("cleanup") { flow, order -> ... }                // no result (output is Void)
-workflow(REF) { flow, input -> ... }                             // declared from a WorkflowRef
 
-workflow<Order, Receipt>("fulfil", workflowOptions { concurrency = 3; version = 2 }) { flow, order ->
+workflow(FULFIL, workflowOptions { concurrency = 3; version = 2 }) { flow, order ->
     flow.step("card") { payments.charge(order.id) }
 }
 ```
@@ -205,14 +257,13 @@ is also imported.
 
 ## Recurring
 
-`vardeRecurring { }` returns a `RecurringConfigurer` bean that the recurring auto-configuration
-registers next to any `RecurringSchedule` beans. For the standalone path:
+Inside `vardeApplication`, `recurring { }` is started and closed with the application. For a
+hand-built engine, ask for a scheduler that shares its schema:
 
 ```kotlin
-val app = vardeApplication(dataSource) { /* tasks, feeds, workflows */ }
-val scheduler = app.engine.scheduler(dataSource)
+val varde = varde(dataSource) { /* tasks, feeds, workflows */ }
+val scheduler = varde.scheduler(dataSource)
 scheduler.register(RecurringSchedule.fixedRate("nightly", DIGEST, "daily", null, 1.days))
-app.start()
 scheduler.start()
 ```
 
@@ -226,5 +277,7 @@ scheduler.start()
 - **`checkpointed { }` needs a `VardeFlows`.** Use `vardeTasks(flows) { }` or the standalone block,
   which builds one for you.
 - **Cron is five-field and numeric.** `"0 6 * * 1"` (Monday 06:00), not `"0 0 6 * * MON"`.
-- **The Spring entry points need the starter.** `varde-kotlin` compiles against it as `provided`, so a
-  non-Spring application keeps the standalone API without pulling Spring in.
+- **The Spring entry points live in `varde-kotlin-spring`.** A non-Spring application depends on
+  `varde-kotlin` alone and keeps the standalone API without pulling Spring in.
+- **A handler must return a `Decision` or nothing.** Wrap a call whose value you do not want in
+  braces, or end the lambda with `Unit`, otherwise the stray value fails the task with a clear error.

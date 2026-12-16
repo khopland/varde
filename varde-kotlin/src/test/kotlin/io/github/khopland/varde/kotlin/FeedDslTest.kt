@@ -28,7 +28,7 @@ class FeedDslTest {
             feed("releases", emptySource()) {
                 filter { it.title != null }
                 to(titles, Item::id, Item::title)
-                pollInterval(Duration.ofMinutes(1))
+                options { pollInterval = 1.minutes }
             }
         }
 
@@ -104,6 +104,31 @@ class FeedDslTest {
         assertThat(options.pollInterval()).isEqualTo(2.seconds)
         assertThat(options.concurrency()).isEqualTo(3)
         assertThat(options.poisonPolicy()).isEqualTo(PoisonPolicy.HALT)
+    }
+
+    @Test
+    fun `options merge into the current set instead of resetting`() {
+        val root = FeedDslRoot().apply {
+            feed("releases", emptySource()) {
+                options { pageSize = 50 }
+                options { concurrency = 2 }
+                to(topicRef("releases"), Item::id)
+            }
+        }
+
+        val options = root.feeds.single().options()
+        assertThat(options.pageSize()).isEqualTo(50)
+        assertThat(options.concurrency()).isEqualTo(2)
+    }
+
+    @Test
+    fun `a feed with no sink is rejected at declaration time`() {
+        assertThatThrownBy {
+            FeedDslRoot().apply {
+                feed("releases", emptySource()) { filter { it.title != null } }
+            }
+        }.isInstanceOf(IllegalArgumentException::class.java)
+            .hasMessageContaining("no sink")
     }
 
     @Test

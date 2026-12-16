@@ -272,7 +272,8 @@ public final class Feed<E> {
         return options.poisonPolicy();
     }
 
-    boolean hasSink() {
+    /** True when this feed routes entries somewhere, so it is valid to register. */
+    public boolean hasSink() {
         return !routes.isEmpty() || !pageWriters.isEmpty() || !entryWriters.isEmpty();
     }
 

@@ -6,30 +6,32 @@ import io.github.khopland.varde.flow.Workflow
 import io.github.khopland.varde.flow.WorkflowOptions
 import io.github.khopland.varde.flow.WorkflowRef
 import io.github.khopland.varde.flow.WorkflowRegistration
-import io.github.khopland.varde.spring.WorkflowConfigurer
 import kotlin.jvm.JvmName
 
-/** Workflow declarations, applied to a [VardeFlows.Builder]. */
+/**
+ * Workflow declarations, applied to a [VardeFlows.Builder].
+ *
+ * The block gets the [Flow] and the input, and its last expression is the workflow output. For a
+ * workflow with no output, use the single-type-argument overload; its block returns `Unit`.
+ */
 @VardeDsl
 class WorkflowDsl {
     internal val registrations = mutableListOf<WorkflowRegistration<*, *>>()
     private val names = mutableSetOf<String>()
 
+    /** Registers [ref]; returns the same handle for chaining. */
     fun <I : Any, O : Any> workflow(
         ref: WorkflowRef<I, O>,
         options: WorkflowOptions = WorkflowOptions.defaults(),
         block: (Flow, I) -> O?,
-    ) {
-        register(ref, options) { flow, input -> block(flow, input) }
-    }
+    ): WorkflowRef<I, O> = register(ref, options) { flow, input -> block(flow, input) }
 
+    /** Registers a workflow declared by name; prefer the [WorkflowRef] handle form. */
     inline fun <reified I : Any, reified O : Any> workflow(
         name: String,
         options: WorkflowOptions = WorkflowOptions.defaults(),
         noinline block: (Flow, I) -> O?,
-    ) {
-        workflow(workflowRef<I, O>(name), options, block)
-    }
+    ): WorkflowRef<I, O> = workflow(workflowRef<I, O>(name), options, block)
 
     /** A workflow with no result; avoids spelling out `Void` and returning `null`. */
     @JvmName("workflowVoid")
@@ -37,11 +39,9 @@ class WorkflowDsl {
         ref: WorkflowRef<I, Void>,
         options: WorkflowOptions = WorkflowOptions.defaults(),
         block: (Flow, I) -> Unit,
-    ) {
-        register(ref, options) { flow, input ->
-            block(flow, input)
-            null
-        }
+    ): WorkflowRef<I, Void> = register(ref, options) { flow, input ->
+        block(flow, input)
+        null
     }
 
     /** A workflow with no result, declared by name. */
@@ -50,29 +50,23 @@ class WorkflowDsl {
         name: String,
         options: WorkflowOptions = WorkflowOptions.defaults(),
         noinline block: (Flow, I) -> Unit,
-    ) {
-        workflow(workflowRef<I, Void>(name), options, block)
-    }
+    ): WorkflowRef<I, Void> = workflow(workflowRef<I, Void>(name), options, block)
 
     private fun <I : Any, O : Any> register(
         ref: WorkflowRef<I, O>,
         options: WorkflowOptions,
         block: (Flow, I) -> O?,
-    ) {
+    ): WorkflowRef<I, O> {
         if (!names.add(ref.name())) {
             throw IllegalArgumentException("Duplicate workflow registration: '${ref.name()}'")
         }
         registrations += WorkflowRegistration.of(ref, options, Workflow { flow, input -> block(flow, input) })
+        return ref
     }
 }
 
-/** Spring-facing entry point: a [WorkflowConfigurer] bean holding workflow declarations. */
-fun vardeWorkflows(block: WorkflowDsl.() -> Unit): WorkflowConfigurer {
-    val dsl = WorkflowDsl().apply(block)
-    return WorkflowConfigurer { builder -> dsl.applyTo(builder) }
-}
-
-internal fun WorkflowDsl.applyTo(builder: VardeFlows.Builder) {
+/** Applies every declared workflow to [builder]. */
+fun WorkflowDsl.applyTo(builder: VardeFlows.Builder) {
     registrations.forEach { builder.register(it) }
 }
 

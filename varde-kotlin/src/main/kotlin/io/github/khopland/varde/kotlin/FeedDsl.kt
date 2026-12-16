@@ -6,25 +6,28 @@ import io.github.khopland.varde.feed.EntryWriter
 import io.github.khopland.varde.feed.Feed
 import io.github.khopland.varde.feed.FeedOptions
 import io.github.khopland.varde.feed.PageWriter
-import io.github.khopland.varde.feed.PoisonPolicy
 import io.github.khopland.varde.feed.Routing
 import io.github.khopland.varde.feed.VardeFeeds
 import io.github.khopland.varde.feed.source.AckSource
 import io.github.khopland.varde.feed.source.CursorSource
 import io.github.khopland.varde.feed.source.FeedSource
 import io.github.khopland.varde.feed.source.LiveSource
-import io.github.khopland.varde.spring.FeedConfigurer
 import java.sql.Connection
-import java.time.Duration
 import java.util.function.Predicate
 
-/** Configuration of one [Feed], mirroring the fluent Java API. */
+/**
+ * Configuration of one [Feed], mirroring the fluent Java API.
+ *
+ * Everything is optional except at least one sink — `to`, `toDraft`, `route`, `onEntry` or `onPage`.
+ * `options { }` merges into the current options, so it never resets an earlier assignment.
+ */
 @VardeDsl
 class FeedDsl<E : Any> internal constructor(initial: Feed<E>) {
     internal var current: Feed<E> = initial
 
     val name: String get() = current.name()
     val source: FeedSource get() = current.source()
+    val options: FeedOptions get() = current.options()
 
     /** Fast in-memory filter, applied before any task creation or DB write. Chained filters are AND-combined. */
     fun filter(predicate: (E) -> Boolean) {
@@ -66,25 +69,18 @@ class FeedDsl<E : Any> internal constructor(initial: Feed<E>) {
         current = current.options(options)
     }
 
-    /** Updates the whole option set with named properties. */
+    /**
+     * Updates the option set with named properties, keeping everything not assigned in [block].
+     *
+     * ```
+     * options {
+     *     pageSize = 50
+     *     pollInterval = 5.seconds
+     * }
+     * ```
+     */
     fun options(block: FeedOptionsBuilder.() -> Unit) {
-        current = current.options(feedOptions(block))
-    }
-
-    fun pageSize(pageSize: Int) {
-        current = current.pageSize(pageSize)
-    }
-
-    fun pollInterval(interval: Duration) {
-        current = current.pollInterval(interval)
-    }
-
-    fun concurrency(concurrency: Int) {
-        current = current.concurrency(concurrency)
-    }
-
-    fun poisonPolicy(policy: PoisonPolicy) {
-        current = current.poisonPolicy(policy)
+        current = current.options(current.options().copy(block))
     }
 }
 
@@ -94,32 +90,32 @@ class FeedDslRoot {
     internal val feeds = mutableListOf<Feed<*>>()
     private val names = mutableSetOf<String>()
 
-    fun <E : Any> feed(name: String, source: CursorSource<E, *>, block: FeedDsl<E>.() -> Unit) {
-        define(name, Feed.of(name, source), block)
+    fun <E : Any> feed(name: String, source: CursorSource<E, *>, block: FeedDsl<E>.() -> Unit): Feed<E> {
+        return define(name, Feed.of(name, source), block)
     }
 
-    fun <E : Any> feed(name: String, source: AckSource<E, *>, block: FeedDsl<E>.() -> Unit) {
-        define(name, Feed.of(name, source), block)
+    fun <E : Any> feed(name: String, source: AckSource<E, *>, block: FeedDsl<E>.() -> Unit): Feed<E> {
+        return define(name, Feed.of(name, source), block)
     }
 
-    fun <E : Any> feed(name: String, source: LiveSource<E>, block: FeedDsl<E>.() -> Unit) {
-        define(name, Feed.of(name, source), block)
+    fun <E : Any> feed(name: String, source: LiveSource<E>, block: FeedDsl<E>.() -> Unit): Feed<E> {
+        return define(name, Feed.of(name, source), block)
     }
 
-    private fun <E : Any> define(name: String, feed: Feed<E>, block: FeedDsl<E>.() -> Unit) {
+    private fun <E : Any> define(name: String, feed: Feed<E>, block: FeedDsl<E>.() -> Unit): Feed<E> {
         if (!names.add(name)) {
             throw IllegalArgumentException("Duplicate feed registration: '$name'")
         }
-        feeds += FeedDsl(feed).apply(block).current
+        val configured = FeedDsl(feed).apply(block).current
+        require(configured.hasSink()) {
+            "Feed '$name' declares no sink; add to(...), toDraft(...), route(...), onEntry(...) or onPage(...)"
+        }
+        feeds += configured
+        return configured
     }
 }
 
-/** Spring-facing entry point: a [FeedConfigurer] bean holding feed declarations. */
-fun vardeFeeds(block: FeedDslRoot.() -> Unit): FeedConfigurer {
-    val root = FeedDslRoot().apply(block)
-    return FeedConfigurer { builder -> root.applyTo(builder) }
-}
-
-internal fun FeedDslRoot.applyTo(builder: VardeFeeds.Builder) {
+/** Applies every declared feed to [builder]. */
+fun FeedDslRoot.applyTo(builder: VardeFeeds.Builder) {
     feeds.forEach(builder::feed)
 }

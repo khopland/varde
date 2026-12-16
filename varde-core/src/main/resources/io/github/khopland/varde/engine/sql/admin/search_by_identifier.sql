@@ -6,6 +6,7 @@ WITH rq AS (
                WHEN 0 THEN 'ready'
                WHEN 1 THEN 'active'
                WHEN 2 THEN 'scheduled'
+               WHEN 3 THEN 'suspended'
                ELSE 'unknown'
            END AS state,
            q.claims,
@@ -14,7 +15,8 @@ WITH rq AS (
            q.root_id,
            q.created_at,
            NULL::timestamptz AS completed_at,
-           NULL::text AS last_error
+           q.suspend_reason AS last_error,
+           q.headers
     FROM varde.run_queue q
     JOIN varde.topic tp ON tp.id = q.topic_id
     WHERE q.identifier = ?
@@ -32,11 +34,12 @@ dl AS (
            d.root_id,
            d.created_at,
            d.dead_at AS completed_at,
-           d.last_error
+           d.last_error,
+           d.headers
     FROM varde.topic tp
     CROSS JOIN LATERAL (
         SELECT dl.task_id, dl.identifier, dl.claims, dl.failures,
-               dl.parent_id, dl.root_id, dl.created_at, dl.dead_at, dl.last_error
+               dl.parent_id, dl.root_id, dl.created_at, dl.dead_at, dl.last_error, dl.headers
         FROM varde.dead_letter dl
         WHERE dl.topic_id = tp.id AND dl.identifier = ?
         ORDER BY dl.task_id DESC
@@ -63,11 +66,12 @@ oc AS (
            o.root_id,
            o.created_at,
            o.completed_at,
-           o.last_error
+           o.last_error,
+           o.headers
     FROM varde.topic tp
     CROSS JOIN LATERAL (
         SELECT oc.task_id, oc.identifier, oc.outcome, oc.claims, oc.failures,
-               oc.parent_id, oc.root_id, oc.created_at, oc.completed_at, oc.last_error
+               oc.parent_id, oc.root_id, oc.created_at, oc.completed_at, oc.last_error, oc.headers
         FROM varde.task_outcome oc
         WHERE oc.topic_id = tp.id AND oc.identifier = ?
         ORDER BY oc.task_id DESC

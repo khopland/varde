@@ -65,6 +65,7 @@ public interface VardeObserver {
             case TaskEvent.Retried r -> onRetry(r.topic(), r.handlerDuration());
             case TaskEvent.DeadLettered d -> onDeadLetter(d.topic(), d.handlerDuration());
             case TaskEvent.Later l -> onLater(l.topic(), l.handlerDuration());
+            case TaskEvent.Suspended s -> onSuspend(s.topic(), s.handlerDuration());
             case TaskEvent.Filtered f -> onFiltered(f.topic(), f.handlerDuration());
             case TaskEvent.LostClaim _ -> { }
         }
@@ -81,6 +82,8 @@ public interface VardeObserver {
     default void onDeadLetter(String topic, Duration handlerDuration) {}
 
     default void onLater(String topic, Duration handlerDuration) {}
+
+    default void onSuspend(String topic, Duration handlerDuration) {}
 
     /**
      * A handler decided {@link Decision#filtered}. Counts as a completion unless overridden, so
@@ -260,6 +263,11 @@ public interface VardeObserver {
             @Override
             public void onLater(String topic, Duration handlerDuration) {
                 forEach(obs -> obs.onLater(topic, handlerDuration));
+            }
+
+            @Override
+            public void onSuspend(String topic, Duration handlerDuration) {
+                forEach(obs -> obs.onSuspend(topic, handlerDuration));
             }
 
             @Override

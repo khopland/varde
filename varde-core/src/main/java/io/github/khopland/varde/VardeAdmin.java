@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -143,10 +144,70 @@ public interface VardeAdmin {
 
     boolean pause(String topic);
 
+    /**
+     * Pauses claiming for a topic cluster-wide with optional operator metadata; returns false if already
+     * paused or unknown.
+     */
+    default boolean pause(TopicRef<?> topic, @Nullable String reason, @Nullable String pausedBy) {
+        return pause(Objects.requireNonNull(topic, "topic").name(), reason, pausedBy);
+    }
+
+    default boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy) {
+        return pause(topic);
+    }
+
     /** Resumes claiming for a paused topic cluster-wide and wakes workers; returns false if not paused. */
     boolean resume(TopicRef<?> topic);
 
     boolean resume(String topic);
+
+    /**
+     * Suspends ready or scheduled tasks so workers skip them until released via {@link #resumeSuspended}.
+     */
+    default int suspend(long... taskIds) {
+        return suspend((String) null, taskIds);
+    }
+
+    default int suspend(@Nullable String reason, long... taskIds) {
+        throw new UnsupportedOperationException("suspend is not supported by this VardeAdmin implementation");
+    }
+
+    /** Suspends up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}. */
+    default int suspend(Selector selector, @Nullable String reason) {
+        throw new UnsupportedOperationException("suspend is not supported by this VardeAdmin implementation");
+    }
+
+    /** Moves suspended tasks back to ready state and wakes workers on every node. */
+    default int resumeSuspended(long... taskIds) {
+        throw new UnsupportedOperationException("resumeSuspended is not supported by this VardeAdmin implementation");
+    }
+
+    /** Releases up to {@link Selector#limit()} suspended tasks matching {@code selector} back to ready. */
+    default int resumeSuspended(Selector selector) {
+        throw new UnsupportedOperationException("resumeSuspended is not supported by this VardeAdmin implementation");
+    }
+
+    /** Lists one page of a topic's suspended tasks in ascending task-id order. */
+    default List<QueuedTask> suspendedTasks(TopicRef<?> topic, long afterTaskId, int limit) {
+        return queuedTasks(topic, QueueState.SUSPENDED, afterTaskId, limit);
+    }
+
+    default List<QueuedTask> suspendedTasks(String topic, long afterTaskId, int limit) {
+        return queuedTasks(topic, QueueState.SUSPENDED, afterTaskId, limit);
+    }
+
+    /**
+     * Enqueues raw tasks directly by topic name without needing the Java payload class. Useful for
+     * admin consoles and manual operational interventions.
+     */
+    default long pushRaw(String topic, ManualTask task) {
+        List<Long> ids = pushRaw(topic, List.of(Objects.requireNonNull(task, "task")));
+        return ids.getFirst();
+    }
+
+    default List<Long> pushRaw(String topic, List<ManualTask> tasks) {
+        throw new UnsupportedOperationException("pushRaw is not supported by this VardeAdmin implementation");
+    }
 
     /**
      * Permanently deletes a retired or renamed topic: its {@code varde.topic} row, its dead letters, and its
@@ -324,15 +385,52 @@ public interface VardeAdmin {
     }
 
     default RateLimitOverride setRateLimit(String topic, int permits, Duration per, int burst) {
+        return setRateLimit(topic, permits, per, burst, null, null);
+    }
+
+    /**
+     * Sets or updates a cluster-wide live rate-limit override with optional actor attribution and
+     * optimistic-concurrency revision check.
+     *
+     * @param expectedRevision when non-null, requires the stored revision to match (or 0 to require insert-only);
+     *                         throws {@link RateLimitConflictException} on mismatch
+     */
+    default RateLimitOverride setRateLimit(
+        TopicRef<?> topic,
+        int permits,
+        Duration per,
+        int burst,
+        @Nullable String updatedBy,
+        @Nullable Long expectedRevision
+    ) {
+        return setRateLimit(Objects.requireNonNull(topic, "topic").name(), permits, per, burst, updatedBy, expectedRevision);
+    }
+
+    default RateLimitOverride setRateLimit(
+        String topic,
+        int permits,
+        Duration per,
+        int burst,
+        @Nullable String updatedBy,
+        @Nullable Long expectedRevision
+    ) {
         throw new UnsupportedOperationException("setRateLimit is not supported by this VardeAdmin implementation");
     }
 
     /** Clears the live rate-limit override for {@code topic}, reverting nodes to their code-configured default. */
     default boolean clearRateLimit(TopicRef<?> topic) {
-        return clearRateLimit(Objects.requireNonNull(topic, "topic").name());
+        return clearRateLimit(Objects.requireNonNull(topic, "topic").name(), null);
     }
 
     default boolean clearRateLimit(String topic) {
+        return clearRateLimit(topic, null);
+    }
+
+    default boolean clearRateLimit(TopicRef<?> topic, @Nullable Long expectedRevision) {
+        return clearRateLimit(Objects.requireNonNull(topic, "topic").name(), expectedRevision);
+    }
+
+    default boolean clearRateLimit(String topic, @Nullable Long expectedRevision) {
         return false;
     }
 
@@ -352,6 +450,27 @@ public interface VardeAdmin {
      * ordered by ascending task id. Validates that {@code selector} only uses filters applicable to {@code scope}.
      */
     List<TaskSummary> preview(SelectorScope scope, Selector selector);
+
+    /**
+     * Keyset-paged query over tasks matching {@code selector} in {@code scope}, ordered by ascending
+     * ({@code descending == false}) or descending ({@code descending == true}) task id.
+     */
+    default List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending) {
+        if (!descending) {
+            return preview(scope, selector);
+        }
+        throw new UnsupportedOperationException("descending query is not supported by this VardeAdmin implementation");
+    }
+
+    /**
+     * Resolves a timestamp to the nearest task id across queued, dead-lettered, and finished tasks.
+     *
+     * @param preceding when {@code true}, returns the highest task id created at or before {@code timestamp};
+     *                  when {@code false}, returns the lowest task id created at or after {@code timestamp}
+     */
+    default Optional<Long> resolveTaskId(Instant timestamp, boolean preceding) {
+        throw new UnsupportedOperationException("resolveTaskId is not supported by this VardeAdmin implementation");
+    }
 
     /**
      * Returns the lineage tree (root and all descendants, ordered by ascending task id) containing {@code taskId},
@@ -375,9 +494,74 @@ public interface VardeAdmin {
     }
 
     /** One persisted live rate-limit override from {@code varde.topic_rate_limit}. */
-    record RateLimitOverride(String topic, int permits, Duration per, int burst, Instant updatedAt) {}
+    record RateLimitOverride(
+        String topic,
+        int permits,
+        Duration per,
+        int burst,
+        Instant updatedAt,
+        @Nullable String updatedBy,
+        long revision
+    ) {
+        public RateLimitOverride(String topic, int permits, Duration per, int burst, Instant updatedAt) {
+            this(topic, permits, per, burst, updatedAt, null, 1L);
+        }
+    }
 
-    record TopicStats(long ready, long active, long scheduled, long deadLetter) {}
+    /** Thrown when a rate-limit update or delete fails an optimistic-concurrency revision check. */
+    final class RateLimitConflictException extends VardeException {
+
+        private static final long serialVersionUID = 1L;
+
+        public RateLimitConflictException(String message) {
+            super(message);
+        }
+    }
+
+    /** Specification for manually pushing a raw task via {@link #pushRaw}. */
+    @SuppressWarnings("ArrayRecordComponent")
+    record ManualTask(
+        String identifier,
+        String contentType,
+        byte @Nullable [] payload,
+        Map<String, String> headers,
+        Insertion insertion,
+        @Nullable Instant runAt,
+        boolean suspended,
+        @Nullable String suspendReason
+    ) {
+        public ManualTask(
+            String identifier,
+            String contentType,
+            byte @Nullable [] payload,
+            Map<String, String> headers,
+            Insertion insertion,
+            @Nullable Instant runAt,
+            boolean suspended,
+            @Nullable String suspendReason
+        ) {
+            Objects.requireNonNull(identifier, "identifier");
+            if (identifier.isBlank()) {
+                throw new IllegalArgumentException("identifier must not be blank");
+            }
+            this.identifier = identifier;
+            this.contentType = contentType == null || contentType.isBlank() ? "bin" : contentType;
+            this.payload = payload;
+            this.headers = headers == null || headers.isEmpty()
+                ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+            this.insertion = insertion == null ? Insertion.APPEND : insertion;
+            this.runAt = runAt;
+            this.suspended = suspended;
+            this.suspendReason = suspendReason;
+        }
+    }
+
+    record TopicStats(long ready, long active, long scheduled, long deadLetter, long suspended) {
+        public TopicStats(long ready, long active, long scheduled, long deadLetter) {
+            this(ready, active, scheduled, deadLetter, 0L);
+        }
+    }
 
     /** Result of {@link #deleteTopic(String)}: the deleted topic and how many rows went with it. */
     record DeletedTopic(String topic, long deadLetters, long outcomes) {}
@@ -442,10 +626,31 @@ public interface VardeAdmin {
         @Nullable String errorContains,
         @Nullable Outcome outcome,
         long afterTaskId,
+        long beforeTaskId,
+        Map<String, String> headers,
         int limit
     ) {
         /** Upper bound on {@link #limit()}, so every bulk statement stays short. */
         public static final int MAX_LIMIT = 10_000;
+
+        public Selector(
+            String topic,
+            @Nullable String identifier,
+            @Nullable QueueState state,
+            @Nullable Instant createdAfter,
+            @Nullable Instant createdBefore,
+            @Nullable Instant deadAfter,
+            @Nullable Instant deadBefore,
+            @Nullable Instant completedAfter,
+            @Nullable Instant completedBefore,
+            @Nullable String errorContains,
+            @Nullable Outcome outcome,
+            long afterTaskId,
+            int limit
+        ) {
+            this(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
+                completedAfter, completedBefore, errorContains, outcome, afterTaskId, 0L, Map.of(), limit);
+        }
 
         public Selector {
             java.util.Objects.requireNonNull(topic, "topic");
@@ -455,6 +660,12 @@ public interface VardeAdmin {
             if (errorContains != null && errorContains.isEmpty()) {
                 throw new IllegalArgumentException("errorContains must not be empty");
             }
+            if (beforeTaskId < 0) {
+                throw new IllegalArgumentException("beforeTaskId must be >= 0: " + beforeTaskId);
+            }
+            headers = headers == null || headers.isEmpty()
+                ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
         }
 
         public static Builder builder(String topic) {
@@ -468,7 +679,13 @@ public interface VardeAdmin {
         /** This selector with a new {@link #afterTaskId()} cursor. */
         public Selector withAfterTaskId(long taskId) {
             return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                completedAfter, completedBefore, errorContains, outcome, taskId, limit);
+                completedAfter, completedBefore, errorContains, outcome, taskId, beforeTaskId, headers, limit);
+        }
+
+        /** This selector with a new {@link #beforeTaskId()} cursor. */
+        public Selector withBeforeTaskId(long taskId) {
+            return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
+                completedAfter, completedBefore, errorContains, outcome, afterTaskId, taskId, headers, limit);
         }
 
         /** Builder for {@link Selector}; {@link #limit(int)} is required. */
@@ -485,6 +702,8 @@ public interface VardeAdmin {
             private @Nullable String errorContains;
             private @Nullable Outcome outcome;
             private long afterTaskId;
+            private long beforeTaskId;
+            private final Map<String, String> headers = new LinkedHashMap<>();
             private int limit;
 
             private Builder(String topic) {
@@ -543,6 +762,27 @@ public interface VardeAdmin {
                 return this;
             }
 
+            /** Only tasks with a strictly smaller task id ({@code task_id < beforeTaskId}). {@code 0} means unbounded. */
+            public Builder beforeTaskId(long beforeTaskId) {
+                this.beforeTaskId = beforeTaskId;
+                return this;
+            }
+
+            /** Matches tasks whose JSON headers contain {@code key = value}. */
+            public Builder header(String key, String value) {
+                Objects.requireNonNull(key, "key");
+                Objects.requireNonNull(value, "value");
+                this.headers.put(key, value);
+                return this;
+            }
+
+            /** Matches tasks whose JSON headers contain every entry in {@code headers}. */
+            public Builder headers(Map<String, String> headers) {
+                Objects.requireNonNull(headers, "headers");
+                this.headers.putAll(headers);
+                return this;
+            }
+
             /** Maximum rows one call touches, {@code 1..}{@value Selector#MAX_LIMIT}. */
             public Builder limit(int limit) {
                 this.limit = limit;
@@ -551,7 +791,7 @@ public interface VardeAdmin {
 
             public Selector build() {
                 return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                    completedAfter, completedBefore, errorContains, outcome, afterTaskId, limit);
+                    completedAfter, completedBefore, errorContains, outcome, afterTaskId, beforeTaskId, headers, limit);
             }
         }
     }
@@ -566,8 +806,23 @@ public interface VardeAdmin {
         long failing,
         @Nullable Instant oldestReadyAt,
         @Nullable Instant oldestFailingAt,
-        Instant takenAt
-    ) {}
+        Instant takenAt,
+        long suspended
+    ) {
+        public TopicQueueSnapshot(
+            String topic,
+            long ready,
+            long active,
+            long scheduled,
+            long deadLetter,
+            long failing,
+            @Nullable Instant oldestReadyAt,
+            @Nullable Instant oldestFailingAt,
+            Instant takenAt
+        ) {
+            this(topic, ready, active, scheduled, deadLetter, failing, oldestReadyAt, oldestFailingAt, takenAt, 0L);
+        }
+    }
 
     /** Unified task inspection view across queue, dead letters, and completed outcomes. */
     record TaskSummary(
@@ -581,8 +836,37 @@ public interface VardeAdmin {
         @Nullable Long rootId,
         Instant createdAt,
         @Nullable Instant completedAt,
-        @Nullable String lastError
-    ) {}
+        @Nullable String lastError,
+        Map<String, String> headers
+    ) {
+        public TaskSummary(
+            long taskId,
+            String topic,
+            String identifier,
+            String state,
+            int claims,
+            int failures,
+            @Nullable Long parentId,
+            @Nullable Long rootId,
+            Instant createdAt,
+            @Nullable Instant completedAt,
+            @Nullable String lastError
+        ) {
+            this(taskId, topic, identifier, state, claims, failures, parentId, rootId, createdAt, completedAt,
+                lastError, Map.of());
+        }
+
+        public TaskSummary {
+            headers = headers == null || headers.isEmpty()
+                ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+        }
+
+        /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter/suspend reason. */
+        public @Nullable String detail() {
+            return lastError;
+        }
+    }
 
     /** Topic metadata and cluster-wide pause status. */
     record TopicInfo(
@@ -590,8 +874,20 @@ public interface VardeAdmin {
         Ordering ordering,
         Retention retention,
         @Nullable Instant pausedAt,
-        boolean processingLocally
+        boolean processingLocally,
+        @Nullable String pausedReason,
+        @Nullable String pausedBy
     ) {
+        public TopicInfo(
+            String name,
+            Ordering ordering,
+            Retention retention,
+            @Nullable Instant pausedAt,
+            boolean processingLocally
+        ) {
+            this(name, ordering, retention, pausedAt, processingLocally, null, null);
+        }
+
         public boolean paused() {
             return pausedAt != null;
         }
@@ -625,13 +921,16 @@ public interface VardeAdmin {
         READY,
         ACTIVE,
         /** Delayed, retrying after a failure, or postponed with {@link Decision#later}. */
-        SCHEDULED;
+        SCHEDULED,
+        /** Parked via {@link Decision#suspend}, {@link TaskDraft.Builder#suspended}, or {@link VardeAdmin#suspend}. */
+        SUSPENDED;
 
         public short code() {
             return switch (this) {
                 case READY -> 0;
                 case ACTIVE -> 1;
                 case SCHEDULED -> 2;
+                case SUSPENDED -> 3;
             };
         }
 
@@ -640,12 +939,13 @@ public interface VardeAdmin {
                 case 0 -> READY;
                 case 1 -> ACTIVE;
                 case 2 -> SCHEDULED;
+                case 3 -> SUSPENDED;
                 default -> throw new IllegalArgumentException("Unknown queue state code: " + code);
             };
         }
     }
 
-    /** A ready, scheduled or active task in {@code varde.run_queue}. */
+    /** A ready, scheduled, suspended, or active task in {@code varde.run_queue}. */
     record QueuedTask(
         long taskId,
         String topic,
@@ -658,8 +958,27 @@ public interface VardeAdmin {
         Instant runAt,
         @Nullable Instant expiresAt,
         @Nullable String nodeName,
-        @Nullable Instant cancelRequestedAt
-    ) {}
+        @Nullable Instant cancelRequestedAt,
+        @Nullable String suspendReason
+    ) {
+        public QueuedTask(
+            long taskId,
+            String topic,
+            String identifier,
+            QueueState state,
+            int priority,
+            int claims,
+            int failures,
+            Instant createdAt,
+            Instant runAt,
+            @Nullable Instant expiresAt,
+            @Nullable String nodeName,
+            @Nullable Instant cancelRequestedAt
+        ) {
+            this(taskId, topic, identifier, state, priority, claims, failures, createdAt, runAt, expiresAt,
+                nodeName, cancelRequestedAt, null);
+        }
+    }
 
     @SuppressWarnings("ArrayRecordComponent")
     record DeadLetterTask(
@@ -686,7 +1005,12 @@ public interface VardeAdmin {
         Instant createdAt,
         Instant completedAt,
         @Nullable String lastError
-    ) {}
+    ) {
+        /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter reason. */
+        public @Nullable String detail() {
+            return lastError;
+        }
+    }
 
     /** Keyset position in {@link #outcomes}: the row to continue after, in newest-first order. */
     record OutcomeCursor(Instant completedAt, long taskId) {

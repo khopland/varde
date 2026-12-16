@@ -1,5 +1,7 @@
 package io.github.khopland.varde.feed;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
@@ -10,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,6 +31,7 @@ import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.feed.source.AckSource;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.PartitionedSource;
 
 import org.jspecify.annotations.Nullable;
@@ -73,6 +77,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     private final Map<String, AutoCloseable> partitionListeners = new LinkedHashMap<>();
     private final boolean autoStart;
     private final boolean migrateSchema;
+    private final boolean startNewFeedsPaused;
 
     private final AtomicBoolean migrated = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
@@ -91,6 +96,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         this.feeds = new LinkedHashMap<>(builder.feeds);
         this.autoStart = builder.autoStart;
         this.migrateSchema = builder.migrateSchema;
+        this.startNewFeedsPaused = builder.startNewFeedsPaused;
         this.poller = new FeedPoller(
             started::get, this::requireVarde, this::requireDataSource, this::requireStore, () -> this.clock);
         this.keeper = new FeedPartitionKeeper(
@@ -174,7 +180,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             try {
                 FeedStore s = requireStore();
                 Varde engine = requireVarde();
-                s.ensureFeeds(List.of(feed.name()), clock.instant());
+                boolean startPaused = feed.startPaused() != null ? feed.startPaused() : startNewFeedsPaused;
+            s.ensureFeeds(Map.of(feed.name(), startPaused), clock.instant());
                 openSource(feed);
                 sourceOpened = true;
                 listener = attachPartitionListener(feed);
@@ -330,8 +337,11 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 migrated.set(true);
             }
             if (!toOpen.isEmpty()) {
-                List<String> names = toOpen.stream().map(Feed::name).toList();
-                created.ensureFeeds(names, clock.instant());
+                Map<String, Boolean> startPausedMap = new LinkedHashMap<>(toOpen.size());
+                for (Feed<?> f : toOpen) {
+                    startPausedMap.put(f.name(), f.startPaused() != null ? f.startPaused() : startNewFeedsPaused);
+                }
+                created.ensureFeeds(startPausedMap, clock.instant());
             }
             for (Feed<?> feed : toOpen) {
                 openSource(feed);
@@ -402,15 +412,27 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
      * flags, so a later {@link #resume(String)} leaves the ones paused on their own paused.
      */
     public void pause(String feedName) {
+        pause(feedName, (String) null, (String) null);
+    }
+
+    /**
+     * Pauses the whole feed, recording an optional {@code reason} and {@code pausedBy} actor.
+     */
+    public void pause(String feedName, @Nullable String reason, @Nullable String pausedBy) {
         Feed<?> feed = requireFeed(feedName);
-        requireStore().setPaused(feed.name(), null, true, clock.instant());
+        requireStore().setPaused(feed.name(), null, true, reason, pausedBy, clock.instant());
     }
 
     /** Pauses one partition, whatever its feed does; undo with {@link #resume(String, String)}. */
     public void pause(String feedName, String partition) {
+        pause(feedName, partition, null, null);
+    }
+
+    /** Pauses one partition, recording an optional {@code reason} and {@code pausedBy} actor. */
+    public void pause(String feedName, String partition, @Nullable String reason, @Nullable String pausedBy) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
-        requireStore().setPaused(feed.name(), partition, true, clock.instant());
+        requireStore().setPaused(feed.name(), partition, true, reason, pausedBy, clock.instant());
     }
 
     /**
@@ -419,7 +441,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
      */
     public void resume(String feedName) {
         Feed<?> feed = requireFeed(feedName);
-        requireStore().setPaused(feed.name(), null, false, clock.instant());
+        requireStore().setPaused(feed.name(), null, false, null, null, clock.instant());
         keeper.seedFeedPartitions(feed, requireVarde(), requireStore(), clock.instant(), false);
         pollNow(feedName);
     }
@@ -428,9 +450,27 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     public void resume(String feedName, String partition) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
-        requireStore().setPaused(feed.name(), partition, false, clock.instant());
-        requireVarde().push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
-        pollNow(feedName, partition);
+        requireStore().setPaused(feed.name(), partition, false, null, null, clock.instant());
+        FeedStore.PartitionRow row = requireStore().findPartition(feed.name(), partition).orElse(null);
+        if (row == null || !row.completed()) {
+            requireVarde().push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
+            pollNow(feedName, partition);
+        }
+    }
+
+    /** Marks all tracked partitions of {@code feedName} as completed and stops polling them. */
+    public void complete(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        requireStore().markCompleted(feed.name(), null, clock.instant());
+        requireVarde().admin().cancel(VardeAdmin.Selector.builder(feed.topic()).limit(10_000).build());
+    }
+
+    /** Marks {@code partition} of {@code feedName} as completed and stops polling it. */
+    public void complete(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        requireStore().markCompleted(feed.name(), partition, clock.instant());
+        requireVarde().cancelPending(feed.topic(), partition);
     }
 
     public void seek(String feedName, String partition, String cursorText) {
@@ -446,14 +486,15 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
         String beginning = FeedCursors.encodeBeginning(feed, partition);
-        requireStore().seekPartition(feed.name(), partition, beginning, "RESET_BEGINNING", clock.instant());
+        requireStore().seekPartition(feed.name(), partition, beginning, null, true, "RESET_BEGINNING", clock.instant());
         wakePartition(feed, partition);
     }
 
     /**
-     * Resets every active partition of {@code feedName} to its beginning cursor, invokes any
-     * configured {@code onReset} callbacks on the {@link Feed} and its {@link PartitionedSource},
-     * unpauses the feed if paused, and wakes all partitions to restart reading immediately.
+     * Resets every active partition of {@code feedName} to its initial cursor, clears persistent
+     * deduplication keys, invokes any configured {@code onReset} callbacks on the {@link Feed} and
+     * its {@link PartitionedSource}, unpauses the feed if paused, and wakes all partitions to
+     * restart reading immediately.
      */
     public void resetAndRestart(String feedName) {
         Feed<?> feed = requireFeed(feedName);
@@ -461,21 +502,25 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         List<FeedStore.PartitionSeek> seeks = new ArrayList<>(partitions.size());
         for (String p : partitions) {
             Feed.checkPartition(p);
-            seeks.add(new FeedStore.PartitionSeek(p, FeedCursors.encodeBeginning(feed, p)));
+            String initial = FeedCursors.encodeInitial(feed, p);
+            String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
+            seeks.add(new FeedStore.PartitionSeek(p, initial, forward));
         }
         FeedStore s = requireStore();
         Instant now = clock.instant();
         if (!seeks.isEmpty()) {
-            s.seekAllPartitions(feed.name(), seeks, "RESET_RESTART", "beginning", now);
+            s.seekAllPartitions(feed.name(), seeks, true, "RESET_RESTART",
+                feed.direction().startsBackward() ? "latest" : "beginning", now);
+        } else {
+            s.clearSeenKeys(feed.name(), null);
         }
         feed.runResetHooks(partitions);
         if (feed.source() instanceof PartitionedSource<?, ?, ?> ps) {
             ps.fireResetHooks(partitions);
         }
-        List<FeedStore.PartitionRow> rows = s.listPartitions(feed.name());
-        boolean feedPaused = rows.stream().anyMatch(FeedStore.PartitionRow::feedPaused);
-        if (feedPaused) {
-            s.setPaused(feed.name(), null, false, now);
+        Optional<FeedStore.FeedRow> feedRow = s.findFeed(feed.name());
+        if (feedRow.isPresent() && feedRow.get().paused()) {
+            s.setPaused(feed.name(), null, false, null, null, now);
         }
         for (String p : partitions) {
             wakePartition(feed, p);
@@ -483,17 +528,18 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     /**
-     * Resets {@code partition} of {@code feedName} to its beginning cursor, invokes any configured
-     * {@code onReset} callbacks for that partition, unpauses it if paused, and wakes it to restart
-     * reading immediately.
+     * Resets {@code partition} of {@code feedName} to its initial cursor, clears persistent
+     * deduplication keys for that partition, invokes any configured {@code onReset} callbacks for
+     * that partition, unpauses it if paused, and wakes it to restart reading immediately.
      */
     public void resetAndRestart(String feedName, String partition) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
-        String beginning = FeedCursors.encodeBeginning(feed, partition);
+        String initial = FeedCursors.encodeInitial(feed, partition);
+        String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
         FeedStore s = requireStore();
         Instant now = clock.instant();
-        s.seekPartition(feed.name(), partition, beginning, "RESET_RESTART", now);
+        s.seekPartition(feed.name(), partition, initial, forward, true, "RESET_RESTART", now);
         List<String> single = List.of(partition);
         feed.runResetHooks(single);
         if (feed.source() instanceof PartitionedSource<?, ?, ?> ps) {
@@ -501,8 +547,163 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         }
         s.findPartition(feed.name(), partition)
             .filter(FeedStore.PartitionRow::partitionPaused)
-            .ifPresent(_row -> s.setPaused(feed.name(), partition, false, now));
+            .ifPresent(_row -> s.setPaused(feed.name(), partition, false, null, null, now));
         wakePartition(feed, partition);
+    }
+
+    /** Clears all persisted deduplication keys for {@code feedName}, returning the count removed. */
+    public int clearDeduplicationKeys(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        return requireStore().clearSeenKeys(feed.name(), null);
+    }
+
+    /** Clears persisted deduplication keys for {@code partition} of {@code feedName}, returning the count removed. */
+    public int clearDeduplicationKeys(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        return requireStore().clearSeenKeys(feed.name(), partition);
+    }
+
+    /**
+     * Publishes synthetic entries into {@value FeedSource#SINGLE} through the feed's filter,
+     * persistent deduplication, direct writers, and task routes in a single transaction without
+     * advancing the partition's cursor.
+     *
+     * @return number of accepted, unseen entries actually published
+     */
+    public <E> int publish(String feedName, List<E> entries) {
+        return publish(feedName, FeedSource.SINGLE, entries);
+    }
+
+    /**
+     * Publishes synthetic entries into {@code partition} through the feed's filter, persistent
+     * deduplication, direct writers, and task routes in a single transaction without advancing the
+     * partition's cursor.
+     *
+     * @return number of accepted, unseen entries actually published
+     */
+    @SuppressWarnings("unchecked")
+    public <E> int publish(String feedName, String partition, List<E> entries) {
+        Feed<E> feed = (Feed<E>) requireFeed(feedName);
+        Feed.checkPartition(partition);
+        Objects.requireNonNull(entries, "entries");
+        if (entries.isEmpty()) {
+            return 0;
+        }
+        List<E> accepted = feed.applyFilter(entries);
+        if (accepted.isEmpty()) {
+            return 0;
+        }
+        FeedStore s = requireStore();
+        Varde engine = requireVarde();
+        DataSource ds = requireDataSource();
+        try (Connection conn = ds.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            Varde.Pusher pusher = engine.on(conn);
+            try {
+                Instant now = clock.instant();
+                List<E> unseen = FeedPoller.deduplicate(s, conn, feed, partition, accepted, now);
+                if (!unseen.isEmpty()) {
+                    if (feed.hasWriters()) {
+                        feed.writeDirect(unseen, conn);
+                    }
+                    List<TaskDraft<?>> drafts = feed.routeEntries(partition, unseen);
+                    for (TaskDraft<?> draft : drafts) {
+                        pusher.push(draft);
+                    }
+                    s.recordPublished(conn, feed.name(), partition, unseen.size(), now);
+                }
+                conn.commit();
+                pusher.afterCommit();
+                return unseen.size();
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                if (t instanceof RuntimeException re) {
+                    throw re;
+                }
+                if (t instanceof Error err) {
+                    throw err;
+                }
+                throw new VardeException("Failed to publish synthetic entries to " + feed.name() + "/" + partition, t);
+            } finally {
+                if (!conn.isClosed()) {
+                    conn.setAutoCommit(prevAuto);
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to publish synthetic entries to " + feed.name() + "/" + partition, e);
+        }
+    }
+
+    /** Read-only peek from the beginning cursor of {@code partition}. Never modifies state. */
+    @SuppressWarnings("unchecked")
+    public <E> PeekPage<E> peekBeginning(String feedName, String partition, int max) {
+        Feed<E> feed = (Feed<E>) requireFeed(feedName);
+        Feed.checkPartition(partition);
+        String cursor = FeedCursors.encodeBeginning(feed, partition);
+        return FeedCursors.peekForward(feed, partition, cursor, max);
+    }
+
+    /**
+     * Read-only peek from the latest cursor of {@code partition}. Reads backward when the source
+     * implements {@link io.github.khopland.varde.feed.source.ReverseCursorSource}, otherwise reads
+     * forward from {@code latest}. Never modifies state.
+     */
+    @SuppressWarnings("unchecked")
+    public <E> PeekPage<E> peekLatest(String feedName, String partition, int max) {
+        Feed<E> feed = (Feed<E>) requireFeed(feedName);
+        Feed.checkPartition(partition);
+        String latest = FeedCursors.encodeLatest(feed, partition);
+        if (feed.source() instanceof io.github.khopland.varde.feed.source.ReverseCursorSource<?, ?>) {
+            return FeedCursors.peekBackward(feed, partition, latest, max);
+        }
+        return FeedCursors.peekForward(feed, partition, latest, max);
+    }
+
+    /**
+     * Read-only peek from the partition's current stored cursor (falling back to its initial
+     * cursor if the partition has not been persisted yet). Never modifies state.
+     */
+    @SuppressWarnings("unchecked")
+    public <E> PeekPage<E> peekCurrent(String feedName, String partition, int max) {
+        Feed<E> feed = (Feed<E>) requireFeed(feedName);
+        Feed.checkPartition(partition);
+        Optional<FeedStore.PartitionRow> row = requireStore().findPartition(feed.name(), partition);
+        String cursor = row.map(FeedStore.PartitionRow::cursor).orElse(null);
+        if (cursor == null) {
+            cursor = FeedCursors.encodeInitial(feed, partition);
+        }
+        boolean backward = feed.direction() == FeedDirection.BACKWARD
+            || (feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD
+                && row.map(r -> !r.initialScanDone()).orElse(true));
+        return backward
+            ? FeedCursors.peekBackward(feed, partition, cursor, max)
+            : FeedCursors.peekForward(feed, partition, cursor, max);
+    }
+
+    /** Read-only forward peek at {@code cursorText} in {@code partition}. Never modifies state. */
+    @SuppressWarnings("unchecked")
+    public <E> PeekPage<E> peekAt(String feedName, String partition, String cursorText, int max) {
+        Feed<E> feed = (Feed<E>) requireFeed(feedName);
+        Feed.checkPartition(partition);
+        Objects.requireNonNull(cursorText, "cursorText");
+        FeedCursors.validateCursorText(feed, cursorText);
+        return FeedCursors.peekForward(feed, partition, cursorText, max);
+    }
+
+    /** Read-only backward peek at {@code cursorText} in {@code partition}. Never modifies state. */
+    @SuppressWarnings("unchecked")
+    public <E> PeekPage<E> peekBackward(String feedName, String partition, String cursorText, int max) {
+        Feed<E> feed = (Feed<E>) requireFeed(feedName);
+        Feed.checkPartition(partition);
+        Objects.requireNonNull(cursorText, "cursorText");
+        FeedCursors.validateCursorText(feed, cursorText);
+        return FeedCursors.peekBackward(feed, partition, cursorText, max);
     }
 
     public void resetToLatest(String feedName, String partition) {
@@ -615,8 +816,37 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             out.add(new PartitionStatus(
                 r.feed(), r.partition(), r.cursor(), r.partitionPaused(), r.feedPaused(),
                 r.itemsIngested(), r.itemsRejected(), r.lastPolledAt(), r.lastMovedAt(), lag,
-                r.failures(), r.failingSince(), r.lastError()
+                r.failures(), r.failingSince(), r.lastError(),
+                r.pausedAt(), r.pausedReason(), r.pausedBy(),
+                r.completed(), r.completedAt(), r.initialScanDone()
             ));
+        }
+        return out;
+    }
+
+    /** Returns the feed-level status snapshot including pause metadata, direction, and partitions. */
+    public FeedStatus feedStatus(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        Optional<FeedStore.FeedRow> row = requireStore().findFeed(feed.name());
+        List<PartitionStatus> partitions = status(feed.name());
+        return new FeedStatus(
+            feed.name(),
+            row.map(FeedStore.FeedRow::paused).orElse(false),
+            row.map(FeedStore.FeedRow::pausedAt).orElse(null),
+            row.map(FeedStore.FeedRow::pausedReason).orElse(null),
+            row.map(FeedStore.FeedRow::pausedBy).orElse(null),
+            feed.direction(),
+            feed.hasDeduplication(),
+            partitions
+        );
+    }
+
+    /** Returns feed-level status snapshots for all currently mounted feeds. */
+    public List<FeedStatus> feedStatuses() {
+        List<Feed<?>> current = feeds();
+        List<FeedStatus> out = new ArrayList<>(current.size());
+        for (Feed<?> f : current) {
+            out.add(feedStatus(f.name()));
         }
         return out;
     }
@@ -827,6 +1057,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         private Duration keeperInterval = DEFAULT_KEEPER_INTERVAL;
         private boolean autoStart = true;
         private boolean migrateSchema = true;
+        private boolean startNewFeedsPaused;
 
         private Builder() {}
 
@@ -865,6 +1096,15 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
         public Builder migrateSchema(boolean migrateSchema) {
             this.migrateSchema = migrateSchema;
+            return this;
+        }
+
+        /**
+         * When {@code true}, newly inserted rows in {@code varde.feed} start paused until resumed
+         * by an operator. Existing rows retain their persisted pause state across restarts.
+         */
+        public Builder startNewFeedsPaused(boolean startNewFeedsPaused) {
+            this.startNewFeedsPaused = startNewFeedsPaused;
             return this;
         }
 

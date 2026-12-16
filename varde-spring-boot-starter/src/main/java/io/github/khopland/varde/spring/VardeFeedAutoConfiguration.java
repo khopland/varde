@@ -28,7 +28,8 @@ public class VardeFeedAutoConfiguration {
         VardeFeeds.Builder builder = VardeFeeds.builder()
             .autoStart(cfg.isAutoStart())
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
-            .keeperInterval(cfg.getKeeperInterval());
+            .keeperInterval(cfg.getKeeperInterval())
+            .startNewFeedsPaused(cfg.isStartNewFeedsPaused());
         feedBeans.orderedStream().forEach(builder::feed);
         return builder.build();
     }

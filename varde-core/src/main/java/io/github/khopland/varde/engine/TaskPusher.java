@@ -107,13 +107,14 @@ final class TaskPusher {
         }
         return switch (item.insertion()) {
             case APPEND -> KIND_APPEND;
-            case COALESCE -> KIND_COALESCE;
+            case COALESCE -> item.suspended() ? KIND_APPEND : KIND_COALESCE;
             case REPLACE -> KIND_REPLACE;
         };
     }
 
     private static boolean isLean(EncodedPush e) {
-        return isEmptyJson(e.headersJson())
+        return !e.suspended()
+            && isEmptyJson(e.headersJson())
             && isEmptyJson(e.systemMetaJson())
             && e.priority() == 0
             && e.runAt() == null
@@ -275,6 +276,8 @@ final class TaskPusher {
             setNullableLong(ps, 13, e.delayMicros());
             setNullableTimestamp(ps, 14, e.expiresAt());
             setNullableLong(ps, 15, e.ttlMicros());
+            ps.setBoolean(16, e.suspended());
+            setNullableString(ps, 17, e.suspendReason());
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 rs.next();
                 return new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED);
@@ -339,6 +342,8 @@ final class TaskPusher {
         @Nullable Long[] ttlMicros = new @Nullable Long[n];
         @Nullable Long[] parentIds = new @Nullable Long[n];
         @Nullable Long[] rootIds = new @Nullable Long[n];
+        Boolean[] suspended = new Boolean[n];
+        @Nullable String[] suspendReasons = new @Nullable String[n];
 
         for (int i = 0; i < n; i++) {
             EncodedPush e = items.get(i);
@@ -354,6 +359,8 @@ final class TaskPusher {
             ttlMicros[i] = e.ttlMicros();
             parentIds[i] = e.parentId();
             rootIds[i] = e.rootId();
+            suspended[i] = e.suspended();
+            suspendReasons[i] = e.suspendReason();
         }
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_SIMPLE_BATCH, synchronousCommit)) {
@@ -372,6 +379,8 @@ final class TaskPusher {
             ps.setArray(13, conn.createArrayOf("bigint", ttlMicros));
             ps.setArray(14, conn.createArrayOf("bigint", parentIds));
             ps.setArray(15, conn.createArrayOf("bigint", rootIds));
+            ps.setArray(16, conn.createArrayOf("boolean", suspended));
+            ps.setArray(17, conn.createArrayOf("text", suspendReasons));
 
             List<PushResult> results = new ArrayList<>(n);
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
@@ -418,6 +427,8 @@ final class TaskPusher {
         @Nullable Long[] ttlMicros = new @Nullable Long[n];
         @Nullable Long[] parentIds = new @Nullable Long[n];
         @Nullable Long[] rootIds = new @Nullable Long[n];
+        Boolean[] suspended = new Boolean[n];
+        @Nullable String[] suspendReasons = new @Nullable String[n];
 
         for (int i = 0; i < n; i++) {
             EncodedPush e = groups.get(i).winner;
@@ -434,6 +445,8 @@ final class TaskPusher {
             ttlMicros[i] = e.ttlMicros();
             parentIds[i] = e.parentId();
             rootIds[i] = e.rootId();
+            suspended[i] = e.suspended();
+            suspendReasons[i] = e.suspendReason();
         }
 
         long[] resolvedIds = new long[n];
@@ -456,8 +469,10 @@ final class TaskPusher {
             ps.setArray(13, conn.createArrayOf("bigint", ttlMicros));
             ps.setArray(14, conn.createArrayOf("bigint", parentIds));
             ps.setArray(15, conn.createArrayOf("bigint", rootIds));
-            ps.setShort(16, topicId);
-            ps.setShort(17, topicId);
+            ps.setArray(16, conn.createArrayOf("boolean", suspended));
+            ps.setArray(17, conn.createArrayOf("text", suspendReasons));
+            ps.setShort(18, topicId);
+            ps.setShort(19, topicId);
 
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
@@ -636,6 +651,8 @@ final class TaskPusher {
         @Nullable Long[] ttlMicros = new @Nullable Long[n];
         @Nullable Long[] parentIds = new @Nullable Long[n];
         @Nullable Long[] rootIds = new @Nullable Long[n];
+        Boolean[] suspended = new Boolean[n];
+        @Nullable String[] suspendReasons = new @Nullable String[n];
 
         for (int i = 0; i < n; i++) {
             EncodedPush e = groups.get(i).winner;
@@ -651,6 +668,8 @@ final class TaskPusher {
             ttlMicros[i] = e.ttlMicros();
             parentIds[i] = e.parentId();
             rootIds[i] = e.rootId();
+            suspended[i] = e.suspended();
+            suspendReasons[i] = e.suspendReason();
         }
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_REPLACE_BATCH, synchronousCommit)) {
@@ -668,8 +687,10 @@ final class TaskPusher {
             ps.setArray(12, conn.createArrayOf("bigint", ttlMicros));
             ps.setArray(13, conn.createArrayOf("bigint", parentIds));
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
-            ps.setShort(15, topicId);
-            ps.setShort(16, topicId);
+            ps.setArray(15, conn.createArrayOf("boolean", suspended));
+            ps.setArray(16, conn.createArrayOf("text", suspendReasons));
+            ps.setShort(17, topicId);
+            ps.setShort(18, topicId);
 
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {

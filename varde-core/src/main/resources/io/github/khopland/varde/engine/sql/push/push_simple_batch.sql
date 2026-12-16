@@ -4,14 +4,14 @@ WITH ctx AS (
 )
 INSERT INTO varde.run_queue (
     task_id, created_at, run_at, topic_id, state, priority, lane_shard,
-    expires_at, parent_id, root_id, identifier, content_type, payload, headers, system_meta
+    expires_at, parent_id, root_id, identifier, content_type, payload, headers, system_meta, suspend_reason
 )
 SELECT
     nextval('varde.task_id_seq'),
     ctx.ts_now,
     v.run_at,
     ?,
-    CASE WHEN v.run_at <= ctx.ts_now THEN 0::smallint ELSE 2::smallint END,
+    CASE WHEN v.suspended THEN 3::smallint WHEN v.run_at <= ctx.ts_now THEN 0::smallint ELSE 2::smallint END,
     COALESCE(v.prio, 0::smallint),
     CASE WHEN ctx.is_singular THEN (hashtext(v.ident) & 63)::smallint ELSE NULL::smallint END,
     v.expires_at,
@@ -21,11 +21,14 @@ SELECT
     COALESCE(v.ctype, 'bin'),
     v.payload,
     v.hdrs,
-    v.smeta
+    v.smeta,
+    CASE WHEN v.suspended THEN v.suspend_reason ELSE NULL END
 FROM ctx,
      LATERAL (
          SELECT
              u.ident, u.ctype, u.payload, u.hdrs, u.smeta, u.prio, u.parent_id, u.root_id,
+             COALESCE(u.suspended, false) AS suspended,
+             u.suspend_reason,
              COALESCE(
                  u.rat,
                  CASE WHEN u.delay_us IS NOT NULL AND u.delay_us > 0
@@ -39,7 +42,7 @@ FROM ctx,
                       ELSE NULL::timestamptz END
              ) AS expires_at
          FROM unnest(?::text[], ?::text[], ?::bytea[], ?::jsonb[], ?::jsonb[], ?::int2[], ?::timestamptz[], ?::bigint[],
-                     ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[])
-              AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id)
+                     ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[], ?::boolean[], ?::text[])
+              AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, suspended, suspend_reason)
      ) v
 RETURNING task_id

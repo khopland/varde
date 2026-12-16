@@ -67,9 +67,17 @@ public final class AdminTarget {
      * Rejects selector filters that do not apply to {@code kind}, so an operator's filter is never silently ignored.
      */
     static void validate(VardeAdmin.Selector s, Kind kind) {
+        validate(s, kind, false);
+    }
+
+    static void validate(VardeAdmin.Selector s, Kind kind, boolean allowSuspendReason) {
         List<String> bad = new ArrayList<>();
         if (kind != Kind.QUEUE && s.state() != null) {
             bad.add("state");
+        }
+        if (kind == Kind.QUEUE && s.errorContains() != null
+                && !allowSuspendReason && s.state() != VardeAdmin.QueueState.SUSPENDED) {
+            bad.add("errorContains");
         }
         if (kind != Kind.DEAD_LETTER && (s.deadAfter() != null || s.deadBefore() != null)) {
             bad.add("deadAfter/deadBefore");
@@ -79,12 +87,6 @@ public final class AdminTarget {
         }
         if (kind != Kind.OUTCOME && s.outcome() != null) {
             bad.add("outcome");
-        }
-        if (kind != Kind.OUTCOME && s.afterTaskId() != 0) {
-            bad.add("afterTaskId");
-        }
-        if (kind == Kind.QUEUE && s.errorContains() != null) {
-            bad.add("errorContains");
         }
         if (!bad.isEmpty()) {
             String what = switch (kind) {
@@ -106,7 +108,7 @@ public final class AdminTarget {
             params.add(idArray(conn));
             return "SELECT unnest(CAST(? AS bigint[])) AS task_id";
         }
-        validate(selector, Kind.QUEUE);
+        validate(selector, Kind.QUEUE, "q.state = 3".equals(eligible));
         StringBuilder sql = new StringBuilder("SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = ?");
         params.add(topicId);
         if (selector.state() != null) {
@@ -116,6 +118,7 @@ public final class AdminTarget {
         sql.append(" AND ").append(eligible);
         params.addAll(eligibleParams);
         appendCommon(sql, params, "q");
+        errorFilter(sql, params, "q", "suspend_reason");
         sql.append(" ORDER BY q.task_id ASC LIMIT ? FOR UPDATE OF q SKIP LOCKED");
         params.add(selector.limit());
         return sql.toString();
@@ -132,7 +135,7 @@ public final class AdminTarget {
         params.add(topicId);
         appendCommon(sql, params, "d");
         range(sql, params, "d.dead_at", selector.deadAfter(), selector.deadBefore());
-        errorFilter(sql, params, "d");
+        errorFilter(sql, params, "d", "last_error");
         sql.append(" ORDER BY d.task_id ASC LIMIT ? FOR UPDATE OF d SKIP LOCKED");
         params.add(selector.limit());
         return sql.toString();
@@ -151,16 +154,15 @@ public final class AdminTarget {
             SELECT o.task_id, o.topic_id, o.identifier, o.content_type, o.payload,
                    o.headers, o.system_meta, o.root_id
             FROM varde.task_outcome o
-            WHERE o.topic_id = ? AND o.task_id > ?""");
+            WHERE o.topic_id = ?""");
         params.add(topicId);
-        params.add(selector.afterTaskId());
         appendCommon(sql, params, "o");
         range(sql, params, "o.completed_at", selector.completedAfter(), selector.completedBefore());
         if (selector.outcome() != null) {
             sql.append(" AND o.outcome = ?");
             params.add(selector.outcome().code());
         }
-        errorFilter(sql, params, "o");
+        errorFilter(sql, params, "o", "last_error");
         sql.append(" ORDER BY o.task_id ASC LIMIT ?");
         params.add(selector.limit());
         return sql.toString();
@@ -171,10 +173,15 @@ public final class AdminTarget {
      * without taking row locks.
      */
     String readOnlySql(Kind kind, boolean applyLimit, List<Object> params) {
+        return readOnlySql(kind, applyLimit, false, params);
+    }
+
+    String readOnlySql(Kind kind, boolean applyLimit, boolean descending, List<Object> params) {
         if (selector == null) {
             throw new IllegalStateException("readOnlySql requires a selector target");
         }
         validate(selector, kind);
+        String dir = descending ? "DESC" : "ASC";
         StringBuilder sql = new StringBuilder();
         switch (kind) {
             case QUEUE -> {
@@ -185,8 +192,9 @@ public final class AdminTarget {
                     params.add(selector.state().code());
                 }
                 appendCommon(sql, params, "q");
+                errorFilter(sql, params, "q", "suspend_reason");
                 if (applyLimit) {
-                    sql.append(" ORDER BY q.task_id ASC LIMIT ?");
+                    sql.append(" ORDER BY q.task_id ").append(dir).append(" LIMIT ?");
                     params.add(selector.limit());
                 }
             }
@@ -195,9 +203,9 @@ public final class AdminTarget {
                 params.add(topicId);
                 appendCommon(sql, params, "d");
                 range(sql, params, "d.dead_at", selector.deadAfter(), selector.deadBefore());
-                errorFilter(sql, params, "d");
+                errorFilter(sql, params, "d", "last_error");
                 if (applyLimit) {
-                    sql.append(" ORDER BY d.task_id ASC LIMIT ?");
+                    sql.append(" ORDER BY d.task_id ").append(dir).append(" LIMIT ?");
                     params.add(selector.limit());
                 }
             }
@@ -205,18 +213,17 @@ public final class AdminTarget {
                 sql.append("""
                     SELECT o.task_id
                     FROM varde.task_outcome o
-                    WHERE o.topic_id = ? AND o.task_id > ?""");
+                    WHERE o.topic_id = ?""");
                 params.add(topicId);
-                params.add(selector.afterTaskId());
                 appendCommon(sql, params, "o");
                 range(sql, params, "o.completed_at", selector.completedAfter(), selector.completedBefore());
                 if (selector.outcome() != null) {
                     sql.append(" AND o.outcome = ?");
                     params.add(selector.outcome().code());
                 }
-                errorFilter(sql, params, "o");
+                errorFilter(sql, params, "o", "last_error");
                 if (applyLimit) {
-                    sql.append(" ORDER BY o.task_id ASC LIMIT ?");
+                    sql.append(" ORDER BY o.task_id ").append(dir).append(" LIMIT ?");
                     params.add(selector.limit());
                 }
             }
@@ -226,18 +233,30 @@ public final class AdminTarget {
 
     private void appendCommon(StringBuilder sql, List<Object> params, String alias) {
         VardeAdmin.Selector s = Objects.requireNonNull(selector);
+        if (s.afterTaskId() > 0) {
+            sql.append(" AND ").append(alias).append(".task_id > ?");
+            params.add(s.afterTaskId());
+        }
+        if (s.beforeTaskId() > 0) {
+            sql.append(" AND ").append(alias).append(".task_id < ?");
+            params.add(s.beforeTaskId());
+        }
         if (s.identifier() != null) {
             sql.append(" AND ").append(alias).append(".identifier = ?");
             params.add(s.identifier());
         }
+        if (!s.headers().isEmpty()) {
+            sql.append(" AND ").append(alias).append(".headers @> CAST(? AS jsonb)");
+            params.add(HeadersJson.encode(s.headers()));
+        }
         range(sql, params, alias + ".created_at", s.createdAfter(), s.createdBefore());
     }
 
-    private void errorFilter(StringBuilder sql, List<Object> params, String alias) {
+    private void errorFilter(StringBuilder sql, List<Object> params, String alias, String column) {
         VardeAdmin.Selector s = Objects.requireNonNull(selector);
         if (s.errorContains() != null) {
             // strpos rather than LIKE so '%' and '_' in operator input are literal
-            sql.append(" AND strpos(").append(alias).append(".last_error, ?) > 0");
+            sql.append(" AND strpos(").append(alias).append('.').append(column).append(", ?) > 0");
             params.add(s.errorContains());
         }
     }

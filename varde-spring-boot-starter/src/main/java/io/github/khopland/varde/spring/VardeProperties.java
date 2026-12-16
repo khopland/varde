@@ -23,6 +23,8 @@ public class VardeProperties {
     private boolean enabled = true;
     private boolean autoStart = true;
     private @Nullable String nodeName;
+    private @Nullable String dataSource;
+    private boolean startNewTopicsPaused = false;
     private boolean migrateSchema = true;
     private String schema = "varde";
     /** Whether Varde-owned push/claim/commit transactions wait for Postgres WAL fsync (set false for async commit). */
@@ -162,6 +164,7 @@ public class VardeProperties {
         private boolean autoStart = true;
         private @Nullable Boolean migrateSchema;
         private Duration keeperInterval = Duration.ofMinutes(1);
+        private boolean startNewFeedsPaused = false;
 
         public boolean isEnabled() {
             return enabled;
@@ -197,6 +200,14 @@ public class VardeProperties {
 
         public void setKeeperInterval(Duration keeperInterval) {
             this.keeperInterval = keeperInterval;
+        }
+
+        public boolean isStartNewFeedsPaused() {
+            return startNewFeedsPaused;
+        }
+
+        public void setStartNewFeedsPaused(boolean startNewFeedsPaused) {
+            this.startNewFeedsPaused = startNewFeedsPaused;
         }
     }
 
@@ -241,6 +252,7 @@ public class VardeProperties {
         private @Nullable Duration listeningPollInterval;
         private @Nullable Duration batchDeadline;
         private @Nullable Integer settingsVersion;
+        private @Nullable Boolean startPaused;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
 
@@ -308,6 +320,14 @@ public class VardeProperties {
             this.settingsVersion = settingsVersion;
         }
 
+        public @Nullable Boolean getStartPaused() {
+            return startPaused;
+        }
+
+        public void setStartPaused(@Nullable Boolean startPaused) {
+            this.startPaused = startPaused;
+        }
+
         public RetryOverride getRetry() {
             return retry;
         }
@@ -343,6 +363,9 @@ public class VardeProperties {
             }
             if (listeningPollInterval != null) {
                 b.listeningPollInterval(listeningPollInterval);
+            }
+            if (startPaused != null) {
+                b.startPaused(startPaused);
             }
             return b.build();
         }
@@ -647,6 +670,24 @@ public class VardeProperties {
 
     public void setNodeName(@Nullable String nodeName) {
         this.nodeName = nodeName;
+    }
+
+    /** Optional bean name of the {@link javax.sql.DataSource} for Varde ({@code varde.data-source}). */
+    public @Nullable String getDataSource() {
+        return dataSource;
+    }
+
+    public void setDataSource(@Nullable String dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    /** Whether newly created topics start paused ({@code varde.start-new-topics-paused}). */
+    public boolean isStartNewTopicsPaused() {
+        return startNewTopicsPaused;
+    }
+
+    public void setStartNewTopicsPaused(boolean startNewTopicsPaused) {
+        this.startNewTopicsPaused = startNewTopicsPaused;
     }
 
     public boolean isMigrateSchema() {

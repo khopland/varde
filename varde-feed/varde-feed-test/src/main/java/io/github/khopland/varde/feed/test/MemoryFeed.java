@@ -9,11 +9,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
 
 /**
  * A feed in memory, for tests: each partition a list that entries are appended to, the cursor the
@@ -29,7 +28,7 @@ import io.github.khopland.varde.feed.source.SeeksToLatest;
  *
  * @param <E> an entry
  */
-public final class MemoryFeed<E> implements CursorSource<E, Long>, SeeksToLatest<Long>, Lag<Long> {
+public final class MemoryFeed<E> implements ReverseCursorSource<E, Long>, Lag<Long> {
 
     private final Map<String, List<E>> partitions = new ConcurrentHashMap<>();
     private final List<String> order = new CopyOnWriteArrayList<>();
@@ -122,6 +121,18 @@ public final class MemoryFeed<E> implements CursorSource<E, Long>, SeeksToLatest
         int from = (int) Math.min(Math.max(cursor, 0), list.size());
         int to = Math.min(list.size(), from + max);
         return Page.of(new ArrayList<>(list.subList(from, to)), (long) to, to < list.size());
+    }
+
+    @Override
+    public Page<E, Long> readBackward(String partition, Long cursor, int max) {
+        List<E> list = entries(partition);
+        int to = (int) Math.min(Math.max(cursor, 0), list.size());
+        int from = Math.max(0, to - max);
+        List<E> page = new ArrayList<>(to - from);
+        for (int i = to - 1; i >= from; i--) {
+            page.add(list.get(i));
+        }
+        return Page.of(page, (long) from, from > 0);
     }
 
     @Override

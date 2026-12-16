@@ -1,16 +1,19 @@
 package io.github.khopland.varde.spring;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -65,6 +68,15 @@ public class VardeAdminController {
         return admin.deadLetters(topic, afterTaskId, limit);
     }
 
+    @GetMapping("/topics/{topic}/suspended")
+    public List<VardeAdmin.QueuedTask> suspendedTasks(
+        @PathVariable String topic,
+        @RequestParam(defaultValue = "0") long afterTaskId,
+        @RequestParam(defaultValue = "50") int limit
+    ) {
+        return admin.suspendedTasks(topic, afterTaskId, limit);
+    }
+
     @GetMapping("/topics/{topic}/active")
     public List<VardeAdmin.ActiveTaskInfo> activeTasks(
         @PathVariable String topic,
@@ -73,9 +85,38 @@ public class VardeAdminController {
         return admin.activeTasks(topic, limit);
     }
 
+    @PostMapping("/topics/{topic}/tasks")
+    public Map<String, List<Long>> pushRaw(
+        @PathVariable String topic,
+        @RequestBody List<ManualTaskRequest> body
+    ) {
+        if (body == null || body.isEmpty()) {
+            throw new IllegalArgumentException("At least one task is required");
+        }
+        List<VardeAdmin.ManualTask> tasks = body.stream()
+            .map(req -> new VardeAdmin.ManualTask(
+                req.identifier(),
+                req.contentType() != null ? req.contentType() : "json",
+                req.payload() != null ? req.payload().getBytes(StandardCharsets.UTF_8) : null,
+                req.headers() != null ? req.headers() : Map.of(),
+                req.insertion() != null ? req.insertion() : Insertion.APPEND,
+                req.runAt(),
+                Boolean.TRUE.equals(req.suspended()),
+                req.suspendReason()
+            ))
+            .toList();
+        return Map.of("taskIds", admin.pushRaw(topic, tasks));
+    }
+
     @PostMapping("/topics/{topic}/pause")
-    public Map<String, Boolean> pause(@PathVariable String topic) {
-        return Map.of("paused", admin.pause(topic));
+    public Map<String, Boolean> pause(
+        @PathVariable String topic,
+        @RequestBody(required = false) @Nullable PauseRequest body
+    ) {
+        boolean paused = body != null
+            ? admin.pause(topic, body.reason(), body.pausedBy())
+            : admin.pause(topic);
+        return Map.of("paused", paused);
     }
 
     @PostMapping("/topics/{topic}/resume")
@@ -103,6 +144,29 @@ public class VardeAdminController {
             ? admin.discardDeadLetters(toLongArray(body.taskIds()))
             : admin.discardDeadLetters(toSelector(topic, body));
         return Map.of("discarded", discarded);
+    }
+
+    @PostMapping("/topics/{topic}/suspend")
+    public Map<String, Integer> suspend(
+        @PathVariable String topic,
+        @RequestBody(required = false) @Nullable SuspendRequest body
+    ) {
+        String reason = body != null ? body.reason() : null;
+        int suspended = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
+            ? admin.suspend(reason, toLongArray(body.taskIds()))
+            : admin.suspend(toSelector(topic, body), reason);
+        return Map.of("suspended", suspended);
+    }
+
+    @PostMapping("/topics/{topic}/suspended/resume")
+    public Map<String, Integer> resumeSuspended(
+        @PathVariable String topic,
+        @RequestBody(required = false) @Nullable BulkActionRequest body
+    ) {
+        int resumed = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
+            ? admin.resumeSuspended(toLongArray(body.taskIds()))
+            : admin.resumeSuspended(toSelector(topic, body));
+        return Map.of("resumed", resumed);
     }
 
     @PostMapping("/topics/{topic}/cancel")
@@ -133,11 +197,13 @@ public class VardeAdminController {
         @RequestBody RescheduleRequest body
     ) {
         Objects.requireNonNull(body.runAt(), "runAt");
-        VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic)
+        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
             .identifier(body.identifier())
-            .limit(body.limit() != null ? body.limit() : 100)
-            .build();
-        return Map.of("rescheduled", admin.reschedule(selector, body.runAt()));
+            .limit(body.limit() != null ? body.limit() : 100);
+        if (body.headers() != null && !body.headers().isEmpty()) {
+            b.headers(body.headers());
+        }
+        return Map.of("rescheduled", admin.reschedule(b.build(), body.runAt()));
     }
 
     @GetMapping("/nodes")
@@ -165,6 +231,27 @@ public class VardeAdminController {
         return admin.lineage(taskId, limit);
     }
 
+    @GetMapping("/resolve-task-id")
+    public ResponseEntity<Map<String, Long>> resolveTaskId(
+        @RequestParam Instant timestamp,
+        @RequestParam(defaultValue = "false") boolean preceding
+    ) {
+        return admin.resolveTaskId(timestamp, preceding)
+            .map(id -> ResponseEntity.ok(Map.of("taskId", id)))
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @PostMapping("/topics/{topic}/query")
+    public List<VardeAdmin.TaskSummary> query(
+        @PathVariable String topic,
+        @RequestBody QueryRequest body
+    ) {
+        if (body == null || body.scope() == null) {
+            throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
+        }
+        return admin.query(body.scope(), toQuerySelector(topic, body), Boolean.TRUE.equals(body.descending()));
+    }
+
     @PostMapping("/topics/{topic}/dry-run")
     public DryRunResponse dryRun(
         @PathVariable String topic,
@@ -173,21 +260,7 @@ public class VardeAdminController {
         if (body == null || body.scope() == null) {
             throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
         }
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
-            .limit(body.limit() != null ? body.limit() : 50);
-        if (body.identifier() != null) {
-            b.identifier(body.identifier());
-        }
-        if (body.state() != null) {
-            b.state(body.state());
-        }
-        if (body.errorContains() != null) {
-            b.errorContains(body.errorContains());
-        }
-        if (body.outcome() != null) {
-            b.outcome(body.outcome());
-        }
-        VardeAdmin.Selector selector = b.build();
+        VardeAdmin.Selector selector = toDryRunSelector(topic, body);
         long count = admin.count(body.scope(), selector);
         List<VardeAdmin.TaskSummary> preview = admin.preview(body.scope(), selector);
         return new DryRunResponse(count, preview);
@@ -207,12 +280,21 @@ public class VardeAdminController {
             throw new IllegalArgumentException("per is required");
         }
         int burst = body.burst() != null ? body.burst() : body.permits();
-        return admin.setRateLimit(topic, body.permits(), body.per(), burst);
+        return admin.setRateLimit(topic, body.permits(), body.per(), burst, body.updatedBy(), body.expectedRevision());
     }
 
     @DeleteMapping("/rate-limits/{topic}")
-    public Map<String, Boolean> clearRateLimit(@PathVariable String topic) {
-        return Map.of("cleared", admin.clearRateLimit(topic));
+    public Map<String, Boolean> clearRateLimit(
+        @PathVariable String topic,
+        @RequestParam(required = false) @Nullable Long expectedRevision
+    ) {
+        return Map.of("cleared", admin.clearRateLimit(topic, expectedRevision));
+    }
+
+    @ExceptionHandler(VardeAdmin.RateLimitConflictException.class)
+    public ResponseEntity<Map<String, String>> handleRateLimitConflict(VardeAdmin.RateLimitConflictException ex) {
+        String message = ex.getMessage() != null ? ex.getMessage() : "Rate limit revision conflict";
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", message));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
@@ -239,27 +321,196 @@ public class VardeAdminController {
             if (body.errorContains() != null) {
                 b.errorContains(body.errorContains());
             }
+            if (body.headers() != null && !body.headers().isEmpty()) {
+                b.headers(body.headers());
+            }
+            if (body.createdAfter() != null) {
+                b.createdAfter(body.createdAfter());
+            }
+            if (body.createdBefore() != null) {
+                b.createdBefore(body.createdBefore());
+            }
         }
         return b.build();
     }
+
+    private static VardeAdmin.Selector toSelector(String topic, @Nullable SuspendRequest body) {
+        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
+            .limit(body != null && body.limit() != null ? body.limit() : 100);
+        if (body != null) {
+            if (body.identifier() != null) {
+                b.identifier(body.identifier());
+            }
+            if (body.headers() != null && !body.headers().isEmpty()) {
+                b.headers(body.headers());
+            }
+            if (body.createdAfter() != null) {
+                b.createdAfter(body.createdAfter());
+            }
+            if (body.createdBefore() != null) {
+                b.createdBefore(body.createdBefore());
+            }
+        }
+        return b.build();
+    }
+
+    private static VardeAdmin.Selector toDryRunSelector(String topic, DryRunRequest body) {
+        return buildSelector(topic, body.identifier(), body.state(), body.errorContains(), body.outcome(),
+            body.headers(), body.createdAfter(), body.createdBefore(), body.deadAfter(), body.deadBefore(),
+            body.completedAfter(), body.completedBefore(), body.afterTaskId(), body.beforeTaskId(),
+            body.limit() != null ? body.limit() : 50);
+    }
+
+    private static VardeAdmin.Selector toQuerySelector(String topic, QueryRequest body) {
+        return buildSelector(topic, body.identifier(), body.state(), body.errorContains(), body.outcome(),
+            body.headers(), body.createdAfter(), body.createdBefore(), body.deadAfter(), body.deadBefore(),
+            body.completedAfter(), body.completedBefore(), body.afterTaskId(), body.beforeTaskId(),
+            body.limit() != null ? body.limit() : 50);
+    }
+
+    private static VardeAdmin.Selector buildSelector(
+        String topic,
+        @Nullable String identifier,
+        VardeAdmin.@Nullable QueueState state,
+        @Nullable String errorContains,
+        VardeAdmin.@Nullable Outcome outcome,
+        @Nullable Map<String, String> headers,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
+        @Nullable Instant completedAfter,
+        @Nullable Instant completedBefore,
+        @Nullable Long afterTaskId,
+        @Nullable Long beforeTaskId,
+        int limit
+    ) {
+        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic).limit(limit);
+        if (identifier != null) {
+            b.identifier(identifier);
+        }
+        if (state != null) {
+            b.state(state);
+        }
+        if (errorContains != null) {
+            b.errorContains(errorContains);
+        }
+        if (outcome != null) {
+            b.outcome(outcome);
+        }
+        if (headers != null && !headers.isEmpty()) {
+            b.headers(headers);
+        }
+        if (createdAfter != null) {
+            b.createdAfter(createdAfter);
+        }
+        if (createdBefore != null) {
+            b.createdBefore(createdBefore);
+        }
+        if (deadAfter != null) {
+            b.deadAfter(deadAfter);
+        }
+        if (deadBefore != null) {
+            b.deadBefore(deadBefore);
+        }
+        if (completedAfter != null || completedBefore != null) {
+            b.completedBetween(completedAfter, completedBefore);
+        }
+        if (afterTaskId != null && afterTaskId > 0) {
+            b.afterTaskId(afterTaskId);
+        }
+        if (beforeTaskId != null && beforeTaskId > 0) {
+            b.beforeTaskId(beforeTaskId);
+        }
+        return b.build();
+    }
+
+    public record PauseRequest(@Nullable String reason, @Nullable String pausedBy) {}
+
+    public record ManualTaskRequest(
+        String identifier,
+        @Nullable String contentType,
+        @Nullable String payload,
+        @Nullable Map<String, String> headers,
+        @Nullable Insertion insertion,
+        @Nullable Instant runAt,
+        @Nullable Boolean suspended,
+        @Nullable String suspendReason
+    ) {}
+
+    public record SuspendRequest(
+        @Nullable List<Long> taskIds,
+        @Nullable String identifier,
+        @Nullable Map<String, String> headers,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore,
+        @Nullable Integer limit,
+        @Nullable String reason
+    ) {}
 
     public record BulkActionRequest(
         @Nullable List<Long> taskIds,
         @Nullable String identifier,
         @Nullable String errorContains,
-        @Nullable Integer limit
-    ) {}
+        @Nullable Integer limit,
+        @Nullable Map<String, String> headers,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore
+    ) {
+        public BulkActionRequest(
+            @Nullable List<Long> taskIds,
+            @Nullable String identifier,
+            @Nullable String errorContains,
+            @Nullable Integer limit
+        ) {
+            this(taskIds, identifier, errorContains, limit, null, null, null);
+        }
+    }
 
     public record RescheduleRequest(
         Instant runAt,
         @Nullable String identifier,
-        @Nullable Integer limit
-    ) {}
+        @Nullable Integer limit,
+        @Nullable Map<String, String> headers
+    ) {
+        public RescheduleRequest(
+            Instant runAt,
+            @Nullable String identifier,
+            @Nullable Integer limit
+        ) {
+            this(runAt, identifier, limit, null);
+        }
+    }
 
     public record RateLimitRequest(
         int permits,
         @Nullable Duration per,
-        @Nullable Integer burst
+        @Nullable Integer burst,
+        @Nullable String updatedBy,
+        @Nullable Long expectedRevision
+    ) {
+        public RateLimitRequest(int permits, @Nullable Duration per, @Nullable Integer burst) {
+            this(permits, per, burst, null, null);
+        }
+    }
+
+    public record QueryRequest(
+        VardeAdmin.@Nullable SelectorScope scope,
+        @Nullable String identifier,
+        VardeAdmin.@Nullable QueueState state,
+        @Nullable String errorContains,
+        VardeAdmin.@Nullable Outcome outcome,
+        @Nullable Map<String, String> headers,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
+        @Nullable Instant completedAfter,
+        @Nullable Instant completedBefore,
+        @Nullable Long afterTaskId,
+        @Nullable Long beforeTaskId,
+        @Nullable Integer limit,
+        @Nullable Boolean descending
     ) {}
 
     public record DryRunRequest(
@@ -268,8 +519,29 @@ public class VardeAdminController {
         VardeAdmin.@Nullable QueueState state,
         @Nullable String errorContains,
         VardeAdmin.@Nullable Outcome outcome,
-        @Nullable Integer limit
-    ) {}
+        @Nullable Integer limit,
+        @Nullable Map<String, String> headers,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
+        @Nullable Instant completedAfter,
+        @Nullable Instant completedBefore,
+        @Nullable Long afterTaskId,
+        @Nullable Long beforeTaskId
+    ) {
+        public DryRunRequest(
+            VardeAdmin.@Nullable SelectorScope scope,
+            @Nullable String identifier,
+            VardeAdmin.@Nullable QueueState state,
+            @Nullable String errorContains,
+            VardeAdmin.@Nullable Outcome outcome,
+            @Nullable Integer limit
+        ) {
+            this(scope, identifier, state, errorContains, outcome, limit,
+                null, null, null, null, null, null, null, null, null);
+        }
+    }
 
     public record DryRunResponse(
         long count,

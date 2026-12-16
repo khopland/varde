@@ -11,6 +11,7 @@ import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -42,7 +43,9 @@ public class VardeAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public Varde varde(
-        DataSource dataSource,
+        BeanFactory beanFactory,
+        @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+        ObjectProvider<DataSource> defaultDataSource,
         VardeProperties properties,
         @Nullable VardeHeartbeatPool heartbeatPool,
         ObjectProvider<PayloadCodecs> codecProviders,
@@ -52,6 +55,7 @@ public class VardeAutoConfiguration {
         ObjectProvider<Varde.TopicRegistration<?>> topicRegistrations,
         ObjectProvider<VardeConfigurer> configurers
     ) {
+        DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         Varde.Builder builder = Varde.builder(dataSource)
             .migrateSchema(properties.isMigrateSchema())
             .schema(properties.getSchema())
@@ -60,6 +64,7 @@ public class VardeAutoConfiguration {
             .reindexBloatThreshold(properties.getReindexBloatThreshold())
             .listenNotifications(properties.isListenNotifications())
             .processingEnabled(properties.getProcessing().isEnabled())
+            .startNewTopicsPaused(properties.isStartNewTopicsPaused())
             .heartbeatInterval(properties.getHeartbeatInterval())
             .nodeLease(properties.getNodeLease())
             .nodeRetention(properties.getNodeRetention())

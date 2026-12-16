@@ -42,8 +42,25 @@ public record TopicOptions(
     int settingsVersion,
     Duration batchDeadline,
     Duration listeningPollInterval,
-    @Nullable Boolean synchronousCommit
+    @Nullable Boolean synchronousCommit,
+    @Nullable Boolean startPaused
 ) {
+
+    public TopicOptions(
+        Ordering ordering,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval,
+        @Nullable Boolean synchronousCommit
+    ) {
+        this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null);
+    }
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
     public static final Duration DEFAULT_LISTENING_POLL_INTERVAL = Duration.ofSeconds(2);
@@ -100,7 +117,8 @@ public record TopicOptions(
             .settingsVersion(settingsVersion)
             .batchDeadline(batchDeadline)
             .listeningPollInterval(listeningPollInterval)
-            .synchronousCommit(synchronousCommit);
+            .synchronousCommit(synchronousCommit)
+            .startPaused(startPaused);
     }
 
     public static final class Builder {
@@ -114,6 +132,7 @@ public record TopicOptions(
         private Duration batchDeadline = DEFAULT_BATCH_DEADLINE;
         private Duration listeningPollInterval = DEFAULT_LISTENING_POLL_INTERVAL;
         private @Nullable Boolean synchronousCommit;
+        private @Nullable Boolean startPaused;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -181,6 +200,17 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * Controls whether a newly created {@code varde.topic} row is inserted paused so operators
+         * explicitly resume it before workers start claiming. {@code null} inherits the engine-wide
+         * {@link Varde.Builder#startNewTopicsPaused(boolean)} default; an explicit {@code true} or
+         * {@code false} overrides it for this topic. Existing topics keep their persisted pause state.
+         */
+        public Builder startPaused(@Nullable Boolean startPaused) {
+            this.startPaused = startPaused;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -192,7 +222,8 @@ public record TopicOptions(
                 settingsVersion,
                 batchDeadline,
                 listeningPollInterval,
-                synchronousCommit
+                synchronousCommit,
+                startPaused
             );
         }
     }

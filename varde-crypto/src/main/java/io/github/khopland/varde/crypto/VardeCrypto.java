@@ -381,9 +381,11 @@ public final class VardeCrypto {
         return switch (decision) {
             case Decision.Retry r -> new Decision.Retry(scrub(r.cause()), r.retryAfter(), r.counted());
             case Decision.DeadLetter dl -> Decision.deadLetter(scrub(dl.cause()));
-            // Filtered reasons land in task_outcome.last_error and are often written with the payload at hand
+            // Filtered, suspend, and success-detail text lands in Postgres and may contain payload data
             case Decision.Filtered _ -> Decision.filtered(REDACTED_REASON);
-            case Decision.Success _, Decision.Cancelled _, Decision.Later _ -> decision;
+            case Decision.Suspend s -> s.reason() != null ? Decision.suspend(REDACTED_REASON) : s;
+            case Decision.Success s -> s.detail() != null ? Decision.success(REDACTED_REASON) : s;
+            case Decision.Cancelled _, Decision.Later _ -> decision;
         };
     }
 

@@ -26,6 +26,8 @@ public final class TaskDraft<T> {
     private final @Nullable Instant runAt;
     private final @Nullable Duration ttl;
     private final Map<String, String> headers;
+    private final boolean suspended;
+    private final @Nullable String suspendReason;
 
     private TaskDraft(Builder<T> b) {
         this.topic = b.topic;
@@ -38,6 +40,8 @@ public final class TaskDraft<T> {
         this.runAt = b.runAt;
         this.ttl = b.ttl;
         this.headers = b.headers.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(b.headers));
+        this.suspended = b.suspended;
+        this.suspendReason = b.suspendReason;
     }
 
     public static <T> TaskDraft<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {
@@ -88,6 +92,16 @@ public final class TaskDraft<T> {
         return headers;
     }
 
+    /** True when the task should be inserted directly into {@link VardeAdmin.QueueState#SUSPENDED}. */
+    public boolean suspended() {
+        return suspended;
+    }
+
+    /** Optional reason recorded when {@link #suspended()} is {@code true}. */
+    public @Nullable String suspendReason() {
+        return suspendReason;
+    }
+
     /**
      * A builder pre-filled with this draft's values, for producing a modified copy (for example in a
      * {@link io.github.khopland.varde.extension.PushInterceptor}).
@@ -102,6 +116,8 @@ public final class TaskDraft<T> {
         b.runAt = runAt;
         b.ttl = ttl;
         b.headers.putAll(headers);
+        b.suspended = suspended;
+        b.suspendReason = suspendReason;
         return b;
     }
 
@@ -116,6 +132,8 @@ public final class TaskDraft<T> {
         private @Nullable Instant runAt;
         private @Nullable Duration ttl;
         private final Map<String, String> headers = new LinkedHashMap<>();
+        private boolean suspended;
+        private @Nullable String suspendReason;
 
         private Builder(TopicRef<T> topic, String identifier) {
             this.topic = Objects.requireNonNull(topic, "topic");
@@ -204,6 +222,27 @@ public final class TaskDraft<T> {
         public Builder<T> headers(Map<String, String> headers) {
             Objects.requireNonNull(headers, "headers");
             this.headers.putAll(headers);
+            return this;
+        }
+
+        /** Inserts this task directly in {@link VardeAdmin.QueueState#SUSPENDED} state. */
+        public Builder<T> suspended() {
+            this.suspended = true;
+            this.suspendReason = null;
+            return this;
+        }
+
+        /** Inserts this task directly in {@link VardeAdmin.QueueState#SUSPENDED} state with a reason. */
+        public Builder<T> suspended(@Nullable String reason) {
+            this.suspended = true;
+            this.suspendReason = reason;
+            return this;
+        }
+
+        /** Controls whether this task is inserted in {@link VardeAdmin.QueueState#SUSPENDED} state. */
+        public Builder<T> suspended(boolean suspended, @Nullable String reason) {
+            this.suspended = suspended;
+            this.suspendReason = suspended ? reason : null;
             return this;
         }
 

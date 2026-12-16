@@ -28,8 +28,35 @@ public record PartitionStatus(
     @Nullable Long lag,
     int failures,
     @Nullable Instant failingSince,
-    @Nullable String lastError
+    @Nullable String lastError,
+    @Nullable Instant pausedAt,
+    @Nullable String pausedReason,
+    @Nullable String pausedBy,
+    boolean completed,
+    @Nullable Instant completedAt,
+    boolean initialScanDone
 ) {
+
+    /** Compatibility constructor omitting pause metadata and completion state. */
+    public PartitionStatus(
+        String feed,
+        String partition,
+        @Nullable String cursor,
+        boolean partitionPaused,
+        boolean feedPaused,
+        long itemsIngested,
+        long itemsRejected,
+        @Nullable Instant lastPolledAt,
+        @Nullable Instant lastMovedAt,
+        @Nullable Long lag,
+        int failures,
+        @Nullable Instant failingSince,
+        @Nullable String lastError
+    ) {
+        this(feed, partition, cursor, partitionPaused, feedPaused, itemsIngested, itemsRejected,
+            lastPolledAt, lastMovedAt, lag, failures, failingSince, lastError,
+            null, null, null, false, null, false);
+    }
 
     /** True when the partition isn't polled: it or its whole feed is paused. */
     public boolean paused() {

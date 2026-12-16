@@ -117,8 +117,10 @@ class PushFailOptimizationTest {
                     ps.setArray(13, conn.createArrayOf("bigint", new Long[] { null }));
                     ps.setArray(14, conn.createArrayOf("bigint", new Long[] { null }));
                     ps.setArray(15, conn.createArrayOf("bigint", new Long[] { null }));
-                    ps.setShort(16, topic);
-                    ps.setShort(17, topic);
+                    ps.setArray(16, conn.createArrayOf("boolean", new Boolean[] { false }));
+                    ps.setArray(17, conn.createArrayOf("text", new String[] { null }));
+                    ps.setShort(18, topic);
+                    ps.setShort(19, topic);
                     dedupPlan = readPlan(ps);
                 }
                 assertThat(dedupPlan)

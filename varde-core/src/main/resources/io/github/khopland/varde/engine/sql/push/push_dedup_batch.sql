@@ -28,24 +28,27 @@ items AS MATERIALIZED (
             CASE WHEN u.ttl_us IS NOT NULL
                  THEN ctx.ts_now + (u.ttl_us * interval '1 microsecond')
                  ELSE NULL::timestamptz END
-        )                                                                                   AS expires_at
+        )                                                                                   AS expires_at,
+        COALESCE(u.suspended, false)                                                        AS suspended,
+        u.suspend_reason                                                                    AS suspend_reason
     FROM ctx,
          unnest(?::text[], ?::text[], ?::text[], ?::bytea[], ?::jsonb[], ?::jsonb[], ?::int2[], ?::timestamptz[],
-                ?::bigint[], ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[])
-         WITH ORDINALITY AS u(ident, dkey, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, ord)
+                ?::bigint[], ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[], ?::boolean[], ?::text[])
+         WITH ORDINALITY AS u(ident, dkey, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, suspended, suspend_reason, ord)
 ),
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
         dedup_key, coalescable, state, priority, run_at, expires_at,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, suspend_reason
     )
     SELECT
         id, created_at, ?, lane_shard, identifier,
         dedup_key, false,
-        CASE WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
+        CASE WHEN suspended THEN 3::smallint WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
         priority, run_at, expires_at,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id,
+        CASE WHEN suspended THEN suspend_reason ELSE NULL END
     FROM items
     ORDER BY dedup_key ASC
     ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING

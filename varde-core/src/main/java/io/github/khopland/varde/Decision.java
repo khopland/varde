@@ -8,13 +8,21 @@ import org.jspecify.annotations.Nullable;
 /**
  * Handler outcome for a task.
  */
-public sealed interface Decision permits Decision.Success, Decision.Filtered, Decision.Retry, Decision.DeadLetter, Decision.Later, Decision.Cancelled {
+public sealed interface Decision permits Decision.Success, Decision.Filtered, Decision.Retry, Decision.DeadLetter, Decision.Later, Decision.Suspend, Decision.Cancelled {
 
-    Success SUCCESS = new Success();
+    Success SUCCESS = new Success(null);
     Cancelled CANCELLED = new Cancelled();
 
     static Decision success() {
         return SUCCESS;
+    }
+
+    /**
+     * Completes the task with an optional human-readable detail stored in the outcome log when
+     * succeeded outcomes are retained. Keep personal data out of {@code detail}.
+     */
+    static Decision success(@Nullable String detail) {
+        return detail == null ? SUCCESS : new Success(detail);
     }
 
     /**
@@ -113,14 +121,36 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     }
 
     /**
+     * Parks the task in {@link VardeAdmin.QueueState#SUSPENDED} state without retrying or consuming
+     * failure budget. Suspended tasks stay idle until released via {@link VardeAdmin#resumeSuspended}
+     * or cancelled, and do not block {@link Ordering#SINGULAR} lanes.
+     */
+    static Decision suspend() {
+        return new Suspend(null);
+    }
+
+    /** Parks the task in {@link VardeAdmin.QueueState#SUSPENDED} state with an optional reason. */
+    static Decision suspend(@Nullable String reason) {
+        return new Suspend(reason);
+    }
+
+    /**
      * Merges two decisions by severity
-     * ({@code DeadLetter > Cancelled > Retry > Later > Filtered > Success}),
-     * always preserving the winning decision's {@code cause}.
+     * ({@code DeadLetter > Cancelled > Retry > Suspend > Later > Filtered > Success}),
+     * always preserving the winning decision's {@code cause} or {@code detail}.
      */
     static Decision merge(Decision left, Decision right) {
         Objects.requireNonNull(left, "left");
         Objects.requireNonNull(right, "right");
-        return severity(right) > severity(left) ? right : left;
+        int ls = severity(left);
+        int rs = severity(right);
+        if (rs > ls) {
+            return right;
+        }
+        if (ls == rs && left instanceof Success l && l.detail() == null && right instanceof Success r && r.detail() != null) {
+            return r;
+        }
+        return left;
     }
 
     private static int severity(Decision d) {
@@ -128,13 +158,18 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
             case Success _ -> 0;
             case Filtered _ -> 1;
             case Later _ -> 2;
-            case Retry _ -> 3;
-            case Cancelled _ -> 4;
-            case DeadLetter _ -> 5;
+            case Suspend _ -> 3;
+            case Retry _ -> 4;
+            case Cancelled _ -> 5;
+            case DeadLetter _ -> 6;
         };
     }
 
-    record Success() implements Decision {}
+    record Success(@Nullable String detail) implements Decision {
+        public Success() {
+            this(null);
+        }
+    }
 
     record Cancelled() implements Decision {}
 
@@ -161,4 +196,6 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
             Objects.requireNonNull(delay, "delay");
         }
     }
+
+    record Suspend(@Nullable String reason) implements Decision {}
 }

@@ -243,6 +243,7 @@ public interface Varde extends AutoCloseable {
         private double reindexBloatThreshold = 0.3;
         private boolean listenNotifications = true;
         private boolean processingEnabled = true;
+        private boolean startNewTopicsPaused = false;
         private final List<String> includeTopics = new ArrayList<>();
         private final List<String> excludeTopics = new ArrayList<>();
         private final Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides = new LinkedHashMap<>();
@@ -360,6 +361,15 @@ public interface Varde extends AutoCloseable {
          */
         public Builder processingEnabled(boolean processingEnabled) {
             this.processingEnabled = processingEnabled;
+            return this;
+        }
+
+        /**
+         * When {@code true}, any topic inserted into {@code varde.topic} for the first time starts paused
+         * until resumed via {@link VardeAdmin#resume}. Existing topics keep their current pause state.
+         */
+        public Builder startNewTopicsPaused(boolean startNewTopicsPaused) {
+            this.startNewTopicsPaused = startNewTopicsPaused;
             return this;
         }
 
@@ -643,6 +653,7 @@ public interface Varde extends AutoCloseable {
                 PayloadCodecs.chain(allCodecs),
                 List.copyOf(resolved.values()),
                 defaultRetention,
+                startNewTopicsPaused,
                 schema
             );
         }

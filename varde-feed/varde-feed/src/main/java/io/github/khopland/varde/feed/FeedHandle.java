@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.jspecify.annotations.Nullable;
+
 import io.github.khopland.varde.VardeBinding;
 
 /**
@@ -46,9 +48,19 @@ public final class FeedHandle<E> implements VardeBinding {
         feeds.pause(feed.name());
     }
 
+    /** Pauses the entire feed, recording an optional reason and actor. */
+    public void pause(@Nullable String reason, @Nullable String pausedBy) {
+        feeds.pause(feed.name(), reason, pausedBy);
+    }
+
     /** Pauses a single partition of this feed. */
     public void pause(String partition) {
         feeds.pause(feed.name(), partition);
+    }
+
+    /** Pauses a single partition of this feed, recording an optional reason and actor. */
+    public void pause(String partition, @Nullable String reason, @Nullable String pausedBy) {
+        feeds.pause(feed.name(), partition, reason, pausedBy);
     }
 
     /** Resumes the entire feed. */
@@ -59,6 +71,16 @@ public final class FeedHandle<E> implements VardeBinding {
     /** Resumes a single partition of this feed. */
     public void resume(String partition) {
         feeds.resume(feed.name(), partition);
+    }
+
+    /** Marks all partitions of this feed as completed and stops polling them. */
+    public void complete() {
+        feeds.complete(feed.name());
+    }
+
+    /** Marks {@code partition} as completed and stops polling it. */
+    public void complete(String partition) {
+        feeds.complete(feed.name(), partition);
     }
 
     /** Triggers an immediate poll across all partitions of this feed. */
@@ -72,16 +94,59 @@ public final class FeedHandle<E> implements VardeBinding {
     }
 
     /**
-     * Resets all current partitions of this feed to their beginning cursors, executes any
-     * configured {@code onReset} callbacks, unpauses the feed if paused, and restarts polling.
+     * Publishes synthetic entries into the single partition through this feed's filter,
+     * deduplication, direct writers, and task routes without advancing the stored cursor.
+     */
+    public int publish(List<E> entries) {
+        return feeds.publish(feed.name(), entries);
+    }
+
+    /**
+     * Publishes synthetic entries into {@code partition} through this feed's filter,
+     * deduplication, direct writers, and task routes without advancing the stored cursor.
+     */
+    public int publish(String partition, List<E> entries) {
+        return feeds.publish(feed.name(), partition, entries);
+    }
+
+    /** Read-only peek from the beginning cursor of {@code partition}. */
+    public PeekPage<E> peekBeginning(String partition, int max) {
+        return feeds.peekBeginning(feed.name(), partition, max);
+    }
+
+    /** Read-only peek from the latest cursor of {@code partition}. */
+    public PeekPage<E> peekLatest(String partition, int max) {
+        return feeds.peekLatest(feed.name(), partition, max);
+    }
+
+    /** Read-only peek from the current stored cursor of {@code partition}. */
+    public PeekPage<E> peekCurrent(String partition, int max) {
+        return feeds.peekCurrent(feed.name(), partition, max);
+    }
+
+    /** Read-only forward peek at {@code cursor} in {@code partition}. */
+    public PeekPage<E> peekAt(String partition, String cursor, int max) {
+        return feeds.peekAt(feed.name(), partition, cursor, max);
+    }
+
+    /** Read-only backward peek at {@code cursor} in {@code partition}. */
+    public PeekPage<E> peekBackward(String partition, String cursor, int max) {
+        return feeds.peekBackward(feed.name(), partition, cursor, max);
+    }
+
+    /**
+     * Resets all current partitions of this feed to their initial cursors, clears persistent
+     * deduplication keys, executes any configured {@code onReset} callbacks, unpauses the feed if
+     * paused, and restarts polling.
      */
     public void resetAndRestart() {
         feeds.resetAndRestart(feed.name());
     }
 
     /**
-     * Resets {@code partition} to its beginning cursor, executes any configured {@code onReset}
-     * callbacks for that partition, unpauses it if paused, and restarts polling.
+     * Resets {@code partition} to its initial cursor, clears persistent deduplication keys for
+     * that partition, executes any configured {@code onReset} callbacks for that partition,
+     * unpauses it if paused, and restarts polling.
      */
     public void resetAndRestart(String partition) {
         feeds.resetAndRestart(feed.name(), partition);
@@ -90,6 +155,11 @@ public final class FeedHandle<E> implements VardeBinding {
     /** Returns the current status of every tracked partition of this feed. */
     public List<PartitionStatus> status() {
         return feeds.status(feed.name());
+    }
+
+    /** Returns the feed-level status snapshot including pause metadata and partitions. */
+    public FeedStatus feedStatus() {
+        return feeds.feedStatus(feed.name());
     }
 
     /**

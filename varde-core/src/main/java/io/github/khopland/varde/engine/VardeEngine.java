@@ -123,6 +123,7 @@ public final class VardeEngine implements Varde {
     final ReentrantLock topicLifecycleLock = new ReentrantLock();
     final List<Consumer<TopicFamilySync.Notification>> familyListeners = new CopyOnWriteArrayList<>();
     final List<Runnable> familyReconnectListeners = new CopyOnWriteArrayList<>();
+    final List<Runnable> familyStartListeners = new CopyOnWriteArrayList<>();
 
     final Map<String, Short> topicIds = new ConcurrentHashMap<>();
     final Map<Short, TopicWorker<?>> workersByTopicId = new ConcurrentHashMap<>();
@@ -375,6 +376,46 @@ public final class VardeEngine implements Varde {
         familyReconnectListeners.remove(listener);
     }
 
+    /** Registers a callback invoked once the engine finishes starting up. */
+    public void addFamilyStartListener(Runnable listener) {
+        familyStartListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    /** Removes a previously registered engine-start callback. */
+    public void removeFamilyStartListener(Runnable listener) {
+        familyStartListeners.remove(listener);
+    }
+
+    /** Seeds initial static keys in {@code varde.topic_family_key} without overriding existing rows. */
+    public void seedFamilyKeys(String familyName, Collection<String> keyValues) {
+        Objects.requireNonNull(familyName, "familyName");
+        Objects.requireNonNull(keyValues, "keyValues");
+        if (keyValues.isEmpty()) {
+            return;
+        }
+        tx.inTransaction(dataSource, conn -> {
+            for (String keyValue : keyValues) {
+                TopicFamilySync.seedActive(conn, familyName, keyValue);
+            }
+            return Boolean.TRUE;
+        });
+    }
+
+    /** Persists {@code (familyName, keyValue)} as active in {@code varde.topic_family_key}. */
+    public boolean activateFamilyKey(String familyName, String keyValue) {
+        return tx.inTransaction(dataSource, conn -> TopicFamilySync.activate(conn, familyName, keyValue));
+    }
+
+    /** Marks {@code (familyName, keyValue)} as inactive in {@code varde.topic_family_key}. */
+    public boolean deactivateFamilyKey(String familyName, String keyValue) {
+        return tx.inTransaction(dataSource, conn -> TopicFamilySync.deactivate(conn, familyName, keyValue));
+    }
+
+    /** Returns all currently active keys for {@code familyName} from {@code varde.topic_family_key}. */
+    public Set<String> listActiveFamilyKeys(String familyName) {
+        return tx.inTransaction(dataSource, conn -> TopicFamilySync.listActiveKeys(conn, familyName));
+    }
+
     /** Broadcasts a topic family key change notification to peer nodes via {@link SqlSchema#familyNotifyChannel()}. */
     public void notifyFamilyChange(TopicFamilySync.Action action, String familyName, String keyValue) {
         Objects.requireNonNull(action, "action");
@@ -416,6 +457,19 @@ public final class VardeEngine implements Varde {
                     throw (Error) t;
                 }
                 log.warn("Topic family listener failed for {}:{}: {}", note.familyName(), note.keyValue(), t.getMessage());
+            }
+        }
+    }
+
+    void onEngineStarted() {
+        for (Runnable listener : familyStartListeners) {
+            try {
+                listener.run();
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                log.warn("Topic family start listener failed: {}", t.getMessage());
             }
         }
     }

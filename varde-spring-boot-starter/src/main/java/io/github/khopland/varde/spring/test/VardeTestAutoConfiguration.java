@@ -3,6 +3,7 @@ package io.github.khopland.varde.spring.test;
 import java.time.Duration;
 import java.util.List;
 
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.junit.VardeTestClock;
 import io.github.khopland.varde.junit.VardeTester;
@@ -40,7 +41,9 @@ public class VardeTestAutoConfiguration {
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE)
     VardeConfigurer vardeTestClockConfigurer(VardeTestClock clock) {
-        return builder -> builder.clockOffsetSupplier(clock);
+        return builder -> builder
+            .clockOffsetSupplier(clock)
+            .defaultRetention(Retention.allOutcomes(Duration.ofDays(7)));
     }
 
     @Bean

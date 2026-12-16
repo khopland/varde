@@ -42,8 +42,6 @@ class VardeFlowAutoConfigurationTest {
             VardeProperties.Flow props = ctx.getBean(VardeProperties.class).getFlow();
             assertThat(props.isEnabled()).isTrue();
             assertThat(props.resolveMigrateSchema(true)).isTrue();
-            assertThat(props.getOrphanedCheckpointRetention()).isEqualTo(Duration.ofDays(7));
-            assertThat(props.getCheckpointPruneInterval()).isEqualTo(Duration.ofHours(1));
             assertThat(props.getRunPruneInterval()).isEqualTo(Duration.ofHours(1));
         });
     }
@@ -61,8 +59,6 @@ class VardeFlowAutoConfigurationTest {
     void bindsFlowPropertiesAndResolvesMigrateSchema() {
         runner.withPropertyValues(
             "varde.migrate-schema=false",
-            "varde.flow.orphaned-checkpoint-retention=3d",
-            "varde.flow.checkpoint-prune-interval=30m",
             "varde.flow.run-prune-interval=15m"
         ).run(ctx -> {
             assertThat(ctx).hasNotFailed();
@@ -70,8 +66,6 @@ class VardeFlowAutoConfigurationTest {
             VardeProperties.Flow flow = properties.getFlow();
             assertThat(flow.getMigrateSchema()).isNull();
             assertThat(flow.resolveMigrateSchema(properties.isMigrateSchema())).isFalse();
-            assertThat(flow.getOrphanedCheckpointRetention()).isEqualTo(Duration.ofDays(3));
-            assertThat(flow.getCheckpointPruneInterval()).isEqualTo(Duration.ofMinutes(30));
             assertThat(flow.getRunPruneInterval()).isEqualTo(Duration.ofMinutes(15));
         });
 

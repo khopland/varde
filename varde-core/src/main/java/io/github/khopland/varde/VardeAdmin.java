@@ -26,15 +26,6 @@ import org.jspecify.annotations.Nullable;
  */
 public interface VardeAdmin {
 
-    /**
-     * Returns a view of this {@code VardeAdmin} that attributes mutating operations to {@code actor}
-     * in {@link VardeAdminObserver.Event#actor()}. Passing {@code null} falls back to
-     * {@link Varde.Builder#adminActorResolver(java.util.function.Supplier)}.
-     */
-    default VardeAdmin withActor(@Nullable String actor) {
-        return this;
-    }
-
     TopicStats stats(TopicRef<?> topic);
 
     TopicStats stats(String topic);
@@ -75,10 +66,9 @@ public interface VardeAdmin {
 
     /**
      * Discards dead letters into {@code varde.task_outcome} with outcome {@link Outcome#DISCARDED}, keeping
-     * the last error. This unblocks a {@link Ordering#SINGULAR} key held by
+     * the last error and payload copy. This unblocks a {@link Ordering#SINGULAR} key held by
      * {@link TopicOptions.Builder#blockLaneOnDeadLetter(boolean)} on every node without re-running the task.
-     * The dead letter's payload copy is deleted, so a discarded task can only be {@linkplain #replay replayed}
-     * while its original {@code task_body} partition is still retained.
+     * A discarded task can be {@linkplain #replay replayed} while its {@code task_outcome} partition is still retained.
      */
     int discardDeadLetters(long... taskIds);
 
@@ -161,7 +151,7 @@ public interface VardeAdmin {
 
     /**
      * Permanently deletes a retired or renamed topic: its {@code varde.topic} row, its dead letters, and its
-     * completed outcomes together with the {@code task_body} rows they point to.
+     * completed outcomes.
      *
      * <p>The call is strict. It throws {@link VardeException} and changes nothing when
      * <ul>
@@ -177,11 +167,9 @@ public interface VardeAdmin {
      * or shown. Pushing to or registering the same name afterwards creates a new topic with a new id.
      *
      * <p>The topic row and its dead letters are deleted in one transaction, so the topic disappears from
-     * {@link #topics()}, {@link #queueSnapshots()} and {@code varde.task_view} atomically. Outcomes and their task
-     * bodies are then deleted in bounded batches, one transaction per batch. If that cleanup is interrupted, the
-     * remaining rows are unreachable and age out with their daily partitions. Payload bodies not referenced by
-     * any outcome or dead letter (for example the original body of a revived task) also age out with their
-     * partition. Topic ids are never reused.
+     * {@link #topics()}, {@link #queueSnapshots()} and {@code varde.task_view} atomically. Outcomes are then deleted
+     * in bounded batches, one transaction per batch. If that cleanup is interrupted, the remaining rows are
+     * unreachable and age out with their daily partitions. Topic ids are never reused.
      *
      * @return what was deleted, or empty if no topic has this name
      * @throws TopicInUseException if the topic is still in use
@@ -204,8 +192,8 @@ public interface VardeAdmin {
      * for (ReplayResult r = admin.replay(sel); r.replayed() > 0; r = admin.replay(sel.withAfterTaskId(r.lastTaskId()))) { }
      * }</pre>
      *
-     * Accepts identifier, created, completed, {@link Selector#outcome() outcome} and error filters. Outcomes whose
-     * {@code task_body} partition has already been dropped cannot be replayed and are skipped.
+     * Accepts identifier, created, completed, {@link Selector#outcome() outcome} and error filters. Outcomes without
+     * a retained payload cannot be replayed and are skipped.
      */
     ReplayResult replay(Selector selector);
 
@@ -386,7 +374,7 @@ public interface VardeAdmin {
         QUEUE,
         /** Dead-lettered tasks in {@code varde.dead_letter}. */
         DEAD_LETTER,
-        /** Replayable finished tasks in {@code varde.task_outcome} whose {@code task_body} is still retained. */
+        /** Replayable finished tasks in {@code varde.task_outcome}. */
         OUTCOME
     }
 

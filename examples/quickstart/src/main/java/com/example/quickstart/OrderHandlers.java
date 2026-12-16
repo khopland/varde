@@ -6,9 +6,9 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicFamily;
 
 import org.springframework.stereotype.Component;
 
@@ -20,12 +20,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class OrderHandlers {
 
-    private final KeyTopic orderNotification;
-    private final KeyTopicFamily<Year> yearlyArchive;
+    private final Topic<Void> orderNotification;
+    private final TopicFamily<Year, Void> yearlyArchive;
     private final List<String> notificationsSent = new CopyOnWriteArrayList<>();
     private final List<String> archivedOrders = new CopyOnWriteArrayList<>();
 
-    public OrderHandlers(KeyTopic orderNotification, KeyTopicFamily<Year> yearlyArchive) {
+    public OrderHandlers(Topic<Void> orderNotification, TopicFamily<Year, Void> yearlyArchive) {
         this.orderNotification = orderNotification;
         this.yearlyArchive = yearlyArchive;
     }

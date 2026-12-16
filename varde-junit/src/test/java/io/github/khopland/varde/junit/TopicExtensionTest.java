@@ -33,7 +33,6 @@ import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
-import io.github.khopland.varde.steps.Pipeline;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -498,9 +497,13 @@ class TopicExtensionTest {
                 return Decision.success();
             })
             .topicBatch(batchTopic, TopicOptions.builder().concurrency(1).batchSize(5).pollInterval(Duration.ofMillis(20)).build(),
-                Pipeline.<String>builder()
-                    .withEach((_, _) -> Decision.success())
-                    .build()))) {
+                tasks -> {
+                    Map<Long, Decision> out = new java.util.LinkedHashMap<>();
+                    for (Task<String> t : tasks) {
+                        out.put(t.id(), Decision.success());
+                    }
+                    return out;
+                }))) {
 
             h.varde().push(TaskDraft.of(singleTopic, "s-1", "hello"));
             h.varde().pushAll(List.of(
@@ -661,6 +664,7 @@ class TopicExtensionTest {
             Varde.Builder builder = Varde.builder(db.dataSource())
                 .migrateSchema(false)
                 .managePartitions(false)
+                .defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .clockOffsetSupplier(clockOffset::get)
                 .heartbeatInterval(Duration.ofMillis(200))
                 .nodeLease(Duration.ofSeconds(2));

@@ -49,6 +49,7 @@ class AdminDeleteTopicTest {
             .nodeName("retiring")
             .topic(RETIRED, TopicOptions.builder()
                 .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .retryPolicy(RetryPolicy.none())
                 .build(), task -> "bad".equals(task.payload())
                     ? Decision.deadLetter(new IllegalStateException("bad"))
@@ -63,7 +64,6 @@ class AdminDeleteTopicTest {
 
         VardeAdmin admin = ext.varde().admin();
         short oldId = topicId(RETIRED.name());
-        assertThat(bodyRows(oldId)).isEqualTo(2);
         assertThat(admin.topics()).extracting(VardeAdmin.TopicInfo::name).contains(RETIRED.name());
 
         Optional<VardeAdmin.DeletedTopic> deleted = admin.deleteTopic(RETIRED);
@@ -75,7 +75,6 @@ class AdminDeleteTopicTest {
             .doesNotContain(RETIRED.name());
         assertThat(countWhere("varde.dead_letter", oldId)).isZero();
         assertThat(countWhere("varde.task_outcome", oldId)).isZero();
-        assertThat(bodyRows(oldId)).isZero();
         assertThat(admin.searchByIdentifier("ok-1", 5)).isEmpty();
         assertThat(admin.deleteTopic(RETIRED)).isEmpty();
     }
@@ -146,6 +145,7 @@ class AdminDeleteTopicTest {
             .nodeName("reborn")
             .topic(RETIRED, TopicOptions.builder()
                 .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .build(), task -> Decision.success())
             .build()) {
             reborn.start();
@@ -164,10 +164,6 @@ class AdminDeleteTopicTest {
         } catch (SQLException e) {
             throw new AssertionError(e);
         }
-    }
-
-    private long bodyRows(short topicId) throws SQLException {
-        return countWhere("varde.task_body", topicId);
     }
 
     private long countWhere(String table, short topicId) throws SQLException {

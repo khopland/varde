@@ -1,7 +1,7 @@
 package io.github.khopland.varde.flow;
 
 /**
- * Throwing functional interfaces used across {@link Checkpoints} and {@link Flow}
+ * Throwing functional interfaces used across {@link Flow}
  * so user lambdas can throw checked exceptions (e.g. {@code IOException}, {@code SQLException})
  * without boilerplate try/catch wrappers.
  */

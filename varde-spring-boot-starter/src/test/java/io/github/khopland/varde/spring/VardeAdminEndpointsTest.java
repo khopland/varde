@@ -3,22 +3,14 @@ package io.github.khopland.varde.spring;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdminObserver;
-import io.github.khopland.varde.steps.BatchContext;
-import io.github.khopland.varde.steps.BatchContextRegistration;
-import io.github.khopland.varde.steps.BatchKey;
-import io.github.khopland.varde.steps.Pipeline;
-import io.github.khopland.varde.steps.Steps;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -29,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.boot.health.contributor.Status;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -197,8 +188,13 @@ class VardeAdminEndpointsTest {
             .withBean("childTopicReg", Varde.TopicRegistration.class, () ->
                 Varde.TopicRegistration.of(
                     childTopic,
-                    TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
+                    TopicOptions.builder()
+                        .pollInterval(Duration.ofMillis(20))
+                        .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
+                        .build(),
                     _ -> Decision.success()))
+            .withBean("lineageRetentionConfigurer", VardeConfigurer.class, () ->
+                b -> b.defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7))))
             .withBean("backlogTopicReg", Varde.TopicRegistration.class, () ->
                 Varde.TopicRegistration.of(
                     backlogTopic,
@@ -206,8 +202,7 @@ class VardeAdminEndpointsTest {
                     _ -> Decision.success()))
             .withPropertyValues(
                 "varde.admin.enabled=true",
-                "varde.dedicated-heartbeat-pool=false",
-                "varde.topics.bean-backlog.health.max-backlog=1"
+                "varde.dedicated-heartbeat-pool=false"
             )
             .run(ctx -> {
                 Varde varde = ctx.getBean(Varde.class);
@@ -257,116 +252,9 @@ class VardeAdminEndpointsTest {
                     "bean-backlog", "dry-run", null, null, null, 2, VardeAdmin.SelectorScope.QUEUE);
                 assertThat(actDryRun.get("count")).isEqualTo(3L);
 
-                // VardeHealthIndicator maps DEGRADED to UP with degraded=true and topic breach details
                 Health health = healthIndicator.health();
                 assertThat(health.getStatus()).isEqualTo(Status.UP);
-                assertThat(health.getDetails()).containsEntry("degraded", true);
-                assertThat(health.getDetails()).containsKey("topics");
-                @SuppressWarnings("unchecked")
-                Map<String, io.github.khopland.varde.VardeHealth.TopicHealth> topics =
-                    (Map<String, io.github.khopland.varde.VardeHealth.TopicHealth>) health.getDetails().get("topics");
-                assertThat(topics.get("bean-backlog").violations()).isNotEmpty();
             });
-    }
-
-    @Test
-    void autoDiscoversBatchContextRegistrationBeans() throws Exception {
-        BatchKey<StagedAudit> auditKey = BatchKey.of("staged-audit");
-        List<String> flushed = new CopyOnWriteArrayList<>();
-        TopicRef<String> topic = TopicRef.of("ctx-spring-topic", String.class);
-
-        new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class))
-            .withBean(DataSource.class, () -> dataSource)
-            .withBean("auditContext", BatchContextRegistration.class, () ->
-                BatchContextRegistration.<StagedAudit>builder("staged-audit", (t, tasks) -> new StagedAudit(flushed))
-                    .bind(auditKey)
-                    .topics(topic)
-                    .build())
-            .withBean("ctxTopic", VardeConfigurer.class, () -> builder -> {
-                Pipeline.Fragment<String> fragment = Pipeline.<String>fragment()
-                    .withEach(Steps.<String>each((task, s) -> {
-                            s.get(auditKey).stage(task, task.payload());
-                            return Decision.success();
-                        })
-                        .named("record")
-                        .requires(auditKey))
-                    .build();
-                builder.topicPipeline(
-                    topic,
-                    TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
-                    fragment
-                );
-            })
-            .withPropertyValues("varde.dedicated-heartbeat-pool=false")
-            .run(ctx -> {
-                Varde varde = ctx.getBean(Varde.class);
-                varde.push(TaskDraft.of(topic, "k1", "hello-context"));
-                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-                while (flushed.isEmpty() && System.nanoTime() < deadline) {
-                    Thread.sleep(25);
-                }
-                assertThat(flushed).containsExactly("hello-context");
-            });
-    }
-
-    @Test
-    void autoDiscoversAdminObserverBeanAndPropagatesMvcPrincipalAsActor() throws Exception {
-        List<VardeAdminObserver.Event> audit = new CopyOnWriteArrayList<>();
-
-        new WebApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
-            .withUserConfiguration(BaseConfig.class)
-            .withBean("auditObserver", VardeAdminObserver.class, () -> audit::add)
-            .withPropertyValues(
-                "varde.admin.enabled=true",
-                "varde.dedicated-heartbeat-pool=false"
-            )
-            .run(ctx -> {
-                VardeAdminController controller = ctx.getBean(VardeAdminController.class);
-                MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
-
-                mvc.perform(post("/varde/admin/topics/admin-demo/pause").principal(() -> "operator-42"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.paused").value(true));
-
-                mvc.perform(post("/varde/admin/topics/admin-demo/resume").principal(() -> "operator-42"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.resumed").value(true));
-
-                assertThat(audit).hasSize(2);
-                assertThat(audit.get(0).actor()).isEqualTo("operator-42");
-                assertThat(audit.get(0).action()).isEqualTo(VardeAdminObserver.Action.PAUSE);
-                assertThat(audit.get(0).topic()).isEqualTo("admin-demo");
-                assertThat(audit.get(0).affected()).isEqualTo(1);
-                assertThat(audit.get(1).actor()).isEqualTo("operator-42");
-                assertThat(audit.get(1).action()).isEqualTo(VardeAdminObserver.Action.RESUME);
-                assertThat(audit.get(1).affected()).isEqualTo(1);
-            });
-    }
-
-    private static final class StagedAudit implements BatchContext {
-        private final List<String> sink;
-        private final Map<Long, String> staged = new java.util.LinkedHashMap<>();
-
-        StagedAudit(List<String> sink) {
-            this.sink = sink;
-        }
-
-        void stage(Task<?> task, String value) {
-            staged.put(task.id(), value);
-        }
-
-        @Override
-        public Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) {
-            for (Task<?> task : BatchContext.succeededWildcard(tasks, decisions)) {
-                String v = staged.get(task.id());
-                if (v != null) {
-                    sink.add(v);
-                }
-            }
-            return decisions;
-        }
     }
 
     @Configuration

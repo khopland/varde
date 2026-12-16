@@ -56,7 +56,7 @@ class VardeBenchmarkSmokeTest {
         assertThat(r.transactions()).isPositive();
         assertThat(r.functions()).isEmpty();
         assertThat(r.indexes()).isNotEmpty();
-        assertThat(r.tables()).extracting(SustainedBenchmark.TableStat::table).contains("run_queue", "task_body", "task_outcome");
+        assertThat(r.tables()).extracting(SustainedBenchmark.TableStat::table).contains("run_queue");
         assertThat(SustainedBenchmark.toJson(r)).contains("\"functions\"", "\"indexes\"");
     }
 

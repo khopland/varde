@@ -18,10 +18,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
-import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.TypeRef;
@@ -37,7 +35,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Entry point of Varde Flow: checkpointed tasks (Tier 3) and durable workflows (Tier 4).
+ * Entry point of Varde Flow: durable workflows backed by Postgres and Varde topics.
  *
  * <p>Mirrors {@code VardeFeeds}: it implements {@code Consumer<Varde.Builder>} for one-line wiring, binds to the
  * engine when {@link Varde#start()} runs, creates its tables then (unless {@link Builder#migrateSchema(boolean)
@@ -50,11 +48,6 @@ import org.slf4j.LoggerFactory;
  * Varde varde = Varde.builder(dataSource)
  *     .codecs(new JacksonPayloadCodecs(mapper))
  *     .configure(flows)
- *     .topic(INVOICES, TopicOptions.defaults(), flows.checkpointed((task, cp) -> {
- *         byte[] pdf = cp.use(renderer).render(task.payload().invoiceId());
- *         cp.use(mailer).sendInvoice(task.payload().email(), pdf);
- *         return Decision.success();
- *     }))
  *     .build();
  * varde.start();
  *
@@ -66,22 +59,9 @@ import org.slf4j.LoggerFactory;
  * most one activation at a time across the cluster while different runs spread over all nodes). Starting a run inserts
  * its {@code flow_run} row and the driver task in one transaction: the caller's ({@code @Transactional} through the
  * engine's {@link TransactionBinding}, or {@link #on(Connection)}) or a new one.
- *
- * <p>Pay for what you use: without workflows, Varde Flow registers no topics, and checkpointed tasks start no threads
- * and open no {@code LISTEN} connection. A handler that never runs a step never touches the flow tables.
- *
- * <h2>Checkpoint housekeeping</h2>
- * Orphaned checkpoints (left by tasks that finished without succeeding, such as cancelled, filtered, expired or
- * discarded ones) are pruned once they are older than {@link Builder#orphanedCheckpointRetention(Duration)} and
- * their task is neither queued nor dead-lettered: opportunistically by checkpointed handlers at most once per
- * {@link Builder#checkpointPruneInterval(Duration)}, or on demand with {@link #pruneOrphanedCheckpoints()}. A revived
- * dead letter gets a new task id and adopts the dead letter's checkpoints when it runs its first step, so keep the
- * retention longer than a revived task may wait in the queue.
  */
 public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable {
 
-    static final Duration DEFAULT_ORPHAN_RETENTION = Duration.ofDays(7);
-    static final Duration DEFAULT_PRUNE_INTERVAL = Duration.ofHours(1);
     static final Duration DEFAULT_RUN_PRUNE_INTERVAL = Duration.ofHours(1);
     private static final int PRUNE_BATCH = 1_000;
 
@@ -89,9 +69,6 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
     private final boolean migrateSchema;
     private final CheckpointValues values;
-    private final CheckpointCodecs checkpointCodecs;
-    private final Duration orphanRetention;
-    private final Duration pruneInterval;
     private final Duration runPruneInterval;
 
     private final ReentrantLock workflowLock = new ReentrantLock();
@@ -102,16 +79,12 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
     private volatile boolean configuredOnBuilder;
     private volatile @Nullable FlowRuntime runtime;
-    private final AtomicReference<Instant> nextPrune = new AtomicReference<>(Instant.MIN);
     private final AtomicReference<Instant> nextRunPrune = new AtomicReference<>(Instant.MIN);
 
     private VardeFlows(Builder builder) {
         this.migrateSchema = builder.migrateSchema;
         this.workflows.putAll(builder.workflows);
         this.values = new CheckpointValues(builder.typeAliases);
-        this.checkpointCodecs = builder.checkpointCodecs;
-        this.orphanRetention = builder.orphanRetention;
-        this.pruneInterval = builder.pruneInterval;
         this.runPruneInterval = builder.runPruneInterval;
     }
 
@@ -838,85 +811,6 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         void afterCommit();
     }
 
-    // -------------------------------------------------------------------------
-    // Tier 3: Checkpointed tasks
-    // -------------------------------------------------------------------------
-
-    /**
-     * Wraps {@code handler} so its {@link Checkpoints} steps survive retries: on each attempt, steps completed by
-     * earlier attempts return their stored result instead of running again.
-     *
-     * <ul>
-     *   <li>{@link Decision#success()}: the task's checkpoints are deleted in the same transaction that records
-     *       the success.</li>
-     *   <li>Retries, {@link Decision#later(Duration)} and dead letters keep them, so the next attempt resumes after
-     *       the last completed step. A revived dead letter ({@code VardeAdmin.reviveDeadLetters} or
-     *       {@code reviveWithPayload}) runs under a new task id and adopts the dead letter's checkpoints on its first
-     *       step.</li>
-     *   <li>A {@link CheckpointException} (steps renamed or reordered, a stored type that no longer resolves, a
-     *       result whose type cannot be captured) dead-letters the task, whatever the handler returned, since
-     *       retrying the same code cannot succeed.</li>
-     * </ul>
-     *
-     * <p>Works on {@code FIFO} and {@code SINGULAR} topics, and on encrypted ones through
-     * {@code VardeCrypto.decryptingTaskHandler}. The returned handler can be registered before the engine is built;
-     * it needs the engine to be {@linkplain #configure configured} with this {@code VardeFlows} and started.
-     */
-    public <T> TaskHandler<T> checkpointed(CheckpointedHandler<T> handler) {
-        Objects.requireNonNull(handler, "handler");
-        return task -> {
-            FlowRuntime rt = requireRuntime();
-            CheckpointSession session = new CheckpointSession(task, rt);
-            Decision decision;
-            try {
-                decision = handler.handle(task, session);
-            } catch (Exception e) {
-                CheckpointException failure = session.failure();
-                if (failure != null) {
-                    if (!failure.equals(e)) {
-                        failure.addSuppressed(e);
-                    }
-                    return Decision.deadLetter(failure);
-                }
-                throw e;
-            } finally {
-                maybePrune(rt);
-            }
-            CheckpointException failure = session.failure();
-            if (failure != null) {
-                return Decision.deadLetter(failure);
-            }
-            if (decision instanceof Decision.Success && session.touched()) {
-                long taskId = task.id();
-                task.onCommit(conn -> rt.store().deleteTask(conn, taskId));
-            }
-            return decision;
-        };
-    }
-
-    /**
-     * Deletes checkpoints older than {@link Builder#orphanedCheckpointRetention(Duration)} whose task is neither
-     * queued nor dead-lettered (it finished some other way than success, or was deleted). Safe to run at any time and
-     * on several nodes at once.
-     *
-     * @return the number of checkpoints deleted
-     */
-    public int pruneOrphanedCheckpoints() {
-        FlowRuntime rt = requireRuntime();
-        Instant cutoff = rt.now().minus(orphanRetention);
-        int total = 0;
-        try {
-            int deleted;
-            do {
-                deleted = rt.store().pruneOrphans(cutoff, PRUNE_BATCH);
-                total += deleted;
-            } while (deleted == PRUNE_BATCH);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to prune orphaned flow checkpoints", e);
-        }
-        return total;
-    }
-
     /**
      * Deletes finished workflow runs whose retention ({@code flow_run.expires_at}) has passed, along with their
      * cascaded journal entries, signals and state. Safe to run at any time and on several nodes at once.
@@ -959,26 +853,6 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         }
     }
 
-    /** One bounded prune batch, at most once per prune interval on this node; never fails the task. */
-    private void maybePrune(FlowRuntime rt) {
-        if (pruneInterval.isZero()) {
-            return;
-        }
-        Instant now = rt.now();
-        Instant due = nextPrune.get();
-        if (now.isBefore(due) || !nextPrune.compareAndSet(due, now.plus(pruneInterval))) {
-            return;
-        }
-        try {
-            int deleted = rt.store().pruneOrphans(now.minus(orphanRetention), PRUNE_BATCH);
-            if (deleted > 0) {
-                log.debug("Pruned {} orphaned flow checkpoints", deleted);
-            }
-        } catch (SQLException | RuntimeException e) {
-            log.warn("Pruning orphaned flow checkpoints failed: {}", e.toString());
-        }
-    }
-
     private FlowRuntime requireRuntime() {
         FlowRuntime rt = runtime;
         if (rt == null) {
@@ -1015,14 +889,14 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         @Override
         public void onStart(ExtensionContext context) {
             SqlSchema schema = SqlSchema.of(context.schema());
-            CheckpointStore store = new CheckpointStore(context.dataSource(), schema);
-            if (migrateSchema) {
-                store.migrate();
-            }
             String doneChannel = context.schema() + "_flow_done";
+            FlowStore flowStore = new FlowStore(context.dataSource(), schema, doneChannel);
+            if (migrateSchema) {
+                flowStore.migrate();
+            }
             Varde varde = context.varde();
-            runtime = new FlowRuntime(store, new FlowStore(context.dataSource(), schema, doneChannel), values,
-                context.codecs(), checkpointCodecs, context.clock(), context.transactionBinding(),
+            runtime = new FlowRuntime(flowStore, values,
+                context.codecs(), context.clock(), context.transactionBinding(),
                 varde, new RunWatcher(context.dataSource(), doneChannel), workflows::get);
             if (varde instanceof VardeEngine engine) {
                 attachedEngine = engine;
@@ -1046,9 +920,6 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     public static final class Builder {
         private boolean migrateSchema = true;
         private final Map<String, Class<?>> typeAliases = new LinkedHashMap<>();
-        private CheckpointCodecs checkpointCodecs = CheckpointCodecs.ENGINE;
-        private Duration orphanRetention = DEFAULT_ORPHAN_RETENTION;
-        private Duration pruneInterval = DEFAULT_PRUNE_INTERVAL;
         private Duration runPruneInterval = DEFAULT_RUN_PRUNE_INTERVAL;
         private final Map<String, WorkflowDefinition<?, ?>> workflows = new LinkedHashMap<>();
 
@@ -1090,7 +961,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
         /**
          * Replays values stored under the class name {@code legacyClassName} as {@code targetType}, so renaming or
-         * moving a class does not break tasks that checkpointed it before the deploy.
+         * moving a class does not break workflows that persisted it before the deploy.
          */
         public Builder typeAlias(String legacyClassName, Class<?> targetType) {
             Objects.requireNonNull(legacyClassName, "legacyClassName");
@@ -1102,35 +973,6 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             if (previous != null && previous != targetType) {
                 throw new IllegalArgumentException("Type alias '" + legacyClassName + "' already maps to " + previous.getName());
             }
-            return this;
-        }
-
-        /** Chooses the codecs that store checkpoint values per task (default: the engine's codecs). */
-        public Builder checkpointCodecs(CheckpointCodecs checkpointCodecs) {
-            this.checkpointCodecs = Objects.requireNonNull(checkpointCodecs, "checkpointCodecs");
-            return this;
-        }
-
-        /** How old an orphaned checkpoint must be before it is pruned (default 7 days). */
-        public Builder orphanedCheckpointRetention(Duration retention) {
-            Objects.requireNonNull(retention, "retention");
-            if (retention.isNegative()) {
-                throw new IllegalArgumentException("orphanedCheckpointRetention must not be negative");
-            }
-            this.orphanRetention = retention;
-            return this;
-        }
-
-        /**
-         * How often checkpointed handlers on this node prune one batch of orphaned checkpoints (default 1 hour);
-         * {@link Duration#ZERO} turns automatic pruning off (use {@link VardeFlows#pruneOrphanedCheckpoints()}).
-         */
-        public Builder checkpointPruneInterval(Duration interval) {
-            Objects.requireNonNull(interval, "interval");
-            if (interval.isNegative()) {
-                throw new IllegalArgumentException("checkpointPruneInterval must not be negative");
-            }
-            this.pruneInterval = interval;
             return this;
         }
 

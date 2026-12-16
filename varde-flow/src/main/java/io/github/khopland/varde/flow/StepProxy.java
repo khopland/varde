@@ -16,7 +16,7 @@ import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
 /**
- * JDK dynamic proxy behind {@link Checkpoints#use(Object)} and {@link Flow#use(Object)}: every interface method call
+ * JDK dynamic proxy behind {@link Flow#use(Object)}: every interface method call
  * is a step named {@code "Interface.method"} whose result is stored and replayed with the method's generic return
  * type.
  */

@@ -6,10 +6,9 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeBinding;
@@ -43,7 +42,7 @@ public class QuickstartConfig {
     }
 
     @Bean
-    KeyTopic orderNotificationTopic(Varde varde) {
+    Topic<Void> orderNotificationTopic(Varde varde) {
         return varde.keyTopic("order-notification", TopicOptions.builder()
             .concurrency(2)
             .pollInterval(Duration.ofMillis(25))
@@ -51,7 +50,7 @@ public class QuickstartConfig {
     }
 
     @Bean
-    KeyTopicFamily<Year> yearlyArchiveTopic(Varde varde) {
+    TopicFamily<Year, Void> yearlyArchiveTopic(Varde varde) {
         return varde.yearlyKeyTopic("order-archive")
             .options(TopicOptions.builder()
                 .concurrency(1)
@@ -72,8 +71,8 @@ public class QuickstartConfig {
     @Bean
     VardeBinding quickstartBindings(
         Topic<Topics.OrderPlaced> orderFulfillmentTopic,
-        KeyTopic orderNotificationTopic,
-        KeyTopicFamily<Year> yearlyArchiveTopic,
+        Topic<Void> orderNotificationTopic,
+        TopicFamily<Year, Void> yearlyArchiveTopic,
         Topic<String> orderDigestTopic,
         OrderHandlers orderHandlers
     ) {

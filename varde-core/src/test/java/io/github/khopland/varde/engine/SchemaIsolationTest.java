@@ -21,6 +21,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
@@ -236,8 +237,9 @@ class SchemaIsolationTest {
 
     private static Varde engine(String schema, TopicRef<String> fifo, TopicRef<String> singular, TopicRef<String> done,
                                 List<String> seen) {
-        TopicOptions fast = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build();
-        TopicOptions lanes = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).ordering(Ordering.SINGULAR).build();
+        Retention keepAll = Retention.allOutcomes(Duration.ofDays(7));
+        TopicOptions fast = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).retention(keepAll).build();
+        TopicOptions lanes = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).ordering(Ordering.SINGULAR).retention(keepAll).build();
         return Varde.builder(ds)
             .schema(schema)
             .nodeName(schema + "-node")

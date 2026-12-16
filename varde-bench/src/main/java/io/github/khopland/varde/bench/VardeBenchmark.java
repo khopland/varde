@@ -712,7 +712,7 @@ public final class VardeBenchmark {
                 pg_total_relation_size('varde.run_queue')::bigint,
                 COALESCE((SELECT sum(pg_total_relation_size(c.oid)) FROM pg_inherits i
                           JOIN pg_class c ON c.oid = i.inhrelid
-                          WHERE i.inhparent = 'varde.task_body'::regclass), 0)::bigint,
+                          WHERE i.inhparent = to_regclass('varde.task_body')), 0)::bigint,
                 COALESCE((SELECT sum(pg_total_relation_size(c.oid)) FROM pg_inherits i
                           JOIN pg_class c ON c.oid = i.inhrelid
                           WHERE i.inhparent = 'varde.task_outcome'::regclass), 0)::bigint

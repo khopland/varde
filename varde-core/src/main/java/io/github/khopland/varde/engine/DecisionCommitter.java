@@ -3,16 +3,18 @@ package io.github.khopland.varde.engine;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
+import io.github.khopland.varde.BatchContext;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeException;
@@ -36,46 +38,56 @@ final class DecisionCommitter<T> {
      */
     NextBatch commitDecisionsWithFallback(
         List<PostgresProtocol.ClaimedRow> rows,
-        List<ActiveTaskHandle<T>> handles,
-        Map<Long, Decision> decisions,
+        @Nullable ActiveTaskHandle<T>[] handles,
+        Decision[] decisions,
         int claimLimit,
         Map<Long, TaskEvent.Run> runs,
-        Map<Long, Duration> durations
+        long @Nullable [] durationNanos,
+        @Nullable BatchContext @Nullable [] activeContexts
     ) {
-        long commitStart = System.nanoTime();
+        long commitStart = runs.isEmpty() ? 0L : System.nanoTime();
         try {
-            CommitResult result = commitDecisions(rows, handles, decisions, claimLimit);
-            emitOutcomes(rows, decisions, runs, durations, EngineSupport.sinceNanos(commitStart), result);
+            CommitResult result = commitDecisions(rows, handles, decisions, claimLimit, activeContexts);
+            if (!runs.isEmpty()) {
+                emitOutcomes(rows, decisions, runs, durationNanos, EngineSupport.sinceNanos(commitStart), result);
+            }
             return result.next();
         } catch (RuntimeException e) {
             if (rows.size() <= 1 || engine.healthReporter.isFenced() || engine.closed.get()) {
-                emitLost(rows, decisions, runs, durations, EngineSupport.sinceNanos(commitStart), e);
+                if (!runs.isEmpty()) {
+                    emitLost(rows, 0, decisions, runs, durationNanos, EngineSupport.sinceNanos(commitStart), e);
+                }
                 throw e;
             }
             // H1: Isolate per-task commits so one fenced task or bad CommitHook never strands healthy siblings!
             VardeEngine.log.warn("Batch commit failed on topic {} ({}); retrying {} tasks individually",
                 worker.topicRef.name(), e.getMessage(), rows.size());
-            Map<Long, ActiveTaskHandle<T>> handleById = new LinkedHashMap<>(handles.size());
-            for (ActiveTaskHandle<T> h : handles) {
-                handleById.put(h.id(), h);
-            }
             for (int i = 0; i < rows.size(); i++) {
                 PostgresProtocol.ClaimedRow row = rows.get(i);
                 if (engine.healthReporter.isFenced() || engine.closed.get()) {
-                    emitLost(rows.subList(i, rows.size()), decisions, runs, durations, Duration.ZERO,
-                        new VardeException("Engine fenced or closed before the decision was committed", e));
+                    if (!runs.isEmpty()) {
+                        emitLost(rows, i, decisions, runs, durationNanos, Duration.ZERO,
+                            new VardeException("Engine fenced or closed before the decision was committed", e));
+                    }
                     break;
                 }
-                ActiveTaskHandle<T> h = handleById.get(row.taskId());
-                List<ActiveTaskHandle<T>> singleHandle = h != null ? List.of(h) : List.of();
-                long singleStart = System.nanoTime();
+                @SuppressWarnings("unchecked")
+                @Nullable ActiveTaskHandle<T>[] singleHandle = (@Nullable ActiveTaskHandle<T>[]) new ActiveTaskHandle<?>[] { handles[i] };
+                Decision[] singleDecision = new Decision[] { decisions[i] };
+                long @Nullable [] singleDur = durationNanos != null ? new long[] { durationNanos[i] } : null;
+                List<PostgresProtocol.ClaimedRow> singleRow = List.of(row);
+                long singleStart = runs.isEmpty() ? 0L : System.nanoTime();
                 try {
-                    CommitResult single = commitDecisions(List.of(row), singleHandle, decisions, 0);
-                    emitOutcomes(List.of(row), decisions, runs, durations, EngineSupport.sinceNanos(singleStart), single);
+                    CommitResult single = commitDecisions(singleRow, singleHandle, singleDecision, 0, activeContexts);
+                    if (!runs.isEmpty()) {
+                        emitOutcomes(singleRow, singleDecision, runs, singleDur, EngineSupport.sinceNanos(singleStart), single);
+                    }
                 } catch (RuntimeException singleErr) {
                     VardeEngine.log.warn("Failed to commit task {} on topic {}: {}",
                         row.taskId(), worker.topicRef.name(), singleErr.getMessage());
-                    emitLost(List.of(row), decisions, runs, durations, EngineSupport.sinceNanos(singleStart), singleErr);
+                    if (!runs.isEmpty()) {
+                        emitLost(singleRow, 0, singleDecision, runs, singleDur, EngineSupport.sinceNanos(singleStart), singleErr);
+                    }
                 }
             }
             return NextBatch.NONE;
@@ -87,7 +99,7 @@ final class DecisionCommitter<T> {
      * the topic's claim gates allow it, the next batch is claimed in the same round trip or transaction:
      * <ul>
      *   <li>all succeeded, no hooks or staged pushes: {@code complete_and_claim} in one round trip (E1),
-     *       a single auto-committed statement for FIFO topics;</li>
+     *       a single auto-committed statement for both FIFO and lean SINGULAR topics;</li>
      *   <li>FIFO topics with commit hooks, staged pushes or other non-failure decisions: the completion
      *       transaction completes the successes with {@code complete_and_claim}, so the claim rides on a
      *       statement it runs anyway and commits (or rolls back) with the hooks and pushes.</li>
@@ -95,38 +107,89 @@ final class DecisionCommitter<T> {
      */
     CommitResult commitDecisions(
         List<PostgresProtocol.ClaimedRow> rows,
-        List<ActiveTaskHandle<T>> handles,
-        Map<Long, Decision> decisions,
-        int claimLimit
+        @Nullable ActiveTaskHandle<T>[] handles,
+        Decision[] decisions,
+        int claimLimit,
+        @Nullable BatchContext @Nullable [] activeContexts
     ) {
+        int n = rows.size();
+        // Zero-allocation fast check for the 99% case: all succeeded, no hooks, no staged pushes
+        boolean allSucceededPlain = n > 0;
+        for (int i = 0; i < n; i++) {
+            Decision d = decisions[i];
+            if (!(d instanceof Decision.Success)) {
+                allSucceededPlain = false;
+                break;
+            }
+            ActiveTaskHandle<T> h = handles[i];
+            if (h != null && (!h.commitHooks().isEmpty() || !h.stagedPushes().isEmpty() || !h.stagedBatches().isEmpty())) {
+                allSucceededPlain = false;
+                break;
+            }
+        }
+        List<CommitHook> precomputedContextHooks = null;
+        if (allSucceededPlain && activeContexts != null) {
+            List<ActiveTaskHandle<T>> allHandles = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                ActiveTaskHandle<T> h = handles[i];
+                if (h != null) {
+                    allHandles.add(h);
+                }
+            }
+            precomputedContextHooks = collectContextHooks(activeContexts, allHandles);
+            if (!precomputedContextHooks.isEmpty()) {
+                allSucceededPlain = false;
+            }
+        }
+        if (allSucceededPlain) {
+            TopicWorker<T>.GateGrant grant = null;
+            int prefetchLimit = 0;
+            if (claimLimit > 0
+                && engine.testLoseCommit.get() == null
+                && !engine.isTopicHeld(worker.topicRef.name())
+                && !worker.isPaused()
+                && !worker.isStopping()
+                && !engine.healthReporter.isFenced()) {
+                if (worker.claimGates.isEmpty()) {
+                    prefetchLimit = claimLimit;
+                } else {
+                    TopicWorker<T>.GateGrant g = worker.acquireGates(claimLimit);
+                    if (g.deferDelay() == null) {
+                        grant = g;
+                        prefetchLimit = g.limit();
+                    }
+                }
+            }
+            int prefetchedCount = 0;
+            try {
+                CommitResult result = prefetchLimit > 0
+                    ? completeAndClaim(rows, prefetchLimit)
+                    : commitInTransaction(rows, rows, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0);
+                prefetchedCount = result.next().rows().size();
+                return result;
+            } finally {
+                if (grant != null) {
+                    grant.release(prefetchedCount);
+                }
+            }
+        }
+
         List<PostgresProtocol.ClaimedRow> succeeded = new ArrayList<>();
         List<ActiveTaskHandle<T>> succeededHandles = new ArrayList<>();
         List<PostgresProtocol.ClaimedRow> cancelled = new ArrayList<>();
         List<FilteredItem> filtered = new ArrayList<>();
-        boolean hasHooks = false;
-        boolean hasStagedPushes = false;
         List<FailedItem> failed = new ArrayList<>();
         List<LaterItem> later = new ArrayList<>();
 
-        Map<Long, ActiveTaskHandle<T>> handleById = new LinkedHashMap<>(handles.size());
-        for (ActiveTaskHandle<T> h : handles) {
-            handleById.put(h.id(), h);
-        }
-
-        for (PostgresProtocol.ClaimedRow row : rows) {
-            Decision d = decisions.getOrDefault(row.taskId(), EngineSupport.MISSING_DECISION);
+        for (int i = 0; i < n; i++) {
+            PostgresProtocol.ClaimedRow row = rows.get(i);
+            Decision d = decisions[i] != null ? decisions[i] : EngineSupport.MISSING_DECISION;
             switch (d) {
                 case Decision.Success _ -> {
                     succeeded.add(row);
-                    ActiveTaskHandle<T> h = handleById.get(row.taskId());
+                    ActiveTaskHandle<T> h = handles[i];
                     if (h != null) {
                         succeededHandles.add(h);
-                        if (!h.commitHooks().isEmpty()) {
-                            hasHooks = true;
-                        }
-                        if (!h.stagedPushes().isEmpty() || !h.stagedBatches().isEmpty()) {
-                            hasStagedPushes = true;
-                        }
                     }
                 }
                 case Decision.Cancelled _ -> cancelled.add(row);
@@ -149,20 +212,18 @@ final class DecisionCommitter<T> {
             }
         }
 
-        // Prefetch: claim the next batch in the completion's own round trip / transaction instead of a
-        // separate claim transaction. Allowed when nothing failed (failures back off; an outage should not
-        // keep claiming in a tight loop) and the topic is free to claim. Claim gates are asked exactly as
-        // the worker loop asks them, so rate limits, NodeTaskLimit permits and circuit breakers still apply.
-        // E1 proper: everything succeeded and nothing runs inside the transaction -> one statement.
-        boolean e1 = !rows.isEmpty() && succeeded.size() == rows.size() && !hasHooks && !hasStagedPushes;
+        List<CommitHook> contextHooks = precomputedContextHooks != null
+            ? precomputedContextHooks
+            : collectContextHooks(activeContexts, succeededHandles);
+
         // Fused: the completion transaction completes with complete_and_claim instead of a plain
         // completion, then runs hooks, staged pushes and the other decisions; the claim costs no extra
         // round trip. FIFO only, so no SINGULAR shard lock is held while user hooks run.
-        boolean fused = !e1 && !succeeded.isEmpty() && engine.protocol.isFifoHint(worker.topicId);
+        boolean fused = !succeeded.isEmpty() && engine.protocol.isFifoHint(worker.topicId);
         TopicWorker<T>.GateGrant grant = null;
         int prefetchLimit = 0;
         if (claimLimit > 0
-            && (e1 || fused)
+            && fused
             && failed.isEmpty()
             && engine.testLoseCommit.get() == null
             && !engine.isTopicHeld(worker.topicRef.name())
@@ -181,9 +242,8 @@ final class DecisionCommitter<T> {
         }
         int prefetchedCount = 0;
         try {
-            CommitResult result = prefetchLimit > 0 && e1
-                ? completeAndClaim(succeeded, prefetchLimit)
-                : commitInTransaction(rows, succeeded, succeededHandles, cancelled, filtered, failed, later, prefetchLimit);
+            CommitResult result = commitInTransaction(
+                rows, succeeded, succeededHandles, contextHooks, cancelled, filtered, failed, later, prefetchLimit);
             prefetchedCount = result.next().rows().size();
             return result;
         } finally {
@@ -193,29 +253,72 @@ final class DecisionCommitter<T> {
         }
     }
 
+    private List<CommitHook> collectContextHooks(
+        @Nullable BatchContext @Nullable [] activeContexts,
+        List<ActiveTaskHandle<T>> succeededHandles
+    ) {
+        if (activeContexts == null || succeededHandles.isEmpty()) {
+            return List.of();
+        }
+        List<Task<?>> view = Collections.unmodifiableList(succeededHandles);
+        List<CommitHook> hooks = null;
+        for (BatchContext ctx : activeContexts) {
+            if (ctx == null) {
+                continue;
+            }
+            CommitHook hook = ctx.onCommit(view);
+            if (hook != null) {
+                if (hooks == null) {
+                    hooks = new ArrayList<>(activeContexts.length);
+                }
+                hooks.add(hook);
+            }
+        }
+        return hooks != null ? hooks : List.of();
+    }
+
     /** E1: all-succeeded batch with no hooks or staged pushes -> complete_and_claim in one round trip. */
     private CommitResult completeAndClaim(List<PostgresProtocol.ClaimedRow> succeeded, int claimLimit) {
         long[] ids = new long[succeeded.size()];
         int[] claims = new int[succeeded.size()];
+        boolean hasBatch = false;
         for (int i = 0; i < succeeded.size(); i++) {
-            ids[i] = succeeded.get(i).taskId();
-            claims[i] = succeeded.get(i).claimToken();
+            PostgresProtocol.ClaimedRow row = succeeded.get(i);
+            ids[i] = row.taskId();
+            claims[i] = row.claimToken();
+            if (row.inBatch()) {
+                hasBatch = true;
+            }
         }
+        final boolean batchPresent = hasBatch;
         try {
             if (engine.protocol.isFifoHint(worker.topicId)) {
                 // One atomic statement (zero writes when fenced): auto-commit, no COMMIT round trip
                 Optional<List<PostgresProtocol.ClaimedRow>> next = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
                     Optional.ofNullable(engine.protocol.completeAndClaimFifoSingleStatement(
-                        conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit)));
+                        conn, engine.nodeId.get(), ids, claims, batchPresent, worker.topicId, claimLimit)));
                 if (next.isEmpty()) {
-                    // Completed, but the topic is SINGULAR: the worker loop claims in a transaction
+                    // Completed, but the topic is SINGULAR: the worker loop claims next
                     return CommitResult.committed(NextBatch.NONE, Map.of());
                 }
                 return prefetched(next.get(), Map.of());
             }
             int nextShard = worker.shardCursor.getAndIncrement() & 63;
+            if (!batchPresent && !engine.protocol.recordSucceededHint(worker.topicId)) {
+                Optional<List<PostgresProtocol.ClaimedRow>> singularNext = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
+                    Optional.ofNullable(engine.protocol.completeAndClaimSingularSingleStatement(
+                        conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard)));
+                if (singularNext.isPresent()) {
+                    List<PostgresProtocol.ClaimedRow> claimed = singularNext.get();
+                    // Empty means those 4 shards ran dry (or pause/cancel-drain); return NextBatch.NONE so
+                    // the worker sweeps remaining/other shards before idling rather than marking drained.
+                    return claimed.isEmpty()
+                        ? CommitResult.committed(NextBatch.NONE, Map.of())
+                        : prefetched(claimed, Map.of());
+                }
+            }
             List<PostgresProtocol.ClaimedRow> prefetchedRows = engine.tx.inTransactionRetrying(engine.dataSource, false, conn ->
-                engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard));
+                engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, batchPresent, worker.topicId, claimLimit, nextShard));
             return prefetched(prefetchedRows, Map.of());
         } catch (VardeException e) {
             if (EngineSupport.isFencedSqlError(e)) {
@@ -240,6 +343,7 @@ final class DecisionCommitter<T> {
         List<PostgresProtocol.ClaimedRow> rows,
         List<PostgresProtocol.ClaimedRow> succeeded,
         List<ActiveTaskHandle<T>> succeededHandles,
+        List<CommitHook> contextHooks,
         List<PostgresProtocol.ClaimedRow> cancelled,
         List<FilteredItem> filtered,
         List<FailedItem> failed,
@@ -269,17 +373,22 @@ final class DecisionCommitter<T> {
                 if (!succeeded.isEmpty()) {
                     long[] ids = new long[succeeded.size()];
                     int[] claims = new int[succeeded.size()];
+                    boolean hasBatch = false;
                     for (int i = 0; i < succeeded.size(); i++) {
-                        ids[i] = succeeded.get(i).taskId();
-                        claims[i] = succeeded.get(i).claimToken();
+                        PostgresProtocol.ClaimedRow row = succeeded.get(i);
+                        ids[i] = row.taskId();
+                        claims[i] = row.claimToken();
+                        if (row.inBatch()) {
+                            hasBatch = true;
+                        }
                     }
                     if (prefetchLimit > 0) {
                         // Throws SQLSTATE_FENCED (with zero changes) unless every task is still ours
                         int nextShard = worker.shardCursor.getAndIncrement() & 63;
                         prefetchHolder.set(engine.protocol.completeAndClaim(
-                            conn, engine.nodeId.get(), ids, claims, worker.topicId, prefetchLimit, nextShard));
+                            conn, engine.nodeId.get(), ids, claims, hasBatch, worker.topicId, prefetchLimit, nextShard));
                     } else {
-                        int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims);
+                        int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims, hasBatch);
                         if (completed < succeeded.size()) {
                             throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
                         }
@@ -289,6 +398,9 @@ final class DecisionCommitter<T> {
                         for (CommitHook hook : h.commitHooks()) {
                             TopicScope.run(h, () -> hook.onCommit(hookConn));
                         }
+                    }
+                    for (CommitHook hook : contextHooks) {
+                        hook.onCommit(hookConn);
                     }
                     engine.pushes.pushStagedBatched(conn, succeededHandles, committedPushes);
                     engine.pushes.pushStagedBatches(conn, succeededHandles, committedPushes);
@@ -394,9 +506,9 @@ final class DecisionCommitter<T> {
 
     void emitOutcomes(
         List<PostgresProtocol.ClaimedRow> rows,
-        Map<Long, Decision> decisions,
+        Decision[] decisions,
         Map<Long, TaskEvent.Run> runs,
-        Map<Long, Duration> durations,
+        long @Nullable [] durationNanos,
         Duration commitDuration,
         CommitResult result
     ) {
@@ -404,17 +516,18 @@ final class DecisionCommitter<T> {
             return;
         }
         if (result.rolledBack()) {
-            emitLost(rows, decisions, runs, durations, commitDuration,
+            emitLost(rows, 0, decisions, runs, durationNanos, commitDuration,
                 new VardeException("Completion transaction rolled back"));
             return;
         }
-        for (PostgresProtocol.ClaimedRow row : rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            PostgresProtocol.ClaimedRow row = rows.get(i);
             TaskEvent.Run run = runs.get(row.taskId());
             if (run == null) {
                 continue;
             }
-            Decision d = decisions.getOrDefault(row.taskId(), EngineSupport.MISSING_DECISION);
-            Duration handler = durations.getOrDefault(row.taskId(), Duration.ZERO);
+            Decision d = decisions[i] != null ? decisions[i] : EngineSupport.MISSING_DECISION;
+            Duration handler = durationNanos != null ? Duration.ofNanos(durationNanos[i]) : Duration.ZERO;
             PostgresProtocol.FailOutcome fo = result.failOutcomes().get(row.taskId());
             TaskEvent event = switch (d) {
                 case Decision.Success _ -> new TaskEvent.Completed(run, handler, commitDuration);
@@ -441,20 +554,23 @@ final class DecisionCommitter<T> {
 
     void emitLost(
         List<PostgresProtocol.ClaimedRow> rows,
-        Map<Long, Decision> decisions,
+        int fromIndex,
+        Decision[] decisions,
         Map<Long, TaskEvent.Run> runs,
-        Map<Long, Duration> durations,
+        long @Nullable [] durationNanos,
         Duration commitDuration,
         Throwable cause
     ) {
         if (runs.isEmpty()) {
             return;
         }
-        for (PostgresProtocol.ClaimedRow row : rows) {
+        for (int i = fromIndex; i < rows.size(); i++) {
+            PostgresProtocol.ClaimedRow row = rows.get(i);
             TaskEvent.Run run = runs.get(row.taskId());
             if (run != null) {
-                engine.emit(new TaskEvent.LostClaim(run, durations.getOrDefault(row.taskId(), Duration.ZERO),
-                    commitDuration, decisions.getOrDefault(row.taskId(), EngineSupport.MISSING_DECISION), cause));
+                Duration handler = durationNanos != null ? Duration.ofNanos(durationNanos[i]) : Duration.ZERO;
+                Decision d = decisions[i] != null ? decisions[i] : EngineSupport.MISSING_DECISION;
+                engine.emit(new TaskEvent.LostClaim(run, handler, commitDuration, d, cause));
             }
         }
     }

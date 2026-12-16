@@ -15,14 +15,12 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import io.github.khopland.varde.engine.TopicFamilySync;
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.steps.Pipeline;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -43,8 +41,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Use {@link #at(Object)} to obtain a standard {@link Topic} handle for pushing to a specific
  * key (with full {@link TopicScope} task-to-task chaining support). Bind handlers separately with
- * {@link #handle(FamilyTaskHandler)}, {@link #handleBatch(FamilyBatchTaskHandler)}, or
- * {@link #handlePipeline(BiConsumer)}. Runtime {@link #activate(Object)} and
+ * {@link #handle(FamilyTaskHandler)}, {@link #handleKey(FamilyKeyHandler)}, or
+ * {@link #handleBatch(FamilyBatchTaskHandler)}. Runtime {@link #activate(Object)} and
  * {@link #deactivate(Object)} persist state in {@code varde.topic_family_key} and broadcast
  * {@code NOTIFY} events so all cluster nodes mount or drain workers automatically.
  *
@@ -264,14 +262,20 @@ public final class TopicFamily<K, T> {
         ));
     }
 
-    /** Binds a {@link Pipeline} handler for every active key in this family. */
-    public VardeBinding handlePipeline(BiConsumer<K, Pipeline.Builder<T>> configurer) {
-        Objects.requireNonNull(configurer, "configurer");
-        return bind(key -> {
-            Pipeline.Builder<T> builder = Pipeline.builder();
-            configurer.accept(key, builder);
-            return Varde.TopicRegistration.batch(ref(key), optionsFor(key), builder.build());
-        });
+    /** Key-only handler for a topic family receiving the family key and task identifier. */
+    @FunctionalInterface
+    public interface FamilyKeyHandler<K> {
+        Decision handle(K key, String identifier) throws Exception;
+    }
+
+    /** Binds a key-only single-task handler for every active key in this family. */
+    public VardeBinding handleKey(FamilyKeyHandler<K> handler) {
+        Objects.requireNonNull(handler, "handler");
+        return bind(key -> Varde.TopicRegistration.of(
+            ref(key),
+            optionsFor(key),
+            task -> handler.handle(key, task.identifier())
+        ));
     }
 
     // -----------------------------------------------------------------------

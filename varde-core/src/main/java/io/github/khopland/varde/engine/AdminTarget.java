@@ -139,9 +139,8 @@ public final class AdminTarget {
     }
 
     /**
-     * Renders the {@code target} CTE body for replayable {@code task_outcome} rows (those whose {@code task_body} is
-     * still retained), yielding the columns needed by {@code admin/replay.sql}. Outcomes are immutable, so no row locks
-     * are taken.
+     * Renders the {@code target} CTE body for replayable {@code task_outcome} rows, yielding the columns
+     * needed by {@code admin/replay.sql}. Outcomes are immutable, so no row locks are taken.
      */
     String outcomeSql(List<Object> params) {
         if (selector == null) {
@@ -149,10 +148,9 @@ public final class AdminTarget {
         }
         validate(selector, Kind.OUTCOME);
         StringBuilder sql = new StringBuilder("""
-            SELECT o.task_id, o.topic_id, o.identifier, b.content_type, b.payload,
-                   b.headers, b.system_meta, b.root_id
+            SELECT o.task_id, o.topic_id, o.identifier, o.content_type, o.payload,
+                   o.headers, o.system_meta, o.root_id
             FROM varde.task_outcome o
-            JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
             WHERE o.topic_id = ? AND o.task_id > ?""");
         params.add(topicId);
         params.add(selector.afterTaskId());
@@ -207,7 +205,6 @@ public final class AdminTarget {
                 sql.append("""
                     SELECT o.task_id
                     FROM varde.task_outcome o
-                    JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
                     WHERE o.topic_id = ? AND o.task_id > ?""");
                 params.add(topicId);
                 params.add(selector.afterTaskId());

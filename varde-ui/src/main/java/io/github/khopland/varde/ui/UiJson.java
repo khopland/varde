@@ -47,8 +47,6 @@ final class UiJson {
         List<String> topicConfigDrifts
     ) {}
 
-    record AttemptDto(int attempt, Instant failedAt, @Nullable String node, String kind, @Nullable String error) {}
-
     record OutcomeDto(
         long taskId,
         String identifier,
@@ -56,16 +54,6 @@ final class UiJson {
         int failures,
         Instant completedAt,
         @Nullable String lastError
-    ) {}
-
-    record NodeDto(
-        long id,
-        String name,
-        boolean alive,
-        Instant startedAt,
-        Instant heartbeatAt,
-        Instant expiresAt,
-        @Nullable Instant stoppedAt
     ) {}
 
     record QueuedTaskDto(
@@ -81,22 +69,6 @@ final class UiJson {
         boolean cancelRequested
     ) {}
 
-    record TaskSummaryDto(
-        long taskId,
-        String topic,
-        String identifier,
-        String state,
-        int claims,
-        int failures,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        Instant createdAt,
-        @Nullable Instant completedAt,
-        @Nullable String lastError,
-        @Nullable Integer progress,
-        @Nullable String progressMessage
-    ) {}
-
     record TaskPayloadDto(
         String contentType,
         @Nullable String payloadText,
@@ -106,29 +78,14 @@ final class UiJson {
         @Nullable Long batchId,
         @Nullable Integer priority,
         @Nullable Instant runAt,
-        @Nullable String lockedBy,
-        List<UiQueries.CheckpointRow> checkpoints
+        @Nullable String lockedBy
     ) {}
 
-    record TaskDetailDto(TaskSummaryDto summary, @Nullable TaskPayloadDto payload) {}
-
-    record SnapshotDto(
-        String topic,
-        long ready,
-        long active,
-        long scheduled,
-        long deadLetter,
-        long failing,
-        @Nullable Instant oldestReadyAt,
-        @Nullable Instant oldestFailingAt,
-        Instant takenAt
-    ) {}
-
-    record IndexStatsDto(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
+    record TaskDetailDto(VardeAdmin.TaskSummary summary, @Nullable TaskPayloadDto payload) {}
 
     record RateLimitDto(String topic, int permits, long perMs, int burst, Instant updatedAt) {}
 
-    record PreviewDto(long count, List<TaskSummaryDto> samples) {}
+    record PreviewDto(long count, List<VardeAdmin.TaskSummary> samples) {}
 
     record BatchDetailDto(UiQueries.BatchSummaryRow batch, List<UiQueries.BatchChildRow> children) {}
 
@@ -200,9 +157,7 @@ final class UiJson {
     }
 
     static String attempts(List<VardeAdmin.AttemptError> list) {
-        return write(list.stream()
-            .map(a -> new AttemptDto(a.attempt(), a.failedAt(), a.node(), a.kind().name(), a.error()))
-            .toList());
+        return write(list);
     }
 
     static String deadLetterRows(List<DeadLetterRow> list) {
@@ -225,11 +180,7 @@ final class UiJson {
     }
 
     static String nodes(List<VardeAdmin.NodeInfo> list) {
-        return write(list.stream()
-            .map(n -> new NodeDto(
-                n.id(), n.name(), n.alive(), n.startedAt(), n.heartbeatAt(), n.expiresAt(), n.stoppedAt()
-            ))
-            .toList());
+        return write(list);
     }
 
     static String queuedTasks(List<VardeAdmin.QueuedTask> list) {
@@ -250,7 +201,7 @@ final class UiJson {
     }
 
     static String taskSummaries(List<VardeAdmin.TaskSummary> list) {
-        return write(list.stream().map(UiJson::toTaskSummary).toList());
+        return write(list);
     }
 
     static String taskDetail(VardeAdmin.TaskSummary summary, UiQueries.@Nullable TaskPayload payload) {
@@ -265,10 +216,9 @@ final class UiJson {
                 payload.batchId(),
                 payload.priority(),
                 payload.runAt(),
-                payload.lockedBy(),
-                payload.checkpoints()
+                payload.lockedBy()
             );
-        return write(new TaskDetailDto(toTaskSummary(summary), payloadDto));
+        return write(new TaskDetailDto(summary, payloadDto));
     }
 
     static String capabilities(UiQueries.Capabilities c) {
@@ -276,25 +226,11 @@ final class UiJson {
     }
 
     static String snapshots(List<VardeAdmin.TopicQueueSnapshot> list) {
-        return write(list.stream()
-            .map(s -> new SnapshotDto(
-                s.topic(),
-                s.ready(),
-                s.active(),
-                s.scheduled(),
-                s.deadLetter(),
-                s.failing(),
-                s.oldestReadyAt(),
-                s.oldestFailingAt(),
-                s.takenAt()
-            ))
-            .toList());
+        return write(list);
     }
 
     static String indexStats(List<VardeAdmin.IndexStats> list) {
-        return write(list.stream()
-            .map(s -> new IndexStatsDto(s.name(), s.sizeBytes(), s.estimatedBloat(), s.valid()))
-            .toList());
+        return write(list);
     }
 
     static String rateLimits(List<VardeAdmin.RateLimitOverride> list) {
@@ -306,7 +242,7 @@ final class UiJson {
     }
 
     static String preview(long count, List<VardeAdmin.TaskSummary> samples) {
-        return write(new PreviewDto(count, samples.stream().map(UiJson::toTaskSummary).toList()));
+        return write(new PreviewDto(count, samples));
     }
 
     static String batches(List<UiQueries.BatchSummaryRow> list) {
@@ -351,24 +287,6 @@ final class UiJson {
 
     static String quote(String s) {
         return MAPPER.writeValueAsString(s);
-    }
-
-    private static TaskSummaryDto toTaskSummary(VardeAdmin.TaskSummary t) {
-        return new TaskSummaryDto(
-            t.taskId(),
-            t.topic(),
-            t.identifier(),
-            t.state(),
-            t.claims(),
-            t.failures(),
-            t.parentId(),
-            t.rootId(),
-            t.createdAt(),
-            t.completedAt(),
-            t.lastError(),
-            t.progress(),
-            t.progressMessage()
-        );
     }
 
     private static RateLimitDto toRateLimit(VardeAdmin.RateLimitOverride r) {

@@ -8,6 +8,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchContext;
+import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
@@ -60,6 +62,11 @@ class VardeSpringBootTest {
     static final List<String> CAPTURED_TRACEPARENTS = new CopyOnWriteArrayList<>();
     static final List<Map<String, String>> HANDLER_HEADERS = new CopyOnWriteArrayList<>();
     static final List<String> EXTENSION_ORDER = new CopyOnWriteArrayList<>();
+    static final List<String> FLUSHED_INVOICES = new CopyOnWriteArrayList<>();
+
+    interface InvoiceAudit {
+        void record(String customerId);
+    }
 
     @Autowired
     Varde varde;
@@ -104,6 +111,7 @@ class VardeSpringBootTest {
             Thread.sleep(20);
         }
         assertThat(PROCESSED).containsExactly(new Invoice("12345678901", 2026));
+        assertThat(FLUSHED_INVOICES).containsExactly("12345678901");
 
         // Trace context propagated through system_meta while user headers stayed pure
         assertThat(CAPTURED_TRACEPARENTS).contains("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
@@ -268,11 +276,36 @@ class VardeSpringBootTest {
         }
 
         @Bean
+        BatchContextRegistration<?> invoiceAuditContext() {
+            final class Ctx implements InvoiceAudit, BatchContext {
+                private final List<String> staged = new CopyOnWriteArrayList<>();
+
+                @Override
+                public void record(String customerId) {
+                    staged.add(customerId);
+                }
+
+                @Override
+                public Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) {
+                    if (!BatchContext.succeeded(tasks, decisions).isEmpty()) {
+                        FLUSHED_INVOICES.addAll(staged);
+                    }
+                    return Map.of();
+                }
+            }
+            return BatchContextRegistration.<Ctx>builder("invoice-audit", (topic, tasks) -> new Ctx())
+                .bind(InvoiceAudit.class)
+                .topics(INVOICES)
+                .build();
+        }
+
+        @Bean
         VardeConfigurer topics() {
             return builder -> builder
                 .topic(INVOICES, TopicOptions.builder().pollInterval(Duration.ofMillis(30)).build(), task -> {
                     HANDLER_HEADERS.add(task.headers());
                     PROCESSED.add(task.payload());
+                    task.context(InvoiceAudit.class).record(task.payload().customerId());
                     return Decision.success();
                 })
                 .topic(CUSTOM, TopicOptions.builder().pollInterval(Duration.ofMillis(30)).build(), task -> {

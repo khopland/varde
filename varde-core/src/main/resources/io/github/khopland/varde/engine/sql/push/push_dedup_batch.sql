@@ -37,28 +37,19 @@ items AS MATERIALIZED (
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
-        dedup_key, coalescable, state, priority, run_at, expires_at
+        dedup_key, coalescable, state, priority, run_at, expires_at,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
     SELECT
         id, created_at, ?, lane_shard, identifier,
         dedup_key, false,
         CASE WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
-        priority, run_at, expires_at
+        priority, run_at, expires_at,
+        content_type, payload, headers, system_meta, parent_id, root_id
     FROM items
     ORDER BY dedup_key ASC
     ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
     RETURNING task_id, dedup_key
-),
-ins_body AS (
-    INSERT INTO varde.task_body (
-        id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-        parent_id, root_id
-    )
-    SELECT i.id, i.created_at, ?, i.identifier, i.content_type, i.payload, i.headers, i.system_meta,
-           i.parent_id, i.root_id
-    FROM items i
-    JOIN ins_queue q ON q.task_id = i.id
-    RETURNING id
 )
 SELECT
     i.idx,

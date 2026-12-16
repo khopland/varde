@@ -23,7 +23,6 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.steps.Pipeline;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -96,12 +95,10 @@ class CoreRuntimePolishTest {
                 .attempts(5)
                 .withBackoff(Duration.ofMillis(10), Duration.ofMillis(20))
                 .deadLetterAt(IllegalArgumentException.class))
-            .build(), Pipeline.<String>builder()
-                .withEach((task, _) -> {
-                    pipelineAttempts.incrementAndGet();
-                    throw new IllegalArgumentException("pipeline bad input");
-                })
-                .build())
+            .build(), tasks -> {
+                pipelineAttempts.incrementAndGet();
+                throw new IllegalArgumentException("batch bad input");
+            })
         .topic(UNCOUNTED, TopicOptions.builder()
             .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
             .retryPolicy(RetryPolicy.standard()

@@ -204,4 +204,17 @@ class VardeTesterAssertionsTest {
         // copies keep the clock
         assertThat(task.withFailures(1).extendDeadline(Duration.ofMinutes(10))).isEqualTo(fixed.plusSeconds(600));
     }
+
+    @Test
+    void testTaskBindsBatchContextsAcrossCopies() {
+        TestTask<String> task = TestTask.of(ORDERS, "o-1", "fine")
+            .withContext(CharSequence.class, "bound")
+            .withFailures(1);
+
+        assertThat(task.context(CharSequence.class)).isEqualTo("bound");
+        assertThat(task.findContext(Integer.class)).isEmpty();
+        assertThatThrownBy(() -> task.context(Integer.class))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("BatchContext");
+    }
 }

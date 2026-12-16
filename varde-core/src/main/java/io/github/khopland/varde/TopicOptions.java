@@ -38,8 +38,7 @@ public record TopicOptions(
     Retention retention,
     int settingsVersion,
     Duration batchDeadline,
-    Duration listeningPollInterval,
-    TopicHealthThresholds healthThresholds
+    Duration listeningPollInterval
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -52,7 +51,6 @@ public record TopicOptions(
         Objects.requireNonNull(retention, "retention");
         Objects.requireNonNull(batchDeadline, "batchDeadline");
         Objects.requireNonNull(listeningPollInterval, "listeningPollInterval");
-        Objects.requireNonNull(healthThresholds, "healthThresholds");
         if (concurrency < 1) {
             throw new IllegalArgumentException("concurrency must be >= 1");
         }
@@ -71,22 +69,6 @@ public record TopicOptions(
         if (listeningPollInterval.isZero() || listeningPollInterval.isNegative()) {
             throw new IllegalArgumentException("listeningPollInterval must be > 0");
         }
-    }
-
-    public TopicOptions(
-        Ordering ordering,
-        boolean blockLaneOnDeadLetter,
-        RetryPolicy retryPolicy,
-        int concurrency,
-        int batchSize,
-        Duration pollInterval,
-        Retention retention,
-        int settingsVersion,
-        Duration batchDeadline,
-        Duration listeningPollInterval
-    ) {
-        this(ordering, blockLaneOnDeadLetter, retryPolicy, concurrency, batchSize, pollInterval,
-            retention, settingsVersion, batchDeadline, listeningPollInterval, TopicHealthThresholds.none());
     }
 
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
@@ -114,8 +96,7 @@ public record TopicOptions(
             .retention(retention)
             .settingsVersion(settingsVersion)
             .batchDeadline(batchDeadline)
-            .listeningPollInterval(listeningPollInterval)
-            .healthThresholds(healthThresholds);
+            .listeningPollInterval(listeningPollInterval);
     }
 
     public static final class Builder {
@@ -129,7 +110,6 @@ public record TopicOptions(
         private int settingsVersion = 0;
         private Duration batchDeadline = DEFAULT_BATCH_DEADLINE;
         private Duration listeningPollInterval = DEFAULT_LISTENING_POLL_INTERVAL;
-        private TopicHealthThresholds healthThresholds = TopicHealthThresholds.none();
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -192,12 +172,6 @@ public record TopicOptions(
             return this;
         }
 
-        /** Optional per-topic health thresholds evaluated by {@link Varde#health()}. */
-        public Builder healthThresholds(TopicHealthThresholds healthThresholds) {
-            this.healthThresholds = Objects.requireNonNull(healthThresholds, "healthThresholds");
-            return this;
-        }
-
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -209,8 +183,7 @@ public record TopicOptions(
                 retention,
                 settingsVersion,
                 batchDeadline,
-                listeningPollInterval,
-                healthThresholds
+                listeningPollInterval
             );
         }
     }

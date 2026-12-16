@@ -155,7 +155,7 @@ class SingularLaneAndRetentionTest {
             // Claimer A asks for far more than exists and keeps its transaction open
             a.setAutoCommit(false);
             assertThat(claim(a, topic, node, 50)).hasSize(3);
-            assertThat(shardLocksHeldBy(b, backendPid(a))).isBetween(1, 3);
+            assertThat(lockedShardRows(b, topic)).isBetween(1, 3);
 
             // A new key in an untouched shard is still claimable by B while A is open
             long late = push(b, topic, lateKey, false);
@@ -177,28 +177,28 @@ class SingularLaneAndRetentionTest {
 
             int purged = PROTOCOL.purgeShortRetention(conn, 1000);
             assertThat(purged).isGreaterThanOrEqualTo(1);
-            assertThat(outcomeAndBodyExist(conn, shortOld)).isFalse();
-            assertThat(outcomeAndBodyExist(conn, shortNew)).isTrue();
-            assertThat(outcomeAndBodyExist(conn, longOld)).isTrue();
+            assertThat(outcomeExists(conn, shortOld)).isFalse();
+            assertThat(outcomeExists(conn, shortNew)).isTrue();
+            assertThat(outcomeExists(conn, longOld)).isTrue();
         }
     }
 
     @Test
-    void bodyPartitionIsKeptWhileARetainedOutcomeStillPointsIntoIt() throws SQLException {
+    void outcomePartitionIsKeptInsideRetentionWindowAndDroppedOncePastHorizon() throws SQLException {
         try (Connection conn = ds.getConnection()) {
             PROTOCOL.ensurePartitions(conn, PROTOCOL.dbNow(conn), 60, 2);
             short topic = ensureTopic(conn, "retain-replay", Ordering.FIFO, 7);
 
-            // Created 50 days ago, finished an hour ago: inside the retention window, must stay replayable
-            insertFinished(conn, topic, "50 days", "1 hour");
-            String neededBody = bodyPartitionDaysAgo(conn, 50);
-            // A body partition nobody points at anymore
-            String unusedBody = bodyPartitionDaysAgo(conn, 51);
+            // Created 50 days ago, finished an hour ago: stored in today's outcome partition, stays replayable
+            long id = insertFinished(conn, topic, "50 days", "1 hour");
+            String todayOutcome = outcomePartitionDaysAgo(conn, 0);
+            String expiredOutcome = outcomePartitionDaysAgo(conn, 50);
 
             List<String> expired = PROTOCOL.findExpiredPartitions(conn, 1).stream()
                 .map(PostgresProtocol.ExpiredPartition::partitionRel)
                 .toList();
-            assertThat(expired).contains(unusedBody).doesNotContain(neededBody);
+            assertThat(expired).contains(expiredOutcome).doesNotContain(todayOutcome);
+            assertThat(outcomeExists(conn, id)).isTrue();
         }
     }
 
@@ -260,17 +260,15 @@ class SingularLaneAndRetentionTest {
         }
     }
 
-    private static int backendPid(Connection conn) throws SQLException {
-        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT pg_backend_pid()")) {
-            rs.next();
-            return rs.getInt(1);
-        }
-    }
-
-    private static int shardLocksHeldBy(Connection conn, int pid) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 1001 AND granted AND pid = ?")) {
-            ps.setInt(1, pid);
+    private static int lockedShardRows(Connection conn, short topicId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+            SELECT (SELECT count(*) FROM varde.singular_shard WHERE topic_id = ?)
+                 - (SELECT count(*) FROM (
+                        SELECT 1 FROM varde.singular_shard WHERE topic_id = ? FOR UPDATE SKIP LOCKED
+                    ) unlocked)
+            """)) {
+            ps.setShort(1, topicId);
+            ps.setShort(2, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getInt(1);
@@ -278,28 +276,18 @@ class SingularLaneAndRetentionTest {
         }
     }
 
-    /** Inserts a finished task (body + succeeded outcome) created and completed the given intervals ago. */
+    /** Inserts a finished task (succeeded outcome with payload) created and completed the given intervals ago. */
     private static long insertFinished(Connection conn, short topic, String createdAgo, String completedAgo) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
-            WITH t AS (
-                SELECT nextval('varde.task_id_seq') AS id,
-                       now() - ?::interval AS created_at,
-                       now() - ?::interval AS completed_at
-            ),
-            body AS (
-                INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                SELECT id, created_at, ?, 'k', 'text', '\\x61'::bytea FROM t
-            ),
-            outcome AS (
-                INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures)
-                SELECT id, created_at, completed_at, ?, 'k', 1, 1, 0 FROM t
+            INSERT INTO varde.task_outcome (
+                task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload
             )
-            SELECT id FROM t
+            VALUES (nextval('varde.task_id_seq'), now() - ?::interval, now() - ?::interval, ?, 'k', 1, 1, 0, 'text', '\\x61'::bytea)
+            RETURNING task_id
             """)) {
             ps.setString(1, createdAgo);
             ps.setString(2, completedAgo);
             ps.setShort(3, topic);
-            ps.setShort(4, topic);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
@@ -307,13 +295,10 @@ class SingularLaneAndRetentionTest {
         }
     }
 
-    private static boolean outcomeAndBodyExist(Connection conn, long taskId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-            SELECT EXISTS (SELECT 1 FROM varde.task_outcome WHERE task_id = ?)
-               AND EXISTS (SELECT 1 FROM varde.task_body WHERE id = ?)
-            """)) {
+    private static boolean outcomeExists(Connection conn, long taskId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT EXISTS (SELECT 1 FROM varde.task_outcome WHERE task_id = ?)")) {
             ps.setLong(1, taskId);
-            ps.setLong(2, taskId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getBoolean(1);
@@ -321,9 +306,9 @@ class SingularLaneAndRetentionTest {
         }
     }
 
-    private static String bodyPartitionDaysAgo(Connection conn, int days) throws SQLException {
+    private static String outcomePartitionDaysAgo(Connection conn, int days) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT 'task_body_' || to_char((now() AT TIME ZONE 'UTC')::date - ?, 'YYYYMMDD')")) {
+            "SELECT 'task_outcome_' || to_char((now() AT TIME ZONE 'UTC')::date - ?, 'YYYYMMDD')")) {
             ps.setInt(1, days);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();

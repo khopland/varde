@@ -93,15 +93,11 @@ class ClaimPlanStabilityTest {
         }
     }
 
-    /** Inserts a ready task, with its body, for every id {@code ids} selects (as column {@code g}). */
+    /** Inserts a ready task for every id {@code ids} selects (as column {@code g}). */
     private static void insertReady(Statement st, short topic, String ids) throws SQLException {
         st.execute("""
-            INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-            SELECT g, date_trunc('day', now()), %1$d, 'k-' || g, 'bin', '\\x00'::bytea FROM (%2$s) ids
-            """.formatted(topic, ids));
-        st.execute("""
-            INSERT INTO varde.run_queue (task_id, created_at, topic_id, identifier, state, run_at)
-            SELECT g, date_trunc('day', now()), %1$d, 'k-' || g, 0, now() FROM (%2$s) ids
+            INSERT INTO varde.run_queue (task_id, created_at, topic_id, identifier, state, run_at, content_type, payload)
+            SELECT g, date_trunc('day', now()), %1$d, 'k-' || g, 0, now(), 'bin', '\\x00'::bytea FROM (%2$s) ids
             """.formatted(topic, ids));
     }
 

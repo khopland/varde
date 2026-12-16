@@ -64,17 +64,32 @@ class HotStatementPlanTest {
     static List<Hot> hotStatements() {
         return List.of(
             pinned("claim FIFO", TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT, "run_queue_fifo_ready_idx"),
+            pinned("claim FIFO lean", TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT_LEAN, "run_queue_fifo_ready_idx"),
             pinned("claim FIFO body", TaskClaimer.SQL_CLAIM_FIFO_BODY, "run_queue_fifo_ready_idx"),
             pinned("lock SINGULAR shards", TaskClaimer.SQL_LOCK_SHARDS_WITH_CONTEXT, "run_queue_shard_ready_idx"),
             pinned("lock SINGULAR shard range", TaskClaimer.SQL_LOCK_SHARDS_RANGE, "run_queue_shard_ready_idx"),
+            pinned("acquire SINGULAR shards", TaskClaimer.SQL_ACQUIRE_SINGULAR_SHARDS, "run_queue_shard_ready_idx"),
+            pinned("claim SINGULAR owned lean", TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_NO_DL,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
+            pinned("claim SINGULAR owned lean (block on dead letter)", TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
             pinned("claim SINGULAR", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_NO_DL,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
             pinned("claim SINGULAR (block on dead letter)", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_WITH_DL,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
             pinned("complete and claim FIFO", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO, "run_queue_fifo_ready_idx"),
+            pinned("complete and claim FIFO lean", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO_LEAN, "run_queue_fifo_ready_idx"),
+            pinned("complete and claim SINGULAR owned lean", TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
+            pinned("complete and claim SINGULAR owned lean (block on dead letter)",
+                TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
             pinned("complete and lock SINGULAR shards", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR,
                 "run_queue_shard_ready_idx"),
+            pinned("complete and lock SINGULAR shards lean", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN,
+                "run_queue_shard_ready_idx"),
             pinned("complete: finish active", TaskCompleter.SQL_FINISH_ACTIVE_SUCCEEDED),
+            pinned("complete: finish active lean", TaskCompleter.SQL_FINISH_ACTIVE_LEAN),
             pinned("complete: filter", TaskCompleter.SQL_FILTER),
             pinned("fail: lock and load policy", TaskFailer.SQL_FAIL_LOCK_AND_LOAD_POLICY),
             plain("fail: apply retries", TaskFailer.SQL_FAIL_APPLY_RETRIES),
@@ -123,39 +138,35 @@ class HotStatementPlanTest {
             );
             long node = protocol.registerNode(conn, "plan-node", Duration.ofMinutes(5));
 
-            // Bodies for every row, then queue rows: FIFO ready (half with dedup keys), SINGULAR ready spread over
+            // Queue rows: FIFO ready (half with dedup keys), SINGULAR ready spread over
             // 64 shards and 10k keys, plus active, waiting-retry and cancel-requested rows in realistic proportions.
             int total = READY + SINGULAR_READY + ACTIVE + WAITING;
-            conn.setAutoCommit(false); // one now() for every row, so run_queue.created_at matches task_body
-            st.execute("""
-                INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                SELECT g, now() - (g %% 2) * interval '1 day', CASE WHEN g <= %d THEN %d ELSE %d END, 'k-' || (g %% 10000), 'bin', '\\x00'::bytea
-                FROM generate_series(1, %d) g
-                """.formatted(READY, fifo, singular, total));
+            conn.setAutoCommit(false);
             st.execute("""
                 INSERT INTO varde.run_queue
-                    (task_id, created_at, topic_id, lane_shard, identifier, dedup_key, state, run_at)
+                    (task_id, created_at, topic_id, lane_shard, identifier, dedup_key, state, run_at, content_type, payload)
                 SELECT g, now() - (g %% 2) * interval '1 day', %1$d, NULL, 'k-' || (g %% 10000),
-                       CASE WHEN g <= %2$d THEN 'd-' || g END, 0, now()
+                       CASE WHEN g <= %2$d THEN 'd-' || g END, 0, now(), 'bin', '\\x00'::bytea
                 FROM generate_series(1, %3$d) g
                 """.formatted(fifo, DEDUP_KEYS, READY));
             st.execute("""
-                INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                SELECT g, now() - (g %% 2) * interval '1 day', %1$d, (hashtext('k-' || (g %% 10000)) & 63)::smallint, 'k-' || (g %% 10000), 0, now()
+                INSERT INTO varde.run_queue
+                    (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload)
+                SELECT g, now() - (g %% 2) * interval '1 day', %1$d, (hashtext('k-' || (g %% 10000)) & 63)::smallint, 'k-' || (g %% 10000), 0, now(), 'bin', '\\x00'::bytea
                 FROM generate_series(%2$d, %3$d) g
                 """.formatted(singular, READY + 1, READY + SINGULAR_READY));
             st.execute("""
                 INSERT INTO varde.run_queue
-                    (task_id, created_at, topic_id, lane_shard, identifier, state, node_id, claims, run_at)
+                    (task_id, created_at, topic_id, lane_shard, identifier, state, node_id, claims, run_at, content_type, payload)
                 SELECT g, now() - (g %% 2) * interval '1 day', %1$d, (hashtext('k-' || (g %% 10000)) & 63)::smallint, 'k-' || (g %% 10000),
-                       1, %2$d, 1, now()
+                       1, %2$d, 1, now(), 'bin', '\\x00'::bytea
                 FROM generate_series(%3$d, %4$d) g
                 """.formatted(singular, node, READY + SINGULAR_READY + 1, READY + SINGULAR_READY + ACTIVE));
             st.execute("""
                 INSERT INTO varde.run_queue
-                    (task_id, created_at, topic_id, lane_shard, identifier, state, claims, failures, run_at, expires_at)
+                    (task_id, created_at, topic_id, lane_shard, identifier, state, claims, failures, run_at, expires_at, content_type, payload)
                 SELECT g, now() - (g %% 2) * interval '1 day', %1$d, (hashtext('k-' || (g %% 10000)) & 63)::smallint, 'k-' || (g %% 10000),
-                       2, 1, 1, now() + interval '1 hour', now() + interval '1 day'
+                       2, 1, 1, now() + interval '1 hour', now() + interval '1 day', 'bin', '\\x00'::bytea
                 FROM generate_series(%2$d, %3$d) g
                 """.formatted(singular, READY + SINGULAR_READY + ACTIVE + 1, total));
             st.execute("""
@@ -167,8 +178,8 @@ class HotStatementPlanTest {
             conn.commit();
             conn.setAutoCommit(true);
             st.execute("VACUUM ANALYZE varde.run_queue");
-            st.execute("ANALYZE varde.task_body");
             st.execute("ANALYZE varde.task_attempt_error");
+            st.execute("ANALYZE varde.singular_shard");
             try (ResultSet rs = st.executeQuery("""
                 SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = 'varde' AND c.relkind = 'r' AND c.reltuples >= 1000

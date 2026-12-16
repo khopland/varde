@@ -20,25 +20,4 @@
                  stripComments="false"/>
     </changeSet>
 
-    <changeSet id="varde-002-topic-rate-limit" author="varde" dbms="postgresql">
-        <sqlFile path="../V002__varde_rate_limit.sql"
-                 relativeToChangelogFile="true"
-                 splitStatements="false"
-                 stripComments="false"/>
-    </changeSet>
-
-    <changeSet id="varde-003-lifo-ordering" author="varde" dbms="postgresql">
-        <sqlFile path="../V003__varde_lifo_ordering.sql"
-                 relativeToChangelogFile="true"
-                 splitStatements="false"
-                 stripComments="false"/>
-    </changeSet>
-
-    <changeSet id="varde-004-topic-family-key" author="varde" dbms="postgresql">
-        <sqlFile path="../V004__varde_topic_family_key.sql"
-                 relativeToChangelogFile="true"
-                 splitStatements="false"
-                 stripComments="false"/>
-    </changeSet>
-
 </databaseChangeLog>

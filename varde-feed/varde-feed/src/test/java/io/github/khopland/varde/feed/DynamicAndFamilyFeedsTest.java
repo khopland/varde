@@ -12,9 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeBinding;
@@ -120,8 +119,8 @@ class DynamicAndFamilyFeedsTest {
         List<String> delayedIds = new CopyOnWriteArrayList<>();
 
         Topic<String> typedTopic = ext.varde().topic("disp-typed", String.class);
-        KeyTopic keyTopic = ext.varde().keyTopic("disp-keys");
-        KeyTopic delayedTopic = ext.varde().keyTopic("disp-delayed");
+        Topic<Void> keyTopic = ext.varde().keyTopic("disp-keys");
+        Topic<Void> delayedTopic = ext.varde().keyTopic("disp-delayed");
         TopicOptions seq = TopicOptions.builder().concurrency(1).batchSize(1).build();
 
         try (VardeBinding _b1 = typedTopic.handle(seq, t -> { typedPayloads.add(t.identifier() + "=" + t.payload()); return Decision.success(); });
@@ -181,7 +180,7 @@ class DynamicAndFamilyFeedsTest {
     @Test
     void dynamicPartitionedSourceCoupledToKeyTopicFamilyReactsToActivateAndDeactivate() {
         List<String> processed = new CopyOnWriteArrayList<>();
-        KeyTopicFamily<Year> billing = ext.varde()
+        TopicFamily<Year, Void> billing = ext.varde()
             .yearlyKeyTopic("billing")
             .options(TopicOptions.builder().concurrency(1).batchSize(1).build())
             .keys(Year.of(2025));
@@ -246,7 +245,7 @@ class DynamicAndFamilyFeedsTest {
         List<String> processed = new CopyOnWriteArrayList<>();
         List<String> resetEvents = new CopyOnWriteArrayList<>();
 
-        KeyTopicFamily<Year> reconcile = ext.varde()
+        TopicFamily<Year, Void> reconcile = ext.varde()
             .yearlyKeyTopic("reconcile")
             .options(TopicOptions.builder().concurrency(1).batchSize(1).build())
             .keys(Year.of(2026));
@@ -300,7 +299,7 @@ class DynamicAndFamilyFeedsTest {
     @Test
     void supplierDrivenPartitionedSourceReconcilesAddedAndRemovedPartitions() {
         List<String> processed = new CopyOnWriteArrayList<>();
-        KeyTopic target = ext.varde().keyTopic("sup-target");
+        Topic<Void> target = ext.varde().keyTopic("sup-target");
         TopicOptions seq = TopicOptions.builder().concurrency(1).batchSize(1).build();
 
         Set<String> activeKeys = new LinkedHashSet<>(List.of("alpha"));

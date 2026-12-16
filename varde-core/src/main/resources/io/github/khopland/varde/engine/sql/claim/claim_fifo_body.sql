@@ -10,14 +10,19 @@ WITH cancelled AS (
         LIMIT ?
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins_cancelled AS (
     INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
-    SELECT c.task_id, c.created_at, ?, c.topic_id, c.identifier, 2, c.claims, c.failures
+    SELECT c.task_id, c.created_at, ?, c.topic_id, c.identifier, 2, c.claims, c.failures,
+           c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id
     FROM cancelled c
+    JOIN varde.topic t ON t.id = c.topic_id
+    WHERE t.cancelled_retention_days > 0
 ),
 %s,
 picked AS (
@@ -41,10 +46,11 @@ claimed AS (
         progress_message = NULL,
         progress_at      = NULL
     WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p))
-    RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures
+    RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id,
+              (q.batch_id IS NOT NULL) AS in_batch
 )
 SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
-       b.content_type, b.payload, b.headers, b.system_meta, b.parent_id, b.root_id
+       c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, c.in_batch
 FROM claimed c
-JOIN varde.task_body b ON b.created_at = c.created_at AND b.id = c.task_id
 ORDER BY c.task_id ASC

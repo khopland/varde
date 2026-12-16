@@ -5,7 +5,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -19,13 +18,13 @@ import io.github.khopland.varde.engine.PostgresProtocol.ExpiredPartition;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Manages daily UTC range partitions for {@code varde.task_body} and {@code varde.task_outcome}
+ * Manages daily UTC range partitions for {@code varde.task_outcome}
  * using plain SQL DDL and catalog queries (no PL/pgSQL helper functions).
  */
 final class PartitionManager {
 
     private static final DateTimeFormatter SUFFIX_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
-    private static final Pattern SAFE_PARTITION_IDENT = Pattern.compile("^(task_body|task_outcome)_[0-9]{8}$");
+    private static final Pattern SAFE_PARTITION_IDENT = Pattern.compile("^task_outcome_[0-9]{8}$");
 
     private final DbClock clock;
 
@@ -34,7 +33,7 @@ final class PartitionManager {
     }
 
     /**
-     * Finds the {@code task_body}/{@code task_outcome} daily partitions in {@code [today - daysBack, today + daysAhead]}
+     * Finds the {@code task_outcome} daily partitions in {@code [today - daysBack, today + daysAhead]}
      * that do not exist yet, in one catalog round trip. "Today" is the UTC day of {@code center}, or of the
      * transaction start time (plus the test clock offset) when {@code center} is null.
      *
@@ -99,7 +98,7 @@ final class PartitionManager {
                 while (rs.next()) {
                     String parent = rs.getString(1);
                     LocalDate day = rs.getObject(2, LocalDate.class);
-                    if (!"task_body".equals(parent) && !"task_outcome".equals(parent)) {
+                    if (!"task_outcome".equals(parent)) {
                         throw new IllegalStateException("Unexpected parent relation: " + parent);
                     }
                     missing.add(new MissingPartition(parent, day));
@@ -110,18 +109,15 @@ final class PartitionManager {
     }
 
     /**
-     * Lists partitions eligible for safe {@code DETACH PARTITION CONCURRENTLY} + {@code DROP}
+     * Lists {@code task_outcome} partitions eligible for safe {@code DETACH PARTITION CONCURRENTLY} + {@code DROP}
      * (or {@code FINALIZE} if a previous detach was interrupted).
      *
-     * <p>Uses the longest outcome retention of any topic plus a 1-day grace buffer,
-     * and skips {@code task_body} partitions still referenced by {@code run_queue} or by any
-     * retained {@code task_outcome} (preserving replay).
+     * <p>Uses the longest outcome retention of any topic plus a 1-day grace buffer.
      */
     List<ExpiredPartition> findExpiredPartitions(Connection conn, int minRetentionDays) throws SQLException {
         Instant now = clock.txNow(conn);
         int retention = maxRetentionDays(conn, minRetentionDays);
         LocalDate cutoff = now.atZone(ZoneOffset.UTC).toLocalDate().minusDays(retention + 1L);
-        Instant cutoffTs = cutoff.atStartOfDay(ZoneOffset.UTC).toInstant();
 
         List<ExpiredPartition> expired = new ArrayList<>();
 
@@ -129,19 +125,6 @@ final class PartitionManager {
             LocalDate partDay = LocalDate.parse(p.relname().substring(13, 21), SUFFIX_FMT);
             if (p.detachPending() || partDay.isBefore(cutoff)) {
                 expired.add(new ExpiredPartition("task_outcome", p.relname(), p.detachPending()));
-            }
-        }
-
-        for (PartitionEntry p : listPartitions(conn, "task_body", "^task_body_[0-9]{8}$")) {
-            LocalDate partDay = LocalDate.parse(p.relname().substring(10, 18), SUFFIX_FMT);
-            if (p.detachPending()) {
-                expired.add(new ExpiredPartition("task_body", p.relname(), true));
-            } else if (partDay.isBefore(cutoff)) {
-                Instant dayStart = partDay.atStartOfDay(ZoneOffset.UTC).toInstant();
-                Instant dayEnd = partDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-                if (!isTaskBodyDayInUse(conn, dayStart, dayEnd, cutoffTs)) {
-                    expired.add(new ExpiredPartition("task_body", p.relname(), false));
-                }
             }
         }
         return expired;
@@ -175,31 +158,6 @@ final class PartitionManager {
         return out;
     }
 
-    private static boolean isTaskBodyDayInUse(Connection conn, Instant dayStart, Instant dayEnd, Instant cutoffTs)
-            throws SQLException {
-        String queueSql = Sql.load("partition/is_task_body_day_in_use_queue");
-        try (PreparedStatement ps = conn.prepareStatement(queueSql)) {
-            ps.setTimestamp(1, Timestamp.from(dayStart));
-            ps.setTimestamp(2, Timestamp.from(dayEnd));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                if (rs.getBoolean(1)) {
-                    return true;
-                }
-            }
-        }
-        String outcomeSql = Sql.load("partition/is_task_body_day_in_use_outcome");
-        try (PreparedStatement ps = conn.prepareStatement(outcomeSql)) {
-            ps.setTimestamp(1, Timestamp.from(cutoffTs));
-            ps.setTimestamp(2, Timestamp.from(dayStart));
-            ps.setTimestamp(3, Timestamp.from(dayEnd));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getBoolean(1);
-            }
-        }
-    }
-
     /**
      * Detaches a partition without blocking concurrent reads/writes using
      * {@code DETACH PARTITION CONCURRENTLY} (must run in autocommit mode), then drops it.
@@ -209,7 +167,7 @@ final class PartitionManager {
      * transaction mode: the lock and its unlock can run on different server connections.)
      */
     boolean detachAndDropPartitionConcurrently(Connection autoCommitConn, ExpiredPartition part) throws SQLException {
-        if (!"task_outcome".equals(part.parentRel()) && !"task_body".equals(part.parentRel())) {
+        if (!"task_outcome".equals(part.parentRel())) {
             throw new IllegalArgumentException("Unexpected parent relation: " + part.parentRel());
         }
         if (!SAFE_PARTITION_IDENT.matcher(part.partitionRel()).matches()) {

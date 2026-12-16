@@ -172,31 +172,18 @@ class VardeResilienceAndLongRunningTest {
     }
 
     @Test
-    void concurrentPartitionDetachDropsExpiredAndPreservesLiveBodyPartitions() throws Exception {
+    void concurrentPartitionDetachDropsExpiredOutcomePartitions() throws Exception {
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE varde.task_outcome_20200101 PARTITION OF varde.task_outcome "
                 + "FOR VALUES FROM ('2020-01-01 00:00:00+00') TO ('2020-01-02 00:00:00+00')");
-            st.execute("CREATE TABLE varde.task_body_20200101 PARTITION OF varde.task_body "
-                + "FOR VALUES FROM ('2020-01-01 00:00:00+00') TO ('2020-01-02 00:00:00+00')");
-            st.execute("CREATE TABLE varde.task_body_20200102 PARTITION OF varde.task_body "
-                + "FOR VALUES FROM ('2020-01-02 00:00:00+00') TO ('2020-01-03 00:00:00+00')");
-
-            // Insert a live scheduled task referencing 2020-01-02 body partition
-            st.execute("INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload) "
-                + "VALUES (999999, '2020-01-02 12:00:00+00', 1, 'pinned', 'text', '\\x61'::bytea)");
-            st.execute("INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at) "
-                + "VALUES (999999, '2020-01-02 12:00:00+00', 1, 0, 'pinned', 2, now() + interval '10 days')");
         }
 
         VardeEngine engine = (VardeEngine) ext.varde();
         int dropped = engine.maintainPartitionsOnce();
-        assertThat(dropped).isEqualTo(2); // task_outcome_20200101 + task_body_20200101
+        assertThat(dropped).isEqualTo(1);
 
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             assertThat(tableExists(st, "varde.task_outcome_20200101")).isFalse();
-            assertThat(tableExists(st, "varde.task_body_20200101")).isFalse();
-            // Still referenced by live run_queue row -> preserved!
-            assertThat(tableExists(st, "varde.task_body_20200102")).isTrue();
         }
     }
 

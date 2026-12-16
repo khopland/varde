@@ -11,6 +11,8 @@ WITH rq AS (
            END AS state,
            q.claims,
            q.failures,
+           q.parent_id,
+           q.root_id,
            q.created_at,
            NULL::timestamptz AS completed_at,
            NULL::text AS last_error,
@@ -21,13 +23,6 @@ WITH rq AS (
     WHERE q.identifier = ?
     ORDER BY q.task_id DESC
     LIMIT ?
-),
-rq_full AS (
-    SELECT r.id, r.topic, r.identifier, r.state, r.claims, r.failures,
-           b.parent_id, b.root_id, r.created_at, r.completed_at,
-           r.last_error, r.progress, r.progress_message
-    FROM rq r
-    JOIN varde.task_body b ON b.created_at = r.created_at AND b.id = r.id
 ),
 dl AS (
     SELECT d.task_id AS id,
@@ -69,8 +64,8 @@ oc AS (
            END AS state,
            o.claims,
            o.failures,
-           NULL::bigint AS parent_id,
-           NULL::bigint AS root_id,
+           o.parent_id,
+           o.root_id,
            o.created_at,
            o.completed_at,
            o.last_error,
@@ -79,7 +74,7 @@ oc AS (
     FROM varde.topic tp
     CROSS JOIN LATERAL (
         SELECT oc.task_id, oc.identifier, oc.outcome, oc.claims, oc.failures,
-               oc.created_at, oc.completed_at, oc.last_error
+               oc.parent_id, oc.root_id, oc.created_at, oc.completed_at, oc.last_error
         FROM varde.task_outcome oc
         WHERE oc.topic_id = tp.id AND oc.identifier = ?
         ORDER BY oc.task_id DESC
@@ -89,7 +84,7 @@ oc AS (
     LIMIT ?
 )
 SELECT * FROM (
-    SELECT * FROM rq_full
+    SELECT * FROM rq
     UNION ALL
     SELECT * FROM dl
     UNION ALL

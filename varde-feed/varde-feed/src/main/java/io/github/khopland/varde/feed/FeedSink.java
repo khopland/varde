@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.Insertion;
-import io.github.khopland.varde.KeyTopic;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicRef;
@@ -19,8 +18,8 @@ import org.jspecify.annotations.Nullable;
  * entry. Every task emitted to this sink commits atomically with the feed cursor advance (or
  * before broker acknowledgement for {@link io.github.khopland.varde.feed.source.AckSource} feeds).
  *
- * <p>Works directly with {@link Topic}, {@link KeyTopic}, {@link io.github.khopland.varde.TopicFamily#at(Object)},
- * {@link io.github.khopland.varde.KeyTopicFamily#at(Object)}, and {@link TopicRef}.
+ * <p>Works directly with {@link Topic}, {@link io.github.khopland.varde.TopicFamily#at(Object)},
+ * and {@link TopicRef}.
  */
 public final class FeedSink {
 
@@ -72,31 +71,25 @@ public final class FeedSink {
     }
 
     // -------------------------------------------------------------------------
-    // KeyTopic helpers
+    // Key-only Topic<Void> helpers
     // -------------------------------------------------------------------------
 
     /** Enqueues a key-only task on {@code topic} with {@link Insertion#APPEND}. */
-    public void push(KeyTopic topic, String identifier) {
+    public void push(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
         drafts.add(TaskDraft.of(topic.ref(), identifier, null));
     }
 
     /** Enqueues a key-only task on {@code topic} with {@link Insertion#REPLACE}. */
-    public void replace(KeyTopic topic, String identifier) {
+    public void replace(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
         drafts.add(TaskDraft.builder(topic.ref(), identifier).replace().build());
     }
 
     /** Enqueues a key-only task on {@code topic} with {@link Insertion#COALESCE}. */
-    public void coalesce(KeyTopic topic, String identifier) {
+    public void coalesce(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
         drafts.add(TaskDraft.builder(topic.ref(), identifier).coalesce().build());
-    }
-
-    /** Starts a fluent draft targeting a payload-less {@code KeyTopic}. */
-    public DraftBuilder<Void> draft(KeyTopic topic, String identifier) {
-        Objects.requireNonNull(topic, "topic");
-        return new DraftBuilder<>(drafts, TaskDraft.builder(topic.ref(), identifier));
     }
 
     // -------------------------------------------------------------------------

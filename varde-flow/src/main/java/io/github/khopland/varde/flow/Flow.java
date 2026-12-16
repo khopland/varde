@@ -9,7 +9,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
 
-import io.github.khopland.varde.KeyTopic;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
@@ -44,9 +43,9 @@ import org.jspecify.annotations.Nullable;
  *       runs again. Pass its idempotency key ({@code "<workflow>/<runId>/<seq>"}, handed to {@link #call} and
  *       available as {@link #currentIdempotencyKey()}) to external APIs that deduplicate. {@link #transact} runs
  *       exactly once: its SQL commits together with the journal entry.</li>
- *   <li>Results are stored with the engine's {@link io.github.khopland.varde.PayloadCodecs}, typed exactly as in
- *       {@link Checkpoints}: the runtime class of a result is recorded, and a non-empty {@code Collection},
- *       {@code Map} or {@code Optional} needs a generic method return type ({@link #use}) or a {@link TypeRef}.</li>
+ *   <li>Results are stored with the engine's {@link io.github.khopland.varde.PayloadCodecs}: the runtime class of a
+ *       result is recorded, and a non-empty {@code Collection}, {@code Map} or {@code Optional} needs a generic
+ *       method return type ({@link #use}) or a {@link TypeRef}.</li>
  *   <li>Do not catch {@link Throwable} or {@link Error} around context calls: timers and waits unwind the workflow
  *       code with an {@code Error} to park the run.</li>
  * </ul>
@@ -56,12 +55,9 @@ public interface Flow {
     /**
      * The deterministic idempotency key of the step running on this thread, or empty outside a step.
      *
-     * <p>Inside a workflow step the key is {@code "<workflow>/<runId>/<seq>"}. Inside a {@link Checkpoints} step
-     * (including every method called through {@link Checkpoints#use(Object)}) it is {@code "<topic>:<taskId>:<seq>"}:
-     * the same on every retry of the same step, and different for every step of the task. A revived dead letter runs
-     * under a new task id but keeps the keys of the task it was revived from, so a step that is retried after a revive
-     * reuses its key. Pass it to external APIs that deduplicate requests (payment providers, e-mail services) so a
-     * step that ran but whose result was not recorded is not applied twice.
+     * <p>Inside a workflow step the key is {@code "<workflow>/<runId>/<seq>"}: the same on every retry of the same
+     * step, and different for every step of the run. Pass it to external APIs that deduplicate requests (payment
+     * providers, e-mail services) so a step that ran but whose result was not recorded is not applied twice.
      *
      * <p>Bound with a {@link ScopedValue}, so it is visible to code the step calls on the same thread, and to
      * structured-concurrency subtasks it forks, but not to unrelated threads.
@@ -267,7 +263,7 @@ public interface Flow {
      * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, committed
      * atomically with a journal entry so replays do not push again.
      */
-    PushResult push(KeyTopic topic, String identifier);
+    PushResult push(Topic<Void> topic, String identifier);
 
     /**
      * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, committed atomically
@@ -279,7 +275,7 @@ public interface Flow {
      * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, committed
      * atomically with a journal entry so replays do not push again.
      */
-    PushResult replace(KeyTopic topic, String identifier);
+    PushResult replace(Topic<Void> topic, String identifier);
 
     /**
      * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE}, committed atomically
@@ -291,7 +287,7 @@ public interface Flow {
      * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE},
      * committed atomically with a journal entry so replays do not push again.
      */
-    PushResult coalesce(KeyTopic topic, String identifier);
+    PushResult coalesce(Topic<Void> topic, String identifier);
 
     /**
      * Enqueues {@code draft} (for example built via {@link Topic#draft(String, Object)}) atomically with a journal

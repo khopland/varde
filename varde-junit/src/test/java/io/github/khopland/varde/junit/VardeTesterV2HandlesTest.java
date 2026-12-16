@@ -6,8 +6,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicFamily;
@@ -33,7 +31,7 @@ class VardeTesterV2HandlesTest {
         TopicOptions fast = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build();
 
         Topic<String> orders = varde.topic("v2-orders", String.class, fast);
-        KeyTopic notify = varde.keyTopic("v2-notify", fast);
+        Topic<Void> notify = varde.keyTopic("v2-notify", fast);
         List<String> notified = new CopyOnWriteArrayList<>();
 
         try (VardeBinding _ = VardeBinding.of(
@@ -79,7 +77,7 @@ class VardeTesterV2HandlesTest {
         TopicFamily<Year, String> invoices = varde.yearlyTopic("v2-invoices", String.class)
             .options(fast)
             .keys(Year.of(2025));
-        KeyTopicFamily<Year> archive = varde.yearlyKeyTopic("v2-archive")
+        TopicFamily<Year, Void> archive = varde.yearlyKeyTopic("v2-archive")
             .options(fast)
             .keys(Year.of(2025));
         List<String> archived = new CopyOnWriteArrayList<>();
@@ -126,13 +124,13 @@ class VardeTesterV2HandlesTest {
     void supportsFaultInjectionAndDeadLetterAssertionsOnV2Handles() {
         Varde varde = ext.varde();
         VardeTester tester = ext.tester();
-        KeyTopic jobs = varde.keyTopic("v2-jobs", TopicOptions.builder()
+        Topic<Void> jobs = varde.keyTopic("v2-jobs", TopicOptions.builder()
             .concurrency(1)
             .retryPolicy(RetryPolicy.none())
             .pollInterval(Duration.ofMillis(20))
             .build());
 
-        try (VardeBinding _ = jobs.handle(id -> Decision.success())) {
+        try (VardeBinding _ = jobs.handleKey(id -> Decision.success())) {
             tester.failNext(jobs, 1, new IllegalStateException("injected-v2-boom"));
             assertThat(tester.pendingInjectedFailures(jobs)).isEqualTo(1);
             jobs.push("job-fail");

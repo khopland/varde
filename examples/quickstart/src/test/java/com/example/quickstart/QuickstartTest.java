@@ -7,9 +7,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Year;
 
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -48,10 +47,10 @@ class QuickstartTest {
     Topic<Topics.OrderPlaced> orderFulfillment;
 
     @Autowired
-    KeyTopic orderNotification;
+    Topic<Void> orderNotification;
 
     @Autowired
-    KeyTopicFamily<Year> yearlyArchive;
+    TopicFamily<Year, Void> yearlyArchive;
 
     @Autowired
     Topic<String> orderDigest;

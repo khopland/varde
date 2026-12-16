@@ -7,11 +7,11 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 ## Architecture
 
 - **Java + plain SQL state machine (zero PL/pgSQL functions):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live in small, readable Java classes (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `TaskFailer`, `NodeLeaseStore`, `TopicStore`, `HousekeepingStore`, `PartitionManager`, `AdminStore`, `AdminQueries`) executing plain SQL against Postgres. Each statement lives once, in [`engine/sql/<family>/*.sql`](varde-core/src/main/resources/io/github/khopland/varde/engine/sql), and `HotStatementPlanTest` checks the generic plan of the hot ones against a seeded million-row queue. The schema ([V001__varde_schema.sql](varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql)) is pure DDL—tables, indexes, constraints, a sequence, and `varde.task_view`, with zero stored procedures.
-- **Vertical + horizontal table split:**
-  - `varde.run_queue`: narrow hot scheduling rows with minimal partial indexes (zero planner GUC hacks).
-  - `varde.task_body`: write-once partitioned `bytea` payload/headers store — never rewritten on claim, retry, or completion, joined via partition-pruned `(created_at, id)`.
+- **Inline payload storage + horizontal cold split:**
+  - `varde.run_queue`: hot scheduling rows with inline TOAST-compressed `bytea` payload/headers/metadata and minimal partial indexes (no extra table join on claim or push).
+  - `varde.singular_shard`: 64-shard lease table enabling single-statement auto-commit `SINGULAR` claiming and fused `complete_and_claim`.
   - `varde.dead_letter`: cold dead-lettered tasks isolated from `run_queue` heap and autovacuum.
-  - `varde.task_outcome`: partitioned metadata-only completion log (replays join `task_body`).
+  - `varde.task_outcome`: daily partitioned completion log carrying self-contained replayable payloads when retained (`Retention.defaults()` skips recording `SUCCEEDED` rows by default to avoid write amplification).
 - **Lock-free `push()` + 64-way sharded `SINGULAR` claiming:** Application `@Transactional` pushes are plain `INSERT`s — zero `40P01` push deadlocks and zero stalled completions behind slow user transactions.
 - **Virtual threads + strict fencing:** Handlers run on Java 25 virtual threads holding no DB connection; every active-task mutation is fenced by `(task_id, claims)`; `task.onCommit(conn -> ...)` commits domain writes atomically with task completion.
 - **Runtime hygiene:** Dedicated 2-connection Hikari heartbeat pool, single post-commit debounced `NOTIFY` (with `originNodeId` self-echo filtering), event-driven `next_wake_at` housekeeping, and `manage-partitions=false` for DML-only DB roles.
@@ -134,86 +134,47 @@ restarting during a rolling deploy leave the row intact while reporting `DEGRADE
 field. Producer-only services can register `builder.producerTopic(ORDERS)` (without `TopicOptions`) to stay non-owning
 and never overwrite consumer settings or report config drift.
 
-## Batch Steps
+## Batch Contexts
 
-A `Pipeline` splits a batch handler into typed sub-steps that share state for one batch through
-identity-keyed handles (`TaskKey<V>` / `BatchKey<V>`), restricted scoped views (`TaskSupplement` /
-`BatchSupplement`), and build-time dependency graph validation. It compiles into a plain
-`BatchHandler`:
-
-```java
-static final TaskKey<Customer>      CUSTOMER = TaskKey.of("customer");
-static final TaskKey<Score>         SCORE    = TaskKey.of("score");
-static final BatchKey<ExchangeRates> RATES   = BatchKey.of("exchange-rates");
-
-static final EachStep<OrderPlaced> VALIDATE = Steps.requireEach(CUSTOMER, (task, customer) ->
-    customer.active() ? Decision.success() : Decision.filtered("customer inactive"));
-
-builder.topicBatch(ORDERS, options, Pipeline.<OrderPlaced>builder()
-    .provideBatchBy(CUSTOMER, t -> t.payload().customerId(), customers::fetchAll,
-        Decision.filtered("no customer"))              // one fetch per batch; missing tasks filtered
-    .provideBatch(RATES, _ -> ratesClient.today())
-    .withEach(VALIDATE)                                // a task stopped here skips what follows
-    .parallel(p -> p
-        .provideEach(SCORE, CUSTOMER, (t, c) -> scorer.score(t.payload(), c))
-        .withEach(AUDIT))
-    .requireEach(CUSTOMER, SCORE, RATES, (task, customer, score, rates) -> {
-        task.onCommit(conn -> save(conn, customer, score, rates));
-        return Decision.success();
-    })
-    .build());                                         // validates key order, duplicates & parallel races
-```
-
-- **Typed, identity-keyed handles (`TaskKey<V>`, `BatchKey<V>`):** Scope is encoded in the key type
-  and equality is object identity (`==`), so generic types like `TaskKey<List<Line>>` need no
-  `TypeRef` and unrelated steps can never collide.
-- **Total providers (`onMissing`):** `provideBatch` / `provideBatchBy` require an explicit decision
-  for missing entries, so every active task downstream has a guaranteed non-null value. Use
-  `TaskKey<Optional<V>>` only when absence is a valid downstream state.
-- **Build-time DAG validation + restricted runtime views:** `Pipeline.Builder.build()` rejects
-  missing providers, misordered steps, duplicate providers, and parallel read-write / write-write
-  races with `PipelineValidationException`. Imperative steps using `TaskSupplement` or
-  `BatchSupplement` declare `.requires(...)` / `.provides(...)` / `.caches(...)` and receive a view
-  restricted strictly to those keys. Runtime contract violations (`SupplementException`) propagate
-  in `Pipeline.run(...)` tests and dead-letter immediately in `Pipeline.handle(...)` (never retried).
-- **Parallelism & single-flight caching:** `withEach` runs once per task on a virtual thread each
-  (`Mode.SEQUENTIAL` for batch order, `Mode.concurrent(8)` for at most 8 at once when the step calls a service
-  that takes only so many requests). `parallel(...)` branches merge decisions with
-  `Decision.merge` (most severe wins). Shared lazy caches declared with `.caches(KEY)` use
-  single-flight `computeIfAbsent` outside map locks.
-- **Reusable sub-pipelines:** Use `Pipeline.fragment()` + `withFragment(...)` for reusable segments
-  with open requirements (validated when embedded into a top-level `Pipeline.builder().build()`), or
-  `withPipeline(...)` for self-contained pipelines.
-- **Conditional batch steps:** `Steps.when(task -> ..., step)` runs a batch step with only the matching tasks, and
-  the other tasks go on untouched. If the step fails, only the matching tasks are retried. The wrapped step can
-  require and cache keys but not provide them, because tasks that don't match would reach later steps without
-  the value.
-- **Duplicate identifiers in one batch:** On `FIFO` or `LIFO` topics pushed with `APPEND`, a batch can hold the same
-  identifier more than once. Put `.withBatch(Steps.deduplicateByIdentifier(Steps.Keep.NEWEST))` (or `Keep.OLDEST`)
-  first to keep one task per identifier and filter duplicates (`Steps.latestPerIdentifier(...)` is a shorthand for
-  `Keep.NEWEST`). The `DuplicateFn` overload receives both the duplicate task and the kept task.
-- **Post-decision hooks:** Register `.afterEach((task, decision, sup) -> ...)` for per-task hooks or
-  `.finallyStep((tasks, decisions, sup) -> ...)` for batch-wide hooks. Both run after all pipeline steps and
-  `BatchContext.apply(...)` finish — even for tasks that stopped early with `FILTER`, `RETRY`, `LATER`, or
-  `DEAD_LETTER` — and before `BatchContext.close()`.
-- **Per-step timings:** `Pipeline.builder()...observer(run -> ...)` gets a `StepRun` for each step of each run:
-  its number (as in validation errors), its name (`Steps.each(...).named("score")`, or its keys such as
-  `provides score, requires customer`), how many tasks it was given, the decisions of the tasks it stopped, and its
-  elapsed time. Use it for step metrics or logs.
-- **No checkpointing:** Everything in the supplement lives in memory for one batch, so a retried
-  task runs every step again. `Decision.filtered(reason)` finishes a task as outcome `FILTERED` with
-  no retry and without running its `onCommit` hooks.
-
-Test a pipeline, a fragment, or a single step without a database using `TestTask` from `varde-junit`:
+A `BatchContext` is created once per claimed batch for matching `TaskHandler` or `BatchHandler` topics, exposed via
+`task.context(Type.class)`, and flushed via `apply(tasks, decisions)` before Varde commits the batch. Use it for
+shared per-batch lookup caches or staged writes that send one batched HTTP/DB call at the end of the batch for every
+task that returned `Decision.success()`:
 
 ```java
-var tasks = List.of(TestTask.of("o1", order1), TestTask.of("o2", order2));
-var result = pipeline.run(tasks);
-assertThat(result.decision(tasks.get(1))).isEqualTo(Decision.filtered("customer inactive"));
+final class AuditBatchContext implements AuditConsumer, BatchContext {
+    private final Map<Long, String> staged = new ConcurrentHashMap<>();
+    private final AuditClient client;
 
-assertThat(VALIDATE.apply(tasks.get(0), TaskSupplement.of(CUSTOMER, inactiveCustomer)))
-    .isEqualTo(Decision.filtered("customer inactive"));
+    AuditBatchContext(AuditClient client) { this.client = client; }
+
+    @Override
+    public void record(Task<?> task, String event) { staged.put(task.id(), event); }
+
+    @Override
+    public Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) {
+        List<String> events = BatchContext.succeeded(tasks, decisions).stream()
+            .map(t -> staged.get(t.id())).filter(Objects::nonNull).toList();
+        if (!events.isEmpty()) {
+            client.sendBatch(events);
+        }
+        return Map.of();
+    }
+}
+
+// Register on Varde.Builder (or expose as a Spring @Bean with varde-spring-boot-starter)
+builder.batchContext(BatchContextRegistration.of(AuditConsumer.class, (topic, tasks) -> new AuditBatchContext(client)))
+       .topic(ORDERS, TopicOptions.builder().batchSize(50).build(), task -> {
+           task.context(AuditConsumer.class).record(task, "order:" + task.identifier());
+           return Decision.success();
+       });
 ```
+
+Use `BatchContextRegistration.of(Producer.class, Consumer.class, factory)` to expose one context under two interfaces,
+or `BatchContextRegistration.builder(name, factory).bind(...).topics(...).build()` to scope it to specific topics.
+For JDBC batch writes that must commit in Varde's completion transaction, override `onCommit(List<? extends Task<?>> succeeded)`
+and return a `CommitHook` (returning `null` keeps Varde's single-statement auto-commit fast path).
+Topics with no matching registrations pay zero per-batch overhead.
 
 ## Encrypted Topics (`varde-crypto`)
 
@@ -393,8 +354,7 @@ does not process the topic (a separate admin service or UI pod).
 | Move work | `reschedule(runAt)` (ready/scheduled tasks; never active ones), `reprioritize(priority)` (`FIFO` topics only) |
 | Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
 | Stop a topic | `pause` / `resume` (cluster-wide; queued tasks keep their place) |
-| Retire a topic | `deleteTopic` (removes the topic row, its dead letters, outcomes and their task bodies) |
-| Audit trail | `Varde.Builder.adminObserver(VardeAdminObserver)` (or Spring `@Bean`), `VardeAdmin.withActor(actor)`, `Varde.Builder.adminActorResolver(Supplier)` |
+| Retire a topic | `deleteTopic` (removes the topic row, its dead letters, and its outcomes) |
 | Cluster state | `topics`, `nodes`, `queueSnapshots` |
 
 Every mutation takes explicit task ids or a `VardeAdmin.Selector`: one topic, optional filters (exact identifier,
@@ -424,17 +384,16 @@ after a replay, so it pages with `ReplayResult.lastTaskId()` and should be bound
 because a key's tasks run in `(priority, task id)` order and changing that while tasks wait could let a later task
 overtake an earlier one.
 
-`discardDeadLetters` records outcome `DISCARDED` with the last error and unblocks a `SINGULAR` key held by
-`blockLaneOnDeadLetter(true)` without re-running the poison task. It deletes the dead letter's own payload copy,
-so a discarded task can be replayed only while its original `task_body` partition is still retained.
+`discardDeadLetters` records outcome `DISCARDED` with the last error and payload copy and unblocks a `SINGULAR` key held by
+`blockLaneOnDeadLetter(true)` without re-running the poison task. A discarded task can be replayed while its
+`task_outcome` partition is still retained.
 
 `deleteTopic` is strict and throws `VardeAdmin.TopicInUseException` without changing anything while the calling
 node registers the topic, the topic still has ready, scheduled or active tasks, or a `varde-recurring` schedule
 targets it. Postgres does not record which topics other nodes use, so redeploy every node without the topic
 before deleting it; a node that still has the topic cached would keep pushing to the deleted id. The topic row and
-its dead letters go in one transaction, then outcomes and their task bodies are deleted in batches. Bodies no
-outcome or dead letter points to age out with their daily partition. Pushing to or registering the same name later
-creates a new topic. Topic ids are never reused, and `smallint` caps the total ever created at 32,767.
+its dead letters go in one transaction, then outcomes are deleted in batches. Pushing to or registering the same
+name later creates a new topic. Topic ids are never reused, and `smallint` caps the total ever created at 32,767.
 
 The `varde-ui` dashboard exposes the same actions: per-topic queued tasks with run-now and cancel, dead letters
 with revive and discard (one at a time, or all of a topic's dead letters at once, optionally for one identifier),
@@ -456,25 +415,19 @@ These are deliberate choices, not omissions:
   completion, and `task.push(...)` hands data to the next step. Stored outputs will be revisited only for a concrete
   consumer that needs them.
 - **Retention per outcome.** `TopicOptions.retention(Retention)` sets how long each outcome (succeeded, filtered,
-  cancelled, expired, discarded) keeps its `task_outcome` row and the `task_body` it points to, 7 days each by
-  default. Dead letters stay until revived or discarded unless `Retention.withDeadLetters(...)` gives them an expiry.
-  This replaced a single retention setting because teams want failures and operator discards kept longer than the
-  bulk of successes (or dead letters to expire at all). Partitions are shared and dropped at the longest outcome
-  retention of any topic, and shorter retentions are deleted row by row, so keep the high-volume outcome at the
-  longest retention.
+  cancelled, expired, discarded) keeps its `task_outcome` row. By default, `SUCCEEDED` outcomes are not written
+  (`Duration.ZERO`) so the high-volume happy path pays zero outcome-table writes, while non-success outcomes are kept
+  for 7 days. Override globally via `Varde.Builder.defaultRetention(Retention)` or per topic. Dead letters stay until
+  revived or discarded unless `Retention.withDeadLetters(...)` gives them an expiry. Partitions are shared and dropped
+  at the longest outcome retention of any topic, and shorter retentions are deleted row by row.
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
-- **Ordering and insertion modes.** `FIFO`, `LIFO` (newest-first: `priority DESC, task_id DESC`), and 64-shard
-  `SINGULAR` (with `blockLaneOnDeadLetter`) are the orderings in the core state machine, paired with
-  `Insertion.APPEND`, `Insertion.COALESCE`, and `Insertion.REPLACE` (atomically supersedes waiting `READY`/`SCHEDULED`
-  tasks for the same `(topic, identifier)` as `CANCELLED` and inserts the new task). There are no groups, lanes, or
-  `suspendedUntil` (durable feed ingestion lives in `varde-feed` on top of `SINGULAR` topics). Topic-level traffic
-  controls are built on top via the JVM `TopicExtension` API (`ClaimGate`, `TaskInterceptor`, `BatchInterceptor`)
-  without modifying SQL claiming. `varde-core` ships one, and `varde-resilience` adds two more:
-  - `NodeTaskLimit` (core) caps how many tasks the node runs at once across topics, and free capacity goes to
-    higher-priority topics first:
-    `NodeTaskLimit.builder(32).priority(PAYMENTS, 10).priority(REPORTS, -10).build()`. Each topic's own
-    `concurrency` still applies.
+- **Ordering and insertion modes.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the orderings in
+  the core state machine, paired with `Insertion.APPEND`, `Insertion.COALESCE`, and `Insertion.REPLACE` (atomically
+  supersedes waiting `READY`/`SCHEDULED` tasks for the same `(topic, identifier)` as `CANCELLED` and inserts the new
+  task). There are no groups, lanes, or `suspendedUntil` (durable feed ingestion lives in `varde-feed` on top of
+  `SINGULAR` topics). Topic-level traffic controls are built on top via the JVM `TopicExtension` API (`ClaimGate`,
+  `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming. `varde-resilience` ships two:
   - `RateLimit` (`varde-resilience`) is a token bucket in front of the claim, so tasks over the rate stay queued
     instead of being claimed and held: `RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EMAILS).build()`.
     Add `.shared()` to put several topics on one bucket. `limit.update(200, Duration.ofSeconds(1))` changes the rate
@@ -557,7 +510,7 @@ class OrderFlowTest {
 - **Reset after each test.** `VardeTester.reset()` runs after every test method (turn it off with
   `@VardeTest(resetAfterEach = false)`). It holds all topics and waits for in-flight work to finish. It then moves the
   clock back to real time under the heartbeat lock, recomputes `varde.schedule` next-fire times, and deletes every
-  row in `run_queue`, `dead_letter`, `task_outcome` and `task_body`. Paused topics are resumed. Topic and node rows
+  row in `run_queue`, `dead_letter`, and `task_outcome`. Paused topics are resumed. Topic and node rows
   are kept. Captured pushes and `deliverTwice` settings are cleared, and topic holds are released. Test methods, and
   test classes with the same configuration, therefore share one Spring context without leaking state into each other.
   Your own tables are not touched.
@@ -617,7 +570,7 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys propagated across task hops via `system_meta` (headers stay untouched) |
 | `varde.processing.enabled` | `true` | Set `false` for push-only pods (no local workers or `LISTEN` connection) |
 | `varde.processing.include` / `exclude` | `[]` | Topic names or `*` globs processed by this deployment (`exclude` wins; unmatched fails fast) |
-| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, `retention.*`, `health.max-ready-age`, `health.max-backlog`, `health.max-failure-rate`, `health.failure-window`, `health.min-sample-size`, `health.max-idle-time`; unknown topic fails fast) |
+| `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, `retention.*`; unknown topic fails fast) |
 | `varde.admin.enabled` | `false` | Expose `VardeAdminController` on the app's own Spring MVC container (inherits app security) |
 | `varde.admin.path` | `/varde/admin` | Base path for `VardeAdminController` (Actuator endpoint `/actuator/varde` is also registered when `spring-boot-actuator` is present) |
 | `varde.metrics.queue-gauges-enabled` | `true` | Expose cached per-topic queue depth and `oldest.ready`/`oldest.failing` gauges |
@@ -656,11 +609,11 @@ directly, so applying them through Flyway as they are only works for the default
 
 ## Partitions & JDBC Settings
 
-`varde.task_body` and `varde.task_outcome` are range-partitioned by UTC day. With `manage-partitions=true`, Varde
+`varde.task_outcome` is range-partitioned by UTC day. With `manage-partitions=true`, Varde
 keeps partitions for yesterday through today + 3 days: on startup, then every 6 hours from housekeeping. When all of
 them already exist this check is one read-only catalog query, with no lock and no DDL. The window ahead is short on
-purpose. Postgres plans every attached partition for the statements that join `task_body` (claims, replay, dead
-letters), so each empty future partition adds planning work to the hot path. If housekeeping stops, the partitions
+purpose. Postgres plans every attached partition for statements that write or query `task_outcome`, so each empty
+future partition adds planning work. If housekeeping stops, the partitions
 already created last at least 72 hours past its last successful run, and `VardeHealth` turns `DEGRADED` as soon as a partition for today through today + 2 is missing.
 With `manage-partitions=false`, whatever creates partitions for you (a DBA job, `pg_partman`) must keep at least
 today through today + 2 covered.
@@ -677,14 +630,14 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 ## Modules
 
 - `varde-bom` — Maven Bill of Materials aligning all Varde module versions.
-- `varde-core` — Public API, Postgres DDL schema, Java + plain-SQL state machine, virtual-thread engine, batch-step `Pipeline`, `TopicExtension` / `NodeTaskLimit`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
+- `varde-core` — Public API, Postgres DDL schema, Java + plain-SQL state machine, virtual-thread engine, `TopicExtension`, `VardeObserver` + `system_meta` tracing, and optional Jackson 3 `TypeRef<T>` codec.
 - `varde-micrometer` — Micrometer task counters and timers (`MicrometerVardeObserver`), Observation tracing continued from push to execution (`ObservationVardeObserver`), and queue-depth gauges (`VardeQueueMetrics`), usable without Spring: `Varde.builder(ds).observer(new MicrometerVardeObserver(registry))`, then `new VardeQueueMetrics(varde, Duration.ofSeconds(10)).bindTo(registry)`.
 - `varde-spring-boot-starter` — Spring Boot 4 auto-configuration (`varde.*`), `@Transactional` push binding, Jackson 3 wiring, dedicated 2-connection Hikari heartbeat pool, Micrometer metrics (`varde-micrometer`, registered when Micrometer is on the classpath), Actuator `VardeHealthIndicator`, optional `varde-recurring`/`varde-feed`/`varde-ui`/`varde-crypto` auto-wiring, and `SmartLifecycle`.
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
-- `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch (`Pipeline`) handlers.
+- `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
 - `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
-- `varde-flow` — Checkpointed tasks: `VardeFlows.checkpointed(...)` stores each step's result in `varde.flow_checkpoint` so retries and revived dead letters resume after the last completed step; `cp.use(service)` proxies, `step`/`run`/`call`/`callVoid`, deterministic idempotency keys, drift detection and type aliases. Durable workflows: `Workflow` lambdas replayed from a fenced journal, with steps, exactly-once `transact`, durable timers, signals and composite waits, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
+- `varde-flow` — Durable workflows: `Workflow` lambdas replayed from a fenced journal, with steps, `flow.use(service)` proxies, sagas/compensations, child workflows, parallel branches, exactly-once `transact`, durable timers, signals and composite waits, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

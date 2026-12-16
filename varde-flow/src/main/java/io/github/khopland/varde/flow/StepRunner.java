@@ -2,7 +2,7 @@ package io.github.khopland.varde.flow;
 
 import org.jspecify.annotations.Nullable;
 
-/** Runs or replays one step; implemented by {@link CheckpointSession} and {@link FlowContext}, used by {@link StepProxy}. */
+/** Runs or replays one step; implemented by {@link FlowContext} and used by {@link StepProxy}. */
 interface StepRunner {
 
     /**

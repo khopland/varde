@@ -1,9 +1,13 @@
 package io.github.khopland.varde.flow;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
@@ -16,6 +20,7 @@ import java.util.UUID;
 
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.SqlSchema;
 
 import org.jspecify.annotations.Nullable;
@@ -105,14 +110,58 @@ final class FlowStore {
         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?::jsonb, ?, ?)
         """;
 
-    private static final String UPSERT_STATE = """
-        INSERT INTO varde.flow_state (run_id, state_key, content_type, payload, updated_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (run_id, state_key) DO UPDATE
-           SET content_type = EXCLUDED.content_type, payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at
+    /** Fused fence + event insert in one auto-commit statement (1 RTT instead of BEGIN + fence + insert + COMMIT). */
+    private static final String FENCED_INSERT_EVENT = """
+        WITH f AS (
+            UPDATE varde.flow_run SET updated_at = ?, failed_activations = 0
+             WHERE id = ? AND activation = ?
+            RETURNING id
+        )
+        INSERT INTO varde.flow_event
+            (run_id, generation, branch_path, seq, kind, name, status, attempt, value_type, content_type, payload,
+             error_json, duration_ms, created_at)
+        SELECT f.id, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?::jsonb, ?, ?
+          FROM f
         """;
 
-    private static final String DELETE_STATE = "DELETE FROM varde.flow_state WHERE run_id = ? AND state_key = ?";
+    private static final String FENCED_UPSERT_STATE_EVENT = """
+        WITH f AS (
+            UPDATE varde.flow_run SET updated_at = ?, failed_activations = 0
+             WHERE id = ? AND activation = ?
+            RETURNING id
+        ),
+        st AS (
+            INSERT INTO varde.flow_state (run_id, state_key, content_type, payload, updated_at)
+            SELECT f.id, ?, ?, ?, ? FROM f
+            ON CONFLICT (run_id, state_key) DO UPDATE
+               SET content_type = EXCLUDED.content_type,
+                   payload = EXCLUDED.payload,
+                   updated_at = EXCLUDED.updated_at
+        )
+        INSERT INTO varde.flow_event
+            (run_id, generation, branch_path, seq, kind, name, status, attempt, value_type, content_type, payload,
+             error_json, duration_ms, created_at)
+        SELECT f.id, ?, ?, ?, ?, ?, 0, 1, NULL, ?, ?, NULL::jsonb, 0, ?
+          FROM f
+        """;
+
+    private static final String FENCED_DELETE_STATE_EVENT = """
+        WITH f AS (
+            UPDATE varde.flow_run SET updated_at = ?, failed_activations = 0
+             WHERE id = ? AND activation = ?
+            RETURNING id
+        ),
+        st AS (
+            DELETE FROM varde.flow_state s
+             USING f
+             WHERE s.run_id = f.id AND s.state_key = ?
+        )
+        INSERT INTO varde.flow_event
+            (run_id, generation, branch_path, seq, kind, name, status, attempt, value_type, content_type, payload,
+             error_json, duration_ms, created_at)
+        SELECT f.id, ?, ?, ?, ?, ?, 0, 1, NULL, ?, ?, NULL::jsonb, 0, ?
+          FROM f
+        """;
 
     private static final String READ_STATE = """
         SELECT content_type, payload FROM varde.flow_state WHERE run_id = ? AND state_key = ?
@@ -167,6 +216,20 @@ final class FlowStore {
         UPDATE varde.flow_run
            SET status = 2, failed_activations = 0, error_json = COALESCE(?::jsonb, error_json), updated_at = ?
          WHERE id = ? AND activation = ?
+        """;
+
+    private static final String BEGIN_COMPENSATION_WITH_ERROR = """
+        WITH f AS (
+            UPDATE varde.flow_run
+               SET status = 2, failed_activations = 0, error_json = COALESCE(?::jsonb, error_json), updated_at = ?
+             WHERE id = ? AND activation = ?
+            RETURNING id
+        )
+        INSERT INTO varde.flow_event
+            (run_id, generation, branch_path, seq, kind, name, status, attempt, value_type, content_type, payload,
+             error_json, duration_ms, created_at)
+        SELECT f.id, ?, 'comp', 0, ?, 'forward-error', 1, 1, NULL, ?, ?, ?::jsonb, 0, ?
+          FROM f
         """;
 
     private static final String COMPENSATION_FAILED = """
@@ -375,6 +438,8 @@ final class FlowStore {
          WHERE run_id = ? AND consumed_seq IS NOT NULL AND consumed_seq > ?
         """;
 
+    private static final String SCHEMA_RESOURCE = "/io/github/khopland/varde/flow/db/V001__varde_flow.sql";
+
     private final DataSource dataSource;
     private final SqlSchema schema;
     private final String doneChannel;
@@ -383,6 +448,42 @@ final class FlowStore {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.schema = Objects.requireNonNull(schema, "schema");
         this.doneChannel = Objects.requireNonNull(doneChannel, "doneChannel");
+    }
+
+    /** Creates the flow tables (idempotent), serialized across nodes by an advisory lock. */
+    void migrate() {
+        String sql = schema.render(loadSchemaResource());
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try (Statement st = conn.createStatement()) {
+                st.execute(schema.render("SELECT pg_advisory_xact_lock(1003, 30)"));
+                st.execute(sql);
+                conn.commit();
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                throw e;
+            } finally {
+                conn.setAutoCommit(prevAuto);
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to migrate varde flow tables", e);
+        }
+    }
+
+    private static String loadSchemaResource() {
+        try (InputStream in = FlowStore.class.getResourceAsStream(SCHEMA_RESOURCE)) {
+            if (in == null) {
+                throw new VardeException("Missing flow schema resource: " + SCHEMA_RESOURCE);
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new VardeException("Failed to read flow schema resource: " + SCHEMA_RESOURCE, e);
+        }
     }
 
     DataSource dataSource() {
@@ -534,64 +635,67 @@ final class FlowStore {
     // Activations
     // -------------------------------------------------------------------------
 
-    /** Starts an activation of an open run, or returns null when the run is finished or gone. */
-    @Nullable Activation activate(UUID runId, String workflow, Instant now) throws SQLException {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(render(ACTIVATE))) {
-            ps.setTimestamp(1, Timestamp.from(now));
-            ps.setObject(2, runId);
-            ps.setString(3, workflow);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    return null;
-                }
-                byte[] input = rs.getBytes("input_payload");
-                String errorType = rs.getString("error_type");
-                FlowError error = errorType == null ? null
-                    : new FlowError(errorType, rs.getString("error_message"), rs.getString("error_stack"));
-                return new Activation(
-                    rs.getLong("activation"),
-                    rs.getInt("generation"),
-                    RunStatus.of(rs.getShort("status")),
-                    rs.getInt("workflow_version"),
-                    rs.getString("business_key"),
-                    rs.getBoolean("cancel_requested"),
-                    rs.getString("cancel_reason"),
-                    rs.getString("input_content_type"),
-                    input != null ? input : new byte[0],
-                    error);
-            }
-        }
-    }
+    /** An activation and its loaded journal, fetched on a single borrowed connection. */
+    record ActivatedRun(Activation activation, Map<String, Map<Integer, Event>> journal) {}
 
-    Map<String, Map<Integer, Event>> loadEvents(UUID runId, int generation) throws SQLException {
-        Map<String, Map<Integer, Event>> byBranch = new HashMap<>();
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(render(LOAD_EVENTS))) {
-            ps.setObject(1, runId);
-            ps.setInt(2, generation);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String branchPath = rs.getString("branch_path");
-                    byte[] payload = rs.getBytes("payload");
-                    String contentType = rs.getString("content_type");
+    /** Starts an activation of an open run and loads its journal on one connection, or returns null when finished/gone. */
+    @Nullable ActivatedRun activateWithJournal(UUID runId, String workflow, Instant now) throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            Activation activation;
+            try (PreparedStatement ps = conn.prepareStatement(render(ACTIVATE))) {
+                ps.setTimestamp(1, Timestamp.from(now));
+                ps.setObject(2, runId);
+                ps.setString(3, workflow);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    byte[] input = rs.getBytes("input_payload");
                     String errorType = rs.getString("error_type");
                     FlowError error = errorType == null ? null
                         : new FlowError(errorType, rs.getString("error_message"), rs.getString("error_stack"));
-                    Event event = new Event(
-                        rs.getInt("seq"),
-                        EventKind.of(rs.getShort("kind")),
-                        rs.getString("name"),
-                        rs.getShort("status"),
-                        new CheckpointValues.Stored(rs.getString("value_type"),
-                            contentType != null ? contentType : CheckpointValues.VOID,
-                            payload != null ? payload : new byte[0]),
+                    activation = new Activation(
+                        rs.getLong("activation"),
+                        rs.getInt("generation"),
+                        RunStatus.of(rs.getShort("status")),
+                        rs.getInt("workflow_version"),
+                        rs.getString("business_key"),
+                        rs.getBoolean("cancel_requested"),
+                        rs.getString("cancel_reason"),
+                        rs.getString("input_content_type"),
+                        input != null ? input : new byte[0],
                         error);
-                    byBranch.computeIfAbsent(branchPath, _ -> new HashMap<>()).put(event.seq(), event);
                 }
             }
+            // Separate auto-commit statement on the same connection takes a fresh READ COMMITTED snapshot
+            // after ACTIVATE waited on any in-flight fenced write's row lock.
+            Map<String, Map<Integer, Event>> byBranch = new HashMap<>();
+            try (PreparedStatement ps = conn.prepareStatement(render(LOAD_EVENTS))) {
+                ps.setObject(1, runId);
+                ps.setInt(2, activation.generation());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String branchPath = rs.getString("branch_path");
+                        byte[] payload = rs.getBytes("payload");
+                        String contentType = rs.getString("content_type");
+                        String errorType = rs.getString("error_type");
+                        FlowError error = errorType == null ? null
+                            : new FlowError(errorType, rs.getString("error_message"), rs.getString("error_stack"));
+                        Event event = new Event(
+                            rs.getInt("seq"),
+                            EventKind.of(rs.getShort("kind")),
+                            rs.getString("name"),
+                            rs.getShort("status"),
+                            new CheckpointValues.Stored(rs.getString("value_type"),
+                                contentType != null ? contentType : CheckpointValues.VOID,
+                                payload != null ? payload : new byte[0]),
+                            error);
+                        byBranch.computeIfAbsent(branchPath, _ -> new HashMap<>()).put(event.seq(), event);
+                    }
+                }
+            }
+            return new ActivatedRun(activation, byBranch);
         }
-        return byBranch;
     }
 
     /** Runs the fence of an activation on {@code conn}; false when a newer activation took over. */
@@ -600,6 +704,76 @@ final class FlowStore {
             ps.setTimestamp(1, Timestamp.from(now));
             ps.setObject(2, runId);
             ps.setLong(3, activation);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    /** Single-statement auto-commit fence + event insert; returns false when fenced out. */
+    boolean fencedInsertEvent(UUID runId, long activation, int generation, String branchPath, int seq, EventKind kind,
+                              String name, short status, CheckpointValues.Stored value, @Nullable FlowError error,
+                              long durationMs, Instant now) throws SQLException {
+        Timestamp ts = Timestamp.from(now);
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(FENCED_INSERT_EVENT))) {
+            ps.setTimestamp(1, ts);
+            ps.setObject(2, runId);
+            ps.setLong(3, activation);
+            ps.setInt(4, generation);
+            ps.setString(5, branchPath);
+            ps.setInt(6, seq);
+            ps.setShort(7, kind.code());
+            ps.setString(8, name);
+            ps.setShort(9, status);
+            ps.setString(10, value.valueType());
+            ps.setString(11, value.contentType());
+            ps.setBytes(12, value.payload());
+            ps.setString(13, error != null ? toJson(error) : null);
+            ps.setInt(14, (int) Math.min(Integer.MAX_VALUE, Math.max(0, durationMs)));
+            ps.setTimestamp(15, ts);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    /** Single-statement auto-commit fence + state upsert/delete + journal event; returns false when fenced out. */
+    boolean fencedPublishState(UUID runId, long activation, int generation, String branchPath, int seq,
+                               String key, CheckpointValues.@Nullable Stored state, Instant now) throws SQLException {
+        Timestamp ts = Timestamp.from(now);
+        CheckpointValues.Stored voidVal = CheckpointValues.voidResult();
+        if (state == null) {
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(render(FENCED_DELETE_STATE_EVENT))) {
+                ps.setTimestamp(1, ts);
+                ps.setObject(2, runId);
+                ps.setLong(3, activation);
+                ps.setString(4, key);
+                ps.setInt(5, generation);
+                ps.setString(6, branchPath);
+                ps.setInt(7, seq);
+                ps.setShort(8, EventKind.STATE.code());
+                ps.setString(9, key);
+                ps.setString(10, voidVal.contentType());
+                ps.setBytes(11, voidVal.payload());
+                ps.setTimestamp(12, ts);
+                return ps.executeUpdate() == 1;
+            }
+        }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(FENCED_UPSERT_STATE_EVENT))) {
+            ps.setTimestamp(1, ts);
+            ps.setObject(2, runId);
+            ps.setLong(3, activation);
+            ps.setString(4, key);
+            ps.setString(5, state.contentType());
+            ps.setBytes(6, state.payload());
+            ps.setTimestamp(7, ts);
+            ps.setInt(8, generation);
+            ps.setString(9, branchPath);
+            ps.setInt(10, seq);
+            ps.setShort(11, EventKind.STATE.code());
+            ps.setString(12, key);
+            ps.setString(13, voidVal.contentType());
+            ps.setBytes(14, voidVal.payload());
+            ps.setTimestamp(15, ts);
             return ps.executeUpdate() == 1;
         }
     }
@@ -626,26 +800,6 @@ final class FlowStore {
             ps.setString(11, error != null ? toJson(error) : null);
             ps.setInt(12, (int) Math.min(Integer.MAX_VALUE, Math.max(0, durationMs)));
             ps.setTimestamp(13, Timestamp.from(now));
-            ps.executeUpdate();
-        }
-    }
-
-    void writeState(Connection conn, UUID runId, String key, CheckpointValues.@Nullable Stored value, Instant now)
-        throws SQLException {
-        if (value == null) {
-            try (PreparedStatement ps = conn.prepareStatement(render(DELETE_STATE))) {
-                ps.setObject(1, runId);
-                ps.setString(2, key);
-                ps.executeUpdate();
-            }
-            return;
-        }
-        try (PreparedStatement ps = conn.prepareStatement(render(UPSERT_STATE))) {
-            ps.setObject(1, runId);
-            ps.setString(2, key);
-            ps.setString(3, value.contentType());
-            ps.setBytes(4, value.payload());
-            ps.setTimestamp(5, Timestamp.from(now));
             ps.executeUpdate();
         }
     }
@@ -784,36 +938,32 @@ final class FlowStore {
     /** Transitions the run to COMPENSATING, resetting failed_activations for compensation retries; false when fenced out. */
     boolean beginCompensation(UUID runId, long activation, int generation, @Nullable FlowError forwardError,
                               Instant now) throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean autoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                try (PreparedStatement ps = conn.prepareStatement(render(BEGIN_COMPENSATION))) {
-                    ps.setString(1, forwardError != null ? toJson(forwardError) : null);
-                    ps.setTimestamp(2, Timestamp.from(now));
-                    ps.setObject(3, runId);
-                    ps.setLong(4, activation);
-                    if (ps.executeUpdate() != 1) {
-                        conn.rollback();
-                        return false;
-                    }
-                }
-                if (forwardError != null) {
-                    insertEvent(conn, runId, generation, "comp", 0, EventKind.STEP, "forward-error",
-                        (short) 1, CheckpointValues.voidResult(), forwardError, 0, now);
-                }
-                conn.commit();
-                return true;
-            } catch (SQLException | RuntimeException | Error e) {
-                try {
-                    conn.rollback();
-                } catch (SQLException suppressed) {
-                    e.addSuppressed(suppressed);
-                }
-                throw e;
-            } finally {
-                conn.setAutoCommit(autoCommit);
+        Timestamp ts = Timestamp.from(now);
+        if (forwardError == null) {
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(render(BEGIN_COMPENSATION))) {
+                ps.setString(1, null);
+                ps.setTimestamp(2, ts);
+                ps.setObject(3, runId);
+                ps.setLong(4, activation);
+                return ps.executeUpdate() == 1;
             }
+        }
+        String errorJson = toJson(forwardError);
+        CheckpointValues.Stored voidVal = CheckpointValues.voidResult();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(BEGIN_COMPENSATION_WITH_ERROR))) {
+            ps.setString(1, errorJson);
+            ps.setTimestamp(2, ts);
+            ps.setObject(3, runId);
+            ps.setLong(4, activation);
+            ps.setInt(5, generation);
+            ps.setShort(6, EventKind.STEP.code());
+            ps.setString(7, voidVal.contentType());
+            ps.setBytes(8, voidVal.payload());
+            ps.setString(9, errorJson);
+            ps.setTimestamp(10, ts);
+            return ps.executeUpdate() == 1;
         }
     }
 

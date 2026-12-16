@@ -8,16 +8,15 @@ import org.jspecify.annotations.Nullable;
  * Thread-scoped binding of the currently executing {@link Task}, backed by Java 25
  * {@link ScopedValue}.
  *
- * <p>The Varde engine binds this scope automatically around every {@link TaskHandler} invocation,
- * every {@link CommitHook} execution, and every per-task {@link io.github.khopland.varde.steps.Pipeline}
- * step ({@code withEach} and {@code afterEach}). When bound, calls to {@link Topic} and
- * {@link KeyTopic} push methods automatically stage downstream tasks on the current task so they
+ * <p>The Varde engine binds this scope automatically around every {@link TaskHandler} invocation
+ * and every {@link CommitHook} execution. When bound, calls to {@link Topic} push methods
+ * automatically stage downstream tasks on the current task so they
  * commit atomically with the current task and record {@code parentId}/{@code rootId} lineage.
  *
  * <p>Custom {@link BatchHandler} implementations that iterate over tasks individually may bind
  * this scope explicitly with {@link #run(Task, ScopedAction)} or {@link #call(Task, ScopedValue.CallableOp)}.
  * In thread-hopping contexts (such as Kotlin coroutines), callers can bypass thread-bound scoping
- * altogether using {@link Topic#from(Task)} or {@link KeyTopic#from(Task)}.
+ * altogether using {@link Topic#from(Task)}.
  */
 public final class TopicScope {
 

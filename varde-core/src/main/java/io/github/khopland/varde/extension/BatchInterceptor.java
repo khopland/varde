@@ -7,8 +7,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 
 /**
- * Execution around-interceptor for batch ({@link io.github.khopland.varde.BatchHandler} /
- * {@link io.github.khopland.varde.steps.Pipeline}) topics.
+ * Execution around-interceptor for batch ({@link io.github.khopland.varde.BatchHandler}) topics.
  *
  * <p>Runs on the batch worker thread before {@link io.github.khopland.varde.RetryPolicy}
  * classification. Interceptors may observe or transform per-task {@link Decision} entries,

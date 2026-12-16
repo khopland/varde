@@ -66,7 +66,6 @@ class RetentionPerOutcomeTest {
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
             st.execute("DELETE FROM varde.task_outcome");
             st.execute("DELETE FROM varde.dead_letter");
-            st.execute("DELETE FROM varde.task_body");
             st.execute("DELETE FROM varde.topic");
         }
     }
@@ -74,7 +73,7 @@ class RetentionPerOutcomeTest {
     @Test
     void retentionValueRules() {
         Retention defaults = Retention.defaults();
-        assertThat(defaults.succeeded()).isEqualTo(Duration.ofDays(7));
+        assertThat(defaults.succeeded()).isEqualTo(Duration.ZERO);
         assertThat(defaults.discarded()).isEqualTo(Duration.ofDays(7));
         assertThat(defaults.deadLetters()).isNull();
         assertThat(TopicOptions.defaults().retention()).isEqualTo(defaults);
@@ -91,8 +90,11 @@ class RetentionPerOutcomeTest {
         assertThat(TopicOptions.builder().succeededRetentionDays(2).build().retention())
             .isEqualTo(defaults.withSucceeded(Duration.ofDays(2)));
 
+        assertThat(defaults.withSucceeded(Duration.ZERO).succeeded()).isEqualTo(Duration.ZERO);
+        assertThat(Retention.none().longestOutcome()).isEqualTo(Duration.ZERO);
+
         assertThatThrownBy(() -> defaults.withSucceeded(Duration.ofHours(12)))
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at least 1 day");
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("whole days");
         assertThatThrownBy(() -> defaults.withFiltered(Duration.ofHours(36)))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("whole days");
         assertThatThrownBy(() -> defaults.withDeadLetters(Duration.ZERO))
@@ -141,7 +143,6 @@ class RetentionPerOutcomeTest {
 
             assertThat(purged).isEqualTo(2);
             assertThat(remainingOutcomeIds(conn)).containsExactlyInAnyOrder(2L, 3L);
-            assertThat(remainingBodyIds(conn)).containsExactlyInAnyOrder(2L, 3L);
         }
     }
 
@@ -192,20 +193,16 @@ class RetentionPerOutcomeTest {
     private static void insertOutcome(Connection conn, short topic, long id, Outcome outcome, int daysAgo)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
-                WITH body AS (
-                    INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    VALUES (?, now() - make_interval(days => ?) - interval '1 minute', ?, 'k', 'text', '\\x61'::bytea)
-                    RETURNING id, created_at
+                INSERT INTO varde.task_outcome (
+                    task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload
                 )
-                INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures)
-                SELECT id, created_at, now() - make_interval(days => ?), ?, 'k', ?, 1, 0 FROM body
+                VALUES (?, now() - make_interval(days => ?) - interval '1 minute', now() - make_interval(days => ?), ?, 'k', ?, 1, 0, 'text', '\\x61'::bytea)
                 """)) {
             ps.setLong(1, id);
             ps.setInt(2, daysAgo);
-            ps.setShort(3, topic);
-            ps.setInt(4, daysAgo);
-            ps.setShort(5, topic);
-            ps.setShort(6, outcome.code());
+            ps.setInt(3, daysAgo);
+            ps.setShort(4, topic);
+            ps.setShort(5, outcome.code());
             ps.executeUpdate();
         }
     }
@@ -225,10 +222,6 @@ class RetentionPerOutcomeTest {
 
     private static List<Long> remainingOutcomeIds(Connection conn) throws SQLException {
         return ids(conn, "SELECT task_id FROM varde.task_outcome");
-    }
-
-    private static List<Long> remainingBodyIds(Connection conn) throws SQLException {
-        return ids(conn, "SELECT id FROM varde.task_body");
     }
 
     private static List<Long> ids(Connection conn, String sql) throws SQLException {

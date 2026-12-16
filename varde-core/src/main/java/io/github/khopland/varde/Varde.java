@@ -19,8 +19,6 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.TopicExtension;
-import io.github.khopland.varde.steps.BatchContextRegistration;
-import io.github.khopland.varde.steps.Pipeline;
 
 import org.jspecify.annotations.Nullable;
 
@@ -96,8 +94,8 @@ public interface Varde extends AutoCloseable {
 
     /**
      * Returns a lightweight executable handle for a typed topic without requiring a handler up front.
-     * Mount a handler separately with {@link Topic#handle(TaskHandler)}, {@link Topic#handleBatch(BatchHandler)},
-     * or {@link Topic#handlePipeline(Consumer)}.
+     * Mount a handler separately with {@link Topic#handle(TaskHandler)} or
+     * {@link Topic#handleBatch(BatchHandler)}.
      */
     default <T> Topic<T> topic(String name, Class<T> payloadType) {
         return topic(TopicRef.of(name, payloadType));
@@ -129,13 +127,13 @@ public interface Varde extends AutoCloseable {
     }
 
     /** Returns a lightweight executable handle for a payload-less key-only topic. */
-    default KeyTopic keyTopic(String name) {
-        return new KeyTopic(this, TopicRef.of(name, Void.class), TopicOptions.defaults());
+    default Topic<Void> keyTopic(String name) {
+        return topic(TopicRef.of(name, Void.class));
     }
 
     /** Returns a lightweight executable handle for a payload-less key-only topic with default {@link TopicOptions}. */
-    default KeyTopic keyTopic(String name, TopicOptions options) {
-        return new KeyTopic(this, TopicRef.of(name, Void.class), options);
+    default Topic<Void> keyTopic(String name, TopicOptions options) {
+        return topic(TopicRef.of(name, Void.class), options);
     }
 
     /** Returns a handle for a dynamic family of typed topics keyed by {@code keyType}. */
@@ -149,8 +147,8 @@ public interface Varde extends AutoCloseable {
     }
 
     /** Returns a handle for a dynamic family of payload-less key topics keyed by {@code keyType}. */
-    default <K> KeyTopicFamily<K> keyTopicFamily(String familyName, Class<K> keyType) {
-        return new KeyTopicFamily<>(this, familyName, keyType);
+    default <K> TopicFamily<K, Void> keyTopicFamily(String familyName, Class<K> keyType) {
+        return topicFamily(familyName, keyType, Void.class);
     }
 
     /** Convenience shortcut for a {@link Year}-keyed typed topic family named {@code <familyName>-<year>}. */
@@ -164,7 +162,7 @@ public interface Varde extends AutoCloseable {
     }
 
     /** Convenience shortcut for a {@link Year}-keyed payload-less topic family named {@code <familyName>-<year>}. */
-    default KeyTopicFamily<Year> yearlyKeyTopic(String familyName) {
+    default TopicFamily<Year, Void> yearlyKeyTopic(String familyName) {
         return keyTopicFamily(familyName, Year.class);
     }
 
@@ -267,11 +265,10 @@ public interface Varde extends AutoCloseable {
         private int maxDbInFlight = 16;
         private int maxPayloadBytes = 0;
         private TransactionBinding transactionBinding = TransactionBinding.NONE;
+        private Retention defaultRetention = Retention.defaults();
         private SqlSchema schema = SqlSchema.DEFAULT;
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
         private final List<VardeObserver> observers = new ArrayList<>();
-        private final List<VardeAdminObserver> adminObservers = new ArrayList<>();
-        private Supplier<@Nullable String> adminActorResolver = () -> null;
         private final List<TopicExtension> extensions = new ArrayList<>();
         private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
@@ -475,6 +472,16 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /**
+         * Engine-wide default {@link Retention} applied to topics that do not specify an explicit
+         * {@link TopicOptions.Builder#retention(Retention)}. Defaults to {@link Retention#defaults()}
+         * (succeeded outcomes not recorded; non-success outcomes kept 7 days).
+         */
+        public Builder defaultRetention(Retention defaultRetention) {
+            this.defaultRetention = Objects.requireNonNull(defaultRetention, "defaultRetention");
+            return this;
+        }
+
         /** Test-only hook supplying a simulated offset added to Postgres server time. */
         public Builder clockOffsetSupplier(Supplier<Duration> clockOffsetSupplier) {
             this.clockOffsetSupplier = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
@@ -488,21 +495,6 @@ public interface Varde extends AutoCloseable {
 
         public Builder observer(VardeObserver observer) {
             this.observers.add(Objects.requireNonNull(observer, "observer"));
-            return this;
-        }
-
-        /** Registers an audit observer notified after every mutating {@link VardeAdmin} operation. */
-        public Builder adminObserver(VardeAdminObserver observer) {
-            this.adminObservers.add(Objects.requireNonNull(observer, "observer"));
-            return this;
-        }
-
-        /**
-         * Resolves the default actor identity recorded in {@link VardeAdminObserver.Event#actor()} when
-         * {@link VardeAdmin#withActor(String)} is not used (for example from a security context or MDC).
-         */
-        public Builder adminActorResolver(Supplier<@Nullable String> resolver) {
-            this.adminActorResolver = Objects.requireNonNull(resolver, "resolver");
             return this;
         }
 
@@ -522,10 +514,9 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
-         * Registers a per-batch context plugin ({@link BatchContextRegistration}) that is automatically
-         * attached to every matching {@link Pipeline} / {@link #topicPipeline} topic at build time.
-         * Contexts are created in registration order, bound into each batch's supplement before steps
-         * run, applied in order after steps finish, and closed in reverse order.
+         * Registers a per-batch {@link BatchContext} exposed to matching {@link TaskHandler} and
+         * {@link BatchHandler} executions via {@link Task#context(Class)}. Contexts are created and
+         * applied in registration order and closed in reverse order.
          */
         public Builder batchContext(BatchContextRegistration<?> registration) {
             this.batchContexts.add(Objects.requireNonNull(registration, "registration"));
@@ -561,29 +552,6 @@ public interface Varde extends AutoCloseable {
                 throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
             }
             topics.put(ref.name(), new TopicRegistration<>(ref, options, null, handler));
-            return this;
-        }
-
-        /**
-         * Registers a topic backed by a {@link Pipeline.Fragment} whose open {@link io.github.khopland.varde.steps.BatchKey}
-         * requirements are satisfied by matching {@link #batchContext} registrations at {@link #build()} time.
-         */
-        public <T> Builder topicPipeline(TopicRef<T> ref, Pipeline.Fragment<T> fragment) {
-            return topicPipeline(ref, TopicOptions.defaults(), fragment);
-        }
-
-        /**
-         * Registers a topic backed by a {@link Pipeline.Fragment} whose open {@link io.github.khopland.varde.steps.BatchKey}
-         * requirements are satisfied by matching {@link #batchContext} registrations at {@link #build()} time.
-         */
-        public <T> Builder topicPipeline(TopicRef<T> ref, TopicOptions options, Pipeline.Fragment<T> fragment) {
-            Objects.requireNonNull(ref, "ref");
-            Objects.requireNonNull(options, "options");
-            Objects.requireNonNull(fragment, "fragment");
-            if (topics.containsKey(ref.name())) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
-            }
-            topics.put(ref.name(), new TopicRegistration<>(ref, options, null, new PendingFragmentHandler<>(fragment)));
             return this;
         }
 
@@ -649,21 +617,10 @@ public interface Varde extends AutoCloseable {
                 resolved.put(name, existing.withOptions(updated));
             }
 
-            // Bind matching BatchContextRegistrations to Pipeline / Pipeline.Fragment topics
-            for (Map.Entry<String, TopicRegistration<?>> entry : resolved.entrySet()) {
-                TopicRegistration<?> reg = entry.getValue();
-                if (reg.batchHandler() != null && reg.options() != null) {
-                    entry.setValue(bindBatchContexts(reg, batchContexts));
-                }
-            }
-
             // Resolve and validate include/exclude topic routing patterns (fail fast on unmatched patterns)
             Set<String> allNames = resolved.keySet();
             List<Pattern> includeRegexes = compileAndValidatePatterns("include", includeTopics, allNames);
             List<Pattern> excludeRegexes = compileAndValidatePatterns("exclude", excludeTopics, allNames);
-
-            List<BatchContextRegistration<?>> immutableBatchContexts = List.copyOf(batchContexts);
-            UnaryOperator<TopicRegistration<?>> batchContextBinder = reg -> bindBatchContexts(reg, immutableBatchContexts);
 
             List<PayloadCodecs> allCodecs = new ArrayList<>(codecResolvers);
             allCodecs.add(PayloadCodecs.builtIn());
@@ -680,7 +637,6 @@ public interface Varde extends AutoCloseable {
                 processingEnabled,
                 List.copyOf(includeRegexes),
                 List.copyOf(excludeRegexes),
-                batchContextBinder,
                 heartbeatInterval,
                 nodeLease,
                 nodeRetention,
@@ -690,11 +646,11 @@ public interface Varde extends AutoCloseable {
                 transactionBinding,
                 clockOffsetSupplier,
                 VardeObserver.composite(observers),
-                VardeAdminObserver.composite(adminObservers),
-                adminActorResolver,
                 List.copyOf(extensions),
+                List.copyOf(batchContexts),
                 PayloadCodecs.chain(allCodecs),
                 List.copyOf(resolved.values()),
+                defaultRetention,
                 schema
             );
         }
@@ -741,44 +697,6 @@ public interface Varde extends AutoCloseable {
             return Pattern.compile(regex.toString());
         }
 
-        private static <T> TopicRegistration<T> bindBatchContexts(
-            TopicRegistration<T> reg,
-            List<BatchContextRegistration<?>> allContexts
-        ) {
-            BatchHandler<T> handler = reg.batchHandler();
-            TopicOptions options = reg.options();
-            if (handler == null || options == null) {
-                return reg;
-            }
-            List<BatchContextRegistration<?>> matching = new ArrayList<>();
-            for (BatchContextRegistration<?> ctx : allContexts) {
-                if (ctx.appliesTo(reg.ref().name(), options)) {
-                    matching.add(ctx);
-                }
-            }
-            if (handler instanceof PendingFragmentHandler<T> pending) {
-                Pipeline<T> bound = pending.fragment.withContexts(matching);
-                return new TopicRegistration<>(reg.ref(), options, null, bound);
-            }
-            if (!matching.isEmpty() && handler instanceof Pipeline<T> pipeline) {
-                return new TopicRegistration<>(reg.ref(), options, null, pipeline.withAdditionalContexts(matching));
-            }
-            return reg;
-        }
-
-        private static final class PendingFragmentHandler<T> implements BatchHandler<T> {
-            final Pipeline.Fragment<T> fragment;
-
-            PendingFragmentHandler(Pipeline.Fragment<T> fragment) {
-                this.fragment = fragment;
-            }
-
-            @Override
-            public Map<Long, Decision> handle(List<Task<T>> batch) {
-                throw new IllegalStateException("PendingFragmentHandler must be resolved during Varde.Builder.build()");
-            }
-        }
-
         private static String defaultNodeName() {
             return "varde-" + ProcessHandle.current().pid();
         }
@@ -821,19 +739,6 @@ public interface Varde extends AutoCloseable {
                 Objects.requireNonNull(handler, "handler"));
         }
 
-        public static <T> TopicRegistration<T> pipeline(
-            TopicRef<T> ref,
-            TopicOptions options,
-            Pipeline.Fragment<T> fragment
-        ) {
-            Objects.requireNonNull(fragment, "fragment");
-            return new TopicRegistration<>(
-                Objects.requireNonNull(ref, "ref"),
-                Objects.requireNonNull(options, "options"),
-                null,
-                new Builder.PendingFragmentHandler<>(fragment));
-        }
-
         public static <T> TopicRegistration<T> producerOnly(TopicRef<T> ref) {
             return new TopicRegistration<>(Objects.requireNonNull(ref, "ref"), null, null, null);
         }
@@ -847,7 +752,7 @@ public interface Varde extends AutoCloseable {
             return options != null;
         }
 
-        TopicRegistration<T> withOptions(TopicOptions updated) {
+        public TopicRegistration<T> withOptions(TopicOptions updated) {
             return new TopicRegistration<>(ref, updated, singleHandler, batchHandler);
         }
     }

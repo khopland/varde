@@ -44,8 +44,8 @@ public interface ClaimGate {
      * (including tasks whose payload failed to decode before reaching a handler), right before
      * decisions are committed and the next batch may be prefetched.
      *
-     * <p>Resource-bounding extensions (such as {@link NodeTaskLimit}) can release any remaining
-     * claim-scoped permits here without leaking them on decode failures.
+     * <p>Resource-bounding extensions can release any remaining claim-scoped permits here without
+     * leaking them on decode failures.
      *
      * @param claimed the number of rows that were claimed in the finished batch ({@code >= 1})
      */

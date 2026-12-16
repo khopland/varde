@@ -6,14 +6,19 @@ del_cancel AS (
     DELETE FROM varde.run_queue q
     USING cancel_in c
     WHERE q.task_id = c.id
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err, q.batch_id
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, c.err, q.batch_id,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins_cancel AS (
     INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
-    SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 2, d.claims, d.failures, d.err
+    SELECT d.task_id, d.created_at, ?, d.topic_id, d.identifier, 2, d.claims, d.failures, d.err,
+           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
     FROM del_cancel d
+    JOIN varde.topic t ON t.id = d.topic_id
+    WHERE t.cancelled_retention_days > 0
 ),
 dead_in AS (
     SELECT u.id, u.new_failures, u.err
@@ -23,7 +28,8 @@ del_dead AS (
     DELETE FROM varde.run_queue q
     USING dead_in d
     WHERE q.task_id = d.id
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err, q.batch_id
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, d.new_failures, d.err, q.batch_id,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins_dead AS (
     INSERT INTO varde.dead_letter (
@@ -32,10 +38,9 @@ ins_dead AS (
         parent_id, root_id, batch_id
     )
     SELECT d.task_id, d.topic_id, d.identifier, d.claims, d.new_failures,
-           d.created_at, ?, b.content_type, b.payload, b.headers, b.system_meta, d.err,
-           b.parent_id, b.root_id, d.batch_id
+           d.created_at, ?, d.content_type, d.payload, d.headers, d.system_meta, d.err,
+           d.parent_id, d.root_id, d.batch_id
     FROM del_dead d
-    JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
 ),
 %s
 UPDATE varde.run_queue q

@@ -10,8 +10,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicFamily;
@@ -185,10 +183,10 @@ public final class Feed<E> {
     }
 
     /**
-     * Routes each accepted entry to a payload-less {@link KeyTopic}, using {@code idFn} as both
-     * task identifier and dedup key.
+     * Routes each accepted entry to a key-only {@link Topic}{@code <Void>}, using {@code idFn} as
+     * both task identifier and dedup key.
      */
-    public Feed<E> to(KeyTopic topic, Function<? super E, String> idFn) {
+    public Feed<E> toKey(Topic<Void> topic, Function<? super E, String> idFn) {
         Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(idFn, "idFn");
         return toDraft(topic.ref(), entry -> {
@@ -219,11 +217,11 @@ public final class Feed<E> {
     }
 
     /**
-     * Routes each accepted entry to a {@link KeyTopicFamily} member selected by {@code keyFn},
-     * using {@code idFn} as both task identifier and dedup key.
+     * Routes each accepted entry to a key-only {@link TopicFamily} member selected by
+     * {@code keyFn}, using {@code idFn} as both task identifier and dedup key.
      */
     public <K> Feed<E> to(
-        KeyTopicFamily<K> family,
+        TopicFamily<K, Void> family,
         Function<? super E, K> keyFn,
         Function<? super E, String> idFn
     ) {
@@ -269,12 +267,6 @@ public final class Feed<E> {
         return toDraft(topic.ref(), mapper);
     }
 
-    /** Routes each accepted entry to zero or one custom {@link TaskDraft} targeting {@code topic}. */
-    public Feed<E> toDraft(KeyTopic topic, Function<? super E, @Nullable TaskDraft<Void>> mapper) {
-        Objects.requireNonNull(topic, "topic");
-        return toDraft(topic.ref(), mapper);
-    }
-
     /** Adds a dynamic router returning zero or more {@link TaskDraft}s per accepted entry. */
     public Feed<E> route(Routing<E> routing) {
         Objects.requireNonNull(routing, "routing");
@@ -287,8 +279,8 @@ public final class Feed<E> {
 
     /**
      * Adds a fluent dispatcher receiving each accepted entry and a {@link FeedSink} supporting
-     * {@link Topic}, {@link KeyTopic}, {@link TopicFamily#at(Object)}, and
-     * {@link KeyTopicFamily#at(Object)} pushes, replacements, coalescing, and delayed drafts.
+     * {@link Topic} and {@link TopicFamily#at(Object)} pushes, replacements, coalescing, and
+     * delayed drafts.
      */
     public Feed<E> dispatch(FeedDispatcher<E> dispatcher) {
         Objects.requireNonNull(dispatcher, "dispatcher");

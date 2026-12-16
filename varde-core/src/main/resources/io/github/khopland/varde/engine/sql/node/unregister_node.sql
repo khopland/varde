@@ -7,6 +7,12 @@ stop_node AS (
         expires_at = LEAST(expires_at, clk.ts)
     FROM clk
     WHERE id = ?
+),
+release_shards AS (
+    UPDATE varde.singular_shard
+    SET node_id     = NULL,
+        lease_until = '-infinity'
+    WHERE node_id = ?
 )
 UPDATE varde.run_queue
 SET state            = 0,

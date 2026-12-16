@@ -15,8 +15,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.steps.Mode;
-import io.github.khopland.varde.steps.Steps;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -74,7 +72,7 @@ class BoundHandlesAndChainingTest {
         try (Varde varde = newEngine()) {
             // Handles created BEFORE start() and BEFORE any handler is mounted (zero circular dependency)
             Topic<String> orders = varde.topic("bh-orders", String.class, fastOptions());
-            KeyTopic notifications = varde.keyTopic("bh-notify").withOptions(b -> b
+            Topic<Void> notifications = varde.keyTopic("bh-notify").withOptions(b -> b
                 .pollInterval(Duration.ofMillis(20))
                 .listeningPollInterval(Duration.ofMillis(50)));
 
@@ -132,8 +130,8 @@ class BoundHandlesAndChainingTest {
             assertThat(kc1).isNotNull();
             assertThat(kc2).isNotNull();
             assertThat(kc2.status()).isEqualTo(PushResult.Status.COALESCED);
-            notifications.pushAll(List.of("part-2", "part-3"));
-            notifications.replaceAll(List.of("part-2"));
+            notifications.pushKeys(List.of("part-2", "part-3"));
+            notifications.replaceKeys(List.of("part-2"));
             notifications.draft("part-4").header("k", "v").push();
 
             // Now mount handlers AFTER pushes are already queued
@@ -186,7 +184,7 @@ class BoundHandlesAndChainingTest {
                 .listeningPollInterval(Duration.ofSeconds(30))
                 .build();
             Topic<String> typed = varde.topic("bh-conn-typed", String.class, slowPoll);
-            KeyTopic keyed = varde.keyTopic("bh-conn-key", slowPoll);
+            Topic<Void> keyed = varde.keyTopic("bh-conn-key", slowPoll);
 
             varde.start();
             VardeEngine engine = (VardeEngine) varde;
@@ -219,11 +217,11 @@ class BoundHandlesAndChainingTest {
                 try (Connection conn = dataSource.getConnection()) {
                     conn.setAutoCommit(false);
                     Topic.ConnectionPusher<String> tp = typed.on(conn);
-                    KeyTopic.ConnectionPusher kp = keyed.on(conn);
+                    Topic.ConnectionPusher<Void> kp = keyed.on(conn);
 
                     tp.push("c-1", "one");
                     tp.draft("c-2", "two").header("tx", "yes").push();
-                    kp.pushAll(List.of("k-1", "k-2"));
+                    kp.pushKeys(List.of("k-1", "k-2"));
 
                     conn.commit();
                     tp.afterCommit();
@@ -243,7 +241,7 @@ class BoundHandlesAndChainingTest {
         try (Varde varde = newEngine()) {
             Topic<String> stepA = varde.topic("bh-chain-a", String.class, fastOptions());
             Topic<String> stepB = varde.topic("bh-chain-b", String.class, fastOptions());
-            KeyTopic stepC = varde.keyTopic("bh-chain-c", fastOptions());
+            Topic<Void> stepC = varde.keyTopic("bh-chain-c", fastOptions());
 
             varde.start();
 
@@ -304,77 +302,11 @@ class BoundHandlesAndChainingTest {
     }
 
     @Test
-    void scopedValueChainingInPipelineWithEachIsolatesParallelTasksAndRollsBackFailedSiblings() throws Exception {
-        try (Varde varde = newEngine()) {
-            TopicOptions batchOpts = TopicOptions.builder()
-                .concurrency(1)
-                .batchSize(10)
-                .pollInterval(Duration.ofMillis(20))
-                .listeningPollInterval(Duration.ofMillis(50))
-                .build();
-            Topic<String> ingress = varde.topic("bh-pipe-in", String.class, batchOpts);
-            Topic<String> egress = varde.topic("bh-pipe-out", String.class, fastOptions());
-
-            varde.start();
-
-            Map<String, Long> ingressIds = new ConcurrentHashMap<>();
-            Map<String, Long> egressParents = new ConcurrentHashMap<>();
-            Map<String, String> egressPayloads = new ConcurrentHashMap<>();
-            CountDownLatch egressDone = new CountDownLatch(3);
-            CountDownLatch filteredDone = new CountDownLatch(1);
-
-            try (VardeBinding _ = VardeBinding.of(
-                ingress.handlePipeline(p -> p
-                    .withEach(Mode.PARALLEL, Steps.each((task, _) -> {
-                        assertThat(TopicScope.isBound()).isTrue();
-                        assertThat(TopicScope.current()).isSameAs(task);
-                        ingressIds.put(task.identifier(), task.id());
-                        if ("drop-me".equals(task.identifier())) {
-                            egress.sameKey("should-never-commit");
-                            filteredDone.countDown();
-                            return Decision.filtered("not eligible");
-                        }
-                        return Decision.next(egress, "processed:" + task.payload());
-                    }))
-                ),
-                egress.handle(task -> {
-                    if (task.parentId() != null) {
-                        egressParents.put(task.identifier(), task.parentId());
-                    }
-                    egressPayloads.put(task.identifier(), task.payload() != null ? task.payload() : "");
-                    egressDone.countDown();
-                    return Decision.success();
-                })
-            )) {
-                ingress.pushAll(List.of(
-                    Topic.Entry.of("p-1", "a"),
-                    Topic.Entry.of("p-2", "b"),
-                    Topic.Entry.of("p-3", "c"),
-                    Topic.Entry.of("drop-me", "x")
-                ));
-
-                assertThat(egressDone.await(5, TimeUnit.SECONDS)).isTrue();
-                assertThat(filteredDone.await(5, TimeUnit.SECONDS)).isTrue();
-                Thread.sleep(100);
-
-                assertThat(egressPayloads).containsOnly(
-                    Map.entry("p-1", "processed:a"),
-                    Map.entry("p-2", "processed:b"),
-                    Map.entry("p-3", "processed:c")
-                );
-                assertThat(egressParents.get("p-1")).isEqualTo(ingressIds.get("p-1"));
-                assertThat(egressParents.get("p-2")).isEqualTo(ingressIds.get("p-2"));
-                assertThat(egressParents.get("p-3")).isEqualTo(ingressIds.get("p-3"));
-            }
-        }
-    }
-
-    @Test
     void explicitFromTaskEscapeHatchWorksAcrossThreadHopsAndCommitHooksBindScope() throws Exception {
         try (Varde varde = newEngine()) {
             Topic<String> source = varde.topic("bh-escape-src", String.class, fastOptions());
             Topic<String> dest = varde.topic("bh-escape-dst", String.class, fastOptions());
-            KeyTopic hookDest = varde.keyTopic("bh-escape-hook", fastOptions());
+            Topic<Void> hookDest = varde.keyTopic("bh-escape-hook", fastOptions());
 
             varde.start();
 
@@ -433,7 +365,7 @@ class BoundHandlesAndChainingTest {
     void sameKeyAndDecisionNextFailFastOutsideTopicScope() {
         try (Varde varde = newEngine()) {
             Topic<String> t = varde.topic("bh-outside-t", String.class);
-            KeyTopic k = varde.keyTopic("bh-outside-k");
+            Topic<Void> k = varde.keyTopic("bh-outside-k");
 
             assertThat(TopicScope.isBound()).isFalse();
             assertThat(TopicScope.current()).isNull();
@@ -518,7 +450,7 @@ class BoundHandlesAndChainingTest {
     void batchHandlerCanScopePerTaskWithTopicScopeRun() throws Exception {
         try (Varde varde = newEngine()) {
             Topic<String> batchIn = varde.topic("bh-batch-in", String.class, fastOptions());
-            KeyTopic batchOut = varde.keyTopic("bh-batch-out", fastOptions());
+            Topic<Void> batchOut = varde.keyTopic("bh-batch-out", fastOptions());
             varde.start();
 
             Map<String, Long> parentByKey = new ConcurrentHashMap<>();

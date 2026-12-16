@@ -48,6 +48,7 @@ final class NodeLeaseStore {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, nodeId);
+            ps.setLong(4, nodeId);
             return ps.executeUpdate();
         }
     }

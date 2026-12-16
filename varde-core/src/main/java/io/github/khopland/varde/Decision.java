@@ -45,7 +45,7 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
      *
      * @throws IllegalStateException if called outside an active {@link TopicScope}
      */
-    static Decision next(KeyTopic topic) {
+    static Decision next(Topic<Void> topic) {
         Objects.requireNonNull(topic, "topic").sameKey();
         return SUCCESS;
     }
@@ -56,7 +56,7 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
      *
      * @throws IllegalStateException if called outside an active {@link TopicScope}
      */
-    static Decision next(KeyTopic topic, String identifier) {
+    static Decision next(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic").from(TopicScope.requireCurrent()).push(identifier);
         return SUCCESS;
     }

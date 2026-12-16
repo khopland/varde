@@ -73,7 +73,7 @@ class BackgroundFusionTest {
     @BeforeEach
     void cleanTables() throws SQLException {
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-            st.execute("TRUNCATE varde.run_queue, varde.node, varde.dead_letter, varde.task_outcome, varde.task_body");
+            st.execute("TRUNCATE varde.run_queue, varde.singular_shard, varde.node, varde.dead_letter, varde.task_outcome");
         }
     }
 
@@ -353,8 +353,7 @@ class BackgroundFusionTest {
             assertThat(res.requeued()).isEqualTo(2);
 
             assertThat(row(raw, completes.taskId())).isNull();
-            assertThat(outcome(raw, completes.taskId())).isEqualTo((short) 1);
-            assertThat(outcome(raw, crashCompletes.taskId())).isEqualTo((short) 1);
+            assertThat(row(raw, crashCompletes.taskId())).isNull();
             assertThat(scalar(raw, "SELECT count(*)::text FROM varde.dead_letter")).isEqualTo("0");
             assertThat(scalar(raw, "SELECT state || '|' || node_id || '|' || claims FROM varde.run_queue WHERE task_id = " + reclaimed.taskId()))
                 .isEqualTo("1|" + live + "|" + (reclaimed.claimToken() + 1));
@@ -452,15 +451,10 @@ class BackgroundFusionTest {
         try (Statement st = conn.createStatement()) {
             for (short topic : new short[] { fifo, singular }) {
                 st.execute("""
-                    INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), now(), %d, 'p-' || g, 'text', '\\x616263'::bytea
+                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload)
+                    SELECT nextval('varde.task_id_seq'), now(), %d, %s, 'p-' || g, 0, now(), 'text', '\\x616263'::bytea
                     FROM generate_series(1, 2000) g
-                    """.formatted(topic));
-                st.execute("""
-                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, %s, identifier, 0, created_at
-                    FROM varde.task_body WHERE topic_id = %d
-                    """.formatted(topic == singular ? "(hashtext(identifier) & 63)::smallint" : "NULL", topic));
+                    """.formatted(topic, topic == singular ? "(hashtext('p-' || g) & 63)::smallint" : "NULL"));
             }
             st.execute("""
                 UPDATE varde.run_queue SET state = 1, node_id = %d, claims = 1
@@ -476,7 +470,6 @@ class BackgroundFusionTest {
                 """.formatted(fifo));
             st.execute("ANALYZE varde.run_queue");
             st.execute("ANALYZE varde.node");
-            st.execute("ANALYZE varde.task_body");
             st.execute("SET plan_cache_mode = 'force_generic_plan'");
         }
     }

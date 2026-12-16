@@ -32,11 +32,10 @@ crashed_dl AS (
     )
     SELECT
         d.task_id, d.topic_id, d.identifier, d.claims, d.failures,
-        d.created_at, (SELECT c.tx_now FROM clk c), b.content_type, b.payload, b.headers, b.system_meta,
+        d.created_at, (SELECT c.tx_now FROM clk c), d.content_type, d.payload, d.headers, d.system_meta,
         'Exceeded maximum claim limit (suspected crash loop)',
-        b.parent_id, b.root_id, d.batch_id
+        d.parent_id, d.root_id, d.batch_id
     FROM crashed d
-    JOIN varde.task_body b ON b.created_at = d.created_at AND b.id = d.task_id
     RETURNING topic_id
 ),
 %s,

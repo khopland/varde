@@ -46,22 +46,33 @@ public record Retention(
     private static final Duration DEFAULT_OUTCOME = Duration.ofDays(7);
 
     private static final Retention DEFAULTS = new Retention(
-        DEFAULT_OUTCOME, DEFAULT_OUTCOME, DEFAULT_OUTCOME, DEFAULT_OUTCOME, DEFAULT_OUTCOME, null);
+        Duration.ZERO, DEFAULT_OUTCOME, DEFAULT_OUTCOME, DEFAULT_OUTCOME, DEFAULT_OUTCOME, null);
+
+    private static final Retention NONE = new Retention(
+        Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ZERO, null);
 
     public Retention {
-        requireDays(succeeded, "succeeded");
-        requireDays(filtered, "filtered");
-        requireDays(cancelled, "cancelled");
-        requireDays(expired, "expired");
-        requireDays(discarded, "discarded");
+        requireOutcomeDays(succeeded, "succeeded");
+        requireOutcomeDays(filtered, "filtered");
+        requireOutcomeDays(cancelled, "cancelled");
+        requireOutcomeDays(expired, "expired");
+        requireOutcomeDays(discarded, "discarded");
         if (deadLetters != null) {
-            requireDays(deadLetters, "deadLetters");
+            requireDeadLetterDays(deadLetters, "deadLetters");
         }
     }
 
-    /** Every outcome kept 7 days; dead letters kept until revived or discarded. */
+    /**
+     * Succeeded outcomes are not recorded ({@link Duration#ZERO}); non-success outcomes
+     * (filtered, cancelled, expired, discarded) are kept 7 days; dead letters kept until revived or discarded.
+     */
     public static Retention defaults() {
         return DEFAULTS;
+    }
+
+    /** Do not record any completion outcomes; dead letters kept until revived or discarded. */
+    public static Retention none() {
+        return NONE;
     }
 
     /** Every outcome kept for {@code outcomes}; dead letters kept until revived or discarded. */
@@ -116,7 +127,17 @@ public record Retention(
         return max;
     }
 
-    private static void requireDays(Duration d, String name) {
+    private static void requireOutcomeDays(Duration d, String name) {
+        Objects.requireNonNull(d, name);
+        if (d.isNegative()) {
+            throw new IllegalArgumentException(name + " retention must be >= 0 days, was " + d);
+        }
+        if (!d.equals(Duration.ofDays(d.toDays()))) {
+            throw new IllegalArgumentException(name + " retention must be whole days, was " + d);
+        }
+    }
+
+    private static void requireDeadLetterDays(Duration d, String name) {
         Objects.requireNonNull(d, name);
         if (d.compareTo(Duration.ofDays(1)) < 0) {
             throw new IllegalArgumentException(name + " retention must be at least 1 day, was " + d);

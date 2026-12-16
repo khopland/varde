@@ -26,7 +26,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
-import io.github.khopland.varde.KeyTopic;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -799,8 +798,16 @@ final class FlowContext implements Flow, StepRunner {
                 ? null
                 : encode("publish " + key.name(), value, CheckpointValues.Declared.exact(key.valueType().type()));
             Instant now = rt.now();
-            record(position, EventKind.STATE, key.name(), CheckpointValues.voidResult(), 0,
-                conn -> rt.flowStore().writeState(conn, runId, key.name(), state, now));
+            try {
+                if (!rt.flowStore().fencedPublishState(runId, activation.activation(), activation.generation(),
+                    branchPath, position, key.name(), state, now)) {
+                    throw abort(fenceLost(key.name()));
+                }
+            } catch (SQLException e) {
+                throw abort(new VardeException("Failed to record " + EventKind.STATE.describe(key.name())
+                    + " of run " + runId, e));
+            }
+            recorded();
         } finally {
             exit();
         }
@@ -817,7 +824,7 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     @Override
-    public PushResult push(KeyTopic topic, String identifier) {
+    public PushResult push(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
         return push(TaskDraft.of(topic.ref(), identifier, null));
     }
@@ -829,7 +836,7 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     @Override
-    public PushResult replace(KeyTopic topic, String identifier) {
+    public PushResult replace(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
         return push(TaskDraft.builder(topic.ref(), identifier).replace().build());
     }
@@ -841,7 +848,7 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     @Override
-    public PushResult coalesce(KeyTopic topic, String identifier) {
+    public PushResult coalesce(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
         return push(TaskDraft.builder(topic.ref(), identifier).coalesce().build());
     }
@@ -985,6 +992,20 @@ final class FlowContext implements Flow, StepRunner {
         FlowStore store = rt.flowStore();
         Instant now = rt.now();
         NewEntry first = entries.getFirst();
+        if (extra == null && entries.size() == 1) {
+            try {
+                if (!store.fencedInsertEvent(runId, activation.activation(), activation.generation(), branchPath,
+                    first.seq(), first.kind(), first.name(), first.status(), first.value(), first.error(),
+                    first.durationMs(), now)) {
+                    throw abort(fenceLost(first.name()));
+                }
+            } catch (SQLException e) {
+                throw abort(new VardeException("Failed to record " + first.kind().describe(first.name()) + " of run "
+                    + runId, e));
+            }
+            recorded();
+            return;
+        }
         try (Connection conn = store.dataSource().getConnection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
@@ -1668,30 +1689,14 @@ final class FlowContext implements Flow, StepRunner {
                                 CheckpointValues.Stored value, long durationMs) {
         FlowStore store = rt.flowStore();
         Instant now = rt.now();
-        try (Connection conn = store.dataSource().getConnection()) {
-            boolean autoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                if (!store.fence(conn, runId, activation.activation(), now)) {
-                    conn.rollback();
-                    throw abort(fenceLost(name));
-                }
-                store.insertEvent(conn, runId, activation.generation(), targetBranch, position, kind, name,
-                    (short) 0, value, null, durationMs, now);
-                conn.commit();
-            } catch (RuntimeException | Error e) {
-                rollbackQuietly(conn, e);
-                throw e;
-            } catch (SQLException e) {
-                rollbackQuietly(conn, e);
-                throw abort(new CheckpointException("Failed to record compensation '" + name + "' at position "
-                    + position + " of run " + runId, e));
-            } finally {
-                restoreAutoCommit(conn, autoCommit);
+        try {
+            if (!store.fencedInsertEvent(runId, activation.activation(), activation.generation(), targetBranch,
+                position, kind, name, (short) 0, value, null, durationMs, now)) {
+                throw abort(fenceLost(name));
             }
         } catch (SQLException e) {
-            throw abort(new CheckpointException("Failed to open connection to record compensation '" + name
-                + "' at position " + position + " of run " + runId, e));
+            throw abort(new CheckpointException("Failed to record compensation '" + name + "' at position "
+                + position + " of run " + runId, e));
         }
         if (hooks.crashAfterWrite(def.name(), activation.businessKey())) {
             throw abort(ActivationExit.crash());

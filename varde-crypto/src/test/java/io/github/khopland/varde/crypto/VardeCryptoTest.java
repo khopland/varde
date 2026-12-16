@@ -25,8 +25,6 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.TestTask;
-import io.github.khopland.varde.steps.Pipeline;
-import io.github.khopland.varde.steps.TaskKey;
 
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -65,6 +63,7 @@ class VardeCryptoTest {
                 .nodeLease(Duration.ofSeconds(2))
                 .topic(VardeCrypto.wireTopic(CUSTOMER_TOPIC), TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
+                    .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                     .concurrency(4)
                     .batchSize(2)
                     .pollInterval(Duration.ofMillis(20))
@@ -131,23 +130,31 @@ class VardeCryptoTest {
                 assertThat(received.getFirst().payload().fullName()).isEqualTo("Jane Doe");
                 assertThat(received.getFirst().sensitiveHeaders()).containsEntry("email", "jane.doe@example.com");
 
-                // Verify ZERO plaintext PII (including subjectId!) exists in varde.task_body OR varde.crypto_key
+                // Verify ZERO plaintext PII (including subjectId!) exists in varde.task_outcome OR varde.crypto_key
                 try (Connection conn = db.dataSource().getConnection();
                      Statement st = conn.createStatement()) {
-                    try (ResultSet rs = st.executeQuery("SELECT identifier, encode(payload, 'escape'), headers::text FROM varde.task_body")) {
-                        int rows = 0;
-                        while (rs.next()) {
-                            rows++;
-                            assertThat(rs.getString(1)).startsWith("tok:").doesNotContain("11223344556");
-                            assertThat(rs.getString(2))
-                                .doesNotContain("subj-jane")
-                                .doesNotContain("Jane Doe")
-                                .doesNotContain("11223344556")
-                                .doesNotContain("example.com");
-                            assertThat(rs.getString(3)).doesNotContain("example.com");
+                    long outcomeDeadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                    int rows = 0;
+                    while (System.nanoTime() < outcomeDeadline) {
+                        rows = 0;
+                        try (ResultSet rs = st.executeQuery("SELECT identifier, encode(payload, 'escape'), headers::text FROM varde.task_outcome")) {
+                            while (rs.next()) {
+                                rows++;
+                                assertThat(rs.getString(1)).startsWith("tok:").doesNotContain("11223344556");
+                                assertThat(rs.getString(2))
+                                    .doesNotContain("subj-jane")
+                                    .doesNotContain("Jane Doe")
+                                    .doesNotContain("11223344556")
+                                    .doesNotContain("example.com");
+                                assertThat(rs.getString(3)).doesNotContain("example.com");
+                            }
                         }
-                        assertThat(rows).isEqualTo(6);
+                        if (rows == 6) {
+                            break;
+                        }
+                        Thread.sleep(20);
                     }
+                    assertThat(rows).isEqualTo(6);
                     try (ResultSet rs = st.executeQuery("SELECT subject_hash, kek_id, octet_length(wrapped_key) FROM varde.crypto_key")) {
                         int keys = 0;
                         while (rs.next()) {
@@ -234,9 +241,8 @@ class VardeCryptoTest {
     }
 
     @Test
-    void batchHandlerRunsAPlaintextPipelineOnAnEncryptedTopicAndDecidesTasksItCannotOpen() throws Exception {
+    void batchHandlerRunsAPlaintextBatchOnAnEncryptedTopicAndDecidesTasksItCannotOpen() throws Exception {
         TopicRef<CustomerPayload> customerBatch = TopicRef.of("customer-batch", CustomerPayload.class);
-        TaskKey<String> subject = TaskKey.of("subject");
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             PostgresKeyStore keyStore = new PostgresKeyStore(db.dataSource(), KeyWrapper.aesGcm(KEK_1), SUBJECT_HASH_KEY);
             PostgresKeyStore.migrate(db.dataSource());
@@ -245,31 +251,33 @@ class VardeCryptoTest {
             List<String> seen = new CopyOnWriteArrayList<>();
             List<Integer> batchSizes = new CopyOnWriteArrayList<>();
             // Written against the logical payload type, exactly as it would be for a plaintext topic.
-            Pipeline<CustomerPayload> pipeline = Pipeline.<CustomerPayload>builder()
-                .withBatch((tasks, supplement) -> {
-                    batchSizes.add(tasks.size());
-                    return Map.of();
-                })
-                .provideEach(subject, task -> VardeCrypto.decrypted(task).subjectId())
-                .requireEach(subject, (task, subjectId) -> {
+            io.github.khopland.varde.BatchHandler<CustomerPayload> batchHandler = tasks -> {
+                batchSizes.add(tasks.size());
+                Map<Long, Decision> out = new java.util.LinkedHashMap<>();
+                for (var task : tasks) {
+                    VardeCrypto.DecryptedTask<CustomerPayload> decrypted = VardeCrypto.decrypted(task);
+                    String subjectId = decrypted.subjectId();
                     CustomerPayload payload = Objects.requireNonNull(task.payload());
                     if (payload.amountCents() < 0) {
-                        throw new IllegalStateException("Negative amount for " + payload.nationalId() + " " + payload.fullName());
+                        out.put(task.id(), Decision.deadLetter(
+                            new IllegalStateException("Negative amount for " + payload.nationalId() + " " + payload.fullName())));
+                    } else if (payload.amountCents() == 0) {
+                        out.put(task.id(), Decision.deadLetter(
+                            new IllegalArgumentException("Invalid national id " + payload.nationalId())));
+                    } else {
+                        assertThat(task.identifier()).startsWith("tok:");
+                        seen.add(subjectId + "|" + decrypted.rawIdentifier() + "|" + payload.amountCents()
+                            + "|" + decrypted.sensitiveHeaders().get("email"));
+                        out.put(task.id(), Decision.success());
                     }
-                    if (payload.amountCents() == 0) {
-                        return Decision.deadLetter(new IllegalArgumentException("Invalid national id " + payload.nationalId()));
-                    }
-                    VardeCrypto.DecryptedTask<CustomerPayload> decrypted = VardeCrypto.decrypted(task);
-                    assertThat(task.identifier()).startsWith("tok:");
-                    seen.add(subjectId + "|" + decrypted.rawIdentifier() + "|" + payload.amountCents()
-                        + "|" + decrypted.sensitiveHeaders().get("email"));
-                    return Decision.success();
-                })
-                .build();
+                }
+                return out;
+            };
 
             Varde varde = Varde.builder(db.dataSource())
                 .migrateSchema(false)
                 .managePartitions(false)
+                .defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .heartbeatInterval(Duration.ofMillis(100))
                 .nodeLease(Duration.ofSeconds(2))
                 .topicBatch(VardeCrypto.wireTopic(customerBatch), TopicOptions.builder()
@@ -277,7 +285,7 @@ class VardeCryptoTest {
                     .concurrency(1)
                     .batchSize(16)
                     .pollInterval(Duration.ofMillis(20))
-                    .build(), crypto.decryptingBatchHandler(customerBatch, pipeline))
+                    .build(), crypto.decryptingBatchHandler(customerBatch, batchHandler))
                 .build();
 
             // Everything is queued before the node starts so it arrives as one batch.

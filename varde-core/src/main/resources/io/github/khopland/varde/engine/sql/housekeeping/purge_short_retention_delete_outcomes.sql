@@ -10,4 +10,3 @@ WITH doomed AS (
 DELETE FROM varde.task_outcome o
 USING doomed d
 WHERE o.completed_at = d.completed_at AND o.task_id = d.task_id
-RETURNING o.task_id, o.created_at

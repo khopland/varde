@@ -17,7 +17,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.VardeException;
 
@@ -26,13 +25,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * A {@link CursorSource} whose partitions change dynamically at runtime — either driven by a
- * {@link Supplier} of active partition keys or coupled directly to a {@link TopicFamily} or
- * {@link KeyTopicFamily}.
+ * A {@link CursorSource} whose partitions change dynamically at runtime, either driven by a
+ * {@link Supplier} of active partition keys or coupled directly to a {@link TopicFamily}.
  *
- * <p>When coupled to a {@link TopicFamily} or {@link KeyTopicFamily}, activating a key on the
- * family automatically opens and starts reading its feed partition, and deactivating the key stops
- * reading and closes its child source — without duplicating key loops or restarting the feed.
+ * <p>When coupled to a {@link TopicFamily}, activating a key on the family automatically opens and
+ * starts reading its feed partition, and deactivating the key stops reading and closes its child
+ * source without duplicating key loops or restarting the feed.
  *
  * <pre>{@code
  * PartitionedSource<Year, InvoiceEvent, Long> source = PartitionedSource.dynamic(
@@ -156,25 +154,6 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
      */
     public static <K, E, C> PartitionedSource<K, E, C> dynamic(
         TopicFamily<K, ?> family,
-        Function<K, CursorSource<E, C>> sourceFactory
-    ) {
-        Objects.requireNonNull(family, "family");
-        return new PartitionedSource<>(
-            family::activeKeys,
-            family::onActiveKeysChanged,
-            null,
-            Objects.requireNonNull(sourceFactory, "sourceFactory"),
-            PartitionedSource::defaultPartitionName
-        );
-    }
-
-    /**
-     * Creates a dynamic partitioned source coupled directly to {@code family}: active partitions
-     * track {@link KeyTopicFamily#activeKeys()} and react immediately to
-     * {@link KeyTopicFamily#onActiveKeysChanged(Consumer)}.
-     */
-    public static <K, E, C> PartitionedSource<K, E, C> dynamic(
-        KeyTopicFamily<K> family,
         Function<K, CursorSource<E, C>> sourceFactory
     ) {
         Objects.requireNonNull(family, "family");

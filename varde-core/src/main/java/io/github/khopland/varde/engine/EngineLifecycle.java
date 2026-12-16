@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -17,6 +18,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
@@ -44,13 +46,14 @@ final class EngineLifecycle {
     }
 
     void registerInMemory(Varde.TopicRegistration<?> registration) {
-        String name = registration.ref().name();
-        if (engine.registrations.putIfAbsent(name, registration) != null) {
+        Varde.TopicRegistration<?> resolved = engine.applyDefaultRetention(registration);
+        String name = resolved.ref().name();
+        if (engine.registrations.putIfAbsent(name, resolved) != null) {
             throw new IllegalArgumentException("Duplicate topic registration: " + name);
         }
-        if (engine.isWorkerEnabled(registration)) {
+        if (engine.isWorkerEnabled(resolved)) {
             engine.enabledWorkerTopics.add(name);
-            TopicOptions opts = registration.options();
+            TopicOptions opts = resolved.options();
             if (opts != null) {
                 engine.activeWorkerTopicOptions.put(name, opts);
             }
@@ -64,10 +67,9 @@ final class EngineLifecycle {
             : engine.protocol.getOrCreateTopic(conn, reg.ref().name());
     }
 
-    @SuppressWarnings("unchecked")
     <T> void mountTopic(Varde.TopicRegistration<T> registration) {
         Objects.requireNonNull(registration, "registration");
-        Varde.TopicRegistration<T> bound = (Varde.TopicRegistration<T>) engine.batchContextBinder.apply(registration);
+        Varde.TopicRegistration<T> bound = engine.applyDefaultRetention(registration);
         String name = bound.ref().name();
 
         engine.topicLifecycleLock.lock();
@@ -431,6 +433,25 @@ final class EngineLifecycle {
             }
         }
 
+        List<BatchContextRegistration<?>> matchingContexts = new ArrayList<>();
+        if (!engine.batchContexts.isEmpty()) {
+            Map<Class<?>, String> boundBy = new HashMap<>();
+            for (BatchContextRegistration<?> ctxReg : engine.batchContexts) {
+                if (!ctxReg.appliesTo(topicName, options)) {
+                    continue;
+                }
+                for (Class<?> type : ctxReg.types()) {
+                    String existing = boundBy.putIfAbsent(type, ctxReg.name());
+                    if (existing != null) {
+                        throw new IllegalStateException(
+                            "Duplicate BatchContext binding for " + type.getName() + " on topic '" + topicName
+                                + "' (registered by '" + existing + "' and '" + ctxReg.name() + "')");
+                    }
+                }
+                matchingContexts.add(ctxReg);
+            }
+        }
+
         TaskHandler<T> effectiveSingle = wrapSingleHandler(reg.singleHandler(), taskInterceptors);
         BatchHandler<T> effectiveBatch = wrapBatchHandler(reg.batchHandler(), batchInterceptors);
         TopicWorker<T> worker = new TopicWorker<>(
@@ -441,7 +462,8 @@ final class EngineLifecycle {
             effectiveSingle,
             effectiveBatch,
             codec,
-            List.copyOf(claimGates)
+            List.copyOf(claimGates),
+            matchingContexts.toArray(BatchContextRegistration<?>[]::new)
         );
         engine.workersByTopicId.put(topicId, worker);
         worker.start();

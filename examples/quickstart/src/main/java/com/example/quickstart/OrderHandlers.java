@@ -1,18 +1,42 @@
 package com.example.quickstart;
 
 import java.sql.PreparedStatement;
+import java.time.Year;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.Task;
 
 import org.springframework.stereotype.Component;
 
 /**
- * Worker handler running on Java 25 virtual threads (holding no DB connection during business logic),
- * committing domain state changes atomically with task completion via {@code task.onCommit(...)}.
+ * Worker handlers running on Java 25 virtual threads (holding no DB connection during business
+ * logic), committing domain state changes atomically with task completion via {@code task.onCommit}
+ * and chaining downstream tasks via {@code ScopedValue}-backed {@code TopicScope} handles.
  */
 @Component
 public class OrderHandlers {
+
+    private final KeyTopic orderNotification;
+    private final KeyTopicFamily<Year> yearlyArchive;
+    private final List<String> notificationsSent = new CopyOnWriteArrayList<>();
+    private final List<String> archivedOrders = new CopyOnWriteArrayList<>();
+
+    public OrderHandlers(KeyTopic orderNotification, KeyTopicFamily<Year> yearlyArchive) {
+        this.orderNotification = orderNotification;
+        this.yearlyArchive = yearlyArchive;
+    }
+
+    public List<String> notificationsSent() {
+        return notificationsSent;
+    }
+
+    public List<String> archivedOrders() {
+        return archivedOrders;
+    }
 
     public Decision handleOrderFulfillment(Task<Topics.OrderPlaced> task) {
         Topics.OrderPlaced order = task.payload();
@@ -24,6 +48,19 @@ public class OrderHandlers {
                 ps.executeUpdate();
             }
         });
+        // Automatically staged onto the current task via TopicScope — commits atomically with full lineage!
+        orderNotification.sameKey();
+        yearlyArchive.at(Year.now()).push(order.orderId());
+        return Decision.success();
+    }
+
+    public Decision handleOrderNotification(Task<Void> task) {
+        notificationsSent.add(task.identifier());
+        return Decision.success();
+    }
+
+    public Decision handleYearlyArchive(Year year, Task<Void> task) {
+        archivedOrders.add(year + ":" + task.identifier());
         return Decision.success();
     }
 }

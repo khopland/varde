@@ -5,6 +5,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdminObserver;
+import io.github.khopland.varde.VardeBinding;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
@@ -105,8 +106,12 @@ public class VardeAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public VardeLifecycle vardeLifecycle(Varde varde, VardeProperties properties) {
-        return new VardeLifecycle(varde, properties.isAutoStart());
+    public VardeLifecycle vardeLifecycle(
+        Varde varde,
+        VardeProperties properties,
+        ObjectProvider<VardeBinding> bindings
+    ) {
+        return new VardeLifecycle(varde, properties.isAutoStart(), bindings);
     }
 
     @Configuration(proxyBeanMethods = false)

@@ -425,6 +425,28 @@ public final class VardeEngine implements Varde {
         });
     }
 
+    /**
+     * Dispatches a topic family key change to local family listeners and broadcasts it to peer nodes.
+     * Used by administrative surfaces (such as {@code varde-ui}) that mutate {@code varde.topic_family_key}
+     * directly rather than through a typed {@code TopicFamily} handle.
+     */
+    public void dispatchFamilyChange(TopicFamilySync.Action action, String familyName, String keyValue) {
+        TopicFamilySync.Notification note = new TopicFamilySync.Notification(0L, action, familyName, keyValue);
+        for (Consumer<TopicFamilySync.Notification> listener : familyListeners) {
+            try {
+                listener.accept(note);
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                log.warn("Topic family listener failed for {}:{}: {}", note.familyName(), note.keyValue(), t.getMessage());
+            }
+        }
+        if (isLifecycleActive()) {
+            notifyFamilyChange(action, familyName, keyValue);
+        }
+    }
+
     boolean isWorkerEnabled(TopicRegistration<?> reg) {
         if (!processingEnabled || !reg.hasWorker()) {
             return false;

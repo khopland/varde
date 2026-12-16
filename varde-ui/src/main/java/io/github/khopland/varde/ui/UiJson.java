@@ -21,6 +21,39 @@ final class UiJson {
         boolean paused
     ) {}
 
+    record FamilyKeyRow(String key, boolean active, java.time.Instant updatedAt) {}
+
+    record FamilyRow(String name, List<FamilyKeyRow> keys) {}
+
+    static String families(List<FamilyRow> rows) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < rows.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            FamilyRow f = rows.get(i);
+            List<String> activeKeys = f.keys().stream()
+                .filter(FamilyKeyRow::active)
+                .map(FamilyKeyRow::key)
+                .toList();
+            sb.append("{\"name\":").append(quote(f.name()))
+                .append(",\"activeKeys\":").append(stringList(activeKeys))
+                .append(",\"keys\":[");
+            for (int j = 0; j < f.keys().size(); j++) {
+                if (j > 0) {
+                    sb.append(',');
+                }
+                FamilyKeyRow k = f.keys().get(j);
+                sb.append("{\"key\":").append(quote(k.key()))
+                    .append(",\"active\":").append(k.active())
+                    .append(",\"updatedAt\":").append(quote(k.updatedAt().toString()))
+                    .append('}');
+            }
+            sb.append("]}");
+        }
+        return sb.append(']').toString();
+    }
+
     static String health(VardeHealth h) {
         return "{\"status\":" + quote(h.status().name())
             + ",\"nodeId\":" + h.nodeId()

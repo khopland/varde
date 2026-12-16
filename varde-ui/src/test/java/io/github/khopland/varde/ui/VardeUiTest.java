@@ -8,11 +8,14 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.Year;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
@@ -20,6 +23,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdminObserver;
+import io.github.khopland.varde.VardeBinding;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -355,6 +359,68 @@ class VardeUiTest {
             assertThat(adminEvents.getFirst().action()).isEqualTo(VardeAdminObserver.Action.PAUSE);
             assertThat(adminEvents.getFirst().topic()).isEqualTo("ui+orders");
             assertThat(adminEvents.getFirst().affected()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void exposesRuntimeMountedTopicsAndTopicFamiliesWithActivationEndpoints() throws Exception {
+        KeyTopic runtimeTopic = ext.varde().keyTopic("ui-runtime-topic", TopicOptions.builder()
+            .concurrency(1)
+            .pollInterval(Duration.ofMillis(20))
+            .build());
+        KeyTopicFamily<Year> yearly = ext.varde().yearlyKeyTopic("ui-skattekort")
+            .options(TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build())
+            .keys(Year.of(2025));
+        List<String> processed = new CopyOnWriteArrayList<>();
+
+        try (VardeBinding _ = VardeBinding.of(
+            runtimeTopic.handle(id -> Decision.success()),
+            yearly.handle((year, task) -> {
+                processed.add(year + ":" + task.identifier());
+                return Decision.success();
+            })
+        );
+             VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+                 .port(0)
+                 .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
+                 .build()) {
+            ui.start();
+            String base = "http://127.0.0.1:" + ui.port();
+            HttpClient client = HttpClient.newHttpClient();
+
+            // 1) Runtime-mounted topic and family member topic appear in GET /api/topics
+            HttpResponse<String> topics = get(client, base + "/api/topics");
+            assertThat(topics.statusCode()).isEqualTo(200);
+            assertThat(topics.body())
+                .contains("\"name\":\"ui-runtime-topic\"")
+                .contains("\"name\":\"ui-skattekort-2025\"");
+
+            // 2) GET /api/families lists the family and its active key
+            HttpResponse<String> families = get(client, base + "/api/families");
+            assertThat(families.statusCode()).isEqualTo(200);
+            assertThat(families.body())
+                .contains("\"name\":\"ui-skattekort\"")
+                .contains("\"activeKeys\":[\"2025\"]");
+
+            // 3) POST activate mounts 2026 live on the engine and processes tasks pushed to it
+            HttpResponse<String> activated = post(client, base + "/api/families/ui-skattekort/keys/2026/activate");
+            assertThat(activated.statusCode()).isEqualTo(200);
+            assertThat(activated.body()).contains("\"activated\":true");
+            assertThat(yearly.activeKeys()).containsExactlyInAnyOrder(Year.of(2025), Year.of(2026));
+
+            yearly.at(Year.of(2026)).push("part-2026");
+            awaitTrue(() -> processed.contains("2026:part-2026"));
+
+            // 4) POST deactivate removes 2025 from activeKeys and updates GET /api/families
+            HttpResponse<String> deactivated = post(client, base + "/api/families/ui-skattekort/keys/2025/deactivate");
+            assertThat(deactivated.statusCode()).isEqualTo(200);
+            assertThat(deactivated.body()).contains("\"deactivated\":true");
+            assertThat(yearly.activeKeys()).containsExactly(Year.of(2026));
+
+            HttpResponse<String> afterDeactivate = get(client, base + "/api/families");
+            assertThat(afterDeactivate.body())
+                .contains("\"activeKeys\":[\"2026\"]")
+                .contains("\"key\":\"2025\",\"active\":false");
         }
     }
 

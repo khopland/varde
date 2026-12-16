@@ -17,7 +17,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Lightweight executable handle for a payload-less topic where only the task identifier (e.g.
- * {@code partsnummer} or reference key) matters, avoiding {@code Void}/{@code null} noise.
+ * {@code accountId} or reference key) matters, avoiding {@code Void}/{@code null} noise.
  *
  * <p>Obtained via {@link Varde#keyTopic(String)} without requiring a handler up front. Like
  * {@link Topic}, push methods automatically stage downstream tasks when called inside an active

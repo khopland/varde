@@ -128,11 +128,11 @@ class TopicFamilyTest {
         try (Varde varde = newEngine()) {
             varde.start();
 
-            TopicFamily<Year, String> beregneTopics = varde.yearlyTopic("tf-beregne", String.class)
+            TopicFamily<Year, String> computeTopics = varde.yearlyTopic("tf-compute", String.class)
                 .options(fastOptions())
                 .keys(Year.of(2025), Year.of(2026));
 
-            KeyTopicFamily<Year> reberegneTopics = varde.yearlyKeyTopic("tf-reberegne")
+            KeyTopicFamily<Year> recomputeTopics = varde.yearlyKeyTopic("tf-recompute")
                 .options(fastOptions())
                 .keys(Year.of(2025), Year.of(2026));
 
@@ -149,13 +149,13 @@ class TopicFamilyTest {
             CountDownLatch batchDone = new CountDownLatch(2);
 
             try (VardeBinding binding = VardeBinding.of(
-                beregneTopics.handlePipeline((year, p) -> p
+                computeTopics.handlePipeline((year, p) -> p
                     .withEach(Mode.PARALLEL, Steps.each((task, _) -> {
                         // ScopedValue TopicScope is active inside withEach: stages atomically with lineage
-                        reberegneTopics.at(year).push(task.identifier());
+                        recomputeTopics.at(year).push(task.identifier());
                         return Decision.success();
                     }))),
-                reberegneTopics.handle((year, task) -> {
+                recomputeTopics.handle((year, task) -> {
                     chainedTasks.computeIfAbsent(year, _ -> new CopyOnWriteArrayList<>()).add(task.identifier());
                     if (task.parentId() != null) {
                         parentIds.put(year, task.parentId());
@@ -178,13 +178,13 @@ class TopicFamilyTest {
                 })
             )) {
                 // Configuring or re-binding an already-bound family is rejected
-                assertThatThrownBy(() -> beregneTopics.keys(Year.of(2027)))
+                assertThatThrownBy(() -> computeTopics.keys(Year.of(2027)))
                     .isInstanceOf(IllegalStateException.class);
-                assertThatThrownBy(() -> beregneTopics.handle((y, t) -> Decision.success()))
+                assertThatThrownBy(() -> computeTopics.handle((y, t) -> Decision.success()))
                     .isInstanceOf(IllegalStateException.class);
 
-                PushResult p2025 = beregneTopics.at(Year.of(2025)).push("part-100", "calc-2025");
-                PushResult p2026 = beregneTopics.at(Year.of(2026)).push("part-200", "calc-2026");
+                PushResult p2025 = computeTopics.at(Year.of(2025)).push("acct-100", "calc-2025");
+                PushResult p2026 = computeTopics.at(Year.of(2026)).push("acct-200", "calc-2026");
                 assertThat(p2025).isNotNull();
                 assertThat(p2026).isNotNull();
 
@@ -194,8 +194,8 @@ class TopicFamilyTest {
                 assertThat(chainedDone.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThat(batchDone.await(5, TimeUnit.SECONDS)).isTrue();
 
-                assertThat(chainedTasks.get(Year.of(2025))).containsExactly("part-100");
-                assertThat(chainedTasks.get(Year.of(2026))).containsExactly("part-200");
+                assertThat(chainedTasks.get(Year.of(2025))).containsExactly("acct-100");
+                assertThat(chainedTasks.get(Year.of(2026))).containsExactly("acct-200");
                 assertThat(parentIds.get(Year.of(2025))).isEqualTo(p2025.taskId());
                 assertThat(rootIds.get(Year.of(2025))).isEqualTo(p2025.taskId());
                 assertThat(parentIds.get(Year.of(2026))).isEqualTo(p2026.taskId());

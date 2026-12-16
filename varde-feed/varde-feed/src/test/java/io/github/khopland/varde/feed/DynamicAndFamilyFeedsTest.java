@@ -181,31 +181,31 @@ class DynamicAndFamilyFeedsTest {
     @Test
     void dynamicPartitionedSourceCoupledToKeyTopicFamilyReactsToActivateAndDeactivate() {
         List<String> processed = new CopyOnWriteArrayList<>();
-        KeyTopicFamily<Year> beregne = ext.varde()
-            .yearlyKeyTopic("beregne")
+        KeyTopicFamily<Year> billing = ext.varde()
+            .yearlyKeyTopic("billing")
             .options(TopicOptions.builder().concurrency(1).batchSize(1).build())
             .keys(Year.of(2025));
 
         Map<Year, InMemorySource> sourcesByYear = new ConcurrentHashMap<>();
         sourcesByYear.put(Year.of(2025), new InMemorySource());
         sourcesByYear.put(Year.of(2027), new InMemorySource());
-        sourcesByYear.get(Year.of(2025)).append("pnr-1", "pnr-2");
-        sourcesByYear.get(Year.of(2027)).append("pnr-99");
+        sourcesByYear.get(Year.of(2025)).append("acct-1", "acct-2");
+        sourcesByYear.get(Year.of(2027)).append("acct-99");
 
-        try (VardeBinding _familyBinding = beregne.handleKey((year, id) -> {
+        try (VardeBinding _familyBinding = billing.handleKey((year, id) -> {
                 processed.add(year + ":" + id);
                 return Decision.success();
             })) {
 
             PartitionedSource<Year, String, Long> partitioned = PartitionedSource.dynamic(
-                beregne,
+                billing,
                 year -> sourcesByYear.computeIfAbsent(year, _y -> new InMemorySource())
             );
 
-            Feed<String> feed = Feed.of("skatt-yearly", partitioned)
-                .dispatch((pnr, sink) -> {
+            Feed<String> feed = Feed.of("invoices-yearly", partitioned)
+                .dispatch((acct, sink) -> {
                     Year year = partitioned.keyOf(sink.partition());
-                    sink.replace(beregne.at(year), pnr);
+                    sink.replace(billing.at(year), acct);
                 })
                 .pollInterval(Duration.ofSeconds(5));
 
@@ -213,30 +213,30 @@ class DynamicAndFamilyFeedsTest {
                 assertThat(sourcesByYear.get(Year.of(2025)).openCount.get()).isEqualTo(1);
                 assertThat(sourcesByYear.get(Year.of(2027)).openCount.get()).isZero();
 
-                pollFeed("skatt-yearly");
-                ext.tester().drainOnly(beregne.ref(Year.of(2025)));
-                assertThat(processed).containsExactly("2025:pnr-1", "2025:pnr-2");
+                pollFeed("invoices-yearly");
+                ext.tester().drainOnly(billing.ref(Year.of(2025)));
+                assertThat(processed).containsExactly("2025:acct-1", "2025:acct-2");
 
                 // Activating 2027 opens its child source and seeds its feed partition immediately
-                beregne.activate(Year.of(2027));
+                billing.activate(Year.of(2027));
                 assertThat(sourcesByYear.get(Year.of(2027)).openCount.get()).isEqualTo(1);
 
-                pollFeed("skatt-yearly");
-                ext.tester().drainOnly(beregne.ref(Year.of(2027)));
-                assertThat(processed).containsExactly("2025:pnr-1", "2025:pnr-2", "2027:pnr-99");
+                pollFeed("invoices-yearly");
+                ext.tester().drainOnly(billing.ref(Year.of(2027)));
+                assertThat(processed).containsExactly("2025:acct-1", "2025:acct-2", "2027:acct-99");
 
                 // Deactivating 2025 closes its child source and stops ingesting new 2025 entries
-                beregne.deactivate(Year.of(2025));
+                billing.deactivate(Year.of(2025));
                 assertThat(sourcesByYear.get(Year.of(2025)).closeCount.get()).isEqualTo(1);
                 assertThat(partitioned.isPartitionActive("2025")).isFalse();
 
-                sourcesByYear.get(Year.of(2025)).append("pnr-after-deactivate");
-                sourcesByYear.get(Year.of(2027)).append("pnr-100");
+                sourcesByYear.get(Year.of(2025)).append("acct-after-deactivate");
+                sourcesByYear.get(Year.of(2027)).append("acct-100");
                 ext.tester().advanceClock(Duration.ofSeconds(10));
-                pollFeed("skatt-yearly");
-                ext.tester().drainOnly(beregne.ref(Year.of(2027)));
+                pollFeed("invoices-yearly");
+                ext.tester().drainOnly(billing.ref(Year.of(2027)));
 
-                assertThat(processed).containsExactly("2025:pnr-1", "2025:pnr-2", "2027:pnr-99", "2027:pnr-100");
+                assertThat(processed).containsExactly("2025:acct-1", "2025:acct-2", "2027:acct-99", "2027:acct-100");
             }
         }
     }
@@ -246,37 +246,37 @@ class DynamicAndFamilyFeedsTest {
         List<String> processed = new CopyOnWriteArrayList<>();
         List<String> resetEvents = new CopyOnWriteArrayList<>();
 
-        KeyTopicFamily<Year> revurdering = ext.varde()
-            .yearlyKeyTopic("revurdering")
+        KeyTopicFamily<Year> reconcile = ext.varde()
+            .yearlyKeyTopic("reconcile")
             .options(TopicOptions.builder().concurrency(1).batchSize(1).build())
             .keys(Year.of(2026));
 
         InMemorySource src2026 = new InMemorySource();
         src2026.append("id-1", "id-2");
 
-        try (VardeBinding _familyBinding = revurdering.handleKey((year, id) -> {
+        try (VardeBinding _familyBinding = reconcile.handleKey((year, id) -> {
                 processed.add(year + ":" + id);
                 return Decision.success();
             })) {
 
             PartitionedSource<Year, String, Long> partitioned = PartitionedSource.dynamic(
-                revurdering,
+                reconcile,
                 _year -> src2026
             ).onReset((year, partition) -> {
                 resetEvents.add("source:" + year + "/" + partition);
                 // Purge pending tasks on the coupled topic when the feed resets
-                revurdering.at(year).cancelPending("id-1");
-                revurdering.at(year).cancelPending("id-2");
+                reconcile.at(year).cancelPending("id-1");
+                reconcile.at(year).cancelPending("id-2");
             });
 
-            Feed<String> feed = Feed.of("revurdering-feed", partitioned)
+            Feed<String> feed = Feed.of("reconcile-feed", partitioned)
                 .onReset(() -> resetEvents.add("feed:all"))
                 .onReset(p -> resetEvents.add("feed:" + p))
-                .dispatch((id, sink) -> sink.push(revurdering.at(partitioned.keyOf(sink.partition())), id))
+                .dispatch((id, sink) -> sink.push(reconcile.at(partitioned.keyOf(sink.partition())), id))
                 .pollInterval(Duration.ofSeconds(5));
 
             try (FeedHandle<String> handle = feeds.mount(feed)) {
-                pollFeed("revurdering-feed");
+                pollFeed("reconcile-feed");
                 assertThat(handle.status()).hasSize(1);
                 assertThat(handle.status().getFirst().cursor()).isEqualTo("2");
 
@@ -287,8 +287,8 @@ class DynamicAndFamilyFeedsTest {
                 assertThat(resetEvents).containsExactly("feed:all", "feed:2026", "source:2026/2026");
                 assertThat(handle.status().getFirst().cursor()).isEqualTo("0");
 
-                pollFeed("revurdering-feed");
-                ext.tester().drainOnly(revurdering.ref(Year.of(2026)));
+                pollFeed("reconcile-feed");
+                ext.tester().drainOnly(reconcile.ref(Year.of(2026)));
 
                 // Only the post-reset re-ingested tasks ran (the pre-reset ones were cancelled by onReset)
                 assertThat(processed).containsExactly("2026:id-1", "2026:id-2");

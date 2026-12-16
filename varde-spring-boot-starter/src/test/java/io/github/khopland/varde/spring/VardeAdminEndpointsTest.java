@@ -326,20 +326,20 @@ class VardeAdminEndpointsTest {
                 VardeAdminController controller = ctx.getBean(VardeAdminController.class);
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
-                mvc.perform(post("/varde/admin/topics/admin-demo/pause").principal(() -> "saksbehandler-42"))
+                mvc.perform(post("/varde/admin/topics/admin-demo/pause").principal(() -> "operator-42"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.paused").value(true));
 
-                mvc.perform(post("/varde/admin/topics/admin-demo/resume").principal(() -> "saksbehandler-42"))
+                mvc.perform(post("/varde/admin/topics/admin-demo/resume").principal(() -> "operator-42"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.resumed").value(true));
 
                 assertThat(audit).hasSize(2);
-                assertThat(audit.get(0).actor()).isEqualTo("saksbehandler-42");
+                assertThat(audit.get(0).actor()).isEqualTo("operator-42");
                 assertThat(audit.get(0).action()).isEqualTo(VardeAdminObserver.Action.PAUSE);
                 assertThat(audit.get(0).topic()).isEqualTo("admin-demo");
                 assertThat(audit.get(0).affected()).isEqualTo(1);
-                assertThat(audit.get(1).actor()).isEqualTo("saksbehandler-42");
+                assertThat(audit.get(1).actor()).isEqualTo("operator-42");
                 assertThat(audit.get(1).action()).isEqualTo(VardeAdminObserver.Action.RESUME);
                 assertThat(audit.get(1).affected()).isEqualTo(1);
             });

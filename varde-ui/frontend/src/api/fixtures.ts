@@ -363,12 +363,12 @@ const fixtureFlows: FlowRunDetail[] = [
 ];
 
 const fixtureFeeds: Record<string, FeedDetail> = {
-  'partsregister-hendelser': {
-    name: 'partsregister-hendelser',
+  'customer-events': {
+    name: 'customer-events',
     paused: false,
     partitions: [
       {
-        feedName: 'partsregister-hendelser',
+        feedName: 'customer-events',
         partitionKey: 'p-0',
         cursor: 'seq:9841205',
         ownerNode: 'varde-worker-eu-01',
@@ -381,7 +381,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         updatedAt: iso(-1),
       },
       {
-        feedName: 'partsregister-hendelser',
+        feedName: 'customer-events',
         partitionKey: 'p-1',
         cursor: 'seq:9840998',
         ownerNode: 'varde-worker-eu-02',
@@ -397,7 +397,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
     replays: [
       {
         id: 7,
-        feedName: 'partsregister-hendelser',
+        feedName: 'customer-events',
         partitionKey: 'p-0',
         fromCursor: 'seq:9800000',
         toCursor: 'seq:9810000',
@@ -409,17 +409,17 @@ const fixtureFeeds: Record<string, FeedDetail> = {
       },
     ],
     history: [
-      { id: 101, feedName: 'partsregister-hendelser', partitionKey: 'p-0', cursor: 'seq:9841205', itemsCount: 142, recordedAt: iso(-5) },
-      { id: 100, feedName: 'partsregister-hendelser', partitionKey: 'p-1', cursor: 'seq:9840998', itemsCount: 98, recordedAt: iso(-12) },
-      { id: 99, feedName: 'partsregister-hendelser', partitionKey: 'p-0', cursor: 'seq:9841063', itemsCount: 155, recordedAt: iso(-65) },
+      { id: 101, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841205', itemsCount: 142, recordedAt: iso(-5) },
+      { id: 100, feedName: 'customer-events', partitionKey: 'p-1', cursor: 'seq:9840998', itemsCount: 98, recordedAt: iso(-12) },
+      { id: 99, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841063', itemsCount: 155, recordedAt: iso(-65) },
     ],
   },
-  'skatteinfo-oppdateringer': {
-    name: 'skatteinfo-oppdateringer',
+  'billing-updates': {
+    name: 'billing-updates',
     paused: true,
     partitions: [
       {
-        feedName: 'skatteinfo-oppdateringer',
+        feedName: 'billing-updates',
         partitionKey: 'default',
         cursor: '2026-04-20T09:15:00Z#441',
         ownerNode: null,
@@ -434,7 +434,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
     ],
     replays: [],
     history: [
-      { id: 88, feedName: 'skatteinfo-oppdateringer', partitionKey: 'default', cursor: '2026-04-20T09:15:00Z#441', itemsCount: 24, recordedAt: iso(-310) },
+      { id: 88, feedName: 'billing-updates', partitionKey: 'default', cursor: '2026-04-20T09:15:00Z#441', itemsCount: 24, recordedAt: iso(-310) },
     ],
   },
 };

@@ -82,8 +82,8 @@ class VardeAdminObserverTest {
             assertThat(pauseEvt.occurredAt()).isNotNull();
 
             // Second pause affects 0 rows but is still recorded
-            assertThat(admin.withActor("saksbehandler-1").pause(topic)).isFalse();
-            assertThat(events.getLast().actor()).isEqualTo("saksbehandler-1");
+            assertThat(admin.withActor("operator-1").pause(topic)).isFalse();
+            assertThat(events.getLast().actor()).isEqualTo("operator-1");
             assertThat(events.getLast().affected()).isEqualTo(0);
 
             // 2. reschedule, reprioritize, runNow, cancel (both task-id and selector forms)
@@ -135,11 +135,11 @@ class VardeAdminObserverTest {
             long dl3 = varde.push(TaskDraft.of(topic, "dl-3", "poison-3")).taskId();
             awaitTrue(() -> admin.stats(topic).deadLetter() == 3);
 
-            Optional<Long> revivedId = admin.withActor("saksbehandler-2")
-                .reviveWithPayload(topic, dl1, "fixed-secret-fnr-12345678901");
+            Optional<Long> revivedId = admin.withActor("operator-2")
+                .reviveWithPayload(topic, dl1, "fixed-secret-token-12345678901");
             assertThat(revivedId).isPresent();
             VardeAdminObserver.Event revivePayloadEvt = events.getLast();
-            assertThat(revivePayloadEvt.actor()).isEqualTo("saksbehandler-2");
+            assertThat(revivePayloadEvt.actor()).isEqualTo("operator-2");
             assertThat(revivePayloadEvt.action()).isEqualTo(VardeAdminObserver.Action.REVIVE_WITH_PAYLOAD);
             assertThat(revivePayloadEvt.topic()).isEqualTo("audit-orders");
             assertThat(revivePayloadEvt.taskIds()).containsExactly(dl1);
@@ -147,13 +147,13 @@ class VardeAdminObserverTest {
             assertThat(revivePayloadEvt.details()).containsEntry("newTaskId", revivedId.get().toString());
             assertThat(revivePayloadEvt.details().values()).noneMatch(v -> v.contains("12345678901"));
 
-            assertThat(admin.withActor("saksbehandler-2").discardDeadLetters(dl2)).isEqualTo(1);
+            assertThat(admin.withActor("operator-2").discardDeadLetters(dl2)).isEqualTo(1);
             assertThat(events.getLast().action()).isEqualTo(VardeAdminObserver.Action.DISCARD_DEAD_LETTERS);
             assertThat(events.getLast().taskIds()).containsExactly(dl2);
             assertThat(events.getLast().affected()).isEqualTo(1);
 
             VardeAdmin.Selector discardSel = VardeAdmin.Selector.builder(topic).identifier("dl-3").limit(10).build();
-            assertThat(admin.withActor("saksbehandler-3").discardDeadLetters(discardSel)).isEqualTo(1);
+            assertThat(admin.withActor("operator-3").discardDeadLetters(discardSel)).isEqualTo(1);
             assertThat(events.getLast().action()).isEqualTo(VardeAdminObserver.Action.DISCARD_DEAD_LETTERS);
             assertThat(events.getLast().selector()).isEqualTo(discardSel);
             assertThat(events.getLast().affected()).isEqualTo(1);

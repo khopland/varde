@@ -5,11 +5,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      run_benchmark:
-        description: 'Run Postgres 17 benchmark suite and attach summary'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -35,7 +30,7 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - name: Check Maven cache
         id: check-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
           key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
@@ -53,9 +48,8 @@ jobs:
           # surefire-junit-platform without executing test bodies.
           .github/scripts/mvn-with-fallback.sh -B -pl varde-core surefire:test \
             -Dtest='RetryPolicyTest#nonExistentMethod' -Dsurefire.failIfNoSpecifiedTests=false
-          # Warm plugins invoked only by downstream jobs (javadoc, benchmark exec, help:evaluate).
+          # Warm plugins invoked only by downstream jobs (javadoc, help:evaluate).
           .github/scripts/mvn-with-fallback.sh -B -pl varde-core -q -Ddoclint=all,-missing javadoc:jar
-          .github/scripts/mvn-with-fallback.sh -B -pl varde-bench exec:help -q
           .github/scripts/mvn-with-fallback.sh -B help:evaluate -Dexpression=project.version -q -DforceStdout >/dev/null
           version=$(mvn -B -o help:evaluate -Dexpression=project.version -q -DforceStdout)
           # Warm standalone example projects (separate Spring Boot parent POM and Surefire provider).
@@ -69,7 +63,7 @@ jobs:
           find ~/.m2/repository \( -name '_remote.repositories' -o -name '*.lastUpdated' \) -delete
       - name: Save Maven cache
         if: steps.check-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.m2/repository
           key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
@@ -94,7 +88,7 @@ jobs:
           mvn -B -ntp -pl varde-core surefire:test -Dvarde.test.forks=2
       - name: Upload test reports on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-core
           path: 'varde-core/target/surefire-reports/'
@@ -113,7 +107,7 @@ jobs:
           mvn -B -ntp -pl varde-junit surefire:test -Dvarde.test.forks=2
       - name: Upload test reports on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-junit
           path: 'varde-junit/target/surefire-reports/'
@@ -126,9 +120,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       - name: Cache frontend node_modules
         id: npm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: varde-ui/frontend/node_modules
           key: varde-npm-v1-${{ runner.os }}-${{ hashFiles('varde-ui/frontend/package-lock.json') }}
@@ -139,9 +136,12 @@ jobs:
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' test-compile install -DskipTests
           mvn -B -ntp -T 2 -pl '!varde-core,!varde-junit,!varde-bench' surefire:test
+      - name: Run frontend unit tests
+        working-directory: varde-ui/frontend
+        run: npm test
       - name: Upload test reports on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-modules
           path: '**/target/surefire-reports/'
@@ -160,7 +160,7 @@ jobs:
           mvn -B -ntp -pl varde-bench surefire:test -Dvarde.test.forks=2
       - name: Upload test reports on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-bench
           path: 'varde-bench/target/surefire-reports/'
@@ -193,6 +193,7 @@ jobs:
     needs: [test-core, test-junit, test-modules, test-bench, javadoc-and-examples]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Verify all build jobs succeeded
         run: |
@@ -205,35 +206,38 @@ jobs:
             fi
           done
 
-  # Re-runs every test class this PR adds or changes 10 times total (10 parallel shards x 1 run)
+  # Re-runs every test class this PR adds or changes 10 times total (2 parallel shards x 5 runs)
   # on one pinned CPU core, so timing assumptions that only hold on a fast machine fail here
   # instead of flaking later on main.
   changed-tests-under-stress:
     needs: prepare
     if: github.event_name == 'pull_request' && needs.prepare.outputs.classes != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: true
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       - name: Restore frontend node_modules
         id: npm-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: varde-ui/frontend/node_modules
           key: varde-npm-v1-${{ runner.os }}-${{ hashFiles('varde-ui/frontend/package-lock.json') }}
       - name: Mark cached node_modules up to date
         if: steps.npm-cache.outputs.cache-hit == 'true'
         run: touch varde-ui/frontend/node_modules/.package-lock.json
-      - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/10)
-        run: scripts/flake-hunt.sh --fail-fast --fast-compile 1 "${{ needs.prepare.outputs.modules }}" "${{ needs.prepare.outputs.classes }}"
+      - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/2, 5 runs)
+        run: scripts/flake-hunt.sh --fail-fast --fast-compile 5 "${{ needs.prepare.outputs.modules }}" "${{ needs.prepare.outputs.classes }}"
       - name: Upload failing reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stress-reports-shard-${{ matrix.shard }}
           path: target/flake-hunt/
@@ -255,39 +259,8 @@ jobs:
             -Dvarde.random.seeds=count:25 -Dvarde.random.steps=2000
       - name: Upload failing reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: random-soak-reports
           path: 'varde-junit/target/surefire-reports/'
           retention-days: 7
-
-  benchmark:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_benchmark
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-maven
-      - name: Run Postgres 17 benchmark harness
-        run: |
-          mvn -B -ntp -pl varde-bench -am test-compile exec:java \
-            -Dexec.args="--tasks=5000 --latency-samples=40 --json-out=varde-bench/target/bench-results.json" \
-            | tee bench.out
-          {
-            echo '## Varde Postgres 17 Benchmark'
-            echo '```'
-            grep -A 10 '^Scenario ' bench.out || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Run benchmark harness with a simulated 1.5 ms database round trip
-        run: |
-          mvn -B -ntp -pl varde-bench -am test-compile exec:java \
-            -Dexec.args="--tasks=5000 --latency-samples=40 --simulated-rtt-ms=1.5 --json-out=varde-bench/target/bench-results-rtt.json" \
-            | tee bench-rtt.out
-          {
-            echo '## Same, with a simulated 1.5 ms round trip (cloud database)'
-            echo '```'
-            grep -A 10 '^Scenario ' bench-rtt.out || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"

@@ -34,8 +34,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-maven
-      - name: Compile and install modules once
-        run: mvn -B -ntp -pl "${{ inputs.modules }}" -am test-compile install -DskipTests
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       - name: Run repeated test iterations
         env:
           RUNS: ${{ inputs.runs }}
@@ -44,62 +45,18 @@ jobs:
           STOP_ON_FAILURE: ${{ inputs.stop_on_failure }}
           STRESS: ${{ inputs.stress }}
         run: |
-          passed=0
-          failed=0
-          {
-            echo "## Flake Hunt Summary"
-            echo ""
-            echo "- Modules: \`$MODULES\`"
-            echo "- Filter: \`${TEST_FILTER:-<all>}\`"
-            echo "- Iterations requested: \`$RUNS\`"
-            echo "- Stress (one CPU core): \`$STRESS\`"
-            echo ""
-            echo "| Run | Result | Duration |"
-            echo "| --- | --- | --- |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          extra_args=()
-          pin=()
-          if [ "$STRESS" = "true" ]; then
-            extra_args+=("-Pstress")
-            pin=(taskset -c 0)
+          flags=(--summary-file "$GITHUB_STEP_SUMMARY")
+          if [ "$STOP_ON_FAILURE" = "true" ]; then
+            flags+=(--fail-fast)
           fi
-          if [ -n "$TEST_FILTER" ]; then
-            extra_args+=("-Dtest=$TEST_FILTER" "-Dsurefire.failIfNoSpecifiedTests=false")
+          if [ "$STRESS" != "true" ]; then
+            flags+=(--no-stress)
           fi
-
-          for i in $(seq 1 "$RUNS"); do
-            echo "::group::Iteration $i / $RUNS"
-            start_s=$(date +%s)
-            if "${pin[@]}" mvn -B -ntp -pl "$MODULES" test "${extra_args[@]}"; then
-              end_s=$(date +%s)
-              passed=$((passed + 1))
-              echo "| $i | PASS | $((end_s - start_s))s |" >> "$GITHUB_STEP_SUMMARY"
-            else
-              end_s=$(date +%s)
-              failed=$((failed + 1))
-              echo "| $i | FAIL | $((end_s - start_s))s |" >> "$GITHUB_STEP_SUMMARY"
-              mkdir -p "flake-reports/run-$i"
-              find . -path '*/target/surefire-reports/*' -type f -exec cp --parents {} "flake-reports/run-$i/" \; 2>/dev/null || true
-              echo "::endgroup::"
-              if [ "$STOP_ON_FAILURE" = "true" ]; then
-                break
-              fi
-              continue
-            fi
-            echo "::endgroup::"
-          done
-
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "**Total:** $passed passed, $failed failed." >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$failed" -gt 0 ]; then
-            exit 1
-          fi
+          scripts/flake-hunt.sh "${flags[@]}" "$RUNS" "$MODULES" "$TEST_FILTER"
       - name: Upload failing surefire reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flake-hunt-reports
-          path: flake-reports/
+          path: target/flake-hunt/
           retention-days: 7

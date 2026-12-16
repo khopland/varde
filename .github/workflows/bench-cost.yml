@@ -53,7 +53,7 @@ jobs:
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/compare.md" ]; then cat "$RUNNER_TEMP/compare.md" >> "$GITHUB_STEP_SUMMARY"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-cost-ab

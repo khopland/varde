@@ -30,7 +30,7 @@ runs:
     - name: Restore Maven cache
       id: maven-cache
       if: inputs.restore-cache == 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.m2/repository
         key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}

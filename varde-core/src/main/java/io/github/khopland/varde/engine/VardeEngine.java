@@ -24,9 +24,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchDraft;
@@ -82,7 +85,11 @@ public final class VardeEngine implements Varde {
     final double reindexBloatThreshold;
     final boolean listenNotifications;
     final boolean processingEnabled;
-    final Set<String> enabledWorkerTopics;
+    final List<Pattern> includeTopicPatterns;
+    final List<Pattern> excludeTopicPatterns;
+    final UnaryOperator<TopicRegistration<?>> batchContextBinder;
+    final Set<String> enabledWorkerTopics = ConcurrentHashMap.newKeySet();
+    final Map<String, TopicOptions> activeWorkerTopicOptions = new ConcurrentHashMap<>();
     final Duration heartbeatInterval;
     final Duration nodeLease;
     final Duration nodeRetention;
@@ -112,7 +119,10 @@ public final class VardeEngine implements Varde {
     final PushPath pushes;
     final EngineTx tx;
     final BatchStore batchStore;
-    final List<TopicRegistration<?>> registrations;
+    final Map<String, TopicRegistration<?>> registrations = new ConcurrentHashMap<>();
+    final ReentrantLock topicLifecycleLock = new ReentrantLock();
+    final List<Consumer<TopicFamilySync.Notification>> familyListeners = new CopyOnWriteArrayList<>();
+    final List<Runnable> familyReconnectListeners = new CopyOnWriteArrayList<>();
 
     final Map<String, Short> topicIds = new ConcurrentHashMap<>();
     final Map<Short, TopicWorker<?>> workersByTopicId = new ConcurrentHashMap<>();
@@ -170,7 +180,9 @@ public final class VardeEngine implements Varde {
         double reindexBloatThreshold,
         boolean listenNotifications,
         boolean processingEnabled,
-        Set<String> enabledWorkerTopics,
+        List<Pattern> includeTopicPatterns,
+        List<Pattern> excludeTopicPatterns,
+        UnaryOperator<TopicRegistration<?>> batchContextBinder,
         Duration heartbeatInterval,
         Duration nodeLease,
         Duration nodeRetention,
@@ -184,7 +196,7 @@ public final class VardeEngine implements Varde {
         Supplier<@Nullable String> adminActorResolver,
         List<TopicExtension> extensions,
         PayloadCodecs codecs,
-        List<TopicRegistration<?>> registrations,
+        List<TopicRegistration<?>> initialRegistrations,
         SqlSchema schema
     ) {
         this.schema = schema;
@@ -205,7 +217,9 @@ public final class VardeEngine implements Varde {
         this.reindexBloatThreshold = reindexBloatThreshold;
         this.listenNotifications = listenNotifications;
         this.processingEnabled = processingEnabled;
-        this.enabledWorkerTopics = enabledWorkerTopics;
+        this.includeTopicPatterns = includeTopicPatterns;
+        this.excludeTopicPatterns = excludeTopicPatterns;
+        this.batchContextBinder = batchContextBinder;
         this.heartbeatInterval = heartbeatInterval;
         this.nodeLease = nodeLease;
         this.nodeRetention = nodeRetention;
@@ -224,7 +238,9 @@ public final class VardeEngine implements Varde {
         this.codecs = codecs;
         this.protocol = new PostgresProtocol(clockOffsetSupplier);
         this.batchStore = new BatchStore(new DbClock(clockOffsetSupplier));
-        this.registrations = registrations;
+        for (TopicRegistration<?> reg : initialRegistrations) {
+            lifecycle.registerInMemory(reg);
+        }
     }
 
     @Override
@@ -283,28 +299,155 @@ public final class VardeEngine implements Varde {
         return schema;
     }
 
+    @Override
+    public <T> void mountTopic(TopicRegistration<T> registration) {
+        lifecycle.mountTopic(registration);
+    }
+
+    @Override
+    public boolean unmountTopic(String topicName) {
+        return lifecycle.unmountTopic(topicName, shutdownDrainTimeout);
+    }
+
+    @Override
+    public boolean unmountTopic(String topicName, Duration drainTimeout) {
+        return lifecycle.unmountTopic(topicName, drainTimeout);
+    }
+
+    /** Pauses this node's local worker for {@code topicName} without affecting other topics or DB state. */
+    public boolean pauseWorker(String topicName) {
+        Objects.requireNonNull(topicName, "topicName");
+        Short tid = topicIds.get(topicName);
+        if (tid == null) {
+            return false;
+        }
+        TopicWorker<?> worker = workersByTopicId.get(tid);
+        if (worker == null) {
+            return false;
+        }
+        worker.pause();
+        return true;
+    }
+
+    /** Resumes this node's locally paused worker for {@code topicName}. */
+    public boolean resumeWorker(String topicName) {
+        Objects.requireNonNull(topicName, "topicName");
+        Short tid = topicIds.get(topicName);
+        if (tid == null) {
+            return false;
+        }
+        TopicWorker<?> worker = workersByTopicId.get(tid);
+        if (worker == null) {
+            return false;
+        }
+        worker.resume();
+        return true;
+    }
+
+    /** True when this node has a local worker for {@code topicName} that is currently paused locally. */
+    public boolean isWorkerPaused(String topicName) {
+        Objects.requireNonNull(topicName, "topicName");
+        Short tid = topicIds.get(topicName);
+        if (tid == null) {
+            return false;
+        }
+        TopicWorker<?> worker = workersByTopicId.get(tid);
+        return worker != null && worker.isPaused();
+    }
+
+    /** Registers a listener invoked when a peer node broadcasts a topic family key change via {@code NOTIFY}. */
+    public void addFamilyListener(Consumer<TopicFamilySync.Notification> listener) {
+        familyListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    /** Removes a previously registered topic family notification listener. */
+    public void removeFamilyListener(Consumer<TopicFamilySync.Notification> listener) {
+        familyListeners.remove(listener);
+    }
+
+    /** Registers a callback invoked when the {@code LISTEN} connection is established or re-established. */
+    public void addFamilyReconnectListener(Runnable listener) {
+        familyReconnectListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    /** Removes a previously registered {@code LISTEN} reconnect callback. */
+    public void removeFamilyReconnectListener(Runnable listener) {
+        familyReconnectListeners.remove(listener);
+    }
+
+    /** Broadcasts a topic family key change notification to peer nodes via {@link SqlSchema#familyNotifyChannel()}. */
+    public void notifyFamilyChange(TopicFamilySync.Action action, String familyName, String keyValue) {
+        Objects.requireNonNull(action, "action");
+        tx.inAutoCommit(dataSource, conn -> {
+            TopicFamilySync.sendNotify(conn, schema.familyNotifyChannel(), nodeId.get(), action, familyName, keyValue);
+            return Boolean.TRUE;
+        });
+    }
+
+    boolean isWorkerEnabled(TopicRegistration<?> reg) {
+        if (!processingEnabled || !reg.hasWorker()) {
+            return false;
+        }
+        String name = reg.ref().name();
+        boolean included = includeTopicPatterns.isEmpty() || matchesAnyPattern(name, includeTopicPatterns);
+        boolean excluded = matchesAnyPattern(name, excludeTopicPatterns);
+        return included && !excluded;
+    }
+
+    private static boolean matchesAnyPattern(String name, List<Pattern> patterns) {
+        for (Pattern p : patterns) {
+            if (p.matcher(name).matches()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void handleFamilyNotification(String payload) {
+        TopicFamilySync.Notification note = TopicFamilySync.decode(payload);
+        if (note == null || note.originNodeId() == nodeId.get()) {
+            return;
+        }
+        for (Consumer<TopicFamilySync.Notification> listener : familyListeners) {
+            try {
+                listener.accept(note);
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                log.warn("Topic family listener failed for {}:{}: {}", note.familyName(), note.keyValue(), t.getMessage());
+            }
+        }
+    }
+
+    void onListenEstablished() {
+        wakeOnePerTopic();
+        for (Runnable listener : familyReconnectListeners) {
+            try {
+                listener.run();
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                log.warn("Topic family reconnect listener failed: {}", t.getMessage());
+            }
+        }
+    }
+
     /** Returns the names of topics registered on this node. */
     public List<String> registeredTopicNames() {
-        List<String> names = new ArrayList<>(registrations.size());
-        for (TopicRegistration<?> reg : registrations) {
-            names.add(reg.ref().name());
-        }
-        return List.copyOf(names);
+        return List.copyOf(registrations.keySet());
     }
 
     /** Returns the names of topics actively processed by local workers on this node. */
     public Set<String> processingTopicNames() {
-        return enabledWorkerTopics;
+        return Set.copyOf(enabledWorkerTopics);
     }
 
     /** Returns the effective {@link TopicOptions} for a registered topic, or null if not registered. */
     public @Nullable TopicOptions registeredTopicOptions(String topicName) {
-        for (TopicRegistration<?> reg : registrations) {
-            if (reg.ref().name().equals(topicName)) {
-                return reg.options();
-            }
-        }
-        return null;
+        TopicRegistration<?> reg = registrations.get(topicName);
+        return reg != null ? reg.options() : null;
     }
 
     @Override

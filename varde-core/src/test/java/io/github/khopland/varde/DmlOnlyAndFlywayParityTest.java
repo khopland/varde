@@ -62,7 +62,7 @@ class DmlOnlyAndFlywayParityTest {
                 .createSchemas(true)
                 .load()
                 .migrate();
-            assertThat(result.migrationsExecuted).isEqualTo(3); // V001 + V002 + V003 (zero PL/pgSQL functions)
+            assertThat(result.migrationsExecuted).isEqualTo(4); // V001 + V002 + V003 + V004 (zero PL/pgSQL functions)
 
             // 2) Grant strictly DML privileges (NO CREATE on schema, NO superuser)
             try (Connection conn = adminDs.getConnection(); Statement st = conn.createStatement()) {

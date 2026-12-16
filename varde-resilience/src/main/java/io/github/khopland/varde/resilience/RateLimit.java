@@ -20,6 +20,7 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
+import io.github.khopland.varde.extension.TopicRuntime;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -112,6 +113,14 @@ public final class RateLimit implements TopicExtension {
         this.dbOverrides = Map.of();
         // Buckets made before start used the system clock; start them full on the engine clock
         buckets.clear();
+    }
+
+    @Override
+    public void onTopicUnmounted(TopicRuntime topic) {
+        gatedTopics.remove(topic.name());
+        if (!shared) {
+            buckets.remove(topic.name());
+        }
     }
 
     @Override

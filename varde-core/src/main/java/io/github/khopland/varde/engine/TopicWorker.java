@@ -11,10 +11,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -70,6 +74,11 @@ final class TopicWorker<T> {
     final AtomicInteger idleWaiters = new AtomicInteger();
     boolean idlePollerAssigned;
     int wakePermits;
+    final AtomicBoolean workerDraining = new AtomicBoolean();
+    final AtomicBoolean workerForceStop = new AtomicBoolean();
+    final AtomicBoolean workerPaused = new AtomicBoolean();
+    final List<Future<?>> slotFutures = new CopyOnWriteArrayList<>();
+    volatile CountDownLatch slotsExited = new CountDownLatch(0);
 
     TopicWorker(
         VardeEngine engine,
@@ -99,24 +108,83 @@ final class TopicWorker<T> {
 
     void start() {
         ExecutorService exec = Objects.requireNonNull(engine.workerExecutor);
-        if (batchHandler != null) {
-            // Batch handlers: concurrency = batch invocations at once, each with up to batchSize tasks
-            for (int i = 0; i < options.concurrency(); i++) {
-                final int slot = i;
-                var _ = exec.submit(() -> workerLoop(slot, options.batchSize()));
+        int slotCount = slotDeferredUntil.length();
+        CountDownLatch latch = new CountDownLatch(slotCount);
+        this.slotsExited = latch;
+        int submitted = 0;
+        try {
+            if (batchHandler != null) {
+                // Batch handlers: concurrency = batch invocations at once, each with up to batchSize tasks
+                for (int i = 0; i < options.concurrency(); i++) {
+                    final int slot = i;
+                    slotFutures.add(exec.submit(() -> workerLoop(slot, options.batchSize())));
+                    submitted++;
+                }
+                return;
             }
-            return;
+            // Single-task handlers: concurrency = handlers running at once. Each loop claims up to
+            // batchSize tasks and runs them in parallel, so we need ceil(concurrency / batchSize) loops,
+            // the last one claiming only the remainder.
+            int remaining = options.concurrency();
+            for (int i = 0; remaining > 0; i++) {
+                final int slot = i;
+                final int claimLimit = Math.min(options.batchSize(), remaining);
+                slotFutures.add(exec.submit(() -> workerLoop(slot, claimLimit)));
+                submitted++;
+                remaining -= claimLimit;
+            }
+        } catch (Throwable t) {
+            for (int i = submitted; i < slotCount; i++) {
+                latch.countDown();
+            }
+            throw t;
         }
-        // Single-task handlers: concurrency = handlers running at once. Each loop claims up to
-        // batchSize tasks and runs them in parallel, so we need ceil(concurrency / batchSize) loops,
-        // the last one claiming only the remainder.
-        int remaining = options.concurrency();
-        for (int i = 0; remaining > 0; i++) {
-            final int slot = i;
-            final int claimLimit = Math.min(options.batchSize(), remaining);
-            var _ = exec.submit(() -> workerLoop(slot, claimLimit));
-            remaining -= claimLimit;
+    }
+
+    boolean isStopping() {
+        return workerDraining.get() || engine.draining.get() || engine.closed.get() || engine.healthReporter.isFenced();
+    }
+
+    boolean isPaused() {
+        return workerPaused.get();
+    }
+
+    /** Stops this worker from claiming new tasks while keeping its slots alive until {@link #resume()}. */
+    void pause() {
+        workerPaused.set(true);
+        wakeAll();
+    }
+
+    /** Resumes claiming on a locally paused worker. */
+    void resume() {
+        if (workerPaused.compareAndSet(true, false)) {
+            wakeAll();
         }
+    }
+
+    /**
+     * Gracefully drains and stops only this topic's worker slots without affecting other topics.
+     *
+     * @return {@code true} if all slots exited cleanly within {@code timeout}, {@code false} if forced
+     */
+    boolean drainAndStop(Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout");
+        workerDraining.set(true);
+        wakeForGate();
+        CountDownLatch latch = this.slotsExited;
+        boolean drained = false;
+        try {
+            drained = latch.await(Math.max(0L, timeout.toMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (!drained) {
+            workerForceStop.set(true);
+            for (Future<?> f : slotFutures) {
+                f.cancel(true);
+            }
+        }
+        return drained;
     }
 
     String topicName() {
@@ -257,7 +325,7 @@ final class TopicWorker<T> {
         Thread.currentThread().setName("varde-" + topicRef.name() + "-" + slot);
         List<PostgresProtocol.ClaimedRow> prefetched = List.of();
         try {
-            while (!engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+            while (!isStopping()) {
                 boolean inClaimWindow = false;
                 try {
                     // Read the wake epochs BEFORE claiming: a push or gate wake arriving while
@@ -266,7 +334,7 @@ final class TopicWorker<T> {
                     long gateWakeSeen = gateWakeEpoch.get();
                     claimWindow.incrementAndGet();
                     inClaimWindow = true;
-                    if (engine.isHeldForClaim(topicRef.name())) {
+                    if (workerPaused.get() || engine.isHeldForClaim(topicRef.name())) {
                         slotDeferredUntil.set(slot, null);
                         if (!prefetched.isEmpty()) {
                             releasePrefetchedOnDrain(prefetched);
@@ -336,7 +404,7 @@ final class TopicWorker<T> {
                         inFlight.decrementAndGet();
                     }
                     prefetched = next.rows();
-                    if (next.drained() && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                    if (next.drained() && !isStopping()) {
                         // E1 already claimed and found the queue empty: idle instead of claiming again
                         awaitIdle(preCommitWake, idlePollMillis());
                     }
@@ -347,7 +415,7 @@ final class TopicWorker<T> {
                     if (EngineSupport.isFatalError(t)) {
                         throw (Error) t;
                     }
-                    if (engine.draining.get() || engine.closed.get() || engine.healthReporter.isFenced()) {
+                    if (isStopping()) {
                         return;
                     }
                     VardeEngine.log.warn("Worker loop error on topic {}: {}", topicRef.name(), t.getMessage());
@@ -359,6 +427,7 @@ final class TopicWorker<T> {
             if (!prefetched.isEmpty()) {
                 releasePrefetchedOnDrain(prefetched);
             }
+            slotsExited.countDown();
         }
     }
 
@@ -610,7 +679,7 @@ final class TopicWorker<T> {
                     for (ActiveTaskHandle<T> h : handles) {
                         engine.activeTasks.remove(h.id());
                     }
-                    if (!engine.forceShutdown.get() && !engine.closed.get()) {
+                    if (!engine.forceShutdown.get() && !workerForceStop.get() && !engine.closed.get()) {
                         // Clear any deadline/cancel interrupt before committing decisions to Postgres
                         Thread.interrupted();
                     }
@@ -773,7 +842,7 @@ final class TopicWorker<T> {
                     idlePollerAssigned = true;
                     isPoller = true;
                 }
-                while (!engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                while (!isStopping()) {
                     if (wakePermits > 0) {
                         wakePermits--;
                         return;
@@ -785,7 +854,7 @@ final class TopicWorker<T> {
                         remainingNanos = wakeCond.awaitNanos(remainingNanos);
                     } else {
                         wakeCond.await();
-                        if (!idlePollerAssigned && wakePermits == 0 && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+                        if (!idlePollerAssigned && wakePermits == 0 && !isStopping()) {
                             idlePollerAssigned = true;
                             isPoller = true;
                         }
@@ -815,7 +884,7 @@ final class TopicWorker<T> {
         long remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         wakeLock.lock();
         try {
-            while (remainingNanos > 0 && wakeEpoch.get() == seen && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+            while (remainingNanos > 0 && wakeEpoch.get() == seen && !isStopping()) {
                 remainingNanos = wakeCond.awaitNanos(remainingNanos);
             }
         } catch (InterruptedException e) {
@@ -833,7 +902,7 @@ final class TopicWorker<T> {
         long remainingNanos = timeoutNanos;
         wakeLock.lock();
         try {
-            while (remainingNanos > 0 && gateWakeEpoch.get() == seenGateEpoch && !engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+            while (remainingNanos > 0 && gateWakeEpoch.get() == seenGateEpoch && !isStopping()) {
                 remainingNanos = gateWakeCond.awaitNanos(remainingNanos);
             }
         } catch (InterruptedException e) {

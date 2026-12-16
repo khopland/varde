@@ -161,6 +161,14 @@ public final class NodeTaskLimit implements TopicExtension {
     }
 
     @Override
+    public void onTopicUnmounted(TopicRuntime topic) {
+        synchronized (lock) {
+            waiting.remove(topic.name());
+            topicPriority.remove(topic.name());
+        }
+    }
+
+    @Override
     public void onClose() {
         context = null;
     }

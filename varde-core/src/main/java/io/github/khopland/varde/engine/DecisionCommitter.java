@@ -165,8 +165,8 @@ final class DecisionCommitter<T> {
             && failed.isEmpty()
             && engine.testLoseCommit.get() == null
             && !engine.isTopicHeld(worker.topicRef.name())
-            && !engine.draining.get()
-            && !engine.closed.get()
+            && !worker.isPaused()
+            && !worker.isStopping()
             && !engine.healthReporter.isFenced()) {
             if (worker.claimGates.isEmpty()) {
                 prefetchLimit = claimLimit;

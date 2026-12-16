@@ -77,7 +77,7 @@ final class EngineHealth {
             }
             return engine.tx.inTransactionDirect(engine.dataSource, conn -> {
                 List<String> missing = engine.protocol.findMissingUpcomingPartitions(conn, 2);
-                List<String> drifts = engine.protocol.findTopicConfigDrifts(conn, engine.registrations);
+                List<String> drifts = engine.protocol.findTopicConfigDrifts(conn, List.copyOf(engine.registrations.values()));
                 Map<String, VardeHealth.TopicHealth> topicHealth = evaluateTopicThresholds(conn);
                 boolean anyTopicDegraded = topicHealth.values().stream()
                     .anyMatch(th -> th.status() != VardeHealth.Status.UP);
@@ -130,7 +130,7 @@ final class EngineHealth {
 
     private Map<String, VardeHealth.TopicHealth> evaluateTopicThresholds(Connection conn) throws SQLException {
         List<Varde.TopicRegistration<?>> configured = new ArrayList<>();
-        for (Varde.TopicRegistration<?> reg : engine.registrations) {
+        for (Varde.TopicRegistration<?> reg : engine.registrations.values()) {
             io.github.khopland.varde.TopicOptions opts = reg.options();
             if (opts != null && opts.healthThresholds().isConfigured()) {
                 configured.add(reg);

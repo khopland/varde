@@ -34,4 +34,11 @@
                  stripComments="false"/>
     </changeSet>
 
+    <changeSet id="varde-004-topic-family-key" author="varde" dbms="postgresql">
+        <sqlFile path="../V004__varde_topic_family_key.sql"
+                 relativeToChangelogFile="true"
+                 splitStatements="false"
+                 stripComments="false"/>
+    </changeSet>
+
 </databaseChangeLog>

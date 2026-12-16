@@ -90,6 +90,21 @@ public interface TopicExtension {
     }
 
     /**
+     * Lifecycle hook invoked when a topic is mounted at runtime on an already-started
+     * {@link io.github.khopland.varde.Varde} engine. Runs in registration order after the topic row
+     * is persisted and (when {@link TopicRuntime#hasWorker()} is true) before its worker threads
+     * begin claiming.
+     */
+    default void onTopicMounted(TopicRuntime topic) {}
+
+    /**
+     * Lifecycle hook invoked when a topic is unmounted at runtime from a running
+     * {@link io.github.khopland.varde.Varde} engine. Runs in reverse registration order after the
+     * topic's worker threads have drained and stopped.
+     */
+    default void onTopicUnmounted(TopicRuntime topic) {}
+
+    /**
      * Lifecycle hook invoked during {@link io.github.khopland.varde.Varde#close()} after workers
      * have drained in-flight tasks.
      */

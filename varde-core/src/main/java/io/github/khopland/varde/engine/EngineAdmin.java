@@ -12,7 +12,6 @@ import java.util.Set;
 
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TopicRef;
-import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdminObserver;
 import io.github.khopland.varde.VardeAdminObserver.Action;
@@ -358,11 +357,9 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public Optional<DeletedTopic> deleteTopic(String topic) {
         Objects.requireNonNull(topic, "topic");
-        for (Varde.TopicRegistration<?> reg : engine.registrations) {
-            if (reg.ref().name().equals(topic)) {
-                throw new TopicInUseException("Topic '" + topic + "' is registered on this node;"
-                    + " remove it from every node's configuration before deleting it");
-            }
+        if (engine.registrations.containsKey(topic)) {
+            throw new TopicInUseException("Topic '" + topic + "' is registered on this node;"
+                + " remove it from every node's configuration before deleting it");
         }
         Optional<AdminStore.DroppedTopic> maybeDropped =
             engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.dropTopic(conn, topic));

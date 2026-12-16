@@ -12,7 +12,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 
 /** A registered workflow and its driver topic {@code flow.<name>}. */
-record WorkflowDefinition<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, Workflow<I, O> workflow) {
+record WorkflowDefinition<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, WorkflowHandler<I, O> workflow) {
 
     static final String TOPIC_PREFIX = "flow.";
 

@@ -57,7 +57,7 @@ class WorkflowIntegrationTest {
     static final StateKey<Map<String, Integer>> COUNTS = StateKey.of("counts", new TypeRef<Map<String, Integer>>() {});
     static final TopicRef<String> DRIVER = TopicRef.of("flow.orders", String.class);
 
-    private final AtomicReference<Workflow<Order, Receipt>> body =
+    private final AtomicReference<WorkflowHandler<Order, Receipt>> body =
         new AtomicReference<>((flow, order) -> new Receipt(order.id(), "none", 0));
 
     private final VardeFlows flows = VardeFlows.builder()
@@ -339,7 +339,7 @@ class WorkflowIntegrationTest {
     @Test
     void changedStepMarksTheRunStuckAndARevivedDriverResumesWithFixedCode() throws Exception {
         AtomicInteger charges = new AtomicInteger();
-        Workflow<Order, Receipt> original = (flow, order) -> {
+        WorkflowHandler<Order, Receipt> original = (flow, order) -> {
             String charge = flow.step("charge", () -> "ch-" + charges.incrementAndGet());
             flow.sleep(Duration.ofHours(1));
             return new Receipt(order.id(), charge, 0);

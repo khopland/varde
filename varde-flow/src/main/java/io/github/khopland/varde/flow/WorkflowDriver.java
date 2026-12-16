@@ -90,7 +90,8 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         O output;
         Throwable thrown = null;
         try {
-            output = def.workflow().run(flow, input);
+            output = ScopedValue.where(FlowScope.CURRENT_FLOW, flow)
+                .call(() -> def.workflow().run(flow, input));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw e;

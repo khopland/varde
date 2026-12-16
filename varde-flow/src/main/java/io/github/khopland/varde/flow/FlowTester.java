@@ -50,6 +50,12 @@ public final class FlowTester {
         return flows.start(ref, businessKey, input);
     }
 
+    /** Starts a run of {@code workflow}; see {@link Workflow#start(String, Object)}. */
+    public <I, O> RunHandle<O> start(Workflow<I, O> workflow, String businessKey, @Nullable I input) {
+        Objects.requireNonNull(workflow, "workflow");
+        return flows.start(workflow.ref(), businessKey, input);
+    }
+
     /**
      * Runs the run's due activations, one at a time, until it finished, got stuck, or waits for something that is not
      * due yet (a timer or a retry backoff). Does not move the clock.
@@ -125,6 +131,12 @@ public final class FlowTester {
         } finally {
             hooks.disarmCrashes(ref.name(), businessKey);
         }
+    }
+
+    /** See {@link #crashAfterEachStep(WorkflowRef, String, Object)}. */
+    public <I, O> @Nullable O crashAfterEachStep(Workflow<I, O> workflow, String businessKey, @Nullable I input) {
+        Objects.requireNonNull(workflow, "workflow");
+        return crashAfterEachStep(workflow.ref(), businessKey, input);
     }
 
     /** Moves the engine clock forward; see {@link VardeTester#advanceClock(Duration)}. */

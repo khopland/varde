@@ -38,7 +38,7 @@ class WorkflowSignalTest {
     static final SignalRef<Void> CANCEL = SignalRef.ofVoid("cancel");
     static final SignalRef<Integer> AMOUNT = SignalRef.of("amount", Integer.class);
 
-    private final AtomicReference<Workflow<Order, String>> body = new AtomicReference<>((flow, order) -> "none");
+    private final AtomicReference<WorkflowHandler<Order, String>> body = new AtomicReference<>((flow, order) -> "none");
 
     private final VardeFlows flows = VardeFlows.builder()
         .workflow(ORDERS,

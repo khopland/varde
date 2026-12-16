@@ -21,8 +21,13 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.flow.FlowFn.ThrowingConsumer;
 import io.github.khopland.varde.flow.FlowFn.ThrowingFunction;
@@ -37,7 +42,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Anything that must end the activation (a timer that is not due, a {@link NonDeterminismException}, a lost fence,
  * a failed journal write) is remembered in {@link #abort()} and thrown again by every later call, so workflow code
- * that catches it cannot carry on as if nothing happened; the driver acts on it once {@link Workflow#run} returns.
+ * that catches it cannot carry on as if nothing happened; the driver acts on it once {@link WorkflowHandler#run} returns.
  */
 final class FlowContext implements Flow, StepRunner {
 
@@ -642,6 +647,115 @@ final class FlowContext implements Flow, StepRunner {
                 conn -> rt.flowStore().writeState(conn, runId, key.name(), state, now));
         } finally {
             exit();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Task dispatch (Flow -> Task bridge)
+    // -------------------------------------------------------------------------
+
+    @Override
+    public <T> PushResult push(Topic<T> topic, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.of(topic.ref(), identifier, payload));
+    }
+
+    @Override
+    public PushResult push(KeyTopic topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.of(topic.ref(), identifier, null));
+    }
+
+    @Override
+    public <T> PushResult replace(Topic<T> topic, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builder(topic.ref(), identifier).payload(payload).replace().build());
+    }
+
+    @Override
+    public PushResult replace(KeyTopic topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builder(topic.ref(), identifier).replace().build());
+    }
+
+    @Override
+    public <T> PushResult coalesce(Topic<T> topic, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builder(topic.ref(), identifier).payload(payload).coalesce().build());
+    }
+
+    @Override
+    public PushResult coalesce(KeyTopic topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builder(topic.ref(), identifier).coalesce().build());
+    }
+
+    @Override
+    public <T> PushResult push(TaskDraft<T> draft) {
+        Objects.requireNonNull(draft, "draft");
+        String stepName = "push:" + draft.topic().name();
+        enter(stepName);
+        try {
+            int position = ++seq;
+            FlowStore.Event recorded = recorded(position, EventKind.TRANSACT, stepName);
+            if (recorded != null) {
+                return parsePushResult(text(recorded), position, stepName);
+            }
+            Varde varde = rt.varde();
+            if (varde == null) {
+                throw new IllegalStateException("VardeFlows is not bound to a Varde engine");
+            }
+            long started = System.nanoTime();
+            Instant now = rt.now();
+            FlowStore store = rt.flowStore();
+            PushResult result;
+            Varde.Pusher pusher;
+            try (Connection conn = store.dataSource().getConnection()) {
+                boolean autoCommit = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                try {
+                    if (!store.fence(conn, runId, activation.activation(), now)) {
+                        conn.rollback();
+                        throw abort(fenceLost(stepName));
+                    }
+                    pusher = varde.on(conn);
+                    result = pusher.push(draft);
+                    CheckpointValues.Stored stored = textValue(PushResult.class,
+                        result.taskId() + ":" + result.status().name());
+                    store.insertEvent(conn, runId, activation.generation(), position, EventKind.TRANSACT, stepName,
+                        stored, elapsedMs(started), now);
+                    conn.commit();
+                } catch (Throwable t) {
+                    rollbackQuietly(conn, t);
+                    throw t;
+                } finally {
+                    restoreAutoCommit(conn, autoCommit);
+                }
+            } catch (SQLException e) {
+                throw abort(new VardeException("Failed to push task to topic '" + draft.topic().name()
+                    + "' from run " + runId, e));
+            }
+            pusher.afterCommit();
+            recorded();
+            return result;
+        } finally {
+            exit();
+        }
+    }
+
+    private PushResult parsePushResult(String text, int position, String stepName) {
+        int sep = text.indexOf(':');
+        if (sep <= 0 || sep == text.length() - 1) {
+            throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                + "' has an unreadable PushResult for '" + stepName + "' at position " + position + ": '" + text + "'"));
+        }
+        try {
+            long taskId = Long.parseLong(text.substring(0, sep));
+            PushResult.Status status = PushResult.Status.valueOf(text.substring(sep + 1));
+            return new PushResult(taskId, status);
+        } catch (IllegalArgumentException e) {
+            throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                + "' has an unreadable PushResult for '" + stepName + "' at position " + position + ": '" + text + "'"));
         }
     }
 

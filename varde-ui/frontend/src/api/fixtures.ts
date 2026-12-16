@@ -7,8 +7,10 @@ import type {
   Capabilities,
   FeedDetail,
   FeedSummary,
+  FlowAction,
   FlowRunDetail,
   FlowRunSummary,
+  FlowWorkflowCounts,
   IndexStats,
   NodeSummary,
   Overview,
@@ -26,6 +28,7 @@ const iso = (offsetSec: number) => new Date(now + offsetSec * 1000).toISOString(
 
 export const fixtureCapabilities: Capabilities = {
   flows: true,
+  flowAdmin: true,
   feeds: true,
   schedules: true,
   batches: true,
@@ -593,18 +596,56 @@ export function getFixtureBatchDetail(id: number): BatchDetail | null {
   return { batch, children: fixtureTasksData.filter((t) => t.batchId === id) };
 }
 
-export function getFixtureFlowRuns(params: { flowName?: string; state?: string }): FlowRunSummary[] {
+export function getFixtureFlowCounts(): FlowWorkflowCounts[] {
+  const byWf = new Map<string, Record<string, number>>();
+  for (const f of fixtureFlows) {
+    const counts = byWf.get(f.run.flowName) ?? {};
+    counts[f.run.state] = (counts[f.run.state] ?? 0) + 1;
+    byWf.set(f.run.flowName, counts);
+  }
+  return Array.from(byWf.entries()).map(([workflow, counts]) => ({ workflow, counts }));
+}
+
+export function getFixtureFlowRuns(params: {
+  flowName?: string;
+  state?: string;
+  businessKey?: string;
+}): FlowRunSummary[] {
   return fixtureFlows
     .map((f) => f.run)
     .filter((r) => {
       if (params.flowName && r.flowName !== params.flowName) return false;
       if (params.state && r.state !== params.state) return false;
+      if (params.businessKey && !(r.businessKey ?? '').toLowerCase().includes(params.businessKey.toLowerCase())) {
+        return false;
+      }
       return true;
     });
 }
 
 export function getFixtureFlowDetail(runId: string): FlowRunDetail | null {
   return fixtureFlows.find((f) => f.run.runId === runId) ?? null;
+}
+
+export function mutateFixtureFlowAction(runId: string, action: FlowAction, reason?: string): boolean {
+  const target = fixtureFlows.find((f) => f.run.runId === runId);
+  if (!target) return false;
+  if (action === 'revive' || action === 'retry' || action === 'rerun') {
+    target.run.state = 'RUNNING';
+    target.run.error = null;
+    target.run.completedAt = null;
+    if (action === 'rerun') target.run.generation = (target.run.generation ?? 0) + 1;
+  } else if (action === 'cancel') {
+    target.run.cancelRequested = true;
+    target.run.state = 'CANCELLED';
+    target.run.completedAt = new Date().toISOString();
+  } else if (action === 'terminate') {
+    target.run.state = 'TERMINATED';
+    target.run.error = reason ? JSON.stringify({ message: reason }) : target.run.error;
+    target.run.completedAt = new Date().toISOString();
+  }
+  target.run.updatedAt = new Date().toISOString();
+  return true;
 }
 
 export function getFixtureFeeds(): FeedSummary[] {

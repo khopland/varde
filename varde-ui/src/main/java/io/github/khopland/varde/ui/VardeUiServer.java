@@ -286,7 +286,7 @@ public final class VardeUiServer implements AutoCloseable {
     private boolean handleGet(HttpExchange ex, String path) throws IOException {
         if ("/api/capabilities".equals(path)) {
             UiHttp.sendJson(ex, 200, UiJson.capabilities(
-                UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null)));
+                UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null, flowsEndpoint != null)));
             return true;
         }
         if ("/api/health".equals(path)) {
@@ -331,6 +331,15 @@ public final class VardeUiServer implements AutoCloseable {
             }
             int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 200);
             UiHttp.sendJson(ex, 200, UiJson.batchDetail(batch, UiQueries.listBatchChildren(dataSource, batchId, limit)));
+            return true;
+        }
+        if ("/api/flows/counts".equals(path)) {
+            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            if (!caps.flow()) {
+                UiHttp.sendJson(ex, 200, "[]");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.flowCounts(UiQueries.listFlowCounts(dataSource)));
             return true;
         }
         if ("/api/flows".equals(path)) {

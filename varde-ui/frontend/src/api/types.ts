@@ -16,6 +16,7 @@ export interface TopicFamily {
 
 export interface Capabilities {
   flows: boolean;
+  flowAdmin?: boolean;
   feeds: boolean;
   schedules: boolean;
   batches: boolean;
@@ -140,10 +141,21 @@ export interface BatchDetail {
   children: TaskSummary[];
 }
 
+export type FlowAction = 'revive' | 'retry' | 'rerun' | 'cancel' | 'terminate';
+
+export interface FlowWorkflowCounts {
+  workflow: string;
+  counts: Record<string, number>;
+}
+
 export interface FlowRunSummary {
   runId: string;
   flowName: string;
   flowVersion: number;
+  businessKey?: string | null;
+  generation?: number;
+  failedActivations?: number;
+  cancelRequested?: boolean;
   state:
     | 'RUNNING'
     | 'WAITING'
@@ -174,7 +186,10 @@ export interface FlowEvent {
   kind: string;
   status: string;
   stepName: string | null;
+  attempt?: number;
+  durationMs?: number | null;
   payloadJson: string | null;
+  errorJson?: string | null;
   taskId: number | null;
   childRunId: string | null;
   createdAt: string;
@@ -183,9 +198,11 @@ export interface FlowEvent {
 export interface FlowSignal {
   id: number;
   name: string;
+  dedupKey?: string | null;
   payloadJson: string | null;
   receivedAt: string;
   consumedAt: string | null;
+  consumedSeq?: number | null;
 }
 
 export interface FlowRunDetail {

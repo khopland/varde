@@ -8,8 +8,10 @@ import type {
   Capabilities,
   FeedDetail,
   FeedSummary,
+  FlowAction,
   FlowRunDetail,
   FlowRunSummary,
+  FlowWorkflowCounts,
   IndexStats,
   NodeSummary,
   Overview,
@@ -203,11 +205,16 @@ function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
 export const api = {
   capabilities: async (): Promise<Capabilities> => {
     if (IS_FIXTURES_MODE) return fixtures.fixtureCapabilities;
-    const raw = await request<{ flow: boolean; feed: boolean; recurring: boolean; writable: boolean }>(
-      '/api/capabilities',
-    );
+    const raw = await request<{
+      flow: boolean;
+      flowAdmin?: boolean;
+      feed: boolean;
+      recurring: boolean;
+      writable: boolean;
+    }>('/api/capabilities');
     return {
       flows: raw.flow,
+      flowAdmin: Boolean(raw.flowAdmin),
       feeds: raw.feed,
       schedules: raw.recurring,
       batches: true,
@@ -766,13 +773,27 @@ export const api = {
     };
   },
 
-  flows: async (params: { flowName?: string; state?: string; limit?: number }): Promise<FlowRunSummary[]> => {
+  flowCounts: async (): Promise<FlowWorkflowCounts[]> => {
+    if (IS_FIXTURES_MODE) return fixtures.getFixtureFlowCounts();
+    return request<FlowWorkflowCounts[]>('/api/flows/counts');
+  },
+
+  flows: async (params: {
+    flowName?: string;
+    state?: string;
+    businessKey?: string;
+    limit?: number;
+  }): Promise<FlowRunSummary[]> => {
     if (IS_FIXTURES_MODE) return fixtures.getFixtureFlowRuns(params);
     const raw = await request<
       Array<{
         id: string;
         workflowName: string;
+        businessKey?: string | null;
         workflowVersion: number;
+        generation?: number;
+        failedActivations?: number;
+        cancelRequested?: boolean;
         status: string;
         errorJson: unknown;
         parentRunId: string | null;
@@ -780,11 +801,22 @@ export const api = {
         updatedAt: string;
         finishedAt: string | null;
       }>
-    >(`/api/flows${qs({ workflow: params.flowName, status: params.state, limit: params.limit ?? 50 })}`);
+    >(
+      `/api/flows${qs({
+        workflow: params.flowName,
+        status: params.state,
+        key: params.businessKey,
+        limit: params.limit ?? 50,
+      })}`,
+    );
     return raw.map((r) => ({
       runId: r.id,
       flowName: r.workflowName,
       flowVersion: r.workflowVersion,
+      businessKey: r.businessKey ?? null,
+      generation: r.generation ?? 0,
+      failedActivations: r.failedActivations ?? 0,
+      cancelRequested: Boolean(r.cancelRequested),
       state: r.status,
       inputJson: null,
       outputJson: null,
@@ -809,7 +841,11 @@ export const api = {
       run: {
         id: string;
         workflowName: string;
+        businessKey?: string | null;
         workflowVersion: number;
+        generation?: number;
+        failedActivations?: number;
+        cancelRequested?: boolean;
         status: string;
         errorJson: unknown;
         parentRunId: string | null;
@@ -826,21 +862,30 @@ export const api = {
         kind: string;
         name: string;
         status: string;
+        attempt?: number;
+        durationMs?: number | null;
         payloadText: string | null;
+        errorJson?: unknown;
         createdAt: string;
       }>;
       state: Array<{ stateKey: string; payloadText: string | null }>;
       signals: Array<{
         id: number;
         signalName: string;
+        dedupKey?: string | null;
         payloadText: string | null;
         receivedAt: string;
         consumedAt: string | null;
+        consumedSeq?: number | null;
       }>;
       children: Array<{
         id: string;
         workflowName: string;
+        businessKey?: string | null;
         workflowVersion: number;
+        generation?: number;
+        failedActivations?: number;
+        cancelRequested?: boolean;
         status: string;
         errorJson: unknown;
         parentRunId: string | null;
@@ -858,6 +903,10 @@ export const api = {
         runId: raw.run.id,
         flowName: raw.run.workflowName,
         flowVersion: raw.run.workflowVersion,
+        businessKey: raw.run.businessKey ?? null,
+        generation: raw.run.generation ?? 0,
+        failedActivations: raw.run.failedActivations ?? 0,
+        cancelRequested: Boolean(raw.run.cancelRequested),
         state: raw.run.status,
         inputJson: raw.inputText,
         outputJson: raw.outputText,
@@ -877,7 +926,10 @@ export const api = {
         kind: e.kind,
         status: e.status,
         stepName: e.name || null,
+        attempt: e.attempt ?? 1,
+        durationMs: e.durationMs ?? null,
         payloadJson: e.payloadText,
+        errorJson: e.errorJson ? JSON.stringify(e.errorJson) : null,
         taskId: null,
         childRunId: null,
         createdAt: e.createdAt,
@@ -886,14 +938,20 @@ export const api = {
       signals: raw.signals.map((s) => ({
         id: s.id,
         name: s.signalName,
+        dedupKey: s.dedupKey ?? null,
         payloadJson: s.payloadText,
         receivedAt: s.receivedAt,
         consumedAt: s.consumedAt,
+        consumedSeq: s.consumedSeq ?? null,
       })),
       children: raw.children.map((c) => ({
         runId: c.id,
         flowName: c.workflowName,
         flowVersion: c.workflowVersion,
+        businessKey: c.businessKey ?? null,
+        generation: c.generation ?? 0,
+        failedActivations: c.failedActivations ?? 0,
+        cancelRequested: Boolean(c.cancelRequested),
         state: c.status,
         inputJson: null,
         outputJson: null,
@@ -907,6 +965,16 @@ export const api = {
         completedAt: c.finishedAt,
       })),
     };
+  },
+
+  flowAction: async (runId: string, action: FlowAction, reason?: string): Promise<{ updated: boolean }> => {
+    if (IS_FIXTURES_MODE) {
+      return { updated: fixtures.mutateFixtureFlowAction(runId, action, reason) };
+    }
+    return request<{ updated: boolean }>(
+      `/api/flows/runs/${encodeURIComponent(runId)}/${action}${qs({ reason: reason?.trim() || undefined })}`,
+      'POST',
+    );
   },
 
   feeds: async (): Promise<FeedSummary[]> => {

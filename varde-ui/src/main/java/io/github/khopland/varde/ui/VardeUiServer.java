@@ -52,7 +52,7 @@ import org.slf4j.LoggerFactory;
  *       and rejects all {@code POST} mutations with HTTP 403.</li>
  *   <li>Validates {@code Host} and {@code Origin} headers (blocking DNS rebinding and cross-site requests)
  *       and requires a non-blank {@code X-Varde-Csrf} header on every {@code POST}.</li>
- *   <li>Serves strict CSP ({@code script-src 'self'}) with external {@code /app.js} and zero inline JS.</li>
+ *   <li>Serves strict CSP ({@code script-src 'self'}) with external JS assets and zero inline JS.</li>
  *   <li>Bounds concurrent API requests with a semaphore and aggregates topic stats in a single SQL query.</li>
  * </ul>
  */
@@ -60,8 +60,6 @@ public final class VardeUiServer implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(VardeUiServer.class);
     private static final String STATIC_PREFIX = "/io/github/khopland/varde/ui/static";
-    private static final String LEGACY_HTML_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.html";
-    private static final String LEGACY_JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
     private static final String CSRF_HEADER = "X-Varde-Csrf";
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
@@ -76,9 +74,7 @@ public final class VardeUiServer implements AutoCloseable {
     private final int configuredPort;
     private final @Nullable Predicate<HttpExchange> authorizer;
     private final Semaphore inFlightRequests;
-    private final byte[] indexHtml;
-    private final boolean hasModernBundle;
-    private final byte @Nullable [] legacyAppJs;
+    private final byte @Nullable [] indexHtml;
     private final ConcurrentHashMap<String, byte[]> staticCache = new ConcurrentHashMap<>();
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
 
@@ -95,16 +91,7 @@ public final class VardeUiServer implements AutoCloseable {
         this.configuredPort = b.port;
         this.authorizer = b.authorizer;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
-        byte[] modernIndex = UiHttp.loadResourceOrNull(STATIC_PREFIX + "/index.html");
-        if (modernIndex != null) {
-            this.indexHtml = modernIndex;
-            this.hasModernBundle = true;
-            this.legacyAppJs = UiHttp.loadResourceOrNull(LEGACY_JS_RESOURCE);
-        } else {
-            this.indexHtml = UiHttp.loadResource(LEGACY_HTML_RESOURCE);
-            this.hasModernBundle = false;
-            this.legacyAppJs = UiHttp.loadResource(LEGACY_JS_RESOURCE);
-        }
+        this.indexHtml = UiHttp.loadResourceOrNull(STATIC_PREFIX + "/index.html");
     }
 
     public static Builder builder(Varde varde, DataSource dataSource) {
@@ -238,16 +225,12 @@ public final class VardeUiServer implements AutoCloseable {
     }
 
     private boolean serveStatic(HttpExchange ex, String path) throws IOException {
+        if (indexHtml == null) {
+            return false;
+        }
         if ("/".equals(path) || "/index.html".equals(path)) {
             UiHttp.sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml, "no-cache");
             return true;
-        }
-        if ("/app.js".equals(path) && legacyAppJs != null) {
-            UiHttp.sendBytes(ex, 200, "application/javascript; charset=utf-8", legacyAppJs, "no-cache");
-            return true;
-        }
-        if (!hasModernBundle) {
-            return false;
         }
         if (path.contains("..") || path.contains("\\")) {
             return false;

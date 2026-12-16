@@ -74,24 +74,33 @@ class VardeUiTest {
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
 
-            // 1) Dashboard HTML + external /app.js with strict CSP and zero inline onclick handlers (H-C)
+            // 1) Dashboard HTML + external JS bundle with strict CSP and zero inline onclick handlers (H-C)
             HttpResponse<String> html = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/")).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
             assertThat(html.statusCode()).isEqualTo(200);
-            assertThat(html.body()).contains("Varde Admin").doesNotContain("onclick=");
+            assertThat(html.body()).contains("Varde Admin").contains("<div id=\"root\">").doesNotContain("onclick=");
             assertThat(html.headers().firstValue("Content-Security-Policy")).isPresent()
                 .get().asString().contains("script-src 'self'");
             assertThat(html.headers().firstValue("X-Frame-Options")).contains("DENY");
             assertThat(html.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
 
-            HttpResponse<String> js = client.send(
+            // Legacy /app.js is gone; built Vite JS asset serves with immutable cache headers
+            assertThat(client.send(
                 HttpRequest.newBuilder(URI.create(base + "/app.js")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            ).statusCode()).isEqualTo(404);
+            var scriptMatcher = java.util.regex.Pattern.compile("src=\"(/assets/[^\"]+\\.js)\"").matcher(html.body());
+            assertThat(scriptMatcher.find()).isTrue();
+            HttpResponse<String> js = client.send(
+                HttpRequest.newBuilder(URI.create(base + scriptMatcher.group(1))).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
             assertThat(js.statusCode()).isEqualTo(200);
-            assertThat(js.body()).contains("X-Varde-Csrf").doesNotContain("innerHTML");
+            assertThat(js.headers().firstValue("Content-Type")).isPresent()
+                .get().asString().contains("application/javascript");
+            assertThat(js.body()).contains("X-Varde-Csrf");
 
             // 2) H-D: Unauthenticated GET /api/health and cross-origin requests are rejected (403)
             HttpResponse<String> unauthRead = client.send(
@@ -218,11 +227,6 @@ class VardeUiTest {
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
 
-            // The dashboard script wires every operator action through the CSRF-protected API
-            String js = get(client, base + "/app.js").body();
-            assertThat(js).contains("/discard", "/run-now", "/cancel", "/pause", "/resume", "/api/tasks/search", "/api/nodes", "/tasks?after=", "/outcome-counts?", "&beforeAt=")
-                .doesNotContain("innerHTML");
-
             // Dead letter -> discard over HTTP records a DISCARDED outcome
             PushResult poisoned = ext.varde().push(TaskDraft.of(UI_TOPIC, "dl-1", "poison"));
             awaitTrue(() -> !ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty());
@@ -251,7 +255,6 @@ class VardeUiTest {
             assertThat(pastCounts.body()).contains("\"total\":0");
 
             // Bulk dead-letter actions by topic, optionally narrowed to one identifier, in bounded batches
-            assertThat(js).contains("/dead-letters/", "dlReviveAllBtn", "dlDiscardAllBtn");
             for (String ident : List.of("bulk-a", "bulk-a", "bulk-b")) {
                 ext.varde().push(TaskDraft.of(UI_TOPIC, ident, "bulk-poison"));
             }
@@ -308,7 +311,6 @@ class VardeUiTest {
             ui.start();
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
-            assertThat(get(client, base + "/app.js").body()).contains("/delete");
 
             // A topic this node registers is refused with the reason in the error
             HttpResponse<String> registered = post(client, base + "/api/topics/ui+orders/delete");

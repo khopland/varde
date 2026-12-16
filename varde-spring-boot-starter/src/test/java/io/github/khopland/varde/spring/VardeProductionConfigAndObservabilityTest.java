@@ -336,7 +336,7 @@ class VardeProductionConfigAndObservabilityTest {
         assertThat(RuntimeHintsPredicates.resource()
             .forResource("io/github/khopland/varde/db/V001__varde_schema.sql")).accepts(hints);
         assertThat(RuntimeHintsPredicates.resource()
-            .forResource("io/github/khopland/varde/ui/varde-ui.html")).accepts(hints);
+            .forResource("io/github/khopland/varde/ui/static/index.html")).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection()
             .onType(TypeReference.of("com.zaxxer.hikari.HikariDataSource"))).accepts(hints);
     }

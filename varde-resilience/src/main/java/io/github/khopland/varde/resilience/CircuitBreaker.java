@@ -23,6 +23,7 @@ import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
+import io.github.khopland.varde.extension.TopicRuntime;
 
 import org.jspecify.annotations.Nullable;
 
@@ -112,6 +113,11 @@ public final class CircuitBreaker implements TopicExtension {
     public void onStart(ExtensionContext context) {
         this.context = context;
         this.clock = context.clock();
+    }
+
+    @Override
+    public void onTopicUnmounted(TopicRuntime topic) {
+        circuits.remove(topic.name());
     }
 
     @Override

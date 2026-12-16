@@ -5,7 +5,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -96,6 +95,39 @@ public interface Varde extends AutoCloseable {
 
     /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */
     String schema();
+
+    /**
+     * Registers and activates a topic on this engine. Safe to call both before {@link #start()} and
+     * while the engine is running; uses the same topic-persistence, routing, extension, and worker
+     * startup path as builder-registered topics.
+     */
+    <T> void mountTopic(TopicRegistration<T> registration);
+
+    /**
+     * Unmounts a topic from this engine, gracefully draining its local worker threads (if any) up to
+     * the engine's {@link Builder#shutdownDrainTimeout(Duration)} without affecting other topics.
+     *
+     * @return {@code true} if the topic was registered and unmounted, {@code false} if not registered
+     */
+    boolean unmountTopic(String topicName);
+
+    /**
+     * Unmounts a topic from this engine, gracefully draining its local worker threads (if any) up to
+     * {@code drainTimeout} without affecting other topics.
+     *
+     * @return {@code true} if the topic was registered and unmounted, {@code false} if not registered
+     */
+    boolean unmountTopic(String topicName, Duration drainTimeout);
+
+    /** Convenience overload for {@link #unmountTopic(String)}. */
+    default boolean unmountTopic(TopicRef<?> topic) {
+        return unmountTopic(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    /** Convenience overload for {@link #unmountTopic(String, Duration)}. */
+    default boolean unmountTopic(TopicRef<?> topic, Duration drainTimeout) {
+        return unmountTopic(Objects.requireNonNull(topic, "topic").name(), drainTimeout);
+    }
 
     /** Gracefully stops claiming, drains in-flight tasks, unregisters the node, and closes resources. */
     @Override
@@ -555,20 +587,8 @@ public interface Varde extends AutoCloseable {
             List<Pattern> includeRegexes = compileAndValidatePatterns("include", includeTopics, allNames);
             List<Pattern> excludeRegexes = compileAndValidatePatterns("exclude", excludeTopics, allNames);
 
-            Set<String> enabledWorkers = new LinkedHashSet<>();
-            if (processingEnabled) {
-                for (TopicRegistration<?> reg : resolved.values()) {
-                    if (!reg.hasWorker()) {
-                        continue;
-                    }
-                    String name = reg.ref().name();
-                    boolean included = includeRegexes.isEmpty() || matchesAny(name, includeRegexes);
-                    boolean excluded = matchesAny(name, excludeRegexes);
-                    if (included && !excluded) {
-                        enabledWorkers.add(name);
-                    }
-                }
-            }
+            List<BatchContextRegistration<?>> immutableBatchContexts = List.copyOf(batchContexts);
+            UnaryOperator<TopicRegistration<?>> batchContextBinder = reg -> bindBatchContexts(reg, immutableBatchContexts);
 
             List<PayloadCodecs> allCodecs = new ArrayList<>(codecResolvers);
             allCodecs.add(PayloadCodecs.builtIn());
@@ -583,7 +603,9 @@ public interface Varde extends AutoCloseable {
                 reindexBloatThreshold,
                 listenNotifications,
                 processingEnabled,
-                Set.copyOf(enabledWorkers),
+                List.copyOf(includeRegexes),
+                List.copyOf(excludeRegexes),
+                batchContextBinder,
                 heartbeatInterval,
                 nodeLease,
                 nodeRetention,
@@ -642,15 +664,6 @@ public interface Varde extends AutoCloseable {
             }
             regex.append("$");
             return Pattern.compile(regex.toString());
-        }
-
-        private static boolean matchesAny(String name, List<Pattern> patterns) {
-            for (Pattern p : patterns) {
-                if (p.matcher(name).matches()) {
-                    return true;
-                }
-            }
-            return false;
         }
 
         private static <T> TopicRegistration<T> bindBatchContexts(

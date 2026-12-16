@@ -27,6 +27,10 @@ import org.jspecify.annotations.Nullable;
  */
 final class TopicStore {
 
+    /** Maximum persisted topic ID supported by {@code smallint varde.topic.id}. */
+    static final int MAX_TOPIC_ID = Short.MAX_VALUE;
+    private static final String SQLSTATE_NUMERIC_OUT_OF_RANGE = "22003";
+
     private final DbClock clock;
 
     TopicStore(DbClock clock) {
@@ -53,6 +57,8 @@ final class TopicStore {
             ps.setString(1, name);
             ps.setTimestamp(2, Timestamp.from(now));
             ps.executeUpdate();
+        } catch (SQLException e) {
+            throw translateTopicLimitOverflow(name, e);
         }
         Short id = findTopicId(conn, name);
         if (id == null) {
@@ -250,7 +256,22 @@ final class TopicStore {
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getShort(1) : null;
             }
+        } catch (SQLException e) {
+            throw translateTopicLimitOverflow(name, e);
         }
+    }
+
+    private static SQLException translateTopicLimitOverflow(String topicName, SQLException e) {
+        if (SQLSTATE_NUMERIC_OUT_OF_RANGE.equals(e.getSQLState())) {
+            return new SQLException(
+                "Topic ID limit reached (max " + MAX_TOPIC_ID
+                    + " topics per schema due to smallint varde.topic.id) while creating topic \""
+                    + topicName + "\"",
+                e.getSQLState(),
+                e
+            );
+        }
+        return e;
     }
 
     private static List<String> diffSettings(TopicOptions opts, TopicRow db) {

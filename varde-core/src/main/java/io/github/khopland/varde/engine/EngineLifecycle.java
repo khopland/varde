@@ -1,11 +1,12 @@
 package io.github.khopland.varde.engine;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,6 +30,7 @@ import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
+import io.github.khopland.varde.extension.TopicRuntime;
 
 import org.jspecify.annotations.Nullable;
 
@@ -41,113 +43,256 @@ final class EngineLifecycle {
         this.engine = engine;
     }
 
-    void start() {
-        if (!engine.started.compareAndSet(false, true)) {
-            return;
+    void registerInMemory(Varde.TopicRegistration<?> registration) {
+        String name = registration.ref().name();
+        if (engine.registrations.putIfAbsent(name, registration) != null) {
+            throw new IllegalArgumentException("Duplicate topic registration: " + name);
         }
-        engine.draining.set(false);
-        engine.closed.set(false);
-        engine.fenced.set(false);
+        if (engine.isWorkerEnabled(registration)) {
+            engine.enabledWorkerTopics.add(name);
+            TopicOptions opts = registration.options();
+            if (opts != null) {
+                engine.activeWorkerTopicOptions.put(name, opts);
+            }
+        }
+    }
 
+    short persistTopic(Connection conn, Varde.TopicRegistration<?> reg) throws SQLException {
+        TopicOptions opts = reg.options();
+        return opts != null
+            ? engine.protocol.ensureTopic(conn, reg.ref().name(), opts)
+            : engine.protocol.getOrCreateTopic(conn, reg.ref().name());
+    }
+
+    @SuppressWarnings("unchecked")
+    <T> void mountTopic(Varde.TopicRegistration<T> registration) {
+        Objects.requireNonNull(registration, "registration");
+        Varde.TopicRegistration<T> bound = (Varde.TopicRegistration<T>) engine.batchContextBinder.apply(registration);
+        String name = bound.ref().name();
+
+        engine.topicLifecycleLock.lock();
         try {
-            OptionalInt poolMax = PoolInfo.maximumSize(engine.rawDataSource);
-            if (poolMax.isPresent() && engine.maxDbInFlight > poolMax.getAsInt()) {
-                VardeEngine.log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
-                    engine.maxDbInFlight, poolMax.getAsInt());
+            if (engine.draining.get() || engine.closed.get()) {
+                throw new IllegalStateException("Cannot mount topic '" + name + "' while engine is draining or closed");
             }
-
-            if (engine.migrateSchema) {
-                SchemaMigrator.migrate(engine.rawDataSource, engine.schema);
+            if (engine.registrations.containsKey(name)) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + name);
             }
-
-            // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
-            long regStartNanos = System.nanoTime();
-            long id = engine.tx.inTransaction(engine.dataSource, conn -> {
-                if (engine.managePartitions) {
-                    engine.protocol.ensurePartitions(conn);
-                }
-                for (Varde.TopicRegistration<?> reg : engine.registrations) {
-                    TopicOptions opts = reg.options();
-                    short tid = opts != null
-                        ? engine.protocol.ensureTopic(conn, reg.ref().name(), opts)
-                        : engine.protocol.getOrCreateTopic(conn, reg.ref().name());
-                    engine.topicIds.put(reg.ref().name(), tid);
-                }
-                return engine.processingEnabled ? engine.protocol.registerNode(conn, engine.nodeName, engine.nodeLease) : 0L;
-            });
-            engine.nodeId.set(id);
-            engine.lastHeartbeatOk.set(true);
-            engine.lastHeartbeatAt.set(Instant.now());
-            engine.lastHeartbeatSuccessNanos.set(engine.processingEnabled ? regStartNanos : 0L);
-
-            this.engine.notifyScheduler = singleThreadScheduler("varde-notify-" + id, true);
-            boolean shouldListen = engine.processingEnabled && engine.listenNotifications && !engine.enabledWorkerTopics.isEmpty();
-            this.engine.wakeUpBus = new WakeUpBus(engine.rawDataSource, id, engine.listenNotifications, shouldListen, engine.notifyScheduler,
-                engine::wakeTopic, engine::wakeOnePerTopic, WakeUpBus.DEFAULT_COALESCE_WINDOW, engine.schema.notifyChannel());
-            this.engine.wakeUpBus.start();
-
-            // Every node starts its extensions: push-only nodes still run their push interceptors, and
-            // onStart/onClose must bracket those (workerTopics() is empty and nodeId() is 0 there)
-            startExtensions();
-
-            if (!engine.processingEnabled) {
+            if (!engine.started.get()) {
+                registerInMemory(bound);
                 return;
             }
 
-            this.engine.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r ->
-                Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
-            this.engine.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(r ->
-                Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
-            this.engine.deadlineScheduler = singleThreadScheduler("varde-deadline-" + id, true);
-            this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
+            short tid = engine.tx.inTransaction(engine.dataSource, conn -> persistTopic(conn, bound));
+            engine.topicIds.put(name, tid);
+            engine.pushInterceptorsByTopic.remove(name);
 
-            long hbMs = engine.heartbeatInterval.toMillis();
-            var _ = engine.heartbeatScheduler.scheduleWithFixedDelay(engine.housekeeper::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
+            boolean workerEnabled = engine.isWorkerEnabled(bound);
+            registerInMemory(bound);
 
-            // Partition DDL only when this node manages partitions; the short-retention purge and stopped-node prune are DML and always run
-            var _ = engine.maintenanceScheduler.scheduleWithFixedDelay(engine.housekeeper::runMaintenance, 1, 6, TimeUnit.HOURS);
-
-            this.engine.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::housekeepLoop);
-
-            for (Varde.TopicRegistration<?> reg : engine.registrations) {
-                if (reg.hasWorker() && engine.enabledWorkerTopics.contains(reg.ref().name())) {
-                    short tid = Objects.requireNonNull(engine.topicIds.get(reg.ref().name()));
-                    startTopicWorker(tid, reg);
+            TopicRuntime runtime = new TopicRuntime(tid, bound.ref(), bound.options(), workerEnabled);
+            List<TopicExtension> notified = new ArrayList<>(engine.startedExtensions.size());
+            try {
+                for (TopicExtension ext : engine.startedExtensions) {
+                    ext.onTopicMounted(runtime);
+                    notified.add(ext);
                 }
+                if (workerEnabled) {
+                    startTopicWorker(tid, bound);
+                }
+            } catch (Throwable t) {
+                engine.registrations.remove(name, bound);
+                engine.enabledWorkerTopics.remove(name);
+                engine.activeWorkerTopicOptions.remove(name);
+                engine.pushInterceptorsByTopic.remove(name);
+                TopicWorker<?> startedWorker = engine.workersByTopicId.remove(tid);
+                if (startedWorker != null) {
+                    startedWorker.drainAndStop(Duration.ZERO);
+                }
+                notifyExtensionsUnmounted(notified, runtime);
+                throw t;
             }
-        } catch (Throwable t) {
-            if (engine.workerExecutor != null) {
-                engine.workerExecutor.shutdownNow();
-                engine.workerExecutor = null;
+        } finally {
+            engine.topicLifecycleLock.unlock();
+        }
+    }
+
+    boolean unmountTopic(String topicName, Duration drainTimeout) {
+        Objects.requireNonNull(topicName, "topicName");
+        Objects.requireNonNull(drainTimeout, "drainTimeout");
+        if (drainTimeout.isNegative()) {
+            throw new IllegalArgumentException("drainTimeout must be >= 0");
+        }
+
+        Varde.TopicRegistration<?> removed;
+        boolean hadWorker;
+        @Nullable Short tid;
+        @Nullable TopicWorker<?> worker;
+        boolean notifyExtensions;
+
+        engine.topicLifecycleLock.lock();
+        try {
+            removed = engine.registrations.remove(topicName);
+            if (removed == null) {
+                return false;
             }
-            if (engine.heartbeatScheduler != null) {
-                engine.heartbeatScheduler.shutdownNow();
-                engine.heartbeatScheduler = null;
+            hadWorker = engine.enabledWorkerTopics.remove(topicName);
+            engine.activeWorkerTopicOptions.remove(topicName);
+            engine.pushInterceptorsByTopic.remove(topicName);
+            tid = engine.topicIds.get(topicName);
+            worker = tid != null ? engine.workersByTopicId.remove(tid) : null;
+            notifyExtensions = engine.started.get() && !engine.closed.get() && tid != null;
+        } finally {
+            engine.topicLifecycleLock.unlock();
+        }
+
+        if (worker != null) {
+            worker.drainAndStop(drainTimeout);
+        }
+        if (notifyExtensions && tid != null) {
+            TopicRuntime runtime = new TopicRuntime(tid, removed.ref(), removed.options(), hadWorker);
+            notifyExtensionsUnmounted(new ArrayList<>(engine.startedExtensions), runtime);
+        }
+        return true;
+    }
+
+    private void notifyExtensionsUnmounted(List<TopicExtension> extensions, TopicRuntime runtime) {
+        for (int i = extensions.size() - 1; i >= 0; i--) {
+            TopicExtension ext = extensions.get(i);
+            try {
+                ext.onTopicUnmounted(runtime);
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                VardeEngine.log.warn("Extension '{}' onTopicUnmounted({}) failed: {}",
+                    ext.name(), runtime.name(), t.getMessage());
             }
-            if (engine.maintenanceScheduler != null) {
-                engine.maintenanceScheduler.shutdownNow();
-                engine.maintenanceScheduler = null;
+        }
+    }
+
+    void start() {
+        engine.topicLifecycleLock.lock();
+        try {
+            if (!engine.started.compareAndSet(false, true)) {
+                return;
             }
-            if (engine.deadlineScheduler != null) {
-                engine.deadlineScheduler.shutdownNow();
-                engine.deadlineScheduler = null;
+            engine.draining.set(false);
+            engine.closed.set(false);
+            engine.fenced.set(false);
+
+            try {
+                OptionalInt poolMax = PoolInfo.maximumSize(engine.rawDataSource);
+                if (poolMax.isPresent() && engine.maxDbInFlight > poolMax.getAsInt()) {
+                    VardeEngine.log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
+                        engine.maxDbInFlight, poolMax.getAsInt());
+                }
+
+                if (engine.migrateSchema) {
+                    SchemaMigrator.migrate(engine.rawDataSource, engine.schema);
+                }
+
+                List<Varde.TopicRegistration<?>> startupRegs = List.copyOf(engine.registrations.values());
+                // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
+                long regStartNanos = System.nanoTime();
+                long id = engine.tx.inTransaction(engine.dataSource, conn -> {
+                    if (engine.managePartitions) {
+                        engine.protocol.ensurePartitions(conn);
+                    }
+                    for (Varde.TopicRegistration<?> reg : startupRegs) {
+                        short tid = persistTopic(conn, reg);
+                        engine.topicIds.put(reg.ref().name(), tid);
+                    }
+                    return engine.processingEnabled ? engine.protocol.registerNode(conn, engine.nodeName, engine.nodeLease) : 0L;
+                });
+                engine.nodeId.set(id);
+                engine.lastHeartbeatOk.set(true);
+                engine.lastHeartbeatAt.set(Instant.now());
+                engine.lastHeartbeatSuccessNanos.set(engine.processingEnabled ? regStartNanos : 0L);
+
+                this.engine.notifyScheduler = singleThreadScheduler("varde-notify-" + id, true);
+                // Always start LISTEN on processing nodes (even with 0 initial topics) so runtime-mounted topics receive wake-ups immediately.
+                boolean shouldListen = engine.processingEnabled && engine.listenNotifications;
+                this.engine.wakeUpBus = new WakeUpBus(
+                    engine.rawDataSource,
+                    id,
+                    engine.listenNotifications,
+                    shouldListen,
+                    engine.notifyScheduler,
+                    engine::wakeTopic,
+                    engine::onListenEstablished,
+                    WakeUpBus.DEFAULT_COALESCE_WINDOW,
+                    engine.schema.notifyChannel(),
+                    engine.schema.familyNotifyChannel(),
+                    engine::handleFamilyNotification
+                );
+                this.engine.wakeUpBus.start();
+
+                // Every node starts its extensions: push-only nodes still run their push interceptors, and
+                // onStart/onClose must bracket those (workerTopics() is empty and nodeId() is 0 there)
+                startExtensions();
+
+                if (!engine.processingEnabled) {
+                    return;
+                }
+
+                this.engine.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r ->
+                    Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
+                this.engine.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(r ->
+                    Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
+                this.engine.deadlineScheduler = singleThreadScheduler("varde-deadline-" + id, true);
+                this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
+
+                long hbMs = engine.heartbeatInterval.toMillis();
+                var _ = engine.heartbeatScheduler.scheduleWithFixedDelay(engine.housekeeper::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
+
+                // Partition DDL only when this node manages partitions; the short-retention purge and stopped-node prune are DML and always run
+                var _ = engine.maintenanceScheduler.scheduleWithFixedDelay(engine.housekeeper::runMaintenance, 1, 6, TimeUnit.HOURS);
+
+                this.engine.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::housekeepLoop);
+
+                for (Varde.TopicRegistration<?> reg : startupRegs) {
+                    if (engine.enabledWorkerTopics.contains(reg.ref().name())) {
+                        short tid = Objects.requireNonNull(engine.topicIds.get(reg.ref().name()));
+                        startTopicWorker(tid, reg);
+                    }
+                }
+            } catch (Throwable t) {
+                if (engine.workerExecutor != null) {
+                    engine.workerExecutor.shutdownNow();
+                    engine.workerExecutor = null;
+                }
+                if (engine.heartbeatScheduler != null) {
+                    engine.heartbeatScheduler.shutdownNow();
+                    engine.heartbeatScheduler = null;
+                }
+                if (engine.maintenanceScheduler != null) {
+                    engine.maintenanceScheduler.shutdownNow();
+                    engine.maintenanceScheduler = null;
+                }
+                if (engine.deadlineScheduler != null) {
+                    engine.deadlineScheduler.shutdownNow();
+                    engine.deadlineScheduler = null;
+                }
+                if (engine.housekeeperThread != null) {
+                    engine.housekeeperThread.interrupt();
+                    engine.housekeeperThread = null;
+                }
+                closeStartedExtensions();
+                if (engine.wakeUpBus != null) {
+                    engine.wakeUpBus.close();
+                    engine.wakeUpBus = null;
+                }
+                if (engine.notifyScheduler != null) {
+                    engine.notifyScheduler.shutdownNow();
+                    engine.notifyScheduler = null;
+                }
+                // L7: Reset started flag if startup fails so caller can retry or inspect cleanly
+                engine.started.set(false);
+                throw t;
             }
-            if (engine.housekeeperThread != null) {
-                engine.housekeeperThread.interrupt();
-                engine.housekeeperThread = null;
-            }
-            closeStartedExtensions();
-            if (engine.wakeUpBus != null) {
-                engine.wakeUpBus.close();
-                engine.wakeUpBus = null;
-            }
-            if (engine.notifyScheduler != null) {
-                engine.notifyScheduler.shutdownNow();
-                engine.notifyScheduler = null;
-            }
-            // L7: Reset started flag if startup fails so caller can retry or inspect cleanly
-            engine.started.set(false);
-            throw t;
+        } finally {
+            engine.topicLifecycleLock.unlock();
         }
     }
 
@@ -155,14 +300,7 @@ final class EngineLifecycle {
         if (engine.extensions.isEmpty()) {
             return;
         }
-        Map<String, TopicOptions> activeWorkerTopics = new LinkedHashMap<>();
-        for (Varde.TopicRegistration<?> reg : engine.registrations) {
-            String name = reg.ref().name();
-            if (reg.hasWorker() && engine.enabledWorkerTopics.contains(name) && reg.options() != null) {
-                activeWorkerTopics.put(name, reg.options());
-            }
-        }
-        Map<String, TopicOptions> unmodifiableTopics = Collections.unmodifiableMap(activeWorkerTopics);
+        Map<String, TopicOptions> unmodifiableTopics = Collections.unmodifiableMap(engine.activeWorkerTopicOptions);
         ExtensionContext ctx = new ExtensionContext() {
                     @Override
                     public DataSource dataSource() {
@@ -331,8 +469,13 @@ final class EngineLifecycle {
     }
 
     void close() {
-        if (!engine.draining.compareAndSet(false, true)) {
-            return;
+        engine.topicLifecycleLock.lock();
+        try {
+            if (!engine.draining.compareAndSet(false, true)) {
+                return;
+            }
+        } finally {
+            engine.topicLifecycleLock.unlock();
         }
         // H3: Phase 1 of graceful shutdown — stop claiming new tasks, keep heartbeats & commits alive while draining!
         engine.wakeAllTopicsForGate();

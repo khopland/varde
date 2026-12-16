@@ -319,7 +319,6 @@ class CoreRuntimePolishTest {
             Varde engine = Varde.builder(singleConnPool)
                 .heartbeatDataSource(hbPool)
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(true)
                 .maxDbInFlight(1)
                 .topic(ping, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(),

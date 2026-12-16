@@ -90,11 +90,6 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
-    public void reportProgress(int percent, @Nullable String message) {
-        delegate().reportProgress(percent, message);
-    }
-
-    @Override
     public Instant deadline() {
         return delegate().deadline();
     }
@@ -117,11 +112,6 @@ public abstract class ForwardingTask<T> implements Task<T> {
     @Override
     public <C> void pushAll(List<TaskDraft<C>> drafts) {
         delegate().pushAll(drafts);
-    }
-
-    @Override
-    public void pushBatch(BatchDraft batch) {
-        delegate().pushBatch(batch);
     }
 
     @Override

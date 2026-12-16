@@ -17,7 +17,7 @@ class ApiAndSpiPolishTest {
     void topicOptionsToBuilderPreservesAllFieldsAndAllowsOverrides() {
         TopicOptions original = TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
-            .blockLaneOnDeadLetter(true)
+            .synchronousCommit(false)
             .retryPolicy(RetryPolicy.standard().attempts(7))
             .concurrency(12)
             .batchSize(25)
@@ -76,13 +76,11 @@ class ApiAndSpiPolishTest {
             @Override public Map<String, String> headers() { return Map.of("h", "v"); }
             @Override public Instant createdAt() { return Instant.EPOCH; }
             @Override public boolean isCancelRequested() { return true; }
-            @Override public void reportProgress(int percent, String message) {}
             @Override public Instant deadline() { return Instant.MAX; }
             @Override public Instant extendDeadline(Duration atLeast) { return Instant.MAX; }
             @Override public void onCommit(CommitHook hook) {}
             @Override public <C> void push(TaskDraft<C> draft) {}
             @Override public <C> void pushAll(List<TaskDraft<C>> drafts) {}
-            @Override public void pushBatch(BatchDraft batch) {}
         };
 
         Task<String> view = new ForwardingTask<>() {

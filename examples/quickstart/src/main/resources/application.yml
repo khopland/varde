@@ -1,6 +1,5 @@
 varde:
   migrate-schema: true
-  manage-partitions: true
   dedicated-heartbeat-pool: true
   ui:
     enabled: false

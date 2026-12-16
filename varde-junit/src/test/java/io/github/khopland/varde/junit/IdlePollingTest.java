@@ -70,7 +70,6 @@ class IdlePollingTest {
             Varde worker = Varde.builder(counting)
                 .heartbeatDataSource(heartbeatPool)
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(true)
                 .topic(burstTopic,
                     TopicOptions.builder()
@@ -131,7 +130,6 @@ class IdlePollingTest {
             Varde.Builder builder = Varde.builder(counting)
                 .heartbeatDataSource(heartbeatPool)
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(listen);
             for (int i = 0; i < TOPICS; i++) {
                 builder.topic(TopicRef.of("idle-" + i, String.class),
@@ -145,7 +143,6 @@ class IdlePollingTest {
             worker.start();
             Varde producer = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .processingEnabled(false)
                 .build();
             producer.start();

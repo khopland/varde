@@ -7,23 +7,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.khopland.varde.BatchDraft;
-import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
-import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
@@ -32,7 +23,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Focused integration tests for {@link Insertion#REPLACE} and {@link Ordering#LIFO}.
+ * Focused integration tests for {@link Insertion#REPLACE}.
  */
 class QueueSemanticsTest {
 
@@ -127,44 +118,6 @@ class QueueSemanticsTest {
             assertThat(queueCount(conn, topic, "k1")).isEqualTo(1);
             assertThat(payloadOf(conn, results.get(0).taskId())).isEqualTo("winner");
             assertThat(payloadOf(conn, results.get(1).taskId())).isEqualTo("only");
-        }
-    }
-
-    @Test
-    void replaceTracksFanInBatchCancellation() throws Exception {
-        TopicRef<String> child = TopicRef.of("replace-fanin-child", String.class);
-        TopicRef<String> callback = TopicRef.of("replace-fanin-cb", String.class);
-        CountDownLatch cbLatch = new CountDownLatch(1);
-        List<String> cbPayloads = new CopyOnWriteArrayList<>();
-
-        try (Varde varde = Varde.builder(ds)
-            .nodeName("replace-fanin")
-            .migrateSchema(false)
-            .managePartitions(false)
-            .listenNotifications(false)
-            .topic(child, TopicOptions.builder().ordering(Ordering.FIFO).pollInterval(Duration.ofMillis(20)).build(),
-                _ -> Decision.success())
-            .topic(callback, TopicOptions.builder().ordering(Ordering.FIFO).pollInterval(Duration.ofMillis(20)).build(),
-                task -> {
-                    cbPayloads.add(task.payload());
-                    cbLatch.countDown();
-                    return Decision.success();
-                })
-            .build()) {
-
-            // Push a fan-in batch with 2 children (one delayed so it stays waiting while we replace it)
-            varde.pushBatch(BatchDraft.builder()
-                .add(TaskDraft.builder(child, "c1").payload("v1").delay(Duration.ofMinutes(10)).build())
-                .add(TaskDraft.builder(child, "c2").payload("v1").build())
-                .onCancelled(TaskDraft.of(callback, "cb", "had-cancel"))
-                .build());
-
-            // Supersede waiting child c1 with a standalone REPLACE push
-            varde.push(TaskDraft.builder(child, "c1").payload("v2").replace().build());
-
-            varde.start();
-            assertThat(cbLatch.await(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(cbPayloads).containsExactly("had-cancel");
         }
     }
 

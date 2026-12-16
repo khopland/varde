@@ -80,7 +80,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       badgeTone: 'failed',
       visible: true,
     },
-    { to: '/dags', label: 'DAGs & batches', icon: GitBranch, visible: true },
+    { to: '/dags', label: 'Task lineage', icon: GitBranch, visible: true },
     { to: '/flows', label: 'Flows', icon: Workflow, visible: capabilities?.flows ?? false },
     { to: '/feeds', label: 'Feeds', icon: Radio, visible: capabilities?.feeds ?? false },
     { to: '/schedules', label: 'Schedules', icon: CalendarClock, visible: capabilities?.schedules ?? false },

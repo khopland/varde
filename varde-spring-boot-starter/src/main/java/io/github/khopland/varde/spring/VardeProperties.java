@@ -25,8 +25,9 @@ public class VardeProperties {
     private @Nullable String nodeName;
     private boolean migrateSchema = true;
     private String schema = "varde";
-    private boolean managePartitions = true;
-    /** How often to rebuild bloated run_queue indexes concurrently (0 disables). Needs manage-partitions. */
+    /** Whether Varde-owned push/claim/commit transactions wait for Postgres WAL fsync (set false for async commit). */
+    private boolean synchronousCommit = true;
+    /** How often to rebuild bloated run_queue indexes concurrently (0 disables). */
     private Duration reindexInterval = Duration.ofDays(1);
     /** Estimated dead-space fraction (0..1) at which an index of at least 8 MiB is rebuilt. */
     private double reindexBloatThreshold = 0.3;
@@ -233,7 +234,7 @@ public class VardeProperties {
     /** Environment-specific per-topic option overrides under {@code varde.topics.<name>.*}. */
     public static final class TopicOverride {
         private @Nullable Ordering ordering;
-        private @Nullable Boolean blockLaneOnDeadLetter;
+        private @Nullable Boolean synchronousCommit;
         private @Nullable Integer concurrency;
         private @Nullable Integer batchSize;
         private @Nullable Duration pollInterval;
@@ -251,12 +252,12 @@ public class VardeProperties {
             this.ordering = ordering;
         }
 
-        public @Nullable Boolean getBlockLaneOnDeadLetter() {
-            return blockLaneOnDeadLetter;
+        public @Nullable Boolean getSynchronousCommit() {
+            return synchronousCommit;
         }
 
-        public void setBlockLaneOnDeadLetter(@Nullable Boolean blockLaneOnDeadLetter) {
-            this.blockLaneOnDeadLetter = blockLaneOnDeadLetter;
+        public void setSynchronousCommit(@Nullable Boolean synchronousCommit) {
+            this.synchronousCommit = synchronousCommit;
         }
 
         public @Nullable Integer getConcurrency() {
@@ -322,8 +323,8 @@ public class VardeProperties {
             if (ordering != null) {
                 b.ordering(ordering);
             }
-            if (blockLaneOnDeadLetter != null) {
-                b.blockLaneOnDeadLetter(blockLaneOnDeadLetter);
+            if (synchronousCommit != null) {
+                b.synchronousCommit(synchronousCommit);
             }
             if (concurrency != null) {
                 b.concurrency(concurrency);
@@ -665,12 +666,12 @@ public class VardeProperties {
         this.migrateSchema = migrateSchema;
     }
 
-    public boolean isManagePartitions() {
-        return managePartitions;
+    public boolean isSynchronousCommit() {
+        return synchronousCommit;
     }
 
-    public void setManagePartitions(boolean managePartitions) {
-        this.managePartitions = managePartitions;
+    public void setSynchronousCommit(boolean synchronousCommit) {
+        this.synchronousCommit = synchronousCommit;
     }
 
     public Duration getReindexInterval() {

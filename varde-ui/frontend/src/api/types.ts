@@ -19,7 +19,6 @@ export interface Capabilities {
   flowAdmin?: boolean;
   feeds: boolean;
   schedules: boolean;
-  batches: boolean;
   canMutate: boolean;
 }
 
@@ -82,14 +81,11 @@ export interface TaskSummary {
   parentId: number | null;
   rootId: number | null;
   lastError: string | null;
-  progress: number | null;
-  progressMessage: string | null;
 }
 
 export interface TaskDetail extends TaskSummary {
   payload: string | null;
   headers: string | null;
-  batchId: number | null;
   checkpoints: Record<string, string>;
 }
 
@@ -121,24 +117,6 @@ export interface IndexStats {
 export interface BulkPreview {
   count: number;
   ids: number[];
-}
-
-export interface BatchSummary {
-  id: number;
-  callbackTopic: string;
-  callbackPayload: string;
-  callbackTaskId: number | null;
-  total: number;
-  completed: number;
-  failed: number;
-  state: 'OPEN' | 'COMPLETED' | 'FAILED' | string;
-  createdAt: string;
-  completedAt: string | null;
-}
-
-export interface BatchDetail {
-  batch: BatchSummary;
-  children: TaskSummary[];
 }
 
 export type FlowAction = 'revive' | 'retry' | 'rerun' | 'cancel' | 'terminate';

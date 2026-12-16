@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * End-to-end tests for PR 3 Admin & SQL completeness:
- * - discardDeadLetters (and unblocking SINGULAR blockLaneOnDeadLetter)
+ * - discardDeadLetters
  * - pause / resume topic cluster-wide
  * - runNow promoting delayed tasks immediately
  * - reviveWithPayload (codec-validated edit & revive, topic scoping)
@@ -76,7 +76,6 @@ class AdminAndSqlCompletenessTest {
             })
         .topic(BLOCKED, TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
-            .blockLaneOnDeadLetter(true)
             .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
             .retryPolicy(RetryPolicy.none())
             .build(), task -> {
@@ -101,7 +100,6 @@ class AdminAndSqlCompletenessTest {
         .topic(ACTIVE_INSPECT, TopicOptions.builder()
             .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
             .build(), task -> {
-                task.reportProgress(65, "crunching");
                 activeStarted.countDown();
                 releaseActive.await(15, TimeUnit.SECONDS);
                 return Decision.success();
@@ -116,24 +114,16 @@ class AdminAndSqlCompletenessTest {
     );
 
     @Test
-    void discardDeadLettersRecordsDiscardedOutcomeAndUnblocksSingularLane() {
+    void discardDeadLettersRecordsDiscardedOutcome() {
         PushResult poison = ext.varde().push(TaskDraft.of(BLOCKED, "lane-1", "poison"));
         ext.varde().push(TaskDraft.of(BLOCKED, "lane-1", "healthy-after"));
 
-        // Wait for poison to dead-letter; healthy-after remains blocked behind it
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && ext.varde().admin().deadLetters(BLOCKED, 5).isEmpty()) {
-            sleep(15);
-        }
-        sleep(80);
-        assertThat(blockedHandled).isEmpty();
-        assertThat(ext.varde().admin().stats(BLOCKED).ready()).isEqualTo(1);
-
-        // Discard poison -> records DISCARDED and wakes workers so healthy-after runs immediately!
-        assertThat(ext.varde().admin().discardDeadLetters(poison.taskId())).isEqualTo(1);
         ext.awaitIdle(BLOCKED, Duration.ofSeconds(5));
-
         assertThat(blockedHandled).containsExactly("healthy-after");
+        assertThat(ext.varde().admin().deadLetters(BLOCKED, 5)).hasSize(1);
+
+        assertThat(ext.varde().admin().discardDeadLetters(poison.taskId())).isEqualTo(1);
+
         assertThat(ext.varde().admin().deadLetters(BLOCKED, 5)).isEmpty();
         assertThat(ext.varde().admin().recentOutcomes(BLOCKED, 10))
             .extracting(VardeAdmin.CompletedTask::outcome)
@@ -207,19 +197,9 @@ class AdminAndSqlCompletenessTest {
         try {
             assertThat(activeStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
-            // Wait for progress flush
-            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            List<VardeAdmin.ActiveTaskInfo> active = List.of();
-            while (System.nanoTime() < deadline) {
-                active = ext.varde().admin().activeTasks(ACTIVE_INSPECT, 10);
-                if (!active.isEmpty() && Integer.valueOf(65).equals(active.getFirst().progress())) {
-                    break;
-                }
-                sleep(20);
-            }
+            List<VardeAdmin.ActiveTaskInfo> active = ext.varde().admin().activeTasks(ACTIVE_INSPECT, 10);
             assertThat(active).hasSize(1);
-            assertThat(active.getFirst().progress()).isEqualTo(65);
-            assertThat(active.getFirst().progressMessage()).isEqualTo("crunching");
+            assertThat(active.getFirst().taskId()).isEqualTo(p2.taskId());
 
             // find() + cross-topic searchByIdentifier()
             Optional<VardeAdmin.TaskSummary> found1 = ext.varde().admin().find(p1.taskId());
@@ -229,7 +209,6 @@ class AdminAndSqlCompletenessTest {
             Optional<VardeAdmin.TaskSummary> found2 = ext.varde().admin().find(p2.taskId());
             assertThat(found2).isPresent();
             assertThat(found2.get().state()).isEqualTo("active");
-            assertThat(found2.get().progress()).isEqualTo(65);
 
             List<VardeAdmin.TaskSummary> search = ext.varde().admin().searchByIdentifier("shared-ident", 10);
             assertThat(search).extracting(VardeAdmin.TaskSummary::taskId).containsExactly(p2.taskId(), p1.taskId());

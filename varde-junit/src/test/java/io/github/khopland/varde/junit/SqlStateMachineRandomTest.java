@@ -50,7 +50,6 @@ class SqlStateMachineRandomTest {
     private record TopicConf(
         String name,
         Ordering ordering,
-        boolean blockDl,
         long initialMs,
         double multiplier,
         long maxMs,
@@ -68,7 +67,6 @@ class SqlStateMachineRandomTest {
             );
             return TopicOptions.builder()
                 .ordering(ordering)
-                .blockLaneOnDeadLetter(blockDl)
                 .retryPolicy(rp)
                 .succeededRetentionDays(7)
                 .settingsVersion(0)
@@ -77,17 +75,17 @@ class SqlStateMachineRandomTest {
     }
 
     private static final List<TopicConf> TOPICS = List.of(
-        new TopicConf("rnd-fifo", Ordering.FIFO, false, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE),
-        new TopicConf("rnd-budget", Ordering.FIFO, false, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE),
-        new TopicConf("rnd-sing-block", Ordering.SINGULAR, true, MINUTE, 2.0, 4 * MINUTE, 3, null),
-        new TopicConf("rnd-sing", Ordering.SINGULAR, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null)
+        new TopicConf("rnd-fifo", Ordering.FIFO, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE),
+        new TopicConf("rnd-budget", Ordering.FIFO, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE),
+        new TopicConf("rnd-sing-a", Ordering.SINGULAR, MINUTE, 2.0, 4 * MINUTE, 3, null),
+        new TopicConf("rnd-sing", Ordering.SINGULAR, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null)
     );
 
     /** Paths every CI run must reach, so a change to the generator cannot quietly stop testing them. */
     private static final List<String> REQUIRED_COVERAGE = List.of(
         "push.append", "push.coalesce-merge", "push.dedup-hit", "push.delayed",
-        "claim.task", "claim.cancel-on-claim", "claim.paused", "claim.dead-node",
-        "claim.singular-blocked", "claim.singular-dead-letter-blocked",
+        "claim.task", "claim.paused", "claim.dead-node",
+        "claim.singular-blocked",
         "fence.refused", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
         "later", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
@@ -133,7 +131,7 @@ class SqlStateMachineRandomTest {
     private static List<Long> seeds() {
         String prop = System.getProperty("varde.random.seeds");
         if (prop == null || prop.isBlank()) {
-            return LongStream.rangeClosed(1, 16).boxed().toList();
+            return LongStream.rangeClosed(1, 24).boxed().toList();
         }
         if (prop.startsWith("count:")) {
             int n = Integer.parseInt(prop.substring("count:".length()).trim());
@@ -244,8 +242,6 @@ class SqlStateMachineRandomTest {
                 baseInstant = rs.getTimestamp(1).toInstant();
             }
             op(c -> {
-                int daysAhead = Math.max(14, steps * 5 / (24 * 60) + 2);
-                protocol.ensurePartitions(c, baseInstant, 1, daysAhead);
                 for (int i = 0; i < TOPICS.size(); i++) {
                     TopicConf t = TOPICS.get(i);
                     topicIds[i] = protocol.ensureTopic(c, t.name(), t.toOptions());
@@ -618,9 +614,13 @@ class SqlStateMachineRandomTest {
             Row row = matching(tok);
             int expected = 0;
             if (row != null) {
-                row.runAt = row.cancelRequested ? now : now + delay;
-                row.state = row.runAt <= now ? 0 : 2;
-                row.node = null;
+                if (row.cancelRequested) {
+                    finish(row, 2);
+                } else {
+                    row.runAt = now + delay;
+                    row.state = row.runAt <= now ? 0 : 2;
+                    row.node = null;
+                }
                 expected = 1;
                 hit("later");
             }
@@ -828,6 +828,8 @@ class SqlStateMachineRandomTest {
                     queue.remove(r.id);
                     dead.put(r.id, new Dead(r.id, r.topic, r.ident, r.claims, r.failures));
                     hit("housekeep.crash-loop");
+                } else if (r.cancelRequested) {
+                    finish(r, 2);
                 } else {
                     r.state = 0;
                     r.node = null;
@@ -881,12 +883,16 @@ class SqlStateMachineRandomTest {
                 n.stopped = true;
                 n.expiresAt = Math.min(n.expiresAt, now);
                 int expected = 0;
-                for (Row r : queue.values()) {
+                for (Row r : List.copyOf(queue.values())) {
                     if (r.state == 1 && Objects.equals(r.node, node)) {
-                        r.state = 0;
-                        r.node = null;
-                        expected++;
-                        hit("unregister.requeued");
+                        if (r.cancelRequested) {
+                            finish(r, 2);
+                        } else {
+                            r.state = 0;
+                            r.node = null;
+                            expected++;
+                            hit("unregister.requeued");
+                        }
                     }
                 }
                 expect("unregister requeued", expected, got);
@@ -958,10 +964,7 @@ class SqlStateMachineRandomTest {
                 return List.of();
             }
             if (conf.ordering() == Ordering.FIFO) {
-                for (Row r : ready(t).filter(r -> r.cancelRequested).sorted(CLAIM_ORDER).limit(limit).toList()) {
-                    finish(r, 2);
-                }
-                for (Row r : ready(t).filter(r -> !r.cancelRequested).sorted(CLAIM_ORDER).limit(limit).toList()) {
+                for (Row r : ready(t).sorted(CLAIM_ORDER).limit(limit).toList()) {
                     activate(r, nodeId, picked);
                 }
             } else {
@@ -986,33 +989,20 @@ class SqlStateMachineRandomTest {
                         break;
                     }
                     int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.size() - 1) / lockedShards.size());
-                    List<Row> headsAndCancels = new ArrayList<>();
+                    List<Row> heads = new ArrayList<>();
                     for (int shard : lockedShards) {
-                        List<Row> candidates = singularCandidates(t, shard, conf.blockDl(), perShardLimit);
-                        List<String> nonCancelSeen = new ArrayList<>();
+                        List<Row> candidates = singularCandidates(t, shard, perShardLimit);
+                        List<String> seen = new ArrayList<>();
                         for (Row r : candidates) {
-                            if (nonCancelSeen.contains(r.ident)) {
+                            if (seen.contains(r.ident)) {
                                 continue;
                             }
-                            if (r.cancelRequested) {
-                                headsAndCancels.add(r);
-                            } else {
-                                nonCancelSeen.add(r.ident);
-                                headsAndCancels.add(r);
-                            }
+                            seen.add(r.ident);
+                            heads.add(r);
                         }
                     }
-                    int headsBefore = 0;
-                    for (Row r : headsAndCancels) {
-                        if (headsBefore >= remaining) {
-                            break;
-                        }
-                        if (r.cancelRequested) {
-                            finish(r, 2);
-                        } else {
-                            activate(r, nodeId, picked);
-                            headsBefore++;
-                        }
+                    for (int i = 0; i < Math.min(remaining, heads.size()); i++) {
+                        activate(heads.get(i), nodeId, picked);
                     }
                     if (picked.size() >= limit || lockedShards.size() < budget || lastOff >= 63) {
                         break;
@@ -1023,11 +1013,9 @@ class SqlStateMachineRandomTest {
             return picked.stream().sorted(Comparator.comparingLong(r -> r.id)).map(r -> r.id + ":" + r.claims).toList();
         }
 
-        private List<Row> singularCandidates(int t, int shard, boolean blockDl, int limit) {
+        private List<Row> singularCandidates(int t, int shard, int limit) {
             for (Row q : ready(t).filter(q -> shard(q.ident) == shard).toList()) {
-                if (blockDl && dead.values().stream().anyMatch(d -> d.topic() == t && d.ident().equals(q.ident))) {
-                    hit("claim.singular-dead-letter-blocked");
-                } else if (queue.values().stream().anyMatch(o -> o.topic == t && o.ident.equals(q.ident)
+                if (queue.values().stream().anyMatch(o -> o.topic == t && o.ident.equals(q.ident)
                     && (o.state == 1 || (o.state == 2 && o.claims > 0 && CLAIM_ORDER.compare(o, q) < 0)))) {
                     hit("claim.singular-blocked");
                 }
@@ -1037,7 +1025,6 @@ class SqlStateMachineRandomTest {
                 .filter(q -> queue.values().stream().noneMatch(a -> a.topic == t && a.ident.equals(q.ident) && a.state == 1))
                 .filter(q -> queue.values().stream().noneMatch(w -> w.topic == t && w.ident.equals(q.ident)
                     && w.state == 2 && w.claims > 0 && CLAIM_ORDER.compare(w, q) < 0))
-                .filter(q -> !blockDl || dead.values().stream().noneMatch(d -> d.topic() == t && d.ident().equals(q.ident)))
                 .sorted(CLAIM_ORDER)
                 .limit(limit)
                 .toList();
@@ -1056,9 +1043,6 @@ class SqlStateMachineRandomTest {
         }
 
         private void finish(Row r, int outcome) {
-            if (outcome == 2 && r.state == 0 && r.cancelRequested) {
-                hit("claim.cancel-on-claim");
-            }
             queue.remove(r.id);
             outcomes.put(r.id, new Outcome(outcome, r.topic, r.ident));
         }

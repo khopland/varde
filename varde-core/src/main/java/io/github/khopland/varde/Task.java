@@ -57,9 +57,6 @@ public interface Task<T> {
     /** True if cancellation has been requested while this task is running. */
     boolean isCancelRequested();
 
-    /** Buffers a progress update (0..100) flushed on the next heartbeat tick. */
-    void reportProgress(int percent, @Nullable String message);
-
     /**
      * When the current handler execution will be interrupted unless it finishes first
      * (initially claim start + {@link TopicOptions#batchDeadline()}, moved later by {@link #extendDeadline}).
@@ -92,12 +89,6 @@ public interface Task<T> {
 
     /** Stages a batch of downstream tasks targeting the same topic; see {@link #push(TaskDraft)}. */
     <C> void pushAll(List<TaskDraft<C>> drafts);
-
-    /**
-     * Stages a fan-in batch ({@link BatchDraft}) that is pushed in the same transaction as this task's
-     * success, like {@link #push}. Children and callbacks get this task as parent.
-     */
-    void pushBatch(BatchDraft batch);
 
     /** Convenience overload for {@link #push(TaskDraft)} with {@link Insertion#APPEND}. */
     default <C> void push(TopicRef<C> topic, String identifier, @Nullable C payload) {

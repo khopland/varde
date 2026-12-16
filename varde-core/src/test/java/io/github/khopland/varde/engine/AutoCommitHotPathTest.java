@@ -94,22 +94,20 @@ class AutoCommitHotPathTest {
             long[] ids = active.stream().mapToLong(ClaimedRow::taskId).toArray();
             int[] claims = active.stream().mapToInt(ClaimedRow::claimToken).toArray();
 
-            // Ready work the E1 claim would take, plus a cancel-requested ready row it would drain
+            // Ready work the E1 claim would take
             List<Long> ready = protocol.pushBatch(conn, topic, List.of(item("d"), item("e")))
                 .stream().map(PushResult::taskId).toList();
-            long cancelReq = protocol.pushBatch(conn, topic, List.of(item("f-cancel"))).getFirst().taskId();
-            exec(conn, "UPDATE varde.run_queue SET cancel_requested_at = now() WHERE task_id = " + cancelReq);
 
             // Fence 1 of the 3 tasks: it was re-claimed elsewhere (claims bumped)
             exec(conn, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + ids[1]);
 
-            assertThatThrownBy(() -> protocol.completeAndClaimFifoSingleStatement(conn, node, ids, claims, topic, 10))
+            assertThatThrownBy(() -> protocol.completeAndClaimFifoSingleStatement(conn, node, ids, claims, topic, 10, true))
                 .isInstanceOf(SQLException.class)
                 .extracting(e -> ((SQLException) e).getSQLState())
                 .isEqualTo(PostgresProtocol.SQLSTATE_FENCED);
             assertThat(conn.getAutoCommit()).isTrue();
 
-            // Zero partial writes were committed: nothing deleted, no outcomes, nothing claimed, nothing drained
+            // Zero partial writes were committed: nothing deleted, no outcomes, nothing claimed
             for (long id : ids) {
                 assertThat(queueStateOf(conn, id)).isEqualTo((short) 1);
                 assertThat(outcomeCount(conn, id)).isZero();
@@ -117,21 +115,17 @@ class AutoCommitHotPathTest {
             for (long id : ready) {
                 assertThat(queueStateOf(conn, id)).isEqualTo((short) 0);
             }
-            assertThat(queueStateOf(conn, cancelReq)).isEqualTo((short) 0);
-            assertThat(outcomeCount(conn, cancelReq)).isZero();
 
             // Unfenced retry of the two healthy tasks (with a duplicated id) completes both and claims the rest
             long[] healthy = { ids[0], ids[2], ids[0] };
             int[] healthyClaims = { claims[0], claims[2], claims[0] };
-            List<ClaimedRow> next = protocol.completeAndClaimFifoSingleStatement(conn, node, healthy, healthyClaims, topic, 10);
+            List<ClaimedRow> next = protocol.completeAndClaimFifoSingleStatement(conn, node, healthy, healthyClaims, topic, 10, true);
             assertThat(next).isNotNull();
             assertThat(next).extracting(ClaimedRow::taskId).containsExactlyElementsOf(ready);
             assertThat(outcomeCount(conn, ids[0])).isZero();
             assertThat(outcomeCount(conn, ids[2])).isZero();
             assertThat(queueStateOf(conn, ids[0])).isNull();
             assertThat(queueStateOf(conn, ids[1])).isEqualTo((short) 1);
-            assertThat(queueStateOf(conn, cancelReq)).isNull();
-            assertThat(outcomeOf(conn, cancelReq)).isEqualTo((short) 2);
         }
     }
 
@@ -145,7 +139,7 @@ class AutoCommitHotPathTest {
 
             // Stale FIFO hint: the single statement detects SINGULAR, changes nothing and flips the hint
             assertThat(protocol.isFifoHint(topic)).isTrue();
-            assertThat(protocol.claimFifoSingleStatement(conn, topic, node, 5)).isNull();
+            assertThat(protocol.claimFifoSingleStatement(conn, topic, node, 5, true)).isNull();
             assertThat(protocol.isFifoHint(topic)).isFalse();
             assertThat(activeCount(conn, topic)).isZero();
 
@@ -156,7 +150,7 @@ class AutoCommitHotPathTest {
             // Completion still applies; the caller then claims SINGULAR work inside a transaction
             PostgresProtocol fresh = PostgresProtocol.create(() -> Duration.ZERO);
             assertThat(fresh.completeAndClaimFifoSingleStatement(
-                conn, node, new long[] { row.taskId() }, new int[] { row.claimToken() }, topic, 5)).isNull();
+                conn, node, new long[] { row.taskId() }, new int[] { row.claimToken() }, topic, 5, true)).isNull();
             assertThat(queueStateOf(conn, row.taskId())).isNull();
             assertThat(activeCount(conn, topic)).isZero();
         }
@@ -173,7 +167,6 @@ class AutoCommitHotPathTest {
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-push-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .processingEnabled(false)
             .producerTopic(topic, TopicOptions.defaults())
@@ -245,7 +238,6 @@ class AutoCommitHotPathTest {
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-worker-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .topic(topic, TopicOptions.builder()
                 .ordering(Ordering.FIFO)
@@ -279,7 +271,7 @@ class AutoCommitHotPathTest {
 
         // The partial batch was completed by the lean auto-committed E1 statement (no completeBatch + claim pair)
         assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO_LEAN).autoCommit());
-        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT_LEAN).autoCommit());
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT).autoCommit());
         assertThat(log.allExecuted()).noneMatch(AutoCommitHotPathTest::isCompleteBatchSql);
         // No FIFO claim / E1 statement ever paid an explicit COMMIT
         for (List<String> tx : log.committedTxs()) {
@@ -296,7 +288,7 @@ class AutoCommitHotPathTest {
             long node = protocol.registerNode(conn, "ac-fence-sing-node", Duration.ofSeconds(60));
 
             protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2"), item("k3")));
-            List<ClaimedRow> active = protocol.claimSingularSingleStatement(conn, topic, node, 3, 0);
+            List<ClaimedRow> active = protocol.claimSingularSingleStatement(conn, topic, node, 3, 0, true);
             assertThat(active).isNotNull().hasSize(3);
             long[] ids = active.stream().mapToLong(ClaimedRow::taskId).toArray();
             int[] claims = active.stream().mapToInt(ClaimedRow::claimToken).toArray();
@@ -308,7 +300,7 @@ class AutoCommitHotPathTest {
             // Fence 1 of the 3 tasks
             exec(conn, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + ids[1]);
 
-            assertThatThrownBy(() -> protocol.completeAndClaimSingularSingleStatement(conn, node, ids, claims, topic, 10, 0))
+            assertThatThrownBy(() -> protocol.completeAndClaimSingularSingleStatement(conn, node, ids, claims, topic, 10, 0, true))
                 .isInstanceOf(SQLException.class)
                 .extracting(e -> ((SQLException) e).getSQLState())
                 .isEqualTo(PostgresProtocol.SQLSTATE_FENCED);
@@ -324,7 +316,7 @@ class AutoCommitHotPathTest {
             // Healthy retry completes both unfenced tasks and claims the next work in 1 auto-commit RTT
             long[] healthy = { ids[0], ids[2] };
             int[] healthyClaims = { claims[0], claims[2] };
-            List<ClaimedRow> next = protocol.completeAndClaimSingularSingleStatement(conn, node, healthy, healthyClaims, topic, 10, 0);
+            List<ClaimedRow> next = protocol.completeAndClaimSingularSingleStatement(conn, node, healthy, healthyClaims, topic, 10, 0, true);
             assertThat(next).isNotNull();
             assertThat(queueStateOf(conn, ids[0])).isNull();
             assertThat(queueStateOf(conn, ids[1])).isEqualTo((short) 1);
@@ -340,7 +332,6 @@ class AutoCommitHotPathTest {
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-worker-sing-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .topic(topic, TopicOptions.builder()
                 .ordering(Ordering.SINGULAR)
@@ -369,8 +360,8 @@ class AutoCommitHotPathTest {
             engine.close();
         }
 
-        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_NO_DL).autoCommit());
-        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL).autoCommit());
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN).autoCommit());
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN).autoCommit());
         assertThat(log.allExecuted()).noneMatch(AutoCommitHotPathTest::isCompleteBatchSql);
     }
 
@@ -386,7 +377,7 @@ class AutoCommitHotPathTest {
 
             // Acquire shard lease and claim initial task
             protocol.pushBatch(conn, topic, List.of(item("k-1")));
-            List<ClaimedRow> first = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0);
+            List<ClaimedRow> first = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0, true);
             assertThat(first).hasSize(1);
             protocol.completeBatch(conn, node,
                 new long[] { first.getFirst().taskId() }, new int[] { first.getFirst().claimToken() });
@@ -394,7 +385,7 @@ class AutoCommitHotPathTest {
             // 1. Virtual clock jump past the 30s shard lease TTL while JVM nanoTime barely moved
             offset.set(Duration.ofMinutes(6));
             protocol.pushBatch(conn, topic, List.of(item("k-1")));
-            List<ClaimedRow> afterJump = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0);
+            List<ClaimedRow> afterJump = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0, true);
             assertThat(afterJump).hasSize(1);
             protocol.completeBatch(conn, node,
                 new long[] { afterJump.getFirst().taskId() }, new int[] { afterJump.getFirst().claimToken() });
@@ -402,7 +393,7 @@ class AutoCommitHotPathTest {
             // 2. External lease expiry behind JVM's back (simulating a GC pause) must not skip the shard
             exec(conn, "UPDATE varde.singular_shard SET lease_until = now() - interval '1 hour' WHERE topic_id = " + topic);
             protocol.pushBatch(conn, topic, List.of(item("k-1")));
-            List<ClaimedRow> afterExpiry = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0);
+            List<ClaimedRow> afterExpiry = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0, true);
             assertThat(afterExpiry).hasSize(1);
         }
     }
@@ -415,7 +406,6 @@ class AutoCommitHotPathTest {
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-later-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .topic(topic, TopicOptions.builder()
                 .ordering(Ordering.FIFO)
@@ -475,7 +465,6 @@ class AutoCommitHotPathTest {
         Varde engine = Varde.builder(ds)
             .nodeName("ac-meta-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .processingEnabled(false)
             .observer(observer)

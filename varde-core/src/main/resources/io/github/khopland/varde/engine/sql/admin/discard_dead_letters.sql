@@ -3,9 +3,8 @@ del AS (
     DELETE FROM varde.dead_letter d
     WHERE d.task_id IN (SELECT task_id FROM target)
     RETURNING d.task_id, d.created_at, d.topic_id, d.identifier, d.claims, d.failures, d.last_error,
-              d.batch_id, d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
+              d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
 ),
-%s,
 ins AS (
     INSERT INTO varde.task_outcome (
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error,

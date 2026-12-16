@@ -48,7 +48,6 @@ class VardeTestExternalDataSourceTest {
         assertThat(context.containsBean("vardeTestDatabase")).isFalse();
         assertThat(dataSource).isSameAs(externalDatabase.dataSource());
         assertThat(properties.getNodeLease()).isEqualTo(Duration.ofSeconds(3));
-        assertThat(properties.isManagePartitions()).isFalse();
     }
 
     @Test

@@ -3,8 +3,10 @@ package io.github.khopland.varde;
 import java.time.Duration;
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
+
 /**
- * Per-topic scheduling, concurrency, retry, deadline, and retention configuration.
+ * Per-topic scheduling, concurrency, retry, deadline, durability, and retention configuration.
  *
  * <ul>
  *   <li>{@code concurrency}: for a {@link TaskHandler}, the most tasks this node runs at once for the
@@ -23,14 +25,15 @@ import java.util.Objects;
  *   <li>{@code retention}: how long finished tasks (outcome and payload, for replay) are kept, per outcome,
  *       and optionally how long dead letters are kept. See {@link Retention}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
- *       Bump this whenever changing persisted settings (ordering, retry policy, dead-letter
- *       lane blocking, or retention) so newer nodes upgrade the row while restarting older nodes never
- *       overwrite it.</li>
+ *       Bump this whenever changing persisted settings (ordering, retry policy, or retention) so newer
+ *       nodes upgrade the row while restarting older nodes never overwrite it.</li>
+ *   <li>{@code synchronousCommit}: optional per-topic override for Postgres {@code synchronous_commit} on
+ *       Varde-owned transactions and auto-commit queue operations ({@code null} inherits
+ *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
  * </ul>
  */
 public record TopicOptions(
     Ordering ordering,
-    boolean blockLaneOnDeadLetter,
     RetryPolicy retryPolicy,
     int concurrency,
     int batchSize,
@@ -38,7 +41,8 @@ public record TopicOptions(
     Retention retention,
     int settingsVersion,
     Duration batchDeadline,
-    Duration listeningPollInterval
+    Duration listeningPollInterval,
+    @Nullable Boolean synchronousCommit
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -88,7 +92,6 @@ public record TopicOptions(
     public Builder toBuilder() {
         return new Builder()
             .ordering(ordering)
-            .blockLaneOnDeadLetter(blockLaneOnDeadLetter)
             .retryPolicy(retryPolicy)
             .concurrency(concurrency)
             .batchSize(batchSize)
@@ -96,12 +99,12 @@ public record TopicOptions(
             .retention(retention)
             .settingsVersion(settingsVersion)
             .batchDeadline(batchDeadline)
-            .listeningPollInterval(listeningPollInterval);
+            .listeningPollInterval(listeningPollInterval)
+            .synchronousCommit(synchronousCommit);
     }
 
     public static final class Builder {
         private Ordering ordering = Ordering.FIFO;
-        private boolean blockLaneOnDeadLetter = false;
         private RetryPolicy retryPolicy = RetryPolicy.standard();
         private int concurrency = 4;
         private int batchSize = 10;
@@ -110,14 +113,10 @@ public record TopicOptions(
         private int settingsVersion = 0;
         private Duration batchDeadline = DEFAULT_BATCH_DEADLINE;
         private Duration listeningPollInterval = DEFAULT_LISTENING_POLL_INTERVAL;
+        private @Nullable Boolean synchronousCommit;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
-            return this;
-        }
-
-        public Builder blockLaneOnDeadLetter(boolean block) {
-            this.blockLaneOnDeadLetter = block;
             return this;
         }
 
@@ -172,10 +171,19 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * Overrides Postgres {@code synchronous_commit} for this topic's Varde-owned queue operations
+         * ({@code false} sets {@code synchronous_commit = off} locally per statement/transaction for higher
+         * throughput at the cost of async WAL durability; {@code null} inherits the engine default).
+         */
+        public Builder synchronousCommit(@Nullable Boolean synchronousCommit) {
+            this.synchronousCommit = synchronousCommit;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
-                blockLaneOnDeadLetter,
                 retryPolicy,
                 concurrency,
                 batchSize,
@@ -183,7 +191,8 @@ public record TopicOptions(
                 retention,
                 settingsVersion,
                 batchDeadline,
-                listeningPollInterval
+                listeningPollInterval,
+                synchronousCommit
             );
         }
     }

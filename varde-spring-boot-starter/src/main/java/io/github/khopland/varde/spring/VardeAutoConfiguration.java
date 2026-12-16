@@ -55,7 +55,7 @@ public class VardeAutoConfiguration {
         Varde.Builder builder = Varde.builder(dataSource)
             .migrateSchema(properties.isMigrateSchema())
             .schema(properties.getSchema())
-            .managePartitions(properties.isManagePartitions())
+            .synchronousCommit(properties.isSynchronousCommit())
             .reindexInterval(properties.getReindexInterval())
             .reindexBloatThreshold(properties.getReindexBloatThreshold())
             .listenNotifications(properties.isListenNotifications())

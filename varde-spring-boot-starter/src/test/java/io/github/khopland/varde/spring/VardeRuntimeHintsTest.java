@@ -73,8 +73,7 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/crypto/db/V001__varde_crypto.sql",
             "io/github/khopland/varde/feed/db/V001__varde_feed.sql",
             "io/github/khopland/varde/flow/db/V001__varde_flow.sql",
-            "io/github/khopland/varde/ui/varde-ui.html",
-            "io/github/khopland/varde/ui/varde-ui.js");
+            "io/github/khopland/varde/ui/static/index.html");
 
         for (String path : representativePaths) {
             assertThat(RuntimeHintsPredicates.resource().forResource(path))

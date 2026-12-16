@@ -95,7 +95,6 @@ class TopicExtensionTest {
         try (var db = EmbeddedVardePostgres.createDatabase()) {
             Varde varde = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .heartbeatInterval(Duration.ofMillis(200))
                 .nodeLease(Duration.ofSeconds(2))
                 .shutdownDrainTimeout(Duration.ofSeconds(5))
@@ -137,7 +136,6 @@ class TopicExtensionTest {
             List<String> failEvents = new CopyOnWriteArrayList<>();
             Varde failing = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .heartbeatInterval(Duration.ofMillis(200))
                 .nodeLease(Duration.ofSeconds(2))
                 .extension(new TopicExtension() {
@@ -663,7 +661,6 @@ class TopicExtensionTest {
             AtomicReference<Duration> clockOffset = new AtomicReference<>(Duration.ZERO);
             Varde.Builder builder = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .clockOffsetSupplier(clockOffset::get)
                 .heartbeatInterval(Duration.ofMillis(200))

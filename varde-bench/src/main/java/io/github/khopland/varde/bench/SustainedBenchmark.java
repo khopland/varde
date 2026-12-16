@@ -1567,7 +1567,7 @@ final class SustainedBenchmark {
             "Per task: %.2f transactions, %.2f round trips, %.0f WAL bytes, %.1f WAL records, %.3f full-page images%n",
             r.perTask(r.transactions()), r.perTask(r.roundTrips()), r.perTask(r.walBytes()), r.perTask(r.walRecords()),
             r.perTask(r.walFpi()));
-        System.out.printf(Locale.ROOT, "task_outcome rows purged by purgeShortRetention: %,d%n", r.purgedOutcomeRows());
+        System.out.printf(Locale.ROOT, "task_outcome rows purged by purgeExpiredOutcomes: %,d%n", r.purgedOutcomeRows());
         if (!r.steps().isEmpty()) {
             System.out.printf(Locale.ROOT, "Ramp: %d steps, stopped because %s. Knee (last healthy step): %s%n",
                 r.steps().size(), r.rampStop(), r.kneeRate() == null ? "none" : r.kneeRate() + " tasks/s");

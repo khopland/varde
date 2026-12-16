@@ -74,24 +74,33 @@ class VardeUiTest {
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
 
-            // 1) Dashboard HTML + external /app.js with strict CSP and zero inline onclick handlers (H-C)
+            // 1) Dashboard HTML + external JS bundle with strict CSP and zero inline onclick handlers (H-C)
             HttpResponse<String> html = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/")).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
             assertThat(html.statusCode()).isEqualTo(200);
-            assertThat(html.body()).contains("Varde Admin").doesNotContain("onclick=");
+            assertThat(html.body()).contains("Varde Admin").contains("<div id=\"root\">").doesNotContain("onclick=");
             assertThat(html.headers().firstValue("Content-Security-Policy")).isPresent()
                 .get().asString().contains("script-src 'self'");
             assertThat(html.headers().firstValue("X-Frame-Options")).contains("DENY");
             assertThat(html.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
 
-            HttpResponse<String> js = client.send(
+            // Legacy /app.js is gone; built Vite JS asset serves with immutable cache headers
+            assertThat(client.send(
                 HttpRequest.newBuilder(URI.create(base + "/app.js")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+            ).statusCode()).isEqualTo(404);
+            var scriptMatcher = java.util.regex.Pattern.compile("src=\"(/assets/[^\"]+\\.js)\"").matcher(html.body());
+            assertThat(scriptMatcher.find()).isTrue();
+            HttpResponse<String> js = client.send(
+                HttpRequest.newBuilder(URI.create(base + scriptMatcher.group(1))).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             );
             assertThat(js.statusCode()).isEqualTo(200);
-            assertThat(js.body()).contains("X-Varde-Csrf").doesNotContain("innerHTML");
+            assertThat(js.headers().firstValue("Content-Type")).isPresent()
+                .get().asString().contains("application/javascript");
+            assertThat(js.body()).contains("X-Varde-Csrf");
 
             // 2) H-D: Unauthenticated GET /api/health and cross-origin requests are rejected (403)
             HttpResponse<String> unauthRead = client.send(
@@ -218,11 +227,6 @@ class VardeUiTest {
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
 
-            // The dashboard script wires every operator action through the CSRF-protected API
-            String js = get(client, base + "/app.js").body();
-            assertThat(js).contains("/discard", "/run-now", "/cancel", "/pause", "/resume", "/api/tasks/search", "/api/nodes", "/tasks?after=", "/outcome-counts?", "&beforeAt=")
-                .doesNotContain("innerHTML");
-
             // Dead letter -> discard over HTTP records a DISCARDED outcome
             PushResult poisoned = ext.varde().push(TaskDraft.of(UI_TOPIC, "dl-1", "poison"));
             awaitTrue(() -> !ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty());
@@ -251,7 +255,6 @@ class VardeUiTest {
             assertThat(pastCounts.body()).contains("\"total\":0");
 
             // Bulk dead-letter actions by topic, optionally narrowed to one identifier, in bounded batches
-            assertThat(js).contains("/dead-letters/", "dlReviveAllBtn", "dlDiscardAllBtn");
             for (String ident : List.of("bulk-a", "bulk-a", "bulk-b")) {
                 ext.varde().push(TaskDraft.of(UI_TOPIC, ident, "bulk-poison"));
             }
@@ -308,7 +311,6 @@ class VardeUiTest {
             ui.start();
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
-            assertThat(get(client, base + "/app.js").body()).contains("/delete");
 
             // A topic this node registers is refused with the reason in the error
             HttpResponse<String> registered = post(client, base + "/api/topics/ui+orders/delete");
@@ -434,23 +436,6 @@ class VardeUiTest {
                 .contains("\"priority\":0")
                 .contains("\"runAt\":\"");
 
-            // Batch detail returns batch summary and real children (and child task detail includes batchId)
-            var batchRes = ext.varde().pushBatch(io.github.khopland.varde.BatchDraft.builder()
-                .add(TaskDraft.builder(UI_TOPIC, "batch-child-1").payload("c1").delay(Duration.ofHours(1)).priority(7).build())
-                .add(TaskDraft.builder(UI_TOPIC, "batch-child-2").payload("c2").delay(Duration.ofHours(1)).build())
-                .build());
-            HttpResponse<String> batchDetail = get(client, base + "/api/batches/" + batchRes.batchId());
-            assertThat(batchDetail.statusCode()).isEqualTo(200);
-            assertThat(batchDetail.body())
-                .contains("\"batchId\":" + batchRes.batchId())
-                .contains("\"identifier\":\"batch-child-1\"")
-                .contains("\"identifier\":\"batch-child-2\"");
-            HttpResponse<String> childDetail = get(client, base + "/api/tasks/" + batchRes.children().getFirst().taskId());
-            assertThat(childDetail.statusCode()).isEqualTo(200);
-            assertThat(childDetail.body())
-                .contains("\"batchId\":" + batchRes.batchId())
-                .contains("\"priority\":7");
-
             // Task lineage returns at least the task itself
             HttpResponse<String> lineage = get(client, base + "/api/tasks/" + pushed.taskId() + "/lineage");
             assertThat(lineage.statusCode()).isEqualTo(200);
@@ -471,10 +456,9 @@ class VardeUiTest {
             assertThat(post(client, base + "/api/topics/" + encodedTopic + "/rate-limit/clear").statusCode())
                 .isEqualTo(200);
 
-            // Index stats, snapshots, batches, and optional module lists return 200 JSON arrays
+            // Index stats, snapshots, and optional module lists return 200 JSON arrays
             assertThat(get(client, base + "/api/index-stats").statusCode()).isEqualTo(200);
             assertThat(get(client, base + "/api/snapshots").statusCode()).isEqualTo(200);
-            assertThat(get(client, base + "/api/batches").statusCode()).isEqualTo(200);
             assertThat(get(client, base + "/api/flows").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/feeds").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/schedules").body()).isEqualTo("[]");

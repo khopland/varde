@@ -42,11 +42,9 @@ class TopicSettingsVersionTest {
             Varde v2 = Varde.builder(pool2)
                 .nodeName("node-v2")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
-                    .blockLaneOnDeadLetter(true)
                     .succeededRetentionDays(14)
                     .settingsVersion(2)
                     .pollInterval(Duration.ofMillis(50))
@@ -56,11 +54,9 @@ class TopicSettingsVersionTest {
             Varde v1 = Varde.builder(pool1)
                 .nodeName("node-v1")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.FIFO)
-                    .blockLaneOnDeadLetter(false)
                     .succeededRetentionDays(7)
                     .settingsVersion(1)
                     .pollInterval(Duration.ofMillis(50))
@@ -74,16 +70,15 @@ class TopicSettingsVersionTest {
                     // DB row must stay at v2's SINGULAR settings
                     try (Connection conn = db.dataSource().getConnection();
                          PreparedStatement ps = conn.prepareStatement(
-                             "SELECT ordering, block_lane_on_dead_letter, "
+                             "SELECT ordering, "
                                  + "succeeded_retention_days, settings_version "
                                  + "FROM varde.topic WHERE name = ?")) {
                         ps.setString(1, ORDERS.name());
                         try (ResultSet rs = ps.executeQuery()) {
                             assertThat(rs.next()).isTrue();
                             assertThat(rs.getShort(1)).isEqualTo(Ordering.SINGULAR.code());
-                            assertThat(rs.getBoolean(2)).isTrue();
-                            assertThat(rs.getInt(3)).isEqualTo(14);
-                            assertThat(rs.getInt(4)).isEqualTo(2);
+                            assertThat(rs.getInt(2)).isEqualTo(14);
+                            assertThat(rs.getInt(3)).isEqualTo(2);
                         }
                     }
 
@@ -95,7 +90,6 @@ class TopicSettingsVersionTest {
                     assertThat(v1Health.status()).isEqualTo(VardeHealth.Status.DEGRADED);
                     assertThat(v1Health.topicConfigDrifts())
                         .anySatisfy(s -> assertThat(s).contains("ordering").contains("local=FIFO").contains("db=SINGULAR"))
-                        .anySatisfy(s -> assertThat(s).contains("block_lane_on_dead_letter").contains("local=false").contains("db=true"))
                         .anySatisfy(s -> assertThat(s).contains("succeeded_retention_days").contains("local=7").contains("db=14"))
                         .anySatisfy(s -> assertThat(s).contains("settings_version").contains("local=1").contains("db=2"));
                 } finally {
@@ -115,7 +109,6 @@ class TopicSettingsVersionTest {
             Varde v0 = Varde.builder(pool)
                 .nodeName("node-v0")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.FIFO)
@@ -129,7 +122,6 @@ class TopicSettingsVersionTest {
             Varde v1 = Varde.builder(pool)
                 .nodeName("node-v1")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
@@ -177,7 +169,6 @@ class TopicSettingsVersionTest {
             Varde nodeA = Varde.builder(pool1)
                 .nodeName("node-a")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
@@ -189,7 +180,6 @@ class TopicSettingsVersionTest {
             Varde nodeB = Varde.builder(pool2)
                 .nodeName("node-b")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.FIFO)
@@ -239,7 +229,6 @@ class TopicSettingsVersionTest {
             Varde producerFirst = Varde.builder(prodPool)
                 .nodeName("producer-first")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .producerTopic(ORDERS)
                 .build();
@@ -248,11 +237,9 @@ class TopicSettingsVersionTest {
             Varde consumer = Varde.builder(consPool)
                 .nodeName("consumer")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
-                    .blockLaneOnDeadLetter(true)
                     .succeededRetentionDays(10)
                     .pollInterval(Duration.ofMillis(20))
                     .build(), task -> {
@@ -284,7 +271,6 @@ class TopicSettingsVersionTest {
                     Varde producerAfter = Varde.builder(prodPool)
                         .nodeName("producer-after")
                         .migrateSchema(false)
-                        .managePartitions(false)
                         .listenNotifications(false)
                         .producerTopic(ORDERS)
                         .build();
@@ -316,11 +302,9 @@ class TopicSettingsVersionTest {
             Varde node = Varde.builder(pool)
                 .nodeName("drift-node")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .topic(ORDERS, TopicOptions.builder()
                     .ordering(Ordering.FIFO)
-                    .blockLaneOnDeadLetter(false)
                     .retryPolicy(policy)
                     .succeededRetentionDays(7)
                     .settingsVersion(1)
@@ -335,7 +319,6 @@ class TopicSettingsVersionTest {
                     st.execute("""
                         UPDATE varde.topic
                         SET ordering = 1,
-                            block_lane_on_dead_letter = true,
                             retry_initial_ms = 2000,
                             retry_multiplier = 4.0,
                             retry_max_ms = 120000,
@@ -350,10 +333,9 @@ class TopicSettingsVersionTest {
 
                 VardeHealth h = node.health();
                 assertThat(h.status()).isEqualTo(VardeHealth.Status.DEGRADED);
-                assertThat(h.topicConfigDrifts()).hasSize(10);
+                assertThat(h.topicConfigDrifts()).hasSize(9);
                 assertThat(h.topicConfigDrifts())
                     .anySatisfy(s -> assertThat(s).contains("ordering").contains("local=FIFO").contains("db=SINGULAR"))
-                    .anySatisfy(s -> assertThat(s).contains("block_lane_on_dead_letter").contains("local=false").contains("db=true"))
                     .anySatisfy(s -> assertThat(s).contains("retry_initial_ms").contains("local=500").contains("db=2000"))
                     .anySatisfy(s -> assertThat(s).contains("retry_multiplier").contains("local=2.5").contains("db=4.0"))
                     .anySatisfy(s -> assertThat(s).contains("retry_max_ms").contains("local=60000").contains("db=120000"))

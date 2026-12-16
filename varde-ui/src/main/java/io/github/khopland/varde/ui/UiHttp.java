@@ -14,8 +14,6 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
 
-import io.github.khopland.varde.VardeException;
-
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import org.jspecify.annotations.Nullable;
@@ -217,17 +215,6 @@ final class UiHttp {
     static int parseQueryInt(@Nullable String query, String key, int defaultValue) {
         String v = parseQueryParam(query, key);
         return v != null ? Math.clamp(Integer.parseInt(v), 1, 500) : defaultValue;
-    }
-
-    static byte[] loadResource(String path) {
-        try (InputStream in = VardeUiServer.class.getResourceAsStream(path)) {
-            if (in == null) {
-                throw new VardeException("Missing UI resource: " + path);
-            }
-            return in.readAllBytes();
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to load UI resource: " + path, e);
-        }
     }
 
     private static boolean matchesHostPort(String headerValue, String expectedHost, int expectedPort) {

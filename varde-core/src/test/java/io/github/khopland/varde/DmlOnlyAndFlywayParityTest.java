@@ -83,14 +83,13 @@ class DmlOnlyAndFlywayParityTest {
               .extracting(e -> ((SQLException) e).getSQLState())
               .isEqualTo("42501");
 
-            // Run full Varde engine lifecycle with migrateSchema=false & managePartitions=false
+            // Run full Varde engine lifecycle with migrateSchema=false under DML-only role
             TopicRef<String> topic = TopicRef.of("dml-topic", String.class);
             AtomicBoolean failOnce = new AtomicBoolean(true);
             List<String> handled = new CopyOnWriteArrayList<>();
 
             Varde varde = Varde.builder(dmlDs)
                 .migrateSchema(false)
-                .managePartitions(false)
                 .heartbeatInterval(Duration.ofMillis(100))
                 .nodeLease(Duration.ofSeconds(2))
                 .topic(topic, TopicOptions.builder()

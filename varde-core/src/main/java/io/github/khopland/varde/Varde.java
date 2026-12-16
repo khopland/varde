@@ -45,7 +45,7 @@ public interface Varde extends AutoCloseable {
     /** True if the engine is running, not fenced, and the last heartbeat succeeded. */
     boolean isHealthy();
 
-    /** Detailed health snapshot including upcoming partition readiness and topic config drift. */
+    /** Detailed health snapshot including topic config drift and extension diagnostics. */
     VardeHealth health();
 
     /** Enqueues a single task, joining the active {@link TransactionBinding} if one exists. */
@@ -58,12 +58,6 @@ public interface Varde extends AutoCloseable {
      * validated before the first chunk is sent. Results are in draft order.
      */
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
-
-    /**
-     * Pushes a fan-in batch: its children, and its callbacks held until every child has finished, in
-     * one transaction (the caller's, if one is bound). See {@link BatchDraft} for the rules.
-     */
-    BatchResult pushBatch(BatchDraft batch);
 
     /**
      * Cancels every waiting, never-claimed task for {@code identifier} on {@code topic}, joining the
@@ -213,12 +207,6 @@ public interface Varde extends AutoCloseable {
         /** Same chunking as {@link Varde#pushAll}; every chunk runs on this pusher's connection. */
         <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
-        /**
-         * Same as {@link Varde#pushBatch}, on this pusher's connection. On an auto-commit connection the
-         * batch still commits as one transaction.
-         */
-        BatchResult pushBatch(BatchDraft batch);
-
         /** Same as {@link Varde#cancelPending}, on this pusher's connection. */
         int cancelPending(TopicRef<?> topic, String identifier);
 
@@ -249,7 +237,7 @@ public interface Varde extends AutoCloseable {
         private @Nullable DataSource heartbeatDataSource;
         private String nodeName = defaultNodeName();
         private boolean migrateSchema = true;
-        private boolean managePartitions = true;
+        private boolean synchronousCommit = true;
         private @Nullable DataSource maintenanceDataSource;
         private Duration reindexInterval = Duration.ofDays(1);
         private double reindexBloatThreshold = 0.3;
@@ -295,16 +283,21 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Disable for DML-only database roles where DBAs or {@code pg_partman} manage partitions. */
-        public Builder managePartitions(boolean managePartitions) {
-            this.managePartitions = managePartitions;
+        /**
+         * Controls Postgres {@code synchronous_commit} for Varde-owned queue operations (default {@code true}).
+         * Setting {@code false} applies {@code synchronous_commit = off} locally to Varde-owned transactions
+         * and auto-commit statements (never leaking to pooled connections or caller-owned transactions),
+         * trading strict WAL flush latency for higher throughput. Can be overridden per topic via
+         * {@link TopicOptions.Builder#synchronousCommit(Boolean)}.
+         */
+        public Builder synchronousCommit(boolean synchronousCommit) {
+            this.synchronousCommit = synchronousCommit;
             return this;
         }
 
         /**
          * Connection source for maintenance DDL that cannot run inside a transaction and may run for minutes
-         * ({@code REINDEX INDEX CONCURRENTLY}, {@code DETACH PARTITION CONCURRENTLY}). Defaults to the main
-         * {@code DataSource}.
+         * ({@code REINDEX INDEX CONCURRENTLY}). Defaults to the main {@code DataSource}.
          *
          * <p>Behind PgBouncer in transaction mode, point this at a direct or session-mode connection: a
          * pooler's {@code query_timeout} or the server's {@code statement_timeout} can cancel a long
@@ -332,8 +325,7 @@ public interface Varde extends AutoCloseable {
         /**
          * How often to check {@code run_queue} indexes and rebuild bloated ones with
          * {@code REINDEX INDEX CONCURRENTLY} (default 1 day; {@link Duration#ZERO} disables it). Runs on one
-         * node at a time, only on nodes with {@link #managePartitions(boolean)} enabled (it needs index
-         * ownership). Invalid indexes, and leftovers of an interrupted rebuild, are always handled on a run.
+         * node at a time. Invalid indexes, and leftovers of an interrupted rebuild, are always handled on a run.
          */
         public Builder reindexInterval(Duration reindexInterval) {
             Objects.requireNonNull(reindexInterval, "reindexInterval");
@@ -629,7 +621,7 @@ public interface Varde extends AutoCloseable {
                 heartbeatDataSource != null ? heartbeatDataSource : dataSource,
                 nodeName,
                 migrateSchema,
-                managePartitions,
+                synchronousCommit,
                 maintenanceDataSource != null ? maintenanceDataSource : dataSource,
                 reindexInterval,
                 reindexBloatThreshold,

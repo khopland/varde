@@ -122,7 +122,7 @@ final class DecisionCommitter<T> {
                 break;
             }
             ActiveTaskHandle<T> h = handles[i];
-            if (h != null && (!h.commitHooks().isEmpty() || !h.stagedPushes().isEmpty() || !h.stagedBatches().isEmpty())) {
+            if (h != null && (!h.commitHooks().isEmpty() || !h.stagedPushes().isEmpty())) {
                 allSucceededPlain = false;
                 break;
             }
@@ -281,22 +281,17 @@ final class DecisionCommitter<T> {
     private CommitResult completeAndClaim(List<PostgresProtocol.ClaimedRow> succeeded, int claimLimit) {
         long[] ids = new long[succeeded.size()];
         int[] claims = new int[succeeded.size()];
-        boolean hasBatch = false;
         for (int i = 0; i < succeeded.size(); i++) {
             PostgresProtocol.ClaimedRow row = succeeded.get(i);
             ids[i] = row.taskId();
             claims[i] = row.claimToken();
-            if (row.inBatch()) {
-                hasBatch = true;
-            }
         }
-        final boolean batchPresent = hasBatch;
         try {
             if (engine.protocol.isFifoHint(worker.topicId)) {
                 // One atomic statement (zero writes when fenced): auto-commit, no COMMIT round trip
                 Optional<List<PostgresProtocol.ClaimedRow>> next = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
                     Optional.ofNullable(engine.protocol.completeAndClaimFifoSingleStatement(
-                        conn, engine.nodeId.get(), ids, claims, batchPresent, worker.topicId, claimLimit)));
+                        conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, worker.synchronousCommit)));
                 if (next.isEmpty()) {
                     // Completed, but the topic is SINGULAR: the worker loop claims next
                     return CommitResult.committed(NextBatch.NONE, Map.of());
@@ -304,21 +299,22 @@ final class DecisionCommitter<T> {
                 return prefetched(next.get(), Map.of());
             }
             int nextShard = worker.shardCursor.getAndIncrement() & 63;
-            if (!batchPresent && !engine.protocol.recordSucceededHint(worker.topicId)) {
+            if (!engine.protocol.recordSucceededHint(worker.topicId)) {
                 Optional<List<PostgresProtocol.ClaimedRow>> singularNext = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
                     Optional.ofNullable(engine.protocol.completeAndClaimSingularSingleStatement(
-                        conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard)));
+                        conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard, worker.synchronousCommit)));
                 if (singularNext.isPresent()) {
                     List<PostgresProtocol.ClaimedRow> claimed = singularNext.get();
-                    // Empty means those 4 shards ran dry (or pause/cancel-drain); return NextBatch.NONE so
+                    // Empty means those 4 shards ran dry (or pause); return NextBatch.NONE so
                     // the worker sweeps remaining/other shards before idling rather than marking drained.
                     return claimed.isEmpty()
                         ? CommitResult.committed(NextBatch.NONE, Map.of())
                         : prefetched(claimed, Map.of());
                 }
             }
-            List<PostgresProtocol.ClaimedRow> prefetchedRows = engine.tx.inTransactionRetrying(engine.dataSource, false, conn ->
-                engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, batchPresent, worker.topicId, claimLimit, nextShard));
+            List<PostgresProtocol.ClaimedRow> prefetchedRows = engine.tx.inTransactionRetrying(
+                engine.dataSource, false, worker.synchronousCommit, conn ->
+                    engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard));
             return prefetched(prefetchedRows, Map.of());
         } catch (VardeException e) {
             if (EngineSupport.isFencedSqlError(e)) {
@@ -352,9 +348,9 @@ final class DecisionCommitter<T> {
     ) {
         // Snapshot each handle's handler-staged push count so pushes staged inside CommitHooks are
         // committed in the same tx and cleanly discarded if the tx retries or falls back per-task.
-        PushPath.StagedMark[] baseStagedCounts = new PushPath.StagedMark[succeededHandles.size()];
+        int[] baseStagedCounts = new int[succeededHandles.size()];
         for (int i = 0; i < succeededHandles.size(); i++) {
-            baseStagedCounts[i] = succeededHandles.get(i).stagedMark();
+            baseStagedCounts[i] = succeededHandles.get(i).stagedPushCount();
         }
 
         // General atomic completion transaction (allowed during graceful drain H3!)
@@ -363,7 +359,7 @@ final class DecisionCommitter<T> {
         boolean txCommitted = false;
         AtomicReference<List<PostgresProtocol.ClaimedRow>> prefetchHolder = new AtomicReference<>(List.of());
         try {
-            engine.tx.inTransactionVoidRetrying(engine.dataSource, true, conn -> {
+            engine.tx.inTransactionVoidRetrying(engine.dataSource, true, worker.synchronousCommit, conn -> {
                 committedPushes.clear();
                 failOutcomes.clear();
                 prefetchHolder.set(List.of());
@@ -373,22 +369,18 @@ final class DecisionCommitter<T> {
                 if (!succeeded.isEmpty()) {
                     long[] ids = new long[succeeded.size()];
                     int[] claims = new int[succeeded.size()];
-                    boolean hasBatch = false;
                     for (int i = 0; i < succeeded.size(); i++) {
                         PostgresProtocol.ClaimedRow row = succeeded.get(i);
                         ids[i] = row.taskId();
                         claims[i] = row.claimToken();
-                        if (row.inBatch()) {
-                            hasBatch = true;
-                        }
                     }
                     if (prefetchLimit > 0) {
                         // Throws SQLSTATE_FENCED (with zero changes) unless every task is still ours
                         int nextShard = worker.shardCursor.getAndIncrement() & 63;
                         prefetchHolder.set(engine.protocol.completeAndClaim(
-                            conn, engine.nodeId.get(), ids, claims, hasBatch, worker.topicId, prefetchLimit, nextShard));
+                            conn, engine.nodeId.get(), ids, claims, worker.topicId, prefetchLimit, nextShard));
                     } else {
-                        int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims, hasBatch);
+                        int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims);
                         if (completed < succeeded.size()) {
                             throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
                         }
@@ -403,7 +395,6 @@ final class DecisionCommitter<T> {
                         hook.onCommit(hookConn);
                     }
                     engine.pushes.pushStagedBatched(conn, succeededHandles, committedPushes);
-                    engine.pushes.pushStagedBatches(conn, succeededHandles, committedPushes);
                 }
 
                 if (!cancelled.isEmpty()) {

@@ -2,7 +2,6 @@ package io.github.khopland.varde.engine;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -12,7 +11,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -39,7 +37,6 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private boolean interruptThreadOnCancel;
     private volatile @Nullable List<CommitHook> hooks;
     private volatile @Nullable List<PushPath.StagedPush<?>> staged;
-    private volatile @Nullable List<PushPath.StagedBatch> batches;
     private volatile @Nullable Map<Class<?>, Object> batchContexts;
 
     ActiveTaskHandle(
@@ -129,11 +126,6 @@ final class ActiveTaskHandle<T> implements Task<T> {
         return s != null ? s : List.of();
     }
 
-    List<PushPath.StagedBatch> stagedBatches() {
-        List<PushPath.StagedBatch> b = batches;
-        return b != null ? b : List.of();
-    }
-
     private List<CommitHook> writableHooks() {
         List<CommitHook> h = hooks;
         if (h == null) {
@@ -162,20 +154,6 @@ final class ActiveTaskHandle<T> implements Task<T> {
         return s;
     }
 
-    private List<PushPath.StagedBatch> writableBatches() {
-        List<PushPath.StagedBatch> b = batches;
-        if (b == null) {
-            synchronized (threadLock) {
-                b = batches;
-                if (b == null) {
-                    b = new CopyOnWriteArrayList<>();
-                    batches = b;
-                }
-            }
-        }
-        return b;
-    }
-
     private Set<Thread> scopeThreads() {
         Set<Thread> s = scopeOpenThreads;
         if (s == null) {
@@ -190,23 +168,16 @@ final class ActiveTaskHandle<T> implements Task<T> {
         return s;
     }
 
-    PushPath.StagedMark stagedMark() {
+    int stagedPushCount() {
         List<PushPath.StagedPush<?>> s = staged;
-        List<PushPath.StagedBatch> b = batches;
-        return new PushPath.StagedMark(s != null ? s.size() : 0, b != null ? b.size() : 0);
+        return s != null ? s.size() : 0;
     }
 
-    void truncateStaged(PushPath.StagedMark mark) {
+    void truncateStaged(int count) {
         List<PushPath.StagedPush<?>> s = staged;
         if (s != null) {
-            while (s.size() > mark.pushes()) {
+            while (s.size() > count) {
                 s.removeLast();
-            }
-        }
-        List<PushPath.StagedBatch> b = batches;
-        if (b != null) {
-            while (b.size() > mark.batches()) {
-                b.removeLast();
             }
         }
     }
@@ -324,15 +295,6 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     @Override
-    public void reportProgress(int percent, @Nullable String message) {
-        if (percent < 0 || percent > 100) {
-            throw new IllegalArgumentException("Progress percent must be in [0, 100]: " + percent);
-        }
-        String clean = message != null && message.indexOf('\0') >= 0 ? message.replace("\0", "") : message;
-        engine.pendingProgress.put(row.taskId(), new PostgresProtocol.ProgressUpdate(row.taskId(), row.claimToken(), percent, clean));
-    }
-
-    @Override
     public Instant deadline() {
         return batchDeadline.instant();
     }
@@ -354,24 +316,6 @@ final class ActiveTaskHandle<T> implements Task<T> {
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(List.of(draft), new PushInterceptor.PushContext(row.taskId(), root));
         Map<String, String> meta = engine.safeCaptureSystemMeta(draft.topic().name());
         writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
-    }
-
-    @Override
-    public void pushBatch(BatchDraft batch) {
-        Objects.requireNonNull(batch, "batch");
-        long root = row.rootId() != null ? row.rootId() : row.taskId();
-        BatchDraft intercepted = engine.pushes.interceptBatch(batch, new PushInterceptor.PushContext(row.taskId(), root));
-        Map<String, Map<String, String>> metaByTopic = new HashMap<>();
-        for (TaskDraft<?> d : intercepted.children()) {
-            metaByTopic.computeIfAbsent(d.topic().name(), engine::safeCaptureSystemMeta);
-        }
-        for (BatchDraft.Result r : VardeEngine.BATCH_SLOTS) {
-            TaskDraft<?> cb = intercepted.callback(r);
-            if (cb != null) {
-                metaByTopic.computeIfAbsent(cb.topic().name(), engine::safeCaptureSystemMeta);
-            }
-        }
-        writableBatches().add(new PushPath.StagedBatch(intercepted, row.taskId(), root, Map.copyOf(metaByTopic)));
     }
 
     @Override

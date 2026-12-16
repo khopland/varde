@@ -13,6 +13,13 @@ final class HeadersJson {
 
     private HeadersJson() {}
 
+    static @Nullable String encodeNullable(Map<String, String> map) {
+        if (map.isEmpty()) {
+            return null;
+        }
+        return encode(map);
+    }
+
     static String encode(Map<String, String> map) {
         if (map.isEmpty()) {
             return "{}";

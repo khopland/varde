@@ -38,9 +38,6 @@ public final class VardeHealthIndicator extends AbstractHealthIndicator {
         if (h.lastHeartbeatAt() != null) {
             builder.withDetail("lastHeartbeatAt", h.lastHeartbeatAt().toString());
         }
-        if (!h.missingPartitions().isEmpty()) {
-            builder.withDetail("missingPartitions", h.missingPartitions());
-        }
         if (!h.topicConfigDrifts().isEmpty()) {
             builder.withDetail("topicConfigDrifts", h.topicConfigDrifts());
         }

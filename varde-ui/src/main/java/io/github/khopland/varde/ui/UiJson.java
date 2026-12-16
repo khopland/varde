@@ -43,7 +43,6 @@ final class UiJson {
         boolean running,
         boolean fenced,
         boolean lastHeartbeatOk,
-        List<String> missingPartitions,
         List<String> topicConfigDrifts
     ) {}
 
@@ -65,7 +64,6 @@ final class UiJson {
         int failures,
         Instant runAt,
         @Nullable String node,
-        @Nullable Integer progress,
         boolean cancelRequested
     ) {}
 
@@ -75,7 +73,6 @@ final class UiJson {
         int payloadBytes,
         boolean payloadTruncated,
         JsonNode headers,
-        @Nullable Long batchId,
         @Nullable Integer priority,
         @Nullable Instant runAt,
         @Nullable String lockedBy
@@ -86,8 +83,6 @@ final class UiJson {
     record RateLimitDto(String topic, int permits, long perMs, int burst, Instant updatedAt) {}
 
     record PreviewDto(long count, List<VardeAdmin.TaskSummary> samples) {}
-
-    record BatchDetailDto(UiQueries.BatchSummaryRow batch, List<UiQueries.BatchChildRow> children) {}
 
     record FlowRunDto(
         String id,
@@ -147,7 +142,6 @@ final class UiJson {
             h.running(),
             h.fenced(),
             h.lastHeartbeatOk(),
-            h.missingPartitions(),
             h.topicConfigDrifts()
         ));
     }
@@ -194,7 +188,6 @@ final class UiJson {
                 t.failures(),
                 t.runAt(),
                 t.nodeName(),
-                t.progress(),
                 t.cancelRequestedAt() != null
             ))
             .toList());
@@ -213,7 +206,6 @@ final class UiJson {
                 payload.payloadBytes(),
                 payload.payloadTruncated(),
                 parseRawJson(payload.headersJson()),
-                payload.batchId(),
                 payload.priority(),
                 payload.runAt(),
                 payload.lockedBy()
@@ -243,14 +235,6 @@ final class UiJson {
 
     static String preview(long count, List<VardeAdmin.TaskSummary> samples) {
         return write(new PreviewDto(count, samples));
-    }
-
-    static String batches(List<UiQueries.BatchSummaryRow> list) {
-        return write(list);
-    }
-
-    static String batchDetail(UiQueries.BatchSummaryRow batch, List<UiQueries.BatchChildRow> children) {
-        return write(new BatchDetailDto(batch, children));
     }
 
     static String flowCounts(List<UiQueries.FlowWorkflowCountsRow> list) {

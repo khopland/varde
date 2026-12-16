@@ -9,7 +9,7 @@ import java.util.Map;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Snapshot of node health, partition readiness, rolling-deploy topic configuration parity,
+ * Snapshot of node health, rolling-deploy topic configuration parity,
  * and optional informational diagnostics reported by {@link io.github.khopland.varde.extension.TopicExtension}s.
  */
 public record VardeHealth(
@@ -19,13 +19,11 @@ public record VardeHealth(
     boolean fenced,
     boolean lastHeartbeatOk,
     @Nullable Instant lastHeartbeatAt,
-    List<String> missingPartitions,
     List<String> topicConfigDrifts,
     Map<String, Map<String, String>> extensionDiagnostics
 ) {
 
     public VardeHealth {
-        missingPartitions = List.copyOf(missingPartitions);
         topicConfigDrifts = List.copyOf(topicConfigDrifts);
         extensionDiagnostics = copyDiagnostics(extensionDiagnostics);
     }
@@ -37,11 +35,10 @@ public record VardeHealth(
         boolean fenced,
         boolean lastHeartbeatOk,
         @Nullable Instant lastHeartbeatAt,
-        List<String> missingPartitions,
         List<String> topicConfigDrifts
     ) {
         this(status, nodeId, running, fenced, lastHeartbeatOk, lastHeartbeatAt,
-            missingPartitions, topicConfigDrifts, Map.of());
+            topicConfigDrifts, Map.of());
     }
 
     private static Map<String, Map<String, String>> copyDiagnostics(Map<String, Map<String, String>> input) {

@@ -62,7 +62,6 @@ class AttemptErrorHistoryTest {
         return Varde.builder(ds)
             .nodeName(node)
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .topic(topic, options, handler)
             .build();
@@ -167,7 +166,7 @@ class AttemptErrorHistoryTest {
             // Deleting the topic deletes its history
             varde.admin().discardDeadLetters(dead);
         }
-        try (Varde admin = Varde.builder(ds).migrateSchema(false).managePartitions(false)
+        try (Varde admin = Varde.builder(ds).migrateSchema(false)
             .listenNotifications(false).processingEnabled(false).build()) {
             admin.start();
             assertThat(admin.admin().deleteTopic(topic.name())).isPresent();

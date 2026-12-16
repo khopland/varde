@@ -45,7 +45,6 @@ class AdminDeleteTopicTest {
         // A former consumer of RETIRED leaves one outcome and one dead letter behind, then is redeployed without it
         try (Varde retiring = Varde.builder(ext.dataSource())
             .migrateSchema(false)
-            .managePartitions(false)
             .nodeName("retiring")
             .topic(RETIRED, TopicOptions.builder()
                 .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
@@ -141,7 +140,6 @@ class AdminDeleteTopicTest {
         // A node registering the name again (as a consumer) adopts the new row and drains it
         try (Varde reborn = Varde.builder(ext.dataSource())
             .migrateSchema(false)
-            .managePartitions(false)
             .nodeName("reborn")
             .topic(RETIRED, TopicOptions.builder()
                 .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))

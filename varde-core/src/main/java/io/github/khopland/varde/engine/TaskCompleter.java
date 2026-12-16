@@ -4,7 +4,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -29,20 +28,18 @@ final class TaskCompleter {
         this.claimer = claimer;
     }
 
-    int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, boolean hasBatch) throws SQLException {
+    int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
         if (taskIds.length == 0) {
             return 0;
         }
-        if (!hasBatch) {
-            try (PreparedStatement ps = HotPlan.prepare(conn, FINISH_ACTIVE_LEAN)) {
-                ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
-                ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
-                ps.setLong(3, nodeId);
-                try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                    rs.next();
-                    if (rs.getBoolean(1)) {
-                        return rs.getInt(2);
-                    }
+        try (PreparedStatement ps = HotPlan.prepare(conn, FINISH_ACTIVE_LEAN)) {
+            ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
+            ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
+            ps.setLong(3, nodeId);
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
+                rs.next();
+                if (rs.getBoolean(1)) {
+                    return rs.getInt(2);
                 }
             }
         }
@@ -53,27 +50,19 @@ final class TaskCompleter {
         return finishActiveBatch(conn, nodeId, taskIds, claims, (short) 2);
     }
 
-    private static final String SQL_FINISH_ACTIVE = Sql.load("complete/finish_active");
+    static final String SQL_FINISH_ACTIVE = Sql.load("complete/finish_active");
 
     static final String SQL_FINISH_ACTIVE_LEAN = Sql.load("complete/finish_active_lean");
 
-    static final String SQL_FINISH_ACTIVE_SUCCEEDED =
-        SQL_FINISH_ACTIVE.formatted(BatchSql.track("del", BatchSql.SUCCEEDED));
-
-    private static final String SQL_FINISH_ACTIVE_CANCELLED =
-        SQL_FINISH_ACTIVE.formatted(BatchSql.track("del", BatchSql.CANCELLED));
-
     private static final HotPlan.Pinned FINISH_ACTIVE_LEAN = HotPlan.pin(SQL_FINISH_ACTIVE_LEAN);
-    private static final HotPlan.Pinned FINISH_ACTIVE_SUCCEEDED = HotPlan.pin(SQL_FINISH_ACTIVE_SUCCEEDED);
-    private static final HotPlan.Pinned FINISH_ACTIVE_CANCELLED = HotPlan.pin(SQL_FINISH_ACTIVE_CANCELLED);
+    private static final HotPlan.Pinned FINISH_ACTIVE = HotPlan.pin(SQL_FINISH_ACTIVE);
 
     private int finishActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, short outcomeCode)
             throws SQLException {
         if (taskIds.length == 0) {
             return 0;
         }
-        HotPlan.Pinned sql = outcomeCode == 2 ? FINISH_ACTIVE_CANCELLED : FINISH_ACTIVE_SUCCEEDED;
-        try (PreparedStatement ps = HotPlan.prepare(conn, sql)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, FINISH_ACTIVE)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
             ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setLong(3, nodeId);
@@ -87,7 +76,7 @@ final class TaskCompleter {
         }
     }
 
-    static final String SQL_FILTER = Sql.load("complete/filter").formatted(BatchSql.track("del", BatchSql.FILTERED));
+    static final String SQL_FILTER = Sql.load("complete/filter");
     private static final HotPlan.Pinned FILTER = HotPlan.pin(SQL_FILTER);
 
     int filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
@@ -109,32 +98,27 @@ final class TaskCompleter {
     }
 
     /**
-     * Single-RTT E1 {@code completeAndClaim} for FIFO topics (full path: writes {@code task_outcome},
-     * tracks {@code varde.batch}, and drains cancel-requested ready rows).
+     * Single-RTT E1 {@code completeAndClaim} for FIFO topics (full path: writes {@code task_outcome}).
      */
-    static final String SQL_COMPLETE_AND_CLAIM_FIFO = Sql.load("complete/complete_and_claim_fifo")
-        .formatted(BatchSql.track("del", BatchSql.SUCCEEDED, "cancelled", BatchSql.CANCELLED));
+    static final String SQL_COMPLETE_AND_CLAIM_FIFO = Sql.load("complete/complete_and_claim_fifo");
 
     /**
-     * Lean single-RTT E1 {@code completeAndClaim} for FIFO topics: omits {@code task_outcome},
-     * {@code varde.batch}, and cancel drain when succeeded retention is 0, no completing task belongs
-     * to a batch, and no cancel-requested ready rows exist on the topic.
+     * Lean single-RTT E1 {@code completeAndClaim} for FIFO topics: omits {@code task_outcome}
+     * when succeeded retention is 0.
      */
     static final String SQL_COMPLETE_AND_CLAIM_FIFO_LEAN = Sql.load("complete/complete_and_claim_fifo_lean");
 
     /**
      * Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics (full path).
      */
-    static final String SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR = Sql.load("complete/complete_and_lock_shards_singular")
-        .formatted(BatchSql.track("del", BatchSql.SUCCEEDED));
+    static final String SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR = Sql.load("complete/complete_and_lock_shards_singular");
 
-    /** Lean Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics (no outcomes, no batches). */
+    /** Lean Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics (no outcomes). */
     static final String SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN =
         Sql.load("complete/complete_and_lock_shards_singular_lean");
 
     /** 1-RTT auto-commit E1 {@code completeAndClaim} for SINGULAR topics using leased {@code varde.singular_shard} rows. */
-    static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL = singularOwnedCompleteAndClaimSql(false);
-    static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL = singularOwnedCompleteAndClaimSql(true);
+    static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN = singularOwnedCompleteAndClaimSql();
 
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO);
@@ -142,28 +126,17 @@ final class TaskCompleter {
     private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR = HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR);
     private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN =
         HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN);
-    private static final HotPlan.Pinned COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL =
-        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL);
-    private static final HotPlan.Pinned COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL =
-        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL);
+    private static final HotPlan.Pinned COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN =
+        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN);
 
-    private static String singularOwnedCompleteAndClaimSql(boolean blockDeadLetter) {
-        String dlFilter = blockDeadLetter
-            ? """
-                      AND NOT EXISTS (
-                          SELECT 1 FROM varde.dead_letter d
-                          WHERE d.topic_id = ? AND d.identifier = q.identifier
-                      )
-            """
-            : "";
-        return ("""
+    private static String singularOwnedCompleteAndClaimSql() {
+        return """
             WITH ts AS (
                 SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
             ),
             ctx AS (
                 SELECT
                     t.ordering,
-                    t.block_lane_on_dead_letter,
                     (t.succeeded_retention_days > 0) AS record_succeeded,
                     (t.paused_at IS NULL AND EXISTS (
                         SELECT 1 FROM varde.node n
@@ -179,7 +152,7 @@ final class TaskCompleter {
                 FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
             ),
             done_locked AS MATERIALIZED (
-                SELECT q.ctid AS tid, q.batch_id
+                SELECT q.ctid AS tid
                 FROM uniq u
                 JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
                 WHERE q.node_id = ?
@@ -191,8 +164,7 @@ final class TaskCompleter {
                 SELECT
                     (SELECT count(*)::int FROM done_locked) AS matched,
                     ?::int AS expected,
-                    (COALESCE((SELECT NOT c.record_succeeded FROM ctx c), false)
-                        AND NOT EXISTS (SELECT 1 FROM done_locked dl WHERE dl.batch_id IS NOT NULL)) AS lean_ok
+                    COALESCE((SELECT NOT c.record_succeeded FROM ctx c), false) AS lean_ok
             ),
             del AS (
                 DELETE FROM varde.run_queue q
@@ -208,7 +180,7 @@ final class TaskCompleter {
                 WHERE ss.node_id = ?
                   AND ss.lease_until > (SELECT ts.wall_now FROM ts)
                   AND (SELECT g.matched = g.expected AND g.lean_ok FROM gate g)
-                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.block_lane_on_dead_letter = %s FROM ctx c), false)
+                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false)
                 ORDER BY ss.lane_shard ASC
                 FOR SHARE OF ss
             ),
@@ -231,10 +203,10 @@ final class TaskCompleter {
                 ) AS any_waiting
             ),
             shard_candidates AS MATERIALIZED (
-                SELECT sc.ctid AS tid, sc.task_id, sc.identifier, sc.priority, sc.cancel_requested_at
+                SELECT sc.ctid AS tid, sc.task_id, sc.identifier, sc.priority
                 FROM owned o
                 CROSS JOIN LATERAL (
-                    SELECT q.ctid, q.task_id, q.identifier, q.priority, q.cancel_requested_at
+                    SELECT q.ctid, q.task_id, q.identifier, q.priority
                     FROM varde.run_queue q
                     WHERE q.topic_id = ?
                       AND q.lane_shard = o.lane_shard
@@ -256,62 +228,48 @@ final class TaskCompleter {
                                      OR (r.priority = q.priority AND r.task_id < q.task_id))
                           )
                       )
-            """ + dlFilter + """
                     ORDER BY q.priority DESC, q.task_id ASC
                     LIMIT ?
                 ) sc
-            ),
-            has_cancelled AS (
-                SELECT EXISTS (
-                    SELECT 1 FROM shard_candidates WHERE cancel_requested_at IS NOT NULL
-                ) AS any_cancelled
             ),
             picked AS (
                 SELECT q.ctid AS tid
                 FROM (
                     SELECT DISTINCT ON (sc.identifier) sc.tid, sc.priority, sc.task_id
                     FROM shard_candidates sc
-                    WHERE NOT (SELECT hc.any_cancelled FROM has_cancelled hc)
                     ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC
                 ) heads
                 JOIN varde.run_queue q ON q.ctid = heads.tid
                 WHERE q.state = 0
-                  AND q.cancel_requested_at IS NULL
                 ORDER BY heads.priority DESC, heads.task_id ASC
                 LIMIT ?
                 FOR UPDATE OF q SKIP LOCKED
             ),
             claimed AS (
                 UPDATE varde.run_queue q
-                SET state            = 1,
-                    node_id          = ?,
-                    claims           = q.claims + 1,
-                    progress         = NULL,
-                    progress_message = NULL,
-                    progress_at      = NULL
+                SET state   = 1,
+                    node_id = ?,
+                    claims  = q.claims + 1
                 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p))
                 RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
-                          q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id,
-                          (q.batch_id IS NOT NULL) AS in_batch
+                          q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
             )
             SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
-                   c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, c.in_batch,
-                   0::bigint AS owned_mask, false AS any_cancelled, false AS can_claim,
-                   0::smallint AS actual_ordering, false AS actual_block_dl, false AS record_succeeded,
+                   c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id,
+                   0::bigint AS owned_mask, false AS can_claim,
+                   0::smallint AS actual_ordering, false AS record_succeeded,
                    0::int AS done_count, false AS lean_ok
             FROM claimed c
             UNION ALL
             SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int,
-                   NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint, NULL::boolean,
+                   NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint,
                    COALESCE((SELECT bit_or(1::bigint << o.lane_shard) FROM owned o), 0::bigint),
-                   (SELECT hc.any_cancelled FROM has_cancelled hc),
                    COALESCE((SELECT cx.can_claim FROM ctx cx), false),
                    COALESCE((SELECT cx.ordering FROM ctx cx), -1::smallint),
-                   COALESCE((SELECT cx.block_lane_on_dead_letter FROM ctx cx), false),
                    COALESCE((SELECT cx.record_succeeded FROM ctx cx), false),
                    (SELECT g.matched FROM gate g),
                    (SELECT g.lean_ok FROM gate g)
-            """).formatted(blockDeadLetter ? "true" : "false");
+            """;
     }
 
     List<ClaimedRow> completeAndClaim(
@@ -319,7 +277,6 @@ final class TaskCompleter {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        boolean hasBatch,
         short topicId,
         int claimLimit,
         int startShard
@@ -329,7 +286,7 @@ final class TaskCompleter {
             return claimer.claim(conn, topicId, nodeId, claimLimit, startShard);
         }
         if (claimLimit <= 0) {
-            int done = completeBatch(conn, nodeId, doneTaskIds, doneClaims, hasBatch);
+            int done = completeBatch(conn, nodeId, doneTaskIds, doneClaims);
             if (done < expected) {
                 throw fencedException(expected, done);
             }
@@ -339,11 +296,11 @@ final class TaskCompleter {
         short hint = claimer.orderingHint(topicId);
         if (hint == 1) {
             return completeAndClaimSingular(
-                conn, nodeId, doneTaskIds, doneClaims, expected, hasBatch, topicId, claimLimit, startShard, offsetMicros
+                conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
             );
         }
         return completeAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, hasBatch, topicId, claimLimit, startShard, offsetMicros
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
         );
     }
 
@@ -353,47 +310,37 @@ final class TaskCompleter {
         long[] doneTaskIds,
         int[] doneClaims,
         int expected,
-        boolean hasBatch,
         short topicId,
         int claimLimit,
         int startShard,
         long offsetMicros
     ) throws SQLException {
         FifoCompleteAndClaim res = runCompleteAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, hasBatch, topicId, claimLimit, offsetMicros
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, offsetMicros, true
         );
-        Instant txNow = res.txNow();
         Short redirectOrdering = res.redirectOrdering();
-        if (redirectOrdering != null && txNow != null) {
+        if (redirectOrdering != null) {
             claimer.recordOrderingHint(topicId, redirectOrdering);
-            return claimer.claimSingular(conn, topicId, res.blockDl(), nodeId, claimLimit, startShard, txNow);
+            return claimer.claimSingular(conn, topicId, nodeId, claimLimit, startShard);
         }
         return res.rows();
     }
 
-    /**
-     * Single-statement FIFO E1 {@code completeAndClaim}, safe to run with {@code autoCommit = true}.
-     * A fenced batch throws {@code SQLSTATE_FENCED} after the statement made zero changes.
-     *
-     * @return the next claimed batch, or {@code null} when the batch was completed but the topic's
-     *     actual ordering did not match the hint: the ordering hint is updated and the caller must
-     *     claim separately
-     */
     @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
         Connection conn,
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        boolean hasBatch,
         short topicId,
-        int claimLimit
+        int claimLimit,
+        boolean synchronousCommit
     ) throws SQLException {
         int expected = countUnique(doneTaskIds);
         if (expected == 0 || claimLimit <= 0) {
             throw new IllegalArgumentException("single-statement completeAndClaim needs tasks and a claim limit");
         }
         FifoCompleteAndClaim res = runCompleteAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, hasBatch, topicId, claimLimit, clock.offsetMicros()
+            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, clock.offsetMicros(), synchronousCommit
         );
         Short redirectOrdering = res.redirectOrdering();
         if (redirectOrdering != null) {
@@ -432,22 +379,20 @@ final class TaskCompleter {
         long[] doneTaskIds,
         int[] doneClaims,
         int expected,
-        boolean hasBatch,
         short topicId,
         int claimLimit,
-        long offsetMicros
+        long offsetMicros,
+        boolean synchronousCommit
     ) throws SQLException {
-        if (!hasBatch && !claimer.recordSucceededHint(topicId)) {
+        if (!claimer.recordSucceededHint(topicId)) {
             int doneCount = 0;
             Short ordering = null;
-            boolean blockDl = false;
             boolean canClaim = false;
-            Instant txNow = null;
             boolean leanOk = false;
             boolean recordSucceeded = false;
             List<ClaimedRow> rows = new ArrayList<>();
 
-            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_FIFO_LEAN)) {
+            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_FIFO_LEAN, synchronousCommit)) {
                 ps.setLong(1, offsetMicros);
                 ps.setLong(2, nodeId);
                 ps.setLong(3, offsetMicros);
@@ -464,14 +409,12 @@ final class TaskCompleter {
                     while (rs.next()) {
                         rs.getLong(1);
                         if (rs.wasNull()) {
-                            doneCount = rs.getInt(13);
-                            Object ordObj = rs.getObject(14);
+                            doneCount = rs.getInt(12);
+                            Object ordObj = rs.getObject(13);
                             ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
-                            blockDl = rs.getBoolean(15);
-                            canClaim = rs.getBoolean(16);
-                            txNow = rs.getTimestamp(17).toInstant();
-                            leanOk = rs.getBoolean(18);
-                            recordSucceeded = rs.getBoolean(19);
+                            canClaim = rs.getBoolean(14);
+                            leanOk = rs.getBoolean(16);
+                            recordSucceeded = rs.getBoolean(17);
                         } else {
                             rows.add(PostgresProtocol.readClaimedRow(rs));
                         }
@@ -485,27 +428,25 @@ final class TaskCompleter {
                 if (doneCount < expected) {
                     throw fencedException(expected, doneCount);
                 }
-                if (ordering == null || !canClaim || txNow == null) {
-                    return new FifoCompleteAndClaim(List.of(), null, false, txNow);
+                if (ordering == null || !canClaim) {
+                    return new FifoCompleteAndClaim(List.of(), null);
                 }
                 if (ordering != 0) {
-                    return new FifoCompleteAndClaim(List.of(), ordering, blockDl, txNow);
+                    return new FifoCompleteAndClaim(List.of(), ordering);
                 }
                 rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-                return new FifoCompleteAndClaim(rows, null, blockDl, txNow);
+                return new FifoCompleteAndClaim(rows, null);
             }
             // lean_ok was false -> zero changes made; fall through to the full statement
         }
 
         int doneCount = 0;
         Short ordering = null;
-        boolean blockDl = false;
         boolean canClaim = false;
-        Instant txNow = null;
         Boolean recordSucceeded = null;
         List<ClaimedRow> rows = new ArrayList<>();
 
-        try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_FIFO)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_FIFO, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
@@ -517,20 +458,16 @@ final class TaskCompleter {
             ps.setLong(9, nodeId);
             ps.setShort(10, topicId);
             ps.setInt(11, claimLimit);
-            ps.setShort(12, topicId);
-            ps.setInt(13, claimLimit);
-            ps.setLong(14, nodeId);
+            ps.setLong(12, nodeId);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 while (rs.next()) {
                     rs.getLong(1);
                     if (rs.wasNull()) {
-                        doneCount = rs.getInt(13);
-                        Object ordObj = rs.getObject(14);
+                        doneCount = rs.getInt(12);
+                        Object ordObj = rs.getObject(13);
                         ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
-                        blockDl = rs.getBoolean(15);
-                        canClaim = rs.getBoolean(16);
-                        txNow = rs.getTimestamp(17).toInstant();
-                        Object rsObj = rs.getObject(18);
+                        canClaim = rs.getBoolean(14);
+                        Object rsObj = rs.getObject(16);
                         recordSucceeded = rsObj == null ? null : (Boolean) rsObj;
                     } else {
                         rows.add(PostgresProtocol.readClaimedRow(rs));
@@ -546,35 +483,21 @@ final class TaskCompleter {
             // The gate failed: the statement deleted, inserted and claimed nothing
             throw fencedException(expected, doneCount);
         }
-        if (ordering == null || !canClaim || txNow == null) {
-            return new FifoCompleteAndClaim(List.of(), null, false, txNow);
+        if (ordering == null || !canClaim) {
+            return new FifoCompleteAndClaim(List.of(), null);
         }
         if (ordering != 0) {
-            return new FifoCompleteAndClaim(List.of(), ordering, blockDl, txNow);
+            return new FifoCompleteAndClaim(List.of(), ordering);
         }
         rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-        return new FifoCompleteAndClaim(rows, null, blockDl, txNow);
+        return new FifoCompleteAndClaim(rows, null);
     }
 
     private record FifoCompleteAndClaim(
         List<ClaimedRow> rows,
-        @Nullable Short redirectOrdering,
-        boolean blockDl,
-        @Nullable Instant txNow
+        @Nullable Short redirectOrdering
     ) {}
 
-    /**
-     * Single-statement SINGULAR E1 {@code completeAndClaim} for {@code autoCommit = true} connections.
-     *
-     * <p>Zero-write atomicity: if any task is fenced ({@code matched < expected}), nothing is deleted
-     * or claimed and {@code SQLSTATE_FENCED} is thrown. If {@code lean_ok} is false (topic records
-     * succeeded outcomes or a task belongs to a batch), nothing is deleted or claimed and {@code null}
-     * is returned so the caller falls back to the transactional {@link #completeAndClaim}.
-     *
-     * <p>When {@code lean_ok} is true and all tasks complete, returns the claimed rows (or an empty
-     * list if those shards ran dry, the topic is paused/switched to FIFO, or a cancel-drain is needed;
-     * the completed tasks are already committed).
-     */
     @Nullable List<ClaimedRow> completeAndClaimSingularSingleStatement(
         Connection conn,
         long nodeId,
@@ -582,10 +505,12 @@ final class TaskCompleter {
         int[] doneClaims,
         short topicId,
         int claimLimit,
-        int startShard
+        int startShard,
+        boolean synchronousCommit
     ) throws SQLException {
         if (doneTaskIds.length == 0) {
-            return claimer.claimSingularSingleStatement(conn, topicId, nodeId, claimLimit, startShard);
+            return claimer.claimSingularSingleStatement(
+                conn, topicId, nodeId, claimLimit, startShard, synchronousCommit);
         }
         int expected = countUnique(doneTaskIds);
         TaskClaimer.ShardLeases l = claimer.leases(topicId, nodeId);
@@ -598,21 +523,16 @@ final class TaskCompleter {
             long offsetMicros = clock.offsetMicros();
             Short[] shardArr = TaskClaimer.maskToShardArray(checkedOutMask);
             int perShardLimit = TaskClaimer.ownedPerShardLimit(Math.max(1, claimLimit), shardArr.length);
-            boolean dlHint = claimer.blockDeadLetterHint(topicId);
-            HotPlan.Pinned sql = dlHint
-                ? COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL
-                : COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL;
 
             List<ClaimedRow> rows = new ArrayList<>();
             long ownedMask = 0L;
             boolean canClaim = false;
             short actualOrdering = -1;
-            boolean actualBlockDl = false;
             boolean recordSucceeded = false;
             int doneCount = 0;
             boolean leanOk = false;
 
-            try (PreparedStatement ps = HotPlan.prepare(conn, sql)) {
+            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN, synchronousCommit)) {
                 int idx = 1;
                 ps.setLong(idx++, offsetMicros);
                 ps.setLong(idx++, nodeId);
@@ -628,9 +548,6 @@ final class TaskCompleter {
                 ps.setShort(idx++, topicId);
                 ps.setShort(idx++, topicId);
                 ps.setShort(idx++, topicId);
-                if (dlHint) {
-                    ps.setShort(idx++, topicId);
-                }
                 ps.setInt(idx++, perShardLimit);
                 ps.setInt(idx++, Math.max(0, claimLimit));
                 ps.setLong(idx++, nodeId);
@@ -638,13 +555,12 @@ final class TaskCompleter {
                     while (rs.next()) {
                         rs.getLong(1);
                         if (rs.wasNull()) {
-                            ownedMask = rs.getLong(13);
-                            canClaim = rs.getBoolean(15);
-                            actualOrdering = rs.getShort(16);
-                            actualBlockDl = rs.getBoolean(17);
-                            recordSucceeded = rs.getBoolean(18);
-                            doneCount = rs.getInt(19);
-                            leanOk = rs.getBoolean(20);
+                            ownedMask = rs.getLong(12);
+                            canClaim = rs.getBoolean(13);
+                            actualOrdering = rs.getShort(14);
+                            recordSucceeded = rs.getBoolean(15);
+                            doneCount = rs.getInt(16);
+                            leanOk = rs.getBoolean(17);
                         } else {
                             rows.add(PostgresProtocol.readClaimedRow(rs));
                         }
@@ -655,9 +571,6 @@ final class TaskCompleter {
             claimer.recordSucceededHint(topicId, recordSucceeded);
             if (actualOrdering == 0 || actualOrdering == 1) {
                 claimer.recordOrderingHint(topicId, actualOrdering);
-                if (actualOrdering == 1) {
-                    claimer.recordBlockDeadLetterHint(topicId, actualBlockDl);
-                }
             }
             if (doneCount < expected) {
                 throw fencedException(expected, doneCount);
@@ -666,7 +579,7 @@ final class TaskCompleter {
                 // Zero writes occurred; caller falls back to transactional completeAndClaim
                 return null;
             }
-            if (canClaim && actualOrdering == 1 && actualBlockDl == dlHint) {
+            if (canClaim && actualOrdering == 1) {
                 confirmedMask = ownedMask;
             }
             rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
@@ -684,7 +597,6 @@ final class TaskCompleter {
         long[] doneTaskIds,
         int[] doneClaims,
         int expected,
-        boolean hasBatch,
         short topicId,
         int claimLimit,
         int startShard,
@@ -695,14 +607,12 @@ final class TaskCompleter {
 
         int doneCount = 0;
         Short ordering = null;
-        boolean blockDl = false;
         boolean canClaim = false;
-        Instant txNow = null;
         Short[] lockedShards = new Short[0];
         int lastOff = -1;
         boolean completed = false;
 
-        if (!hasBatch && !claimer.recordSucceededHint(topicId)) {
+        if (!claimer.recordSucceededHint(topicId)) {
             boolean leanOk;
             boolean recordSucceeded;
             try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN)) {
@@ -724,13 +634,11 @@ final class TaskCompleter {
                     doneCount = rs.getInt(1);
                     Object ordObj = rs.getObject(2);
                     ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
-                    blockDl = rs.getBoolean(3);
-                    canClaim = rs.getBoolean(4);
-                    txNow = rs.getTimestamp(5).toInstant();
-                    lockedShards = TaskClaimer.readShortArray(rs, 6);
-                    lastOff = rs.getInt(7);
-                    leanOk = rs.getBoolean(8);
-                    recordSucceeded = rs.getBoolean(9);
+                    canClaim = rs.getBoolean(3);
+                    lockedShards = TaskClaimer.readShortArray(rs, 5);
+                    lastOff = rs.getInt(6);
+                    leanOk = rs.getBoolean(7);
+                    recordSucceeded = rs.getBoolean(8);
                 }
             }
             if (recordSucceeded) {
@@ -759,12 +667,10 @@ final class TaskCompleter {
                     doneCount = rs.getInt(1);
                     Object ordObj = rs.getObject(2);
                     ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
-                    blockDl = rs.getBoolean(3);
-                    canClaim = rs.getBoolean(4);
-                    txNow = rs.getTimestamp(5).toInstant();
-                    lockedShards = TaskClaimer.readShortArray(rs, 6);
-                    lastOff = rs.getInt(7);
-                    claimer.recordSucceededHint(topicId, rs.getBoolean(8));
+                    canClaim = rs.getBoolean(3);
+                    lockedShards = TaskClaimer.readShortArray(rs, 5);
+                    lastOff = rs.getInt(6);
+                    claimer.recordSucceededHint(topicId, rs.getBoolean(7));
                 }
             }
         }
@@ -772,15 +678,15 @@ final class TaskCompleter {
         if (doneCount < expected) {
             throw fencedException(expected, doneCount);
         }
-        if (ordering == null || !canClaim || txNow == null) {
+        if (ordering == null || !canClaim) {
             return List.of();
         }
         if (ordering == 0) {
             claimer.recordOrderingHint(topicId, (short) 0);
-            return claimer.claimFifoBody(conn, topicId, nodeId, claimLimit, txNow);
+            return claimer.claimFifoBody(conn, topicId, nodeId, claimLimit);
         }
         return claimer.claimSingularFromLockedShards(
-            conn, topicId, blockDl, nodeId, claimLimit, start, txNow, lockedShards, lastOff, budget
+            conn, topicId, nodeId, claimLimit, start, lockedShards, lastOff, budget
         );
     }
 

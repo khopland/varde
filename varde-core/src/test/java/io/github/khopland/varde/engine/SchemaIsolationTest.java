@@ -18,7 +18,6 @@ import javax.sql.DataSource;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
@@ -217,19 +216,18 @@ class SchemaIsolationTest {
                 a.push(TaskDraft.of(singular, "k" + (i % 3), "a"));
                 b.push(TaskDraft.of(singular, "k" + (i % 3), "b"));
             }
-            a.pushBatch(BatchDraft.builder().add(TaskDraft.of(fifo, "batch", "a"))
-                .onCompleted(TaskDraft.of(done, "cb", "a")).build());
+            a.push(TaskDraft.of(done, "cb", "a"));
 
-            await(() -> seenA.size() == 42 && seenB.size() == 40);
+            await(() -> seenA.size() == 41 && seenB.size() == 40);
             assertThat(seenA).allMatch(s -> s.endsWith(":a"));
             assertThat(seenB).allMatch(s -> s.endsWith(":b"));
             assertThat(seenA).contains("iso-done:a");
             assertThat(a.schema()).isEqualTo("iso_tenant_a");
 
             // The handler records before the engine commits the outcome row, so wait for the commits.
-            await(() -> count("SELECT count(*) FROM iso_tenant_a.task_outcome") >= 42
+            await(() -> count("SELECT count(*) FROM iso_tenant_a.task_outcome") >= 41
                 && count("SELECT count(*) FROM iso_tenant_b.task_outcome") >= 40);
-            assertThat(count("SELECT count(*) FROM iso_tenant_a.task_outcome")).isEqualTo(42);
+            assertThat(count("SELECT count(*) FROM iso_tenant_a.task_outcome")).isEqualTo(41);
             assertThat(count("SELECT count(*) FROM iso_tenant_b.task_outcome")).isEqualTo(40);
             assertThat(count("SELECT count(*) FROM pg_namespace WHERE nspname = 'varde'")).isZero();
         }

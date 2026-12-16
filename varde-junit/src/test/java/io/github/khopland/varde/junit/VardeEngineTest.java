@@ -120,7 +120,6 @@ class VardeEngineTest {
         })
         .topic(BLOCKED_LANE, TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
-            .blockLaneOnDeadLetter(true)
             .retryPolicy(RetryPolicy.none())
             .concurrency(2)
             .batchSize(1)
@@ -239,26 +238,16 @@ class VardeEngineTest {
     }
 
     @Test
-    void deadLetterBlocksLaneUntilRevived() throws Exception {
+    void deadLetterDoesNotBlockLaneAndCanBeRevived() throws Exception {
         PushResult poison = varde.varde().push(TaskDraft.of(BLOCKED_LANE, "case-1", "poison"));
         varde.varde().push(TaskDraft.of(BLOCKED_LANE, "case-1", "after-poison"));
         varde.varde().push(TaskDraft.of(BLOCKED_LANE, "case-2", "other-case"));
 
-        // Wait until poison dead-letters and case-2 runs
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (varde.varde().admin().deadLetters(BLOCKED_LANE, 10).size() == 1
-                && blockedLaneProcessed.contains("other-case")) {
-                break;
-            }
-            Thread.sleep(20);
-        }
-
-        assertThat(blockedLaneProcessed).containsExactly("other-case");
-        assertThat(varde.varde().admin().stats(BLOCKED_LANE).ready()).isEqualTo(1);
+        varde.awaitIdle(BLOCKED_LANE, Duration.ofSeconds(5));
+        assertThat(blockedLaneProcessed).containsExactlyInAnyOrder("other-case", "after-poison");
         assertThat(varde.varde().admin().stats(BLOCKED_LANE).deadLetter()).isEqualTo(1);
 
-        // Fix bug and revive dead letter -> both poison and after-poison drain!
+        // Fix bug and revive dead letter -> poison succeeds too!
         failPoison.set(false);
         assertThat(varde.varde().admin().reviveDeadLetters(poison.taskId())).isEqualTo(1);
 

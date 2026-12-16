@@ -8,7 +8,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
-/** Heartbeat and self-fencing, orphan reconciliation, the event-driven housekeeper loop, and periodic maintenance (partitions, reindex, retention and pruning). */
+/** Heartbeat and self-fencing, orphan reconciliation, the event-driven housekeeper loop, and periodic maintenance (reindex, retention and pruning). */
 final class Housekeeper {
 
     private final VardeEngine engine;
@@ -37,13 +37,12 @@ final class Housekeeper {
         if (id <= 0) {
             return;
         }
-        List<PostgresProtocol.ProgressUpdate> batch = drainProgressUpdates();
         long startNanos = System.nanoTime();
         try {
             // Single-statement tick in autoCommit: exactly 1 wire RTT per heartbeat
             PostgresProtocol.TickResult tick = engine.tx.inAutoCommitDirect(
                 engine.heartbeatDataSource,
-                conn -> engine.protocol.nodeTick(conn, id, engine.nodeLease, batch)
+                conn -> engine.protocol.nodeTick(conn, id, engine.nodeLease)
             );
             Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);
             engine.safeObserve(() -> engine.observer.onHeartbeat(tick.alive(), elapsed));
@@ -131,20 +130,6 @@ final class Housekeeper {
         }
     }
 
-    List<PostgresProtocol.ProgressUpdate> drainProgressUpdates() {
-        if (engine.pendingProgress.isEmpty()) {
-            return List.of();
-        }
-        List<PostgresProtocol.ProgressUpdate> updates = new ArrayList<>();
-        for (Long key : new ArrayList<>(engine.pendingProgress.keySet())) {
-            PostgresProtocol.ProgressUpdate u = engine.pendingProgress.remove(key);
-            if (u != null) {
-                updates.add(u);
-            }
-        }
-        return updates;
-    }
-
     // -----------------------------------------------------------------------
     // Event-driven housekeeper (sleeps until next_wake_at)
     // -----------------------------------------------------------------------
@@ -199,38 +184,6 @@ final class Housekeeper {
         }
     }
 
-    /** Runs one partition maintenance pass (ensure upcoming + DETACH PARTITION CONCURRENTLY on expired). */
-    public int maintainPartitionsOnce() {
-        engine.tx.inTransactionVoid(engine.dataSource, engine.protocol::ensurePartitions);
-        // Horizon = the longest retention any topic asks for (shorter topics are purged row by row)
-        List<PostgresProtocol.ExpiredPartition> expired = engine.tx.inTransaction(
-            engine.dataSource,
-            conn -> engine.protocol.findExpiredPartitions(conn, 1)
-        );
-        if (expired.isEmpty()) {
-            return 0;
-        }
-        long me = engine.nodeId.get();
-        boolean leased = engine.tx.inAutoCommit(engine.dataSource, conn -> IndexMaintenance.tryAcquire(
-            conn, IndexMaintenance.PARTITION_DETACH_LEASE, me, Duration.ZERO, EngineSupport.MAINTENANCE_LEASE_STALE_AFTER));
-        if (!leased) {
-            return 0; // another node is detaching right now
-        }
-        try {
-            return engine.tx.inAutoCommitDirect(engine.maintenanceDataSource, conn -> {
-                int dropped = 0;
-                for (PostgresProtocol.ExpiredPartition part : expired) {
-                    if (engine.protocol.detachAndDropPartitionConcurrently(conn, part)) {
-                        dropped++;
-                    }
-                }
-                return dropped;
-            });
-        } finally {
-            releaseLease(IndexMaintenance.PARTITION_DETACH_LEASE, me);
-        }
-    }
-
     /**
      * Rebuilds bloated or invalid {@code run_queue} indexes now, ignoring {@code reindexInterval} (but not
      * another node's run in progress). Returns the names of the rebuilt indexes.
@@ -272,14 +225,13 @@ final class Housekeeper {
     }
 
     /**
-     * Deletes outcomes (and their payload bodies) of topics whose retention is shorter than the longest
-     * retention of any topic, which is what whole-partition drops honour. Returns the number of outcomes deleted.
+     * Deletes outcomes older than their topic and outcome retention. Returns the number of outcomes deleted.
      */
-    public int purgeShortRetentionOnce() {
+    public int purgeExpiredOutcomesOnce() {
         int total = 0;
         int batch;
         do {
-            batch = engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.purgeShortRetention(conn, VardeEngine.PURGE_BATCH));
+            batch = engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.purgeExpiredOutcomes(conn, VardeEngine.PURGE_BATCH));
             total += batch;
         } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
         return total;
@@ -328,24 +280,17 @@ final class Housekeeper {
         if (engine.draining.get() || engine.closed.get() || engine.healthReporter.isFenced()) {
             return;
         }
-        if (engine.managePartitions) {
+        if (!engine.reindexInterval.isZero()) {
             try {
-                maintainPartitionsOnce();
+                reindex(engine.reindexInterval);
             } catch (RuntimeException e) {
-                VardeEngine.log.warn("Partition maintenance failed: {}", e.getMessage());
-            }
-            if (!engine.reindexInterval.isZero()) {
-                try {
-                    reindex(engine.reindexInterval);
-                } catch (RuntimeException e) {
-                    VardeEngine.log.warn("Index maintenance failed: {}", e.getMessage());
-                }
+                VardeEngine.log.warn("Index maintenance failed: {}", e.getMessage());
             }
         }
         try {
-            purgeShortRetentionOnce();
+            purgeExpiredOutcomesOnce();
         } catch (RuntimeException e) {
-            VardeEngine.log.warn("Short-retention purge failed: {}", e.getMessage());
+            VardeEngine.log.warn("Outcome retention purge failed: {}", e.getMessage());
         }
         try {
             purgeExpiredDeadLettersOnce();
@@ -362,21 +307,5 @@ final class Housekeeper {
         } catch (RuntimeException e) {
             VardeEngine.log.warn("Attempt-error prune failed: {}", e.getMessage());
         }
-        try {
-            pruneFinishedBatchesOnce();
-        } catch (RuntimeException e) {
-            VardeEngine.log.warn("Finished-batch prune failed: {}", e.getMessage());
-        }
-    }
-
-    /** Deletes finished batches past the longest succeeded retention of any topic; returns the count. */
-    public int pruneFinishedBatchesOnce() {
-        int total = 0;
-        int batch;
-        do {
-            batch = engine.tx.inTransaction(engine.dataSource, conn -> engine.batchStore.prune(conn, VardeEngine.PURGE_BATCH));
-            total += batch;
-        } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
-        return total;
     }
 }

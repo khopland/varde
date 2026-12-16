@@ -35,7 +35,6 @@ final class IndexMaintenance {
 
     /** Lease names in {@code varde.maintenance_lock}. */
     static final String REINDEX_LEASE = "reindex";
-    static final String PARTITION_DETACH_LEASE = "partition-detach";
 
     private static final Pattern SAFE_IDENT = Pattern.compile("[a-z0-9_]{1,63}");
     private static final Pattern LEFTOVER = Pattern.compile(".*_cc(new|old)[0-9]*");

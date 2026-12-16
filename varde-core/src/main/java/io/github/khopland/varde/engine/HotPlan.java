@@ -48,6 +48,13 @@ final class HotPlan {
     private static final String SET = "SELECT " + each(e -> "set_config('" + e.getKey() + "', '" + e.getValue() + "', true)")
         + ";\n";
 
+    /** Sets {@link #SETTINGS} plus {@code synchronous_commit = off} locally for one autocommit statement. */
+    private static final String SET_ASYNC = "SELECT "
+        + each(e -> "set_config('" + e.getKey() + "', '" + e.getValue() + "', true)")
+        + ", set_config('synchronous_commit', 'off', true);\n";
+
+    private static final String ASYNC_ONLY_PREFIX = "SELECT set_config('synchronous_commit', 'off', true);\n";
+
     /**
      * Saves the current values in {@code varde.hot_plan_saved_*} placeholders, then sets {@link #SETTINGS}. The
      * materialized CTE is evaluated before the outer select list, so the save always happens first.
@@ -68,18 +75,47 @@ final class HotPlan {
 
     private HotPlan() {}
 
-    /** A statement as sent in autocommit and in a transaction. */
-    record Pinned(String autoCommit, String inTransaction) {}
+    /** A statement as sent in autocommit (sync or async) and in a transaction. */
+    record Pinned(String autoCommit, String autoCommitAsync, String inTransaction) {}
+
+    /** A non-pinned statement with a zero-RTT autocommit {@code synchronous_commit = off} variant. */
+    record AsyncSql(String sync, String asyncAutoCommit) {
+        static AsyncSql of(String sql) {
+            String body = sql.stripTrailing();
+            return new AsyncSql(body, ASYNC_ONLY_PREFIX + body);
+        }
+    }
 
     /** Returns {@code sql} with the statements that run it on {@link #SETTINGS}. */
     static Pinned pin(String sql) {
         String body = sql.stripTrailing();
-        return new Pinned(SET + body, PREFIX + body + SUFFIX);
+        return new Pinned(SET + body, SET_ASYNC + body, PREFIX + body + SUFFIX);
     }
 
     /** Prepares the form of {@code pinned} that fits the connection's autocommit mode. */
     static PreparedStatement prepare(Connection conn, Pinned pinned) throws SQLException {
-        return conn.prepareStatement(conn.getAutoCommit() ? pinned.autoCommit() : pinned.inTransaction());
+        return prepare(conn, pinned, true);
+    }
+
+    /** Prepares the form of {@code pinned} that fits autocommit mode and {@code synchronousCommit}. */
+    static PreparedStatement prepare(Connection conn, Pinned pinned, boolean synchronousCommit) throws SQLException {
+        if (conn.getAutoCommit()) {
+            return conn.prepareStatement(synchronousCommit ? pinned.autoCommit() : pinned.autoCommitAsync());
+        }
+        return conn.prepareStatement(pinned.inTransaction());
+    }
+
+    /** Prepares {@code sql}, prepending {@code set_config('synchronous_commit', 'off', true)} only in autocommit. */
+    static PreparedStatement prepare(Connection conn, AsyncSql sql, boolean synchronousCommit) throws SQLException {
+        return conn.prepareStatement(!synchronousCommit && conn.getAutoCommit() ? sql.asyncAutoCommit() : sql.sync());
+    }
+
+    /** Executes a statement prepared via {@link #prepare(Connection, AsyncSql, boolean)}. */
+    static ResultSet executeQuery(Connection conn, PreparedStatement ps, boolean synchronousCommit) throws SQLException {
+        if (!synchronousCommit && conn.getAutoCommit()) {
+            return executeQuery(ps);
+        }
+        return ps.executeQuery();
     }
 
     /** Executes a statement prepared by {@link #prepare} and returns the result set of the pinned statement. */

@@ -1,7 +1,7 @@
 WITH del AS (
     DELETE FROM varde.run_queue q
     WHERE q.topic_id = ? AND q.identifier = ? AND q.claims = 0 AND q.state IN (0, 2)
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins AS (
@@ -14,6 +14,5 @@ ins AS (
     FROM del d
     JOIN varde.topic t ON t.id = d.topic_id
     WHERE t.cancelled_retention_days > 0
-),
-%s
+)
 SELECT count(*)::int FROM del

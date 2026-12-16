@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.extension.TopicExtension;
 
-/** Builds the engine's health report: fencing, worker liveness, partition readiness, config drift, and extension diagnostics. */
+/** Builds the engine's health report: fencing, worker liveness, config drift, and extension diagnostics. */
 final class EngineHealth {
 
     private final VardeEngine engine;
@@ -51,7 +51,7 @@ final class EngineHealth {
         long id = engine.nodeId.get();
         Map<String, Map<String, String>> extDiag = collectExtensionDiagnostics();
         if (!running || isFencedNow || !hbOk) {
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), List.of(), extDiag);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag);
         }
         // M11: Bounded tryAcquire so health probes never block indefinitely under worker saturation
         boolean acquired = false;
@@ -59,22 +59,21 @@ final class EngineHealth {
             acquired = engine.dbInFlight.tryAcquire(2, TimeUnit.SECONDS);
             if (!acquired) {
                 return new VardeHealth(VardeHealth.Status.DEGRADED, id, true, false, hbOk, hbAt,
-                    List.of(), List.of("dbInFlight saturated"), extDiag);
+                    List.of("dbInFlight saturated"), extDiag);
             }
             return engine.tx.inTransactionDirect(engine.dataSource, conn -> {
-                List<String> missing = engine.protocol.findMissingUpcomingPartitions(conn, 2);
                 List<String> drifts = engine.protocol.findTopicConfigDrifts(conn, List.copyOf(engine.registrations.values()));
-                VardeHealth.Status status = (missing.isEmpty() && drifts.isEmpty())
+                VardeHealth.Status status = drifts.isEmpty()
                     ? VardeHealth.Status.UP
                     : VardeHealth.Status.DEGRADED;
-                return new VardeHealth(status, id, true, false, true, hbAt, missing, drifts, extDiag);
+                return new VardeHealth(status, id, true, false, true, hbAt, drifts, extDiag);
             });
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), List.of(), extDiag);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag);
         } catch (RuntimeException e) {
             VardeEngine.log.debug("Varde health probe failed for node {}: {}", id, e.getMessage(), e);
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), List.of(), extDiag);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag);
         } finally {
             if (acquired) {
                 engine.dbInFlight.release();

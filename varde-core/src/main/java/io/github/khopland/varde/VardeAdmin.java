@@ -66,9 +66,8 @@ public interface VardeAdmin {
 
     /**
      * Discards dead letters into {@code varde.task_outcome} with outcome {@link Outcome#DISCARDED}, keeping
-     * the last error and payload copy. This unblocks a {@link Ordering#SINGULAR} key held by
-     * {@link TopicOptions.Builder#blockLaneOnDeadLetter(boolean)} on every node without re-running the task.
-     * A discarded task can be {@linkplain #replay replayed} while its {@code task_outcome} partition is still retained.
+     * the last error and payload copy. A discarded task can be {@linkplain #replay replayed} while its
+     * outcome row is still retained.
      */
     int discardDeadLetters(long... taskIds);
 
@@ -244,9 +243,6 @@ public interface VardeAdmin {
 
     /** Looks up a task by id across active/ready/scheduled queue, dead letters, and outcomes. */
     Optional<TaskSummary> find(long taskId);
-
-    /** Progress and counts of a fan-in batch ({@link Varde#pushBatch}), or empty if unknown or already pruned. */
-    Optional<BatchInfo> batch(long batchId);
 
     /**
      * The failed attempts recorded for a task, newest first: the latest 20 per task. Kept while the task
@@ -585,16 +581,13 @@ public interface VardeAdmin {
         @Nullable Long rootId,
         Instant createdAt,
         @Nullable Instant completedAt,
-        @Nullable String lastError,
-        @Nullable Integer progress,
-        @Nullable String progressMessage
+        @Nullable String lastError
     ) {}
 
     /** Topic metadata and cluster-wide pause status. */
     record TopicInfo(
         String name,
         Ordering ordering,
-        boolean blockLaneOnDeadLetter,
         Retention retention,
         @Nullable Instant pausedAt,
         boolean processingLocally
@@ -615,7 +608,7 @@ public interface VardeAdmin {
         boolean alive
     ) {}
 
-    /** Live active task row with progress and cancel-request telemetry. */
+    /** Live active task row with cancel-request telemetry. */
     record ActiveTaskInfo(
         long taskId,
         String topic,
@@ -624,9 +617,6 @@ public interface VardeAdmin {
         int failures,
         @Nullable String nodeName,
         Instant createdAt,
-        @Nullable Integer progress,
-        @Nullable String progressMessage,
-        @Nullable Instant progressAt,
         @Nullable Instant cancelRequestedAt
     ) {}
 
@@ -635,16 +625,13 @@ public interface VardeAdmin {
         READY,
         ACTIVE,
         /** Delayed, retrying after a failure, or postponed with {@link Decision#later}. */
-        SCHEDULED,
-        /** A {@link BatchDraft} callback waiting for its batch to finish. Never claimed, promoted or expired. */
-        HELD;
+        SCHEDULED;
 
         public short code() {
             return switch (this) {
                 case READY -> 0;
                 case ACTIVE -> 1;
                 case SCHEDULED -> 2;
-                case HELD -> 3;
             };
         }
 
@@ -653,7 +640,6 @@ public interface VardeAdmin {
                 case 0 -> READY;
                 case 1 -> ACTIVE;
                 case 2 -> SCHEDULED;
-                case 3 -> HELD;
                 default -> throw new IllegalArgumentException("Unknown queue state code: " + code);
             };
         }
@@ -672,7 +658,6 @@ public interface VardeAdmin {
         Instant runAt,
         @Nullable Instant expiresAt,
         @Nullable String nodeName,
-        @Nullable Integer progress,
         @Nullable Instant cancelRequestedAt
     ) {}
 
@@ -739,31 +724,6 @@ public interface VardeAdmin {
                 sum += c;
             }
             return sum;
-        }
-    }
-
-    /**
-     * A fan-in batch. {@code pending} children have not finished yet; the other counts add up to
-     * {@code total - pending}. {@code result} and {@code finishedAt} are set once the last child
-     * finished. {@code callbackTaskId} is the callback that was released, or null if none.
-     */
-    record BatchInfo(
-        long batchId,
-        Instant createdAt,
-        @Nullable Instant finishedAt,
-        BatchDraft.@Nullable Result result,
-        @Nullable Long callbackTaskId,
-        int total,
-        int pending,
-        int succeeded,
-        int filtered,
-        int cancelled,
-        int expired,
-        int discarded,
-        int deadLettered
-    ) {
-        public boolean isFinished() {
-            return finishedAt != null;
         }
     }
 

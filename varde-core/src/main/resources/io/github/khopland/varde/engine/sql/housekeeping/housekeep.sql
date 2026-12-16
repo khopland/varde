@@ -35,7 +35,7 @@ expired AS (
     DELETE FROM varde.run_queue q
     WHERE q.ctid = ANY (ARRAY(SELECT x.tid FROM ttl x))
       AND q.state IN (0, 2)
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 expired_out AS (
@@ -50,7 +50,6 @@ expired_out AS (
     WHERE t.expired_retention_days > 0
     RETURNING topic_id
 ),
-%s,
 stopped AS (
     UPDATE varde.node n
     SET stopped_at = c.clock_now

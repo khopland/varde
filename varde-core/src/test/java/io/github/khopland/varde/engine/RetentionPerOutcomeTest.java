@@ -9,10 +9,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -27,11 +23,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Retention per outcome, dead-letter expiry, and the partition horizon. */
+/** Retention per outcome, dead-letter expiry, and row-level outcome pruning. */
 class RetentionPerOutcomeTest {
 
     private static final PostgresProtocol PROTOCOL = PostgresProtocol.create(() -> Duration.ZERO);
-    private static final DateTimeFormatter SUFFIX = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
@@ -128,9 +123,6 @@ class RetentionPerOutcomeTest {
     @Test
     void shorterOutcomeRetentionsArePurgedRowByRowWhileLongerOnesSurvive() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            Instant now = PROTOCOL.dbNow(conn);
-            PROTOCOL.ensurePartitions(conn, now, 12, 0);
-            // succeeded 2 days, filtered 10 days: the 10-day horizon drops partitions, succeeded goes row by row
             short topic = PROTOCOL.ensureTopic(conn, "ret-mixed", TopicOptions.builder()
                 .retention(Retention.allOutcomes(Duration.ofDays(2)).withFiltered(Duration.ofDays(10)))
                 .build());
@@ -139,7 +131,7 @@ class RetentionPerOutcomeTest {
             insertOutcome(conn, topic, 3, Outcome.FILTERED, 5);    // inside its 10 days: kept
             insertOutcome(conn, topic, 4, Outcome.CANCELLED, 5);   // past its 2 days: purged
 
-            int purged = PROTOCOL.purgeShortRetention(conn, 100);
+            int purged = PROTOCOL.purgeExpiredOutcomes(conn, 100);
 
             assertThat(purged).isEqualTo(2);
             assertThat(remainingOutcomeIds(conn)).containsExactlyInAnyOrder(2L, 3L);
@@ -147,22 +139,23 @@ class RetentionPerOutcomeTest {
     }
 
     @Test
-    void partitionHorizonFollowsTheLongestOutcomeRetentionOfAnyTopic() throws Exception {
+    void outcomeRetentionIsEnforcedIndependentlyPerTopicAndOutcomeType() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            Instant now = PROTOCOL.dbNow(conn);
-            PROTOCOL.ensurePartitions(conn, now, 15, 0);
-            PROTOCOL.ensureTopic(conn, "ret-horizon", TopicOptions.builder()
+            short shortTopic = PROTOCOL.ensureTopic(conn, "ret-short", TopicOptions.builder()
                 .retention(Retention.allOutcomes(Duration.ofDays(2)).withDiscarded(Duration.ofDays(8)))
                 .build());
-            LocalDate today = now.atZone(ZoneOffset.UTC).toLocalDate();
-            List<String> expired = PROTOCOL.findExpiredPartitions(conn, 1).stream()
-                .map(PostgresProtocol.ExpiredPartition::partitionRel)
-                .toList();
-            // 8 days of retention + 1 day grace: day -9 is still kept, day -10 goes
-            assertThat(expired)
-                .contains("task_outcome_" + SUFFIX.format(today.minusDays(10)))
-                .doesNotContain("task_outcome_" + SUFFIX.format(today.minusDays(9)),
-                    "task_outcome_" + SUFFIX.format(today.minusDays(3)));
+            short longTopic = PROTOCOL.ensureTopic(conn, "ret-long", TopicOptions.builder()
+                .retention(Retention.allOutcomes(Duration.ofDays(15)))
+                .build());
+            insertOutcome(conn, shortTopic, 10, Outcome.SUCCEEDED, 3);
+            insertOutcome(conn, shortTopic, 11, Outcome.DISCARDED, 5);
+            insertOutcome(conn, shortTopic, 12, Outcome.DISCARDED, 9);
+            insertOutcome(conn, longTopic, 13, Outcome.SUCCEEDED, 10);
+
+            int purged = PROTOCOL.purgeExpiredOutcomes(conn, 100);
+
+            assertThat(purged).isEqualTo(2);
+            assertThat(remainingOutcomeIds(conn)).containsExactlyInAnyOrder(11L, 13L);
         }
     }
 

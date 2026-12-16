@@ -15,7 +15,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -59,11 +58,8 @@ public final class TestTask<T> implements Task<T> {
 
     private final List<CommitHook> commitHooks = new CopyOnWriteArrayList<>();
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
-    private final List<BatchDraft> stagedBatches = new CopyOnWriteArrayList<>();
     private final AtomicReference<Instant> deadline;
     private volatile boolean cancelRequested;
-    private volatile @Nullable Integer progress;
-    private volatile @Nullable String progressMessage;
 
     private TestTask(
         long id,
@@ -190,11 +186,6 @@ public final class TestTask<T> implements Task<T> {
         return List.copyOf(stagedPushes);
     }
 
-    /** Fan-in batches staged via {@link #pushBatch}, in order. */
-    public List<BatchDraft> stagedBatches() {
-        return List.copyOf(stagedBatches);
-    }
-
     /** Downstream task drafts staged for the given topic, in order. */
     @SuppressWarnings("unchecked")
     public <C> List<TaskDraft<C>> stagedPushes(TopicRef<C> targetTopic) {
@@ -206,16 +197,6 @@ public final class TestTask<T> implements Task<T> {
             }
         }
         return List.copyOf(matching);
-    }
-
-    /** The last progress reported, or null if none was. */
-    public @Nullable Integer progress() {
-        return progress;
-    }
-
-    /** The message of the last progress reported, or null. */
-    public @Nullable String progressMessage() {
-        return progressMessage;
     }
 
     @Override
@@ -281,15 +262,6 @@ public final class TestTask<T> implements Task<T> {
     }
 
     @Override
-    public void reportProgress(int percent, @Nullable String message) {
-        if (percent < 0 || percent > 100) {
-            throw new IllegalArgumentException("percent must be within 0..100");
-        }
-        progress = percent;
-        progressMessage = message;
-    }
-
-    @Override
     public Instant deadline() {
         return deadline.get();
     }
@@ -307,11 +279,6 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public void onCommit(CommitHook hook) {
         commitHooks.add(Objects.requireNonNull(hook, "hook"));
-    }
-
-    @Override
-    public void pushBatch(BatchDraft batch) {
-        stagedBatches.add(Objects.requireNonNull(batch, "batch"));
     }
 
     @Override

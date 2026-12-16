@@ -34,6 +34,7 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimGate;
@@ -769,7 +770,8 @@ final class TopicWorker<T> {
         try (scope) {
             Decision d;
             try {
-                d = Objects.requireNonNull(handler.handle(handle), "handler returned null Decision");
+                d = TopicScope.call(handle, () ->
+                    Objects.requireNonNull(handler.handle(handle), "handler returned null Decision"));
             } catch (Throwable t) {
                 safeScopeError(scope, t);
                 throw t;

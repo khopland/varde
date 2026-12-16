@@ -107,6 +107,36 @@ public interface Task<T> {
         push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
     }
 
+    /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND} (explicit escape hatch for {@link TopicScope}). */
+    default <C> void push(Topic<C> topic, String identifier, @Nullable C payload) {
+        java.util.Objects.requireNonNull(topic, "topic").from(this).push(identifier, payload);
+    }
+
+    /** Stages a downstream task on {@code topic} with {@link Insertion#REPLACE}. */
+    default <C> void replace(Topic<C> topic, String identifier, @Nullable C payload) {
+        java.util.Objects.requireNonNull(topic, "topic").from(this).replace(identifier, payload);
+    }
+
+    /** Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}. */
+    default <C> void coalesce(Topic<C> topic, String identifier, @Nullable C payload) {
+        java.util.Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier, payload);
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#APPEND}. */
+    default void push(KeyTopic topic, String identifier) {
+        java.util.Objects.requireNonNull(topic, "topic").from(this).push(identifier);
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#REPLACE}. */
+    default void replace(KeyTopic topic, String identifier) {
+        java.util.Objects.requireNonNull(topic, "topic").from(this).replace(identifier);
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */
+    default void coalesce(KeyTopic topic, String identifier) {
+        java.util.Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier);
+    }
+
     /**
      * Opens this task's observer scope (trace span, MDC, ...) on the current thread, the same scope
      * the engine opens around a single-task handler. A {@link BatchHandler} that works on its tasks

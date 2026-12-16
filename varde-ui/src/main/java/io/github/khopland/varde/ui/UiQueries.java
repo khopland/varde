@@ -8,7 +8,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import javax.sql.DataSource;
 
@@ -28,7 +30,9 @@ final class UiQueries {
 
     private UiQueries() {}
 
-    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean writable) {}
+    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean writable, boolean flowAdmin) {}
+
+    record FlowWorkflowCountsRow(String workflow, Map<String, Long> counts) {}
 
     record TaskPayload(
         String contentType,
@@ -198,6 +202,10 @@ final class UiQueries {
     ) {}
 
     static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable) {
+        return detectCapabilities(ds, schema, writable, false);
+    }
+
+    static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable, boolean flowAdmin) {
         String sql = """
             SELECT
               to_regclass(? || '.flow_run') IS NOT NULL AS has_flow,
@@ -212,10 +220,10 @@ final class UiQueries {
             ps.setString(3, schema);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    return new Capabilities(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), writable);
+                    return new Capabilities(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), writable, flowAdmin);
                 }
             }
-            return new Capabilities(false, false, false, writable);
+            return new Capabilities(false, false, false, writable, flowAdmin);
         } catch (SQLException e) {
             throw new VardeException("Failed to detect UI capabilities", e);
         }
@@ -392,6 +400,35 @@ final class UiQueries {
             return rows;
         } catch (SQLException e) {
             throw new VardeException("Failed to list batch children", e);
+        }
+    }
+
+    static List<FlowWorkflowCountsRow> listFlowCounts(DataSource ds) {
+        String sql = """
+            SELECT workflow_name, status, COUNT(*)
+              FROM varde.flow_run
+             GROUP BY workflow_name, status
+             ORDER BY workflow_name ASC, status ASC
+            """;
+        Map<String, Map<String, Long>> byWorkflow = new LinkedHashMap<>();
+        try (Connection conn = ds.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String wf = rs.getString(1);
+                    String status = flowStatusName(rs.getShort(2));
+                    long count = rs.getLong(3);
+                    byWorkflow.computeIfAbsent(wf, k -> new LinkedHashMap<>()).put(status, count);
+                }
+            }
+            List<FlowWorkflowCountsRow> rows = new ArrayList<>(byWorkflow.size());
+            for (Map.Entry<String, Map<String, Long>> e : byWorkflow.entrySet()) {
+                rows.add(new FlowWorkflowCountsRow(e.getKey(), e.getValue()));
+            }
+            return rows;
+        } catch (SQLException e) {
+            throw new VardeException("Failed to count workflow runs", e);
         }
     }
 

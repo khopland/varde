@@ -39,4 +39,30 @@ public sealed interface WaitResult {
             Objects.requireNonNull(at, "at");
         }
     }
+
+    /** A child workflow reached a terminal status first. */
+    record ChildFinished(ChildHandle<?> handle, RunOutcome<?> rawOutcome) implements WaitResult {
+        public ChildFinished {
+            Objects.requireNonNull(handle, "handle");
+            Objects.requireNonNull(rawOutcome, "rawOutcome");
+        }
+
+        /** True if the finished child is {@code expected}. */
+        public boolean is(ChildHandle<?> expected) {
+            return handle.equals(Objects.requireNonNull(expected, "expected"));
+        }
+
+        /**
+         * The child's outcome, typed by {@code expected}.
+         *
+         * @throws IllegalArgumentException if the finished child is not {@code expected}
+         */
+        @SuppressWarnings("unchecked")
+        public <O> RunOutcome<O> outcome(ChildHandle<O> expected) {
+            if (!is(expected)) {
+                throw new IllegalArgumentException("Expected child '" + expected + "' but got '" + handle + "'");
+            }
+            return (RunOutcome<O>) rawOutcome;
+        }
+    }
 }

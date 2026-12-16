@@ -69,8 +69,15 @@ public final class FlowTester {
             if (run.status().isTerminal()) {
                 return run.status();
             }
-            // A stuck run may have a revived driver task waiting; with none, nothing is claimed.
-            if (tester.step(def.topic()) == 0) {
+            // Step the run's topic and any registered child workflow topics until nothing is due.
+            int stepped = tester.step(def.topic());
+            for (String wfName : flows.registeredWorkflowNames()) {
+                WorkflowDefinition<?, ?> other = flows.definitionByName(wfName);
+                if (other != null && !other.topic().equals(def.topic())) {
+                    stepped += tester.step(other.topic());
+                }
+            }
+            if (stepped == 0) {
                 return run.status();
             }
         }

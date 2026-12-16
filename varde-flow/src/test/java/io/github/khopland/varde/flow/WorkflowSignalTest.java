@@ -101,6 +101,7 @@ class WorkflowSignalTest {
             case WaitResult.Signalled s when s.is(APPROVAL) -> "approved by " + s.payload(APPROVAL).by();
             case WaitResult.Signalled s -> "cancelled";
             case WaitResult.TimedOut t -> "expired";
+            case WaitResult.ChildFinished _ -> "child";
         });
         RunHandle<String> run = tester.start(ORDERS, "fast", new Order("fast"));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);

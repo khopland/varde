@@ -31,6 +31,11 @@ public sealed interface Wait {
         return new Deadline(deadline);
     }
 
+    /** Completes when the child workflow run reaches any terminal status. */
+    static <O> Wait child(ChildHandle<O> handle) {
+        return new Child<>(handle);
+    }
+
     record Signal<S>(SignalRef<S> ref, Predicate<? super S> predicate) implements Wait {
         public Signal {
             Objects.requireNonNull(ref, "ref");
@@ -50,6 +55,12 @@ public sealed interface Wait {
     record Deadline(Instant instant) implements Wait {
         public Deadline {
             Objects.requireNonNull(instant, "instant");
+        }
+    }
+
+    record Child<O>(ChildHandle<O> handle) implements Wait {
+        public Child {
+            Objects.requireNonNull(handle, "handle");
         }
     }
 }

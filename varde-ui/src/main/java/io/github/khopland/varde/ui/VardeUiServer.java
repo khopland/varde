@@ -71,6 +71,7 @@ public final class VardeUiServer implements AutoCloseable {
 
     private final Varde varde;
     private final DataSource dataSource;
+    private final @Nullable FlowsUiEndpoint flowsEndpoint;
     private final String host;
     private final boolean configuredIsLoopback;
     private final int configuredPort;
@@ -90,6 +91,7 @@ public final class VardeUiServer implements AutoCloseable {
     private VardeUiServer(Builder b) {
         this.varde = b.varde;
         this.dataSource = SqlSchema.of(varde.schema()).wrap(b.dataSource);
+        this.flowsEndpoint = b.flowsEndpoint;
         this.host = b.host;
         this.configuredIsLoopback = UiHttp.isLoopbackHost(b.host);
         this.configuredPort = b.port;
@@ -215,10 +217,12 @@ public final class VardeUiServer implements AutoCloseable {
                 return;
             }
 
-            if ("GET".equals(method) && handleGet(ex, path)) {
+            if ("GET".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handleGet(ex, path))
+                    || handleGet(ex, path))) {
                 return;
             }
-            if ("POST".equals(method) && handlePost(ex, path)) {
+            if ("POST".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handlePost(ex, path))
+                    || handlePost(ex, path))) {
                 return;
             }
             UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
@@ -282,7 +286,7 @@ public final class VardeUiServer implements AutoCloseable {
     private boolean handleGet(HttpExchange ex, String path) throws IOException {
         if ("/api/capabilities".equals(path)) {
             UiHttp.sendJson(ex, 200, UiJson.capabilities(
-                UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null)));
+                UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null, flowsEndpoint != null)));
             return true;
         }
         if ("/api/health".equals(path)) {
@@ -327,6 +331,15 @@ public final class VardeUiServer implements AutoCloseable {
             }
             int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 200);
             UiHttp.sendJson(ex, 200, UiJson.batchDetail(batch, UiQueries.listBatchChildren(dataSource, batchId, limit)));
+            return true;
+        }
+        if ("/api/flows/counts".equals(path)) {
+            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            if (!caps.flow()) {
+                UiHttp.sendJson(ex, 200, "[]");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.flowCounts(UiQueries.listFlowCounts(dataSource)));
             return true;
         }
         if ("/api/flows".equals(path)) {
@@ -938,6 +951,7 @@ public final class VardeUiServer implements AutoCloseable {
     public static final class Builder {
         private final Varde varde;
         private final DataSource dataSource;
+        private @Nullable FlowsUiEndpoint flowsEndpoint;
         private String host = "127.0.0.1";
         private int port = 8085;
         private @Nullable Predicate<HttpExchange> authorizer;
@@ -983,6 +997,13 @@ public final class VardeUiServer implements AutoCloseable {
          */
         public Builder actorResolver(Function<HttpExchange, @Nullable String> actorResolver) {
             this.actorResolver = Objects.requireNonNull(actorResolver, "actorResolver");
+            return this;
+        }
+
+        /** Mounts {@code /api/flows/*} workflow inspection and admin endpoints backed by {@code flows}. */
+        public Builder flows(io.github.khopland.varde.flow.VardeFlows flows) {
+            Objects.requireNonNull(flows, "flows");
+            this.flowsEndpoint = new FlowsUiHandler(flows);
             return this;
         }
 

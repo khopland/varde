@@ -317,6 +317,10 @@ final class UiJson {
         return write(new BatchDetailDto(batch, children));
     }
 
+    static String flowCounts(List<UiQueries.FlowWorkflowCountsRow> list) {
+        return write(list);
+    }
+
     static String flowRuns(List<UiQueries.FlowRunRow> list) {
         return write(list.stream().map(UiJson::toFlowRun).toList());
     }

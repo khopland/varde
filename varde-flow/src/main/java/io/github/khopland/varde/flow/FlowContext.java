@@ -15,6 +15,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -29,6 +34,7 @@ import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.flow.FlowFn.ThrowingBiFunction;
 import io.github.khopland.varde.flow.FlowFn.ThrowingConsumer;
 import io.github.khopland.varde.flow.FlowFn.ThrowingFunction;
 import io.github.khopland.varde.flow.FlowFn.ThrowingRunnable;
@@ -49,7 +55,10 @@ final class FlowContext implements Flow, StepRunner {
     private static final String TEXT = "text";
     /** Name of the entry that resolves a wait by its timer or deadline. */
     private static final String TIMEOUT = "timeout";
+    private static final String COMP_BRANCH = "comp";
     private static final int SIGNAL_BATCH = 100;
+
+    record Compensation(String name, ThrowingRunnable action) {}
 
     private final WorkflowDefinition<?, ?> def;
     private final FlowRuntime rt;
@@ -57,8 +66,12 @@ final class FlowContext implements Flow, StepRunner {
     private final Task<?> task;
     private final UUID runId;
     private final FlowStore.Activation activation;
+    private final String branchPath;
+    private final Map<String, Map<Integer, FlowStore.Event>> allJournals;
     private final Map<Integer, FlowStore.Event> journal;
     private final int journalSize;
+    private final boolean replayOnly;
+    private final List<Compensation> compensations;
     private final AtomicBoolean busy = new AtomicBoolean();
     private final IdentityHashMap<Object, Object> proxies = new IdentityHashMap<>();
 
@@ -66,15 +79,34 @@ final class FlowContext implements Flow, StepRunner {
     private @Nullable Throwable abort;
 
     FlowContext(WorkflowDefinition<?, ?> def, FlowRuntime rt, FlowTestHooks hooks, Task<?> task, UUID runId,
-                FlowStore.Activation activation, Map<Integer, FlowStore.Event> journal) {
+                FlowStore.Activation activation, Map<String, Map<Integer, FlowStore.Event>> allJournals) {
+        this(def, rt, hooks, task, runId, activation, "", allJournals, false,
+            java.util.Collections.synchronizedList(new ArrayList<>()));
+    }
+
+    FlowContext(WorkflowDefinition<?, ?> def, FlowRuntime rt, FlowTestHooks hooks, Task<?> task, UUID runId,
+                FlowStore.Activation activation, Map<String, Map<Integer, FlowStore.Event>> allJournals,
+                boolean replayOnly) {
+        this(def, rt, hooks, task, runId, activation, "", allJournals, replayOnly,
+            java.util.Collections.synchronizedList(new ArrayList<>()));
+    }
+
+    private FlowContext(WorkflowDefinition<?, ?> def, FlowRuntime rt, FlowTestHooks hooks, Task<?> task, UUID runId,
+                        FlowStore.Activation activation, String branchPath,
+                        Map<String, Map<Integer, FlowStore.Event>> allJournals, boolean replayOnly,
+                        List<Compensation> compensations) {
         this.def = def;
         this.rt = rt;
         this.hooks = hooks;
         this.task = task;
         this.runId = runId;
         this.activation = activation;
-        this.journal = journal;
+        this.branchPath = branchPath;
+        this.allJournals = allJournals;
+        this.journal = allJournals.getOrDefault(branchPath, Map.of());
         this.journalSize = journal.keySet().stream().mapToInt(Integer::intValue).max().orElse(0);
+        this.replayOnly = replayOnly;
+        this.compensations = compensations;
     }
 
     /** What ended this activation early, if anything. */
@@ -216,6 +248,22 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     @Override
+    public <T> T step(String name, StepOptions options, ThrowingSupplier<T> action) throws Exception {
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(action, "action");
+        return cast(runStepWithOptions(name, options, CheckpointValues.Declared.NONE, false, _ -> action.get()));
+    }
+
+    @Override
+    public <T> T step(String name, StepOptions options, TypeRef<T> type, ThrowingSupplier<T> action) throws Exception {
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(action, "action");
+        return cast(runStepWithOptions(name, options, CheckpointValues.Declared.exact(type.type()), false,
+            _ -> action.get()));
+    }
+
+    @Override
     public void run(ThrowingRunnable action) throws Exception {
         run("run", action);
     }
@@ -224,6 +272,16 @@ final class FlowContext implements Flow, StepRunner {
     public void run(String name, ThrowingRunnable action) throws Exception {
         Objects.requireNonNull(action, "action");
         runStep(name, CheckpointValues.Declared.NONE, true, _ -> {
+            action.run();
+            return null;
+        });
+    }
+
+    @Override
+    public void run(String name, StepOptions options, ThrowingRunnable action) throws Exception {
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(action, "action");
+        runStepWithOptions(name, options, CheckpointValues.Declared.NONE, true, _ -> {
             action.run();
             return null;
         });
@@ -263,22 +321,93 @@ final class FlowContext implements Flow, StepRunner {
     @Override
     public @Nullable Object runStep(String name, CheckpointValues.Declared declared, boolean isVoid, StepBody body)
         throws Exception {
+        return runStepWithOptions(name, StepOptions.defaults(), declared, isVoid, body);
+    }
+
+    private @Nullable Object runStepWithOptions(String name, StepOptions options, CheckpointValues.Declared declared,
+                                                boolean isVoid, StepBody body) throws Exception {
         Objects.requireNonNull(name, "name");
         enter(name);
         try {
             int position = ++seq;
             FlowStore.Event recorded = recorded(position, EventKind.STEP, name);
             if (recorded != null) {
+                if (recorded.status() != 0) {
+                    FlowError err = recorded.error() != null
+                        ? recorded.error()
+                        : new FlowError(RuntimeException.class.getName(), "Step failed", "");
+                    throw new StepFailedException(name, err);
+                }
                 return replay(recorded, declared, isVoid);
             }
             String key = idempotencyKey(position);
             long started = System.nanoTime();
-            Object value = ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> body.run(key));
-            CheckpointValues.Stored stored = isVoid ? CheckpointValues.voidResult() : encode(name, value, declared);
-            record(position, EventKind.STEP, name, stored, elapsedMs(started), null);
-            return value;
+            io.github.khopland.varde.RetryPolicy policy = options.retryPolicy();
+            int maxAttempts = policy != null ? policy.maxAttempts() : 1;
+            Duration timeout = options.timeout();
+
+            int attempt = 0;
+            while (true) {
+                attempt++;
+                try {
+                    Object value = executeStepAttempt(key, timeout, body);
+                    CheckpointValues.Stored stored = isVoid ? CheckpointValues.voidResult()
+                        : encode(name, value, declared);
+                    record(position, EventKind.STEP, name, stored, elapsedMs(started), null);
+                    return value;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                } catch (Exception e) {
+                    if (policy != null) {
+                        io.github.khopland.varde.RetryPolicy.FailureKind kind = policy.classify(e);
+                        boolean exhausted = kind == io.github.khopland.varde.RetryPolicy.FailureKind.COUNTED
+                            && attempt >= maxAttempts;
+                        if (kind != io.github.khopland.varde.RetryPolicy.FailureKind.DEAD_LETTER && !exhausted) {
+                            Duration delay = WorkflowDriver.backoff(policy, attempt);
+                            if (!delay.isZero() && !delay.isNegative()) {
+                                Thread.sleep(delay);
+                            }
+                            continue;
+                        }
+                    }
+                    if (options.catchable()) {
+                        FlowError err = WorkflowDriver.errorOf(e);
+                        record(List.of(new NewEntry(position, EventKind.STEP, name, (short) 1,
+                            CheckpointValues.voidResult(), err, elapsedMs(started))), null);
+                        throw new StepFailedException(name, err, e);
+                    }
+                    throw e;
+                }
+            }
         } finally {
             exit();
+        }
+    }
+
+    private @Nullable Object executeStepAttempt(String key, @Nullable Duration timeout, StepBody body)
+        throws Exception {
+        if (timeout == null) {
+            return ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> body.run(key));
+        }
+        try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<@Nullable Object> future = exec.submit(() ->
+                ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> body.run(key)));
+            try {
+                return future.get(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                future.cancel(true);
+                throw new java.util.concurrent.TimeoutException("Step timed out after " + timeout);
+            } catch (java.util.concurrent.ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception ex) {
+                    throw ex;
+                }
+                if (cause instanceof Error err) {
+                    throw err;
+                }
+                throw new RuntimeException(cause);
+            }
         }
     }
 
@@ -345,8 +474,8 @@ final class FlowContext implements Flow, StepRunner {
                     }
                     value = ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> body.run(conn));
                     CheckpointValues.Stored stored = isVoid ? CheckpointValues.voidResult() : encode(name, value, declared);
-                    store.insertEvent(conn, runId, activation.generation(), position, EventKind.TRANSACT, name, stored,
-                        elapsedMs(started), now);
+                    store.insertEvent(conn, runId, activation.generation(), branchPath, position, EventKind.TRANSACT,
+                        name, stored, elapsedMs(started), now);
                     conn.commit();
                 } catch (Throwable t) {
                     rollbackQuietly(conn, t);
@@ -433,6 +562,9 @@ final class FlowContext implements Flow, StepRunner {
             }
             Instant now = rt.now();
             if (now.isBefore(due)) {
+                if (replayOnly) {
+                    throw abort(ActivationExit.replayStopped());
+                }
                 throw abort(ActivationExit.park(Duration.between(now, due)));
             }
         } finally {
@@ -486,6 +618,7 @@ final class FlowContext implements Flow, StepRunner {
             throw new IllegalArgumentException("awaitAny needs at least one Wait");
         }
         List<Wait.Signal<?>> signals = new ArrayList<>();
+        List<Wait.Child<?>> children = new ArrayList<>();
         StringJoiner joined = new StringJoiner("|");
         for (Wait wait : waits) {
             switch (Objects.requireNonNull(wait, "wait")) {
@@ -495,6 +628,10 @@ final class FlowContext implements Flow, StepRunner {
                 }
                 case Wait.Timer _ -> joined.add("timer");
                 case Wait.Deadline _ -> joined.add("deadline");
+                case Wait.Child<?> child -> {
+                    children.add(child);
+                    joined.add("child:" + child.handle().workflowName());
+                }
             }
         }
         String name = joined.toString();
@@ -510,12 +647,24 @@ final class FlowContext implements Flow, StepRunner {
                 deadline = text.isEmpty() ? null : Instant.parse(text);
                 FlowStore.Event result = journal.get(resultPosition);
                 if (result != null) {
-                    return replayWait(result, name, signals, deadline);
+                    return replayWait(result, name, signals, children, deadline);
+                }
+                if (replayOnly) {
+                    throw abort(ActivationExit.replayStopped());
                 }
             } else {
                 deadline = deadline(waits, rt.now());
                 entries.add(new NewEntry(openPosition, EventKind.WAIT_ANY, name,
                     textValue(Instant.class, deadline == null ? "" : deadline.toString()), 0));
+            }
+
+            for (Wait.Child<?> childWait : children) {
+                ChildDone<?> done = pollChild(childWait.handle());
+                if (done != null) {
+                    entries.add(childDoneEntry(resultPosition, childWait.handle(), done));
+                    record(entries, null);
+                    return new WaitResult.ChildFinished(childWait.handle(), done.outcome());
+                }
             }
 
             Candidate match = signals.isEmpty() ? null : nextSignal(signals);
@@ -552,6 +701,7 @@ final class FlowContext implements Flow, StepRunner {
                 case Wait.Timer timer -> now.plus(timer.duration());
                 case Wait.Deadline deadline -> deadline.instant();
                 case Wait.Signal<?> _ -> null;
+                case Wait.Child<?> _ -> null;
             };
             if (at != null && (earliest == null || at.isBefore(earliest))) {
                 earliest = at;
@@ -561,7 +711,7 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     private WaitResult replayWait(FlowStore.Event result, String name, List<Wait.Signal<?>> signals,
-                                  @Nullable Instant deadline) {
+                                  List<Wait.Child<?>> children, @Nullable Instant deadline) {
         if (result.kind() == EventKind.SIGNAL) {
             for (Wait.Signal<?> signal : signals) {
                 if (signal.ref().name().equals(result.name())) {
@@ -570,6 +720,12 @@ final class FlowContext implements Flow, StepRunner {
             }
         } else if (result.kind() == EventKind.TIMER && TIMEOUT.equals(result.name()) && deadline != null) {
             return new WaitResult.TimedOut(deadline);
+        } else if (result.kind() == EventKind.CHILD_DONE) {
+            for (Wait.Child<?> child : children) {
+                if (child.handle().runId().toString().equals(result.name())) {
+                    return new WaitResult.ChildFinished(child.handle(), decodeChildDone(child.handle(), result));
+                }
+            }
         }
         throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name() + "' recorded "
             + result.kind().describe(result.name()) + " at position " + result.seq() + " as the result of wait '"
@@ -722,8 +878,8 @@ final class FlowContext implements Flow, StepRunner {
                     result = pusher.push(draft);
                     CheckpointValues.Stored stored = textValue(PushResult.class,
                         result.taskId() + ":" + result.status().name());
-                    store.insertEvent(conn, runId, activation.generation(), position, EventKind.TRANSACT, stepName,
-                        stored, elapsedMs(started), now);
+                    store.insertEvent(conn, runId, activation.generation(), branchPath, position, EventKind.TRANSACT,
+                        stepName, stored, elapsedMs(started), now);
                     conn.commit();
                 } catch (Throwable t) {
                     rollbackQuietly(conn, t);
@@ -771,6 +927,15 @@ final class FlowContext implements Flow, StepRunner {
 
     /** The recorded entry at {@code position}, checked against what the code does now; null if none. */
     private FlowStore.@Nullable Event recorded(int position, EventKind kind, String name) {
+        FlowStore.Event event = peekRecorded(position, kind, name);
+        if (event == null && replayOnly) {
+            throw abort(ActivationExit.replayStopped());
+        }
+        return event;
+    }
+
+    /** Checks an existing journal entry without stopping replay-only mode when absent. */
+    private FlowStore.@Nullable Event peekRecorded(int position, EventKind kind, String name) {
         FlowStore.Event event = journal.get(position);
         if (event == null) {
             return null;
@@ -802,7 +967,12 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     /** A journal entry to record. */
-    private record NewEntry(int seq, EventKind kind, String name, CheckpointValues.Stored value, long durationMs) {}
+    private record NewEntry(int seq, EventKind kind, String name, short status, CheckpointValues.Stored value,
+                            @Nullable FlowError error, long durationMs) {
+        NewEntry(int seq, EventKind kind, String name, CheckpointValues.Stored value, long durationMs) {
+            this(seq, kind, name, (short) 0, value, null, durationMs);
+        }
+    }
 
     /** Records a new entry in a fenced transaction, with {@code extra} SQL committed together with it. */
     private void record(int position, EventKind kind, String name, CheckpointValues.Stored value, long durationMs,
@@ -827,8 +997,8 @@ final class FlowContext implements Flow, StepRunner {
                     extra.run(conn);
                 }
                 for (NewEntry entry : entries) {
-                    store.insertEvent(conn, runId, activation.generation(), entry.seq(), entry.kind(), entry.name(),
-                        entry.value(), entry.durationMs(), now);
+                    store.insertEvent(conn, runId, activation.generation(), branchPath, entry.seq(), entry.kind(),
+                        entry.name(), entry.status(), entry.value(), entry.error(), entry.durationMs(), now);
                 }
                 conn.commit();
             } catch (SQLException | RuntimeException e) {
@@ -866,7 +1036,692 @@ final class FlowContext implements Flow, StepRunner {
     }
 
     private String idempotencyKey(int position) {
-        return def.name() + "/" + runId + "/" + position;
+        return branchPath.isEmpty()
+            ? def.name() + "/" + runId + "/" + position
+            : def.name() + "/" + runId + "/" + branchPath + "/" + position;
+    }
+
+    private String childBranchPath(int position, int branchIndex) {
+        return branchPath.isEmpty()
+            ? position + "/" + branchIndex
+            : branchPath + "/" + position + "/" + branchIndex;
+    }
+
+    // -------------------------------------------------------------------------
+    // Parallel execution (fan-out / fan-in)
+    // -------------------------------------------------------------------------
+
+    @Override
+    public <T> List<T> all(List<ThrowingFunction<Flow, T>> branches) throws Exception {
+        Objects.requireNonNull(branches, "branches");
+        return runParallelAll("all", branches, Math.max(1, branches.size()));
+    }
+
+    @Override
+    public <A, B> List<B> mapParallel(List<A> items, int maxConcurrency, ThrowingBiFunction<Flow, A, B> mapper)
+        throws Exception {
+        Objects.requireNonNull(items, "items");
+        Objects.requireNonNull(mapper, "mapper");
+        if (maxConcurrency < 1) {
+            throw new IllegalArgumentException("maxConcurrency must be >= 1");
+        }
+        List<ThrowingFunction<Flow, B>> branches = new ArrayList<>(items.size());
+        for (A item : items) {
+            branches.add(branchFlow -> mapper.apply(branchFlow, item));
+        }
+        return runParallelAll("mapParallel", branches, maxConcurrency);
+    }
+
+    private record BranchOutcome<T>(@Nullable T value, @Nullable Throwable error) {}
+
+    private <T> List<T> runParallelAll(String name, List<ThrowingFunction<Flow, T>> branches, int maxConcurrency)
+        throws Exception {
+        enter(name);
+        try {
+            int position = ++seq;
+            FlowStore.Event recorded = peekRecorded(position, EventKind.PARALLEL, name);
+            int count = branches.size();
+            if (recorded != null) {
+                int expected = parseIntMarker(recorded, name, position);
+                if (expected != count) {
+                    throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                        + "' recorded parallel block '" + name + "' with " + expected + " branch(es) at position "
+                        + position + ", but now has " + count));
+                }
+            }
+            if (count == 0) {
+                if (recorded == null) {
+                    record(position, EventKind.PARALLEL, name, textValue(Integer.class, "0"), 0, null);
+                }
+                return List.of();
+            }
+
+            Semaphore permits = new Semaphore(Math.min(maxConcurrency, count));
+            List<BranchOutcome<T>> outcomes = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                outcomes.add(null);
+            }
+            try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+                List<Future<BranchOutcome<T>>> futures = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    int idx = i;
+                    ThrowingFunction<Flow, T> branch = Objects.requireNonNull(branches.get(idx), "branch[" + idx + "]");
+                    String subPath = childBranchPath(position, idx);
+                    futures.add(exec.submit(() -> {
+                        permits.acquire();
+                        try {
+                            return executeBranch(subPath, branch);
+                        } finally {
+                            permits.release();
+                        }
+                    }));
+                }
+                for (int i = 0; i < count; i++) {
+                    outcomes.set(i, futures.get(i).get());
+                }
+            }
+
+            RuntimeException fatalAbort = null;
+            ActivationExit crash = null;
+            ActivationExit replayStop = null;
+            Exception regularFailure = null;
+            boolean anyParked = false;
+            Duration earliestWake = null;
+
+            List<T> results = new ArrayList<>(count);
+            for (BranchOutcome<T> out : outcomes) {
+                Throwable err = out.error();
+                if (err == null) {
+                    results.add(out.value());
+                    continue;
+                }
+                if (err instanceof FenceLostException f) {
+                    if (fatalAbort == null) {
+                        fatalAbort = f;
+                    }
+                } else if (err instanceof CheckpointException c) {
+                    if (fatalAbort == null) {
+                        fatalAbort = c;
+                    }
+                } else if (err instanceof ActivationExit exit) {
+                    if (exit.isCrash()) {
+                        if (crash == null) {
+                            crash = exit;
+                        }
+                    } else if (exit.isReplayStopped()) {
+                        if (replayStop == null) {
+                            replayStop = exit;
+                        }
+                    } else {
+                        anyParked = true;
+                        Duration w = exit.wakeAfter();
+                        if (w != null && (earliestWake == null || w.compareTo(earliestWake) < 0)) {
+                            earliestWake = w;
+                        }
+                    }
+                } else if (err instanceof Exception ex) {
+                    if (regularFailure == null) {
+                        regularFailure = ex;
+                    }
+                } else if (err instanceof Error e) {
+                    throw e;
+                }
+            }
+
+            if (fatalAbort != null) {
+                throw abort(fatalAbort);
+            }
+            if (crash != null) {
+                throw abort(crash);
+            }
+            if (replayStop != null) {
+                throw abort(replayStop);
+            }
+            if (regularFailure != null) {
+                throw regularFailure;
+            }
+            if (anyParked) {
+                throw abort(ActivationExit.park(earliestWake));
+            }
+
+            if (recorded == null) {
+                if (replayOnly) {
+                    throw abort(ActivationExit.replayStopped());
+                }
+                record(position, EventKind.PARALLEL, name, textValue(Integer.class, String.valueOf(count)), 0, null);
+            }
+            return java.util.Collections.unmodifiableList(results);
+        } finally {
+            exit();
+        }
+    }
+
+    @Override
+    public <T> @Nullable T race(List<ThrowingFunction<Flow, T>> branches) throws Exception {
+        Objects.requireNonNull(branches, "branches");
+        if (branches.isEmpty()) {
+            throw new IllegalArgumentException("race requires at least one branch");
+        }
+        String name = "race";
+        enter(name);
+        try {
+            int position = ++seq;
+            FlowStore.Event recorded = peekRecorded(position, EventKind.PARALLEL, name);
+            if (recorded != null) {
+                int winnerIdx = parseIntMarker(recorded, name, position);
+                if (winnerIdx < 0 || winnerIdx >= branches.size()) {
+                    throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                        + "' recorded race winner " + winnerIdx + " at position " + position + ", but only "
+                        + branches.size() + " branch(es) exist"));
+                }
+                BranchOutcome<T> replayOut = executeBranch(childBranchPath(position, winnerIdx),
+                    branches.get(winnerIdx));
+                if (replayOut.error() != null) {
+                    rethrowBranchError(replayOut.error());
+                }
+                return replayOut.value();
+            }
+
+            record RaceWin<T>(int index, @Nullable T value) {}
+            CompletableFuture<RaceWin<T>> winner = new CompletableFuture<>();
+            int count = branches.size();
+            List<Future<BranchOutcome<T>>> futures = new ArrayList<>(count);
+            try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+                for (int i = 0; i < count; i++) {
+                    int idx = i;
+                    ThrowingFunction<Flow, T> branch = Objects.requireNonNull(branches.get(idx), "branch[" + idx + "]");
+                    String subPath = childBranchPath(position, idx);
+                    futures.add(exec.submit(() -> {
+                        BranchOutcome<T> out = executeBranch(subPath, branch);
+                        if (out.error() == null) {
+                            winner.complete(new RaceWin<>(idx, out.value()));
+                        }
+                        return out;
+                    }));
+                }
+
+                // Wait until either a branch wins or all branches finish/park/fail.
+                CompletableFuture<Void> allDone = CompletableFuture.runAsync(() -> {
+                    for (Future<BranchOutcome<T>> f : futures) {
+                        try {
+                            f.get();
+                        } catch (Exception ignored) {
+                            // handled below
+                        }
+                    }
+                }, exec);
+
+                CompletableFuture.anyOf(winner, allDone).get();
+                if (winner.isDone()) {
+                    for (Future<BranchOutcome<T>> f : futures) {
+                        f.cancel(true);
+                    }
+                }
+            }
+
+            if (winner.isDone()) {
+                RaceWin<T> win = winner.join();
+                record(position, EventKind.PARALLEL, name, textValue(Integer.class, String.valueOf(win.index())), 0,
+                    null);
+                return win.value();
+            }
+
+            RuntimeException fatalAbort = null;
+            ActivationExit crash = null;
+            Exception regularFailure = null;
+            boolean anyParked = false;
+            Duration earliestWake = null;
+
+            for (Future<BranchOutcome<T>> f : futures) {
+                BranchOutcome<T> out = f.get();
+                Throwable err = out.error();
+                if (err instanceof FenceLostException fl) {
+                    if (fatalAbort == null) {
+                        fatalAbort = fl;
+                    }
+                } else if (err instanceof CheckpointException cp) {
+                    if (fatalAbort == null) {
+                        fatalAbort = cp;
+                    }
+                } else if (err instanceof ActivationExit exit) {
+                    if (exit.isCrash()) {
+                        if (crash == null) {
+                            crash = exit;
+                        }
+                    } else {
+                        anyParked = true;
+                        Duration w = exit.wakeAfter();
+                        if (w != null && (earliestWake == null || w.compareTo(earliestWake) < 0)) {
+                            earliestWake = w;
+                        }
+                    }
+                } else if (err instanceof Exception ex) {
+                    if (regularFailure == null) {
+                        regularFailure = ex;
+                    }
+                } else if (err instanceof Error e) {
+                    throw e;
+                }
+            }
+
+            if (fatalAbort != null) {
+                throw abort(fatalAbort);
+            }
+            if (crash != null) {
+                throw abort(crash);
+            }
+            if (replayOnly) {
+                throw abort(ActivationExit.replayStopped());
+            }
+            if (anyParked) {
+                throw abort(ActivationExit.park(earliestWake));
+            }
+            if (regularFailure != null) {
+                throw regularFailure;
+            }
+            throw new IllegalStateException("race ended without a winner or error");
+        } finally {
+            exit();
+        }
+    }
+
+    private void rethrowBranchError(Throwable err) throws Exception {
+        switch (err) {
+            case ActivationExit exit -> throw abort(exit);
+            case FenceLostException fl -> throw abort(fl);
+            case CheckpointException cp -> throw abort(cp);
+            case Exception ex -> throw ex;
+            case Error e -> throw e;
+            default -> throw new IllegalStateException("Unexpected branch error", err);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Child workflows
+    // -------------------------------------------------------------------------
+
+    @Override
+    public <I, O> ChildHandle<O> startChild(WorkflowRef<I, O> child, @Nullable I input, ChildOptions options) {
+        Objects.requireNonNull(child, "child");
+        Objects.requireNonNull(options, "options");
+        String stepName = "child:" + child.name();
+        enter(stepName);
+        try {
+            int position = ++seq;
+            FlowStore.Event recorded = recorded(position, EventKind.CHILD_START, stepName);
+            if (recorded != null) {
+                return parseChildHandle(text(recorded), child, position, stepName);
+            }
+            WorkflowDefinition<?, ?> childDef = rt.definition(child.name());
+            if (childDef == null) {
+                throw new IllegalArgumentException("Child workflow '" + child.name() + "' is not registered");
+            }
+            if (!childDef.ref().equals(child)) {
+                throw new IllegalArgumentException("Child workflow '" + child.name() + "' is registered as "
+                    + childDef.ref() + ", not " + child);
+            }
+            Varde varde = rt.varde();
+            if (varde == null) {
+                throw new IllegalStateException("VardeFlows is not bound to a Varde engine");
+            }
+            String businessKey = options.businessKey() != null
+                ? options.businessKey()
+                : runId + ":" + branchPath + ":" + position;
+            StartOptions startOpts = options.startOptions();
+            KeyUniqueness uniqueness = startOpts.keyUniqueness() != null
+                ? startOpts.keyUniqueness()
+                : childDef.options().keyUniqueness();
+            short uniquenessMode = switch (uniqueness) {
+                case KeyUniqueness.Forever _ -> 0;
+                case KeyUniqueness.WhileOpen _ -> 1;
+                case KeyUniqueness.ForDuration _ -> 2;
+            };
+            Long windowMs = uniqueness instanceof KeyUniqueness.ForDuration(Duration w) ? w.toMillis() : null;
+            CheckpointValues.Stored encodedInput = encode("input of child workflow '" + child.name() + "'", input,
+                CheckpointValues.Declared.exact(child.inputType().type()));
+
+            long started = System.nanoTime();
+            FlowStore store = rt.flowStore();
+            UUID actualChildId = null;
+            Varde.Pusher pusher = null;
+            boolean pushed = false;
+            try (Connection conn = store.dataSource().getConnection()) {
+                boolean autoCommit = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                try {
+                    Instant now = rt.now();
+                    if (!store.fence(conn, runId, activation.activation(), now)) {
+                        conn.rollback();
+                        throw abort(fenceLost(stepName));
+                    }
+                    for (int attempt = 0; attempt < 3 && actualChildId == null; attempt++) {
+                        UUID existing = store.findClaimingRun(conn, childDef.name(), businessKey, now);
+                        if (existing != null) {
+                            actualChildId = existing;
+                            break;
+                        }
+                        UUID candidateId = UUID.randomUUID();
+                        FlowStore.NewChildRun newChild = new FlowStore.NewChildRun(
+                            candidateId, childDef.name(), businessKey, uniquenessMode, windowMs,
+                            childDef.options().version(), runId, branchPath, position,
+                            options.onParentCancel().code(), encodedInput, now);
+                        if (store.insertChildRun(conn, newChild)) {
+                            actualChildId = candidateId;
+                            pusher = varde.on(conn);
+                            TaskDraft.Builder<String> driver = TaskDraft.builder(childDef.topic(), candidateId.toString())
+                                .payload(candidateId.toString())
+                                .coalesce();
+                            if (startOpts.delay() != null) {
+                                driver.delay(startOpts.delay());
+                            } else if (startOpts.runAt() != null) {
+                                driver.runAt(startOpts.runAt());
+                            }
+                            pusher.push(driver.build());
+                            pushed = true;
+                        }
+                    }
+                    if (actualChildId == null) {
+                        throw new VardeException("Could not start or find child workflow '" + child.name()
+                            + "' for key '" + businessKey + "'");
+                    }
+                    CheckpointValues.Stored eventValue = textValue(ChildHandle.class,
+                        actualChildId + "|" + businessKey);
+                    store.insertEvent(conn, runId, activation.generation(), branchPath, position, EventKind.CHILD_START,
+                        stepName, eventValue, elapsedMs(started), now);
+                    conn.commit();
+                } catch (Throwable t) {
+                    rollbackQuietly(conn, t);
+                    throw t;
+                } finally {
+                    restoreAutoCommit(conn, autoCommit);
+                }
+            } catch (SQLException e) {
+                throw abort(new VardeException("Failed to start child workflow '" + child.name()
+                    + "' from run " + runId, e));
+            }
+            if (pushed && pusher != null) {
+                pusher.afterCommit();
+            }
+            recorded();
+            return new ChildHandle<>(actualChildId, child, businessKey);
+        } finally {
+            exit();
+        }
+    }
+
+    @Override
+    public <O> RunOutcome<O> awaitChildOutcome(ChildHandle<O> child) {
+        Objects.requireNonNull(child, "child");
+        String stepName = child.runId().toString();
+        enter("awaitChild:" + child.workflowName());
+        try {
+            int position = ++seq;
+            FlowStore.Event recorded = recorded(position, EventKind.CHILD_DONE, stepName);
+            if (recorded != null) {
+                return decodeChildDone(child, recorded);
+            }
+            ChildDone<O> done = pollChild(child);
+            if (done == null) {
+                throw abort(ActivationExit.park(null));
+            }
+            record(List.of(childDoneEntry(position, child, done)), null);
+            return done.outcome();
+        } finally {
+            exit();
+        }
+    }
+
+    @Override
+    public <O> @Nullable O awaitChild(ChildHandle<O> child) {
+        RunOutcome<O> outcome = awaitChildOutcome(child);
+        return switch (outcome) {
+            case RunOutcome.Completed<O> completed -> completed.output();
+            case RunOutcome.Failed<O> failed -> throw new FlowFailedException(
+                "Child workflow '" + child.workflowName() + "' (" + child.runId() + ") failed: " + failed.error(),
+                failed);
+            case RunOutcome.Cancelled<O> cancelled -> throw new FlowFailedException(
+                "Child workflow '" + child.workflowName() + "' (" + child.runId() + ") was cancelled"
+                    + (cancelled.reason() != null ? ": " + cancelled.reason() : ""),
+                cancelled);
+            case RunOutcome.Terminated<O> terminated -> throw new FlowFailedException(
+                "Child workflow '" + child.workflowName() + "' (" + child.runId() + ") was terminated",
+                terminated);
+        };
+    }
+
+    private record ChildDone<O>(RunOutcome<O> outcome, FlowStore.Result raw) {}
+
+    @SuppressWarnings({"unchecked", "NullAway"})
+    private <O> @Nullable ChildDone<O> pollChild(ChildHandle<O> child) {
+        FlowStore.Result raw;
+        try {
+            raw = rt.flowStore().readResult(child.runId());
+        } catch (SQLException e) {
+            throw abort(new VardeException("Failed to read child run " + child.runId(), e));
+        }
+        if (raw == null || !raw.status().isTerminal()) {
+            return null;
+        }
+        RunOutcome<O> outcome = switch (raw.status()) {
+            case COMPLETED -> {
+                O value;
+                if (raw.outputContentType() == null || CheckpointValues.VOID.equals(raw.outputContentType())) {
+                    value = null;
+                } else {
+                    CheckpointValues.Stored stored = new CheckpointValues.Stored(null, raw.outputContentType(),
+                        raw.output() != null ? raw.output() : new byte[0]);
+                    value = (O) rt.values().decode("output of child workflow '" + child.workflowName() + "'",
+                        stored, CheckpointValues.Declared.exact(child.outputType().type()), rt.engineCodecs());
+                }
+                yield new RunOutcome.Completed<>(value);
+            }
+            case FAILED -> new RunOutcome.Failed<>(raw.error() != null
+                ? raw.error() : new FlowError("unknown", "Child workflow failed", ""));
+            case CANCELLED -> new RunOutcome.Cancelled<>(raw.cancelReason());
+            case TERMINATED -> new RunOutcome.Terminated<>(raw.cancelReason());
+            default -> throw new IllegalStateException("Non-terminal child status: " + raw.status());
+        };
+        return new ChildDone<>(outcome, raw);
+    }
+
+    private NewEntry childDoneEntry(int position, ChildHandle<?> child, ChildDone<?> done) {
+        FlowStore.Result raw = done.raw();
+        return switch (raw.status()) {
+            case COMPLETED -> {
+                CheckpointValues.Stored stored = raw.outputContentType() == null
+                    ? CheckpointValues.voidResult()
+                    : new CheckpointValues.Stored(null, raw.outputContentType(),
+                        raw.output() != null ? raw.output() : new byte[0]);
+                yield new NewEntry(position, EventKind.CHILD_DONE, child.runId().toString(), (short) 0, stored, null, 0);
+            }
+            case FAILED -> new NewEntry(position, EventKind.CHILD_DONE, child.runId().toString(), (short) 1,
+                CheckpointValues.voidResult(), raw.error(), 0);
+            case CANCELLED -> new NewEntry(position, EventKind.CHILD_DONE, child.runId().toString(), (short) 2,
+                new CheckpointValues.Stored("CANCELLED", TEXT,
+                    raw.cancelReason() != null ? raw.cancelReason().getBytes(StandardCharsets.UTF_8) : new byte[0]),
+                null, 0);
+            case TERMINATED -> new NewEntry(position, EventKind.CHILD_DONE, child.runId().toString(), (short) 2,
+                new CheckpointValues.Stored("TERMINATED", TEXT,
+                    raw.cancelReason() != null ? raw.cancelReason().getBytes(StandardCharsets.UTF_8) : new byte[0]),
+                null, 0);
+            default -> throw new IllegalStateException("Non-terminal child status: " + raw.status());
+        };
+    }
+
+    @SuppressWarnings({"unchecked", "NullAway"})
+    private <O> RunOutcome<O> decodeChildDone(ChildHandle<O> child, FlowStore.Event event) {
+        return switch (event.status()) {
+            case 0 -> {
+                O value;
+                if (CheckpointValues.VOID.equals(event.value().contentType())) {
+                    value = null;
+                } else {
+                    try {
+                        value = (O) rt.values().decode("output of child workflow '" + child.workflowName() + "'",
+                            event.value(), CheckpointValues.Declared.exact(child.outputType().type()),
+                            rt.engineCodecs());
+                    } catch (CheckpointException e) {
+                        throw abort(e);
+                    }
+                }
+                yield new RunOutcome.Completed<>(value);
+            }
+            case 1 -> new RunOutcome.Failed<>(event.error() != null
+                ? event.error() : new FlowError("unknown", "Child workflow failed", ""));
+            case 2 -> {
+                String reason = event.value().payload().length == 0
+                    ? null
+                    : new String(event.value().payload(), StandardCharsets.UTF_8);
+                if ("CANCELLED".equals(event.value().valueType())) {
+                    yield new RunOutcome.Cancelled<>(reason);
+                }
+                yield new RunOutcome.Terminated<>(reason);
+            }
+            default -> throw abort(new NonDeterminismException("Unknown CHILD_DONE status " + event.status()
+                + " at position " + event.seq()));
+        };
+    }
+
+    private <O> ChildHandle<O> parseChildHandle(String text, WorkflowRef<?, O> child, int position, String stepName) {
+        int sep = text.indexOf('|');
+        if (sep <= 0 || sep == text.length() - 1) {
+            throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                + "' has an unreadable ChildHandle for '" + stepName + "' at position " + position + ": '" + text + "'"));
+        }
+        try {
+            UUID childId = UUID.fromString(text.substring(0, sep));
+            String businessKey = text.substring(sep + 1);
+            return new ChildHandle<>(childId, child, businessKey);
+        } catch (IllegalArgumentException e) {
+            throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                + "' has an unreadable ChildHandle for '" + stepName + "' at position " + position + ": '" + text + "'"));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Compensations (sagas)
+    // -------------------------------------------------------------------------
+
+    @Override
+    public void compensate(String name, ThrowingRunnable action) {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(action, "action");
+        if (name.isEmpty()) {
+            throw new IllegalArgumentException("Compensation name must not be empty");
+        }
+        compensations.add(new Compensation(name, action));
+    }
+
+    @Override
+    public void continueAsNew(@Nullable Object nextInput) {
+        if (!branchPath.isEmpty()) {
+            throw new IllegalStateException("continueAsNew cannot be called inside a parallel branch");
+        }
+        enter("continueAsNew");
+        try {
+            if (replayOnly) {
+                throw abort(ActivationExit.replayStopped());
+            }
+            verifyFullyReplayed();
+            CheckpointValues.Stored stored;
+            try {
+                stored = rt.values().encode("continueAsNew input of workflow '" + def.name() + "'", nextInput,
+                    CheckpointValues.Declared.exact(def.ref().inputType().type()), rt.engineCodecs());
+            } catch (CheckpointException e) {
+                throw abort(e);
+            }
+            throw abort(ActivationExit.continueAsNew(stored));
+        } finally {
+            exit();
+        }
+    }
+
+    boolean hasCompensations() {
+        return !compensations.isEmpty();
+    }
+
+    /**
+     * Runs all registered compensations in LIFO order, journaling each in {@code branch_path = "comp"}
+     * so retries and revivals skip already-completed compensations.
+     */
+    void runCompensations() throws Exception {
+        Map<Integer, FlowStore.Event> compJournal = allJournals.getOrDefault(COMP_BRANCH, Map.of());
+        List<Compensation> snapshot = List.copyOf(compensations);
+        for (int i = snapshot.size() - 1; i >= 0; i--) {
+            int compSeq = snapshot.size() - i;
+            Compensation comp = snapshot.get(i);
+            if (compJournal.get(compSeq) != null) {
+                continue;
+            }
+            long started = System.nanoTime();
+            String key = runId + ":" + activation.generation() + ":" + COMP_BRANCH + ":" + compSeq;
+            ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> {
+                comp.action().run();
+                return null;
+            });
+            recordOnBranch(COMP_BRANCH, compSeq, EventKind.COMPENSATION, comp.name(),
+                CheckpointValues.voidResult(), elapsedMs(started));
+        }
+    }
+
+    private void recordOnBranch(String targetBranch, int position, EventKind kind, String name,
+                                CheckpointValues.Stored value, long durationMs) {
+        FlowStore store = rt.flowStore();
+        Instant now = rt.now();
+        try (Connection conn = store.dataSource().getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                if (!store.fence(conn, runId, activation.activation(), now)) {
+                    conn.rollback();
+                    throw abort(fenceLost(name));
+                }
+                store.insertEvent(conn, runId, activation.generation(), targetBranch, position, kind, name,
+                    (short) 0, value, null, durationMs, now);
+                conn.commit();
+            } catch (RuntimeException | Error e) {
+                rollbackQuietly(conn, e);
+                throw e;
+            } catch (SQLException e) {
+                rollbackQuietly(conn, e);
+                throw abort(new CheckpointException("Failed to record compensation '" + name + "' at position "
+                    + position + " of run " + runId, e));
+            } finally {
+                restoreAutoCommit(conn, autoCommit);
+            }
+        } catch (SQLException e) {
+            throw abort(new CheckpointException("Failed to open connection to record compensation '" + name
+                + "' at position " + position + " of run " + runId, e));
+        }
+        if (hooks.crashAfterWrite(def.name(), activation.businessKey())) {
+            throw abort(ActivationExit.crash());
+        }
+    }
+
+    private <T> BranchOutcome<T> executeBranch(String subPath, ThrowingFunction<Flow, T> branch) {
+        FlowContext sub = new FlowContext(def, rt, hooks, task, runId, activation, subPath, allJournals,
+            replayOnly, compensations);
+        try {
+            T val = ScopedValue.where(FlowScope.CURRENT_FLOW, (Flow) sub).call(() -> branch.apply(sub));
+            if (sub.abort() != null) {
+                return new BranchOutcome<>(null, sub.abort());
+            }
+            sub.verifyFullyReplayed();
+            return new BranchOutcome<>(val, null);
+        } catch (Throwable t) {
+            Throwable err = sub.abort() != null ? sub.abort() : t;
+            return new BranchOutcome<>(null, err);
+        }
+    }
+
+    private int parseIntMarker(FlowStore.Event recorded, String name, int position) {
+        try {
+            return Integer.parseInt(text(recorded));
+        } catch (NumberFormatException e) {
+            throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
+                + "' has an unreadable marker for '" + name + "' at position " + position + ": '"
+                + text(recorded) + "'"));
+        }
     }
 
     private static CheckpointValues.Stored textValue(Class<?> type, String text) {

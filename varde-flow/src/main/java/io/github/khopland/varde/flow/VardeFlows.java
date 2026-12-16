@@ -361,6 +361,34 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     /**
+     * Atomically starts a run of {@code ref} for {@code businessKey} (if no open run already claims it)
+     * and delivers {@code signal} with {@code payload} to that run in the same transaction.
+     */
+    public <I, O, S> RunHandle<O> startOrSignal(WorkflowRef<I, O> ref, String businessKey, @Nullable I input,
+                                                SignalRef<S> signal, @Nullable S payload) {
+        return startOrSignal(ref, businessKey, input, StartOptions.defaults(), signal, payload, null);
+    }
+
+    /**
+     * Atomically starts a run of {@code ref} for {@code businessKey} (if no open run already claims it)
+     * and delivers {@code signal} with {@code payload} and optional {@code dedupKey} in the same transaction.
+     */
+    public <I, O, S> RunHandle<O> startOrSignal(WorkflowRef<I, O> ref, String businessKey, @Nullable I input,
+                                                StartOptions options, SignalRef<S> signal, @Nullable S payload,
+                                                @Nullable String dedupKey) {
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(businessKey, "businessKey");
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(signal, "signal");
+        WorkflowDefinition<I, O> def = definition(ref);
+        return inTransaction("start-or-signal workflow '" + ref.name() + "'", (rt, conn, pusher) -> {
+            RunHandle<O> handle = startOn(rt, conn, pusher, def, businessKey, input, options);
+            signalOn(rt, conn, pusher, handle.id(), signal, payload, dedupKey);
+            return handle;
+        });
+    }
+
+    /**
      * A client that starts runs on {@code connection}, in the caller's transaction (mirrors {@link Varde#on}). It never
      * commits or rolls back; call {@link TxClient#afterCommit()} after committing to wake workers at once.
      */
@@ -543,6 +571,12 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             return false;
         }
         pusher.push(def.wakeUp(runId).build());
+        for (FlowStore.RunRef child : store.propagateCancel(conn, runId, reason, rt.now())) {
+            WorkflowDefinition<?, ?> childDef = workflows.get(child.workflow());
+            if (childDef != null) {
+                pusher.push(childDef.wakeUp(child.id()).build());
+            }
+        }
         return true;
     }
 
@@ -640,8 +674,25 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
     /** Work on one connection with a pusher for it. */
     @FunctionalInterface
-    private interface TxWork<R> {
+    interface TxWork<R> {
         R run(FlowRuntime rt, Connection conn, Varde.Pusher pusher) throws SQLException;
+    }
+
+    /** Operator API for inspecting and managing workflow runs. */
+    public FlowAdmin admin() {
+        return new FlowAdmin(this);
+    }
+
+    <R> R inAdminTransaction(String what, TxWork<R> work) {
+        return inTransaction(what, work);
+    }
+
+    @Nullable WorkflowDefinition<?, ?> definitionByName(String name) {
+        return workflows.get(name);
+    }
+
+    java.util.List<String> registeredWorkflowNames() {
+        return workflows.keySet().stream().sorted().toList();
     }
 
     /** Runs {@code work} in the caller's bound transaction, or in a new one. */
@@ -972,7 +1023,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             Varde varde = context.varde();
             runtime = new FlowRuntime(store, new FlowStore(context.dataSource(), schema, doneChannel), values,
                 context.codecs(), checkpointCodecs, context.clock(), context.transactionBinding(),
-                varde, new RunWatcher(context.dataSource(), doneChannel));
+                varde, new RunWatcher(context.dataSource(), doneChannel), workflows::get);
             if (varde instanceof VardeEngine engine) {
                 attachedEngine = engine;
                 engine.addFamilyStartListener(engineStartHook);

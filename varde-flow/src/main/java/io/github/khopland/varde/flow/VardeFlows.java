@@ -4,22 +4,31 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.Year;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.SqlSchema;
+import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -85,16 +94,20 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     private final Duration pruneInterval;
     private final Duration runPruneInterval;
 
-    private final Map<String, WorkflowDefinition<?, ?>> workflows;
+    private final ReentrantLock workflowLock = new ReentrantLock();
+    private final Map<String, WorkflowDefinition<?, ?>> workflows = new ConcurrentHashMap<>();
+    private final Map<String, WorkflowDefinition<?, ?>> pendingMounts = new LinkedHashMap<>();
+    private final List<Runnable> startListeners = new CopyOnWriteArrayList<>();
     private final FlowTestHooks testHooks = new FlowTestHooks();
 
+    private volatile boolean configuredOnBuilder;
     private volatile @Nullable FlowRuntime runtime;
     private final AtomicReference<Instant> nextPrune = new AtomicReference<>(Instant.MIN);
     private final AtomicReference<Instant> nextRunPrune = new AtomicReference<>(Instant.MIN);
 
     private VardeFlows(Builder builder) {
         this.migrateSchema = builder.migrateSchema;
-        this.workflows = Map.copyOf(builder.workflows);
+        this.workflows.putAll(builder.workflows);
         this.values = new CheckpointValues(builder.typeAliases);
         this.checkpointCodecs = builder.checkpointCodecs;
         this.orphanRetention = builder.orphanRetention;
@@ -120,8 +133,15 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     public Varde.Builder configure(Varde.Builder builder) {
         Objects.requireNonNull(builder, "builder");
         builder.extension(new LifecycleExtension());
-        for (WorkflowDefinition<?, ?> def : workflows.values()) {
-            registerDriver(builder, def);
+        workflowLock.lock();
+        try {
+            configuredOnBuilder = true;
+            for (WorkflowDefinition<?, ?> def : workflows.values()) {
+                registerDriver(builder, def);
+            }
+            pendingMounts.clear();
+        } finally {
+            workflowLock.unlock();
         }
         return builder;
     }
@@ -129,6 +149,188 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     private <I, O> void registerDriver(Varde.Builder builder, WorkflowDefinition<I, O> def) {
         builder.topic(def.topic(), def.topicOptions(),
             new WorkflowDriver<>(def, this::requireRuntime, testHooks, this::maybePruneRuns));
+    }
+
+    private <I, O> Varde.TopicRegistration<String> driverRegistration(WorkflowDefinition<I, O> def) {
+        return Varde.TopicRegistration.of(def.topic(), def.topicOptions(),
+            new WorkflowDriver<>(def, this::requireRuntime, testHooks, this::maybePruneRuns));
+    }
+
+    // -------------------------------------------------------------------------
+    // Executable workflow handles and families
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns a lightweight executable {@link Workflow} handle without requiring a handler up front.
+     * Mount the workflow handler separately via {@link Workflow#handle(WorkflowHandler)}.
+     */
+    public <I, O> Workflow<I, O> workflow(String name, Class<I> inputType, Class<O> outputType) {
+        return workflow(WorkflowRef.of(name, inputType, outputType), WorkflowOptions.defaults());
+    }
+
+    /** Returns a lightweight executable {@link Workflow} handle using {@link TypeRef}s. */
+    public <I, O> Workflow<I, O> workflow(String name, TypeRef<I> inputType, TypeRef<O> outputType) {
+        return workflow(WorkflowRef.of(name, inputType, outputType), WorkflowOptions.defaults());
+    }
+
+    /** Returns a lightweight executable {@link Workflow} handle for an existing {@link WorkflowRef}. */
+    public <I, O> Workflow<I, O> workflow(WorkflowRef<I, O> ref) {
+        return workflow(ref, WorkflowOptions.defaults());
+    }
+
+    /** Returns a lightweight executable {@link Workflow} handle with default {@link WorkflowOptions}. */
+    public <I, O> Workflow<I, O> workflow(String name, Class<I> inputType, Class<O> outputType,
+                                          WorkflowOptions options) {
+        return workflow(WorkflowRef.of(name, inputType, outputType), options);
+    }
+
+    /** Returns a lightweight executable {@link Workflow} handle with default {@link WorkflowOptions}. */
+    public <I, O> Workflow<I, O> workflow(String name, TypeRef<I> inputType, TypeRef<O> outputType,
+                                          WorkflowOptions options) {
+        return workflow(WorkflowRef.of(name, inputType, outputType), options);
+    }
+
+    /** Returns a lightweight executable {@link Workflow} handle for {@code ref} with default {@link WorkflowOptions}. */
+    public <I, O> Workflow<I, O> workflow(WorkflowRef<I, O> ref, WorkflowOptions options) {
+        return new Workflow<>(this, Objects.requireNonNull(ref, "ref"), Objects.requireNonNull(options, "options"));
+    }
+
+    /** Returns a lightweight executable {@link Workflow} handle for a workflow without a return value. */
+    public <I> Workflow<I, Void> voidWorkflow(String name, Class<I> inputType) {
+        return workflow(WorkflowRef.ofVoid(name, inputType), WorkflowOptions.defaults());
+    }
+
+    /** Returns a lightweight executable {@link Workflow} handle for a workflow without a return value. */
+    public <I> Workflow<I, Void> voidWorkflow(String name, Class<I> inputType, WorkflowOptions options) {
+        return workflow(WorkflowRef.ofVoid(name, inputType), options);
+    }
+
+    /** Returns a handle for a dynamic family of typed workflows keyed by {@code keyType}. */
+    public <K, I, O> WorkflowFamily<K, I, O> workflowFamily(
+        String familyName,
+        Class<K> keyType,
+        Class<I> inputType,
+        Class<O> outputType
+    ) {
+        return workflowFamily(familyName, keyType, TypeRef.of(inputType), TypeRef.of(outputType));
+    }
+
+    /** Returns a handle for a dynamic family of typed workflows keyed by {@code keyType}. */
+    public <K, I, O> WorkflowFamily<K, I, O> workflowFamily(
+        String familyName,
+        Class<K> keyType,
+        TypeRef<I> inputType,
+        TypeRef<O> outputType
+    ) {
+        return new WorkflowFamily<>(this, familyName, keyType, inputType, outputType);
+    }
+
+    /** Convenience shortcut for a {@link Year}-keyed workflow family named {@code <familyName>-<year>}. */
+    public <I, O> WorkflowFamily<Year, I, O> yearlyWorkflow(
+        String familyName,
+        Class<I> inputType,
+        Class<O> outputType
+    ) {
+        return workflowFamily(familyName, Year.class, inputType, outputType);
+    }
+
+    /** Convenience shortcut for a {@link Year}-keyed workflow family named {@code <familyName>-<year>}. */
+    public <I, O> WorkflowFamily<Year, I, O> yearlyWorkflow(
+        String familyName,
+        TypeRef<I> inputType,
+        TypeRef<O> outputType
+    ) {
+        return workflowFamily(familyName, Year.class, inputType, outputType);
+    }
+
+    <I, O> void mountWorkflow(WorkflowDefinition<I, O> def) {
+        Objects.requireNonNull(def, "def");
+        workflowLock.lock();
+        try {
+            if (workflows.containsKey(def.name())) {
+                throw new IllegalArgumentException("Workflow '" + def.name() + "' is already registered");
+            }
+            FlowRuntime rt = runtime;
+            Varde varde = rt != null ? rt.varde() : null;
+            if (varde != null && varde.isLifecycleActive()) {
+                workflows.put(def.name(), def);
+                try {
+                    varde.mountTopic(driverRegistration(def));
+                } catch (RuntimeException | Error t) {
+                    workflows.remove(def.name(), def);
+                    throw t;
+                }
+            } else {
+                workflows.put(def.name(), def);
+                if (configuredOnBuilder) {
+                    pendingMounts.put(def.name(), def);
+                }
+            }
+        } finally {
+            workflowLock.unlock();
+        }
+    }
+
+    boolean unmountWorkflow(String workflowName, @Nullable Duration drainTimeout) {
+        Objects.requireNonNull(workflowName, "workflowName");
+        WorkflowDefinition<?, ?> removed;
+        boolean wasPending;
+        @Nullable Varde varde;
+        workflowLock.lock();
+        try {
+            removed = workflows.remove(workflowName);
+            if (removed == null) {
+                return false;
+            }
+            wasPending = pendingMounts.remove(workflowName) != null;
+            FlowRuntime rt = runtime;
+            varde = rt != null ? rt.varde() : null;
+        } finally {
+            workflowLock.unlock();
+        }
+        if (!wasPending && varde != null) {
+            if (drainTimeout != null) {
+                varde.unmountTopic(removed.topic(), drainTimeout);
+            } else {
+                varde.unmountTopic(removed.topic());
+            }
+        }
+        return true;
+    }
+
+    void addStartListener(Runnable listener) {
+        startListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    void removeStartListener(Runnable listener) {
+        startListeners.remove(listener);
+    }
+
+    @Nullable Varde vardeOrNull() {
+        FlowRuntime rt = runtime;
+        return rt != null ? rt.varde() : null;
+    }
+
+    private void onEngineStarted() {
+        List<WorkflowDefinition<?, ?>> toMount;
+        @Nullable Varde varde;
+        workflowLock.lock();
+        try {
+            toMount = new ArrayList<>(pendingMounts.values());
+            pendingMounts.clear();
+            FlowRuntime rt = runtime;
+            varde = rt != null ? rt.varde() : null;
+        } finally {
+            workflowLock.unlock();
+        }
+        if (varde != null) {
+            for (WorkflowDefinition<?, ?> def : toMount) {
+                varde.mountTopic(driverRegistration(def));
+            }
+        }
+        for (Runnable listener : startListeners) {
+            listener.run();
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -342,6 +544,98 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         }
         pusher.push(def.wakeUp(runId).build());
         return true;
+    }
+
+    /** Requests cancellation of the newest open run of {@code workflow} for {@code businessKey}. */
+    public boolean cancel(WorkflowRef<?, ?> workflow, String businessKey, @Nullable String reason) {
+        Objects.requireNonNull(workflow, "workflow");
+        Objects.requireNonNull(businessKey, "businessKey");
+        definition(workflow);
+        return inTransaction("cancel workflow '" + workflow.name() + "' for key '" + businessKey + "'",
+            (rt, conn, pusher) -> {
+                UUID runId = rt.flowStore().findOpenRun(conn, workflow.name(), businessKey);
+                return runId != null && cancelOn(rt, conn, pusher, runId, reason);
+            });
+    }
+
+    /**
+     * Stages a workflow start on {@code task}'s commit hook so the {@code flow_run} row and its driver
+     * task commit atomically with {@code task}'s success and inherit {@code parentId}/{@code rootId} lineage.
+     */
+    <I, O> void stageStartOnTask(Task<?> task, WorkflowRef<I, O> ref, String businessKey, @Nullable I input,
+                                 StartOptions options) {
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(businessKey, "businessKey");
+        Objects.requireNonNull(options, "options");
+        FlowRuntime rt = requireRuntime();
+        WorkflowDefinition<I, O> def = definition(ref);
+        KeyUniqueness uniqueness = options.keyUniqueness() != null
+            ? options.keyUniqueness()
+            : def.options().keyUniqueness();
+        CheckpointValues.Stored encoded = rt.values().encode("input of workflow '" + def.name() + "'", input,
+            CheckpointValues.Declared.exact(def.ref().inputType().type()), rt.engineCodecs());
+        task.onCommit(conn -> {
+            FlowStore store = rt.flowStore();
+            for (int attempt = 0; attempt < 3; attempt++) {
+                Instant now = rt.now();
+                UUID existing = store.findClaimingRun(conn, def.name(), businessKey, now);
+                if (existing != null) {
+                    return;
+                }
+                UUID id = UUID.randomUUID();
+                FlowStore.NewRun run = new FlowStore.NewRun(id, def.name(), businessKey, uniquenessMode(uniqueness),
+                    uniqueness instanceof KeyUniqueness.ForDuration(Duration window) ? window.toMillis() : null,
+                    def.options().version(), encoded, now);
+                if (store.insertRun(conn, run)) {
+                    TaskDraft.Builder<String> driver = TaskDraft.builder(def.topic(), id.toString())
+                        .payload(id.toString())
+                        .coalesce();
+                    if (options.delay() != null) {
+                        driver.delay(options.delay());
+                    } else if (options.runAt() != null) {
+                        driver.runAt(options.runAt());
+                    }
+                    task.push(driver.build());
+                    return;
+                }
+            }
+            throw new VardeException("Could not start or find a run of workflow '" + def.name() + "' for key '"
+                + businessKey + "'");
+        });
+    }
+
+    /**
+     * Stages a signal delivery on {@code task}'s commit hook so the signal row and wake-up task commit
+     * atomically with {@code task}'s success.
+     */
+    <S> void stageSignalOnTask(Task<?> task, WorkflowRef<?, ?> workflow, String businessKey, SignalRef<S> signal,
+                               @Nullable S payload, @Nullable String dedupKey) {
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(workflow, "workflow");
+        Objects.requireNonNull(businessKey, "businessKey");
+        Objects.requireNonNull(signal, "signal");
+        FlowRuntime rt = requireRuntime();
+        WorkflowDefinition<?, ?> def = definition(workflow);
+        CheckpointValues.Stored encoded = rt.values().encode("signal '" + signal.name() + "'", payload,
+            CheckpointValues.Declared.exact(signal.payloadType().type()), rt.engineCodecs());
+        task.onCommit(conn -> {
+            FlowStore store = rt.flowStore();
+            UUID runId = store.findOpenRun(conn, def.name(), businessKey);
+            if (runId == null) {
+                return;
+            }
+            FlowStore.RunState run = store.runState(conn, runId);
+            if (run == null || run.status().isTerminal()) {
+                return;
+            }
+            if (!store.insertSignal(conn, runId, signal.name(), dedupKey, encoded, rt.now())) {
+                return;
+            }
+            if (run.status() != RunStatus.STUCK && run.status() != RunStatus.COMPENSATION_FAILED) {
+                task.push(def.wakeUp(runId).build());
+            }
+        });
     }
 
     /** Work on one connection with a pusher for it. */
@@ -654,6 +948,9 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     private final class LifecycleExtension implements TopicExtension {
+        private final Runnable engineStartHook = VardeFlows.this::onEngineStarted;
+        private volatile @Nullable VardeEngine attachedEngine;
+
         @Override
         public String name() {
             return "varde-flow";
@@ -672,13 +969,25 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 store.migrate();
             }
             String doneChannel = context.schema() + "_flow_done";
+            Varde varde = context.varde();
             runtime = new FlowRuntime(store, new FlowStore(context.dataSource(), schema, doneChannel), values,
                 context.codecs(), checkpointCodecs, context.clock(), context.transactionBinding(),
-                workflows.isEmpty() ? null : context.varde(), new RunWatcher(context.dataSource(), doneChannel));
+                varde, new RunWatcher(context.dataSource(), doneChannel));
+            if (varde instanceof VardeEngine engine) {
+                attachedEngine = engine;
+                engine.addFamilyStartListener(engineStartHook);
+            } else {
+                onEngineStarted();
+            }
         }
 
         @Override
         public void onClose() {
+            VardeEngine engine = attachedEngine;
+            attachedEngine = null;
+            if (engine != null) {
+                engine.removeFamilyStartListener(engineStartHook);
+            }
             VardeFlows.this.close();
         }
     }
@@ -695,7 +1004,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         private Builder() {}
 
         /** Registers {@code workflow} under {@code ref} with {@link WorkflowOptions#defaults()}. */
-        public <I, O> Builder workflow(WorkflowRef<I, O> ref, Workflow<I, O> workflow) {
+        public <I, O> Builder workflow(WorkflowRef<I, O> ref, WorkflowHandler<I, O> workflow) {
             return workflow(ref, WorkflowOptions.defaults(), workflow);
         }
 
@@ -705,7 +1014,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
          *
          * @throws IllegalArgumentException if a workflow with the same name is already registered
          */
-        public <I, O> Builder workflow(WorkflowRef<I, O> ref, WorkflowOptions options, Workflow<I, O> workflow) {
+        public <I, O> Builder workflow(WorkflowRef<I, O> ref, WorkflowOptions options, WorkflowHandler<I, O> workflow) {
             WorkflowDefinition<I, O> def = new WorkflowDefinition<>(ref, options, workflow);
             if (workflows.putIfAbsent(ref.name(), def) != null) {
                 throw new IllegalArgumentException("Workflow '" + ref.name() + "' is already registered");
@@ -713,7 +1022,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             return this;
         }
 
-        /** Registers a {@link WorkflowRegistration}; see {@link #workflow(WorkflowRef, WorkflowOptions, Workflow)}. */
+        /** Registers a {@link WorkflowRegistration}; see {@link #workflow(WorkflowRef, WorkflowOptions, WorkflowHandler)}. */
         public <I, O> Builder registration(WorkflowRegistration<I, O> registration) {
             Objects.requireNonNull(registration, "registration");
             return workflow(registration.ref(), registration.options(), registration.workflow());

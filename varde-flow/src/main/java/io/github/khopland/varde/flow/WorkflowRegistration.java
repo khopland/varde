@@ -6,7 +6,7 @@ import java.util.Objects;
  * A workflow with its reference and options, for {@link VardeFlows.Builder#registration(WorkflowRegistration)}
  * (and, later, Spring {@code @Bean} discovery).
  */
-public record WorkflowRegistration<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, Workflow<I, O> workflow) {
+public record WorkflowRegistration<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, WorkflowHandler<I, O> workflow) {
 
     public WorkflowRegistration {
         Objects.requireNonNull(ref, "ref");
@@ -14,12 +14,12 @@ public record WorkflowRegistration<I, O>(WorkflowRef<I, O> ref, WorkflowOptions 
         Objects.requireNonNull(workflow, "workflow");
     }
 
-    public static <I, O> WorkflowRegistration<I, O> of(WorkflowRef<I, O> ref, Workflow<I, O> workflow) {
+    public static <I, O> WorkflowRegistration<I, O> of(WorkflowRef<I, O> ref, WorkflowHandler<I, O> workflow) {
         return new WorkflowRegistration<>(ref, WorkflowOptions.defaults(), workflow);
     }
 
     public static <I, O> WorkflowRegistration<I, O> of(
-        WorkflowRef<I, O> ref, WorkflowOptions options, Workflow<I, O> workflow) {
+        WorkflowRef<I, O> ref, WorkflowOptions options, WorkflowHandler<I, O> workflow) {
         return new WorkflowRegistration<>(ref, options, workflow);
     }
 }

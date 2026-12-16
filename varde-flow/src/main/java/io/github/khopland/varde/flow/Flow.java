@@ -8,6 +8,10 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
 
+import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.flow.FlowFn.ThrowingConsumer;
 import io.github.khopland.varde.flow.FlowFn.ThrowingFunction;
@@ -17,7 +21,7 @@ import io.github.khopland.varde.flow.FlowFn.ThrowingSupplier;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The deterministic context of a workflow run, passed to {@link Workflow#run(Flow, Object)}.
+ * The deterministic context of a workflow run, passed to {@link WorkflowHandler#run(Flow, Object)}.
  *
  * <p>Every call on it is an entry in the run's journal ({@code varde.flow_event}), identified by its position
  * ({@code seq} 1, 2, 3, ...). The first time a call completes its result is recorded; when the run is activated
@@ -237,4 +241,50 @@ public interface Flow {
      * while the run is in progress; {@code null} removes it. Stored with the engine's codecs.
      */
     <V> void publish(StateKey<V> key, @Nullable V value);
+
+    // -------------------------------------------------------------------------
+    // Task dispatch (Flow -> Task bridge)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, committed atomically
+     * with a journal entry so replays return the recorded {@link PushResult} without pushing again.
+     */
+    <T> PushResult push(Topic<T> topic, String identifier, @Nullable T payload);
+
+    /**
+     * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, committed
+     * atomically with a journal entry so replays do not push again.
+     */
+    PushResult push(KeyTopic topic, String identifier);
+
+    /**
+     * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, committed atomically
+     * with a journal entry so replays do not push again.
+     */
+    <T> PushResult replace(Topic<T> topic, String identifier, @Nullable T payload);
+
+    /**
+     * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, committed
+     * atomically with a journal entry so replays do not push again.
+     */
+    PushResult replace(KeyTopic topic, String identifier);
+
+    /**
+     * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE}, committed atomically
+     * with a journal entry so replays do not push again.
+     */
+    <T> PushResult coalesce(Topic<T> topic, String identifier, @Nullable T payload);
+
+    /**
+     * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE},
+     * committed atomically with a journal entry so replays do not push again.
+     */
+    PushResult coalesce(KeyTopic topic, String identifier);
+
+    /**
+     * Enqueues {@code draft} (for example built via {@link Topic#draft(String, Object)}) atomically with a journal
+     * entry so replays return the recorded {@link PushResult} without pushing again.
+     */
+    <T> PushResult push(TaskDraft<T> draft);
 }

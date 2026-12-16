@@ -20,11 +20,4 @@
                  stripComments="false"/>
     </changeSet>
 
-    <changeSet id="varde-002-suspend-and-admin-metadata" author="varde" dbms="postgresql">
-        <sqlFile path="../V002__varde_suspend_and_admin_metadata.sql"
-                 relativeToChangelogFile="true"
-                 splitStatements="false"
-                 stripComments="false"/>
-    </changeSet>
-
 </databaseChangeLog>

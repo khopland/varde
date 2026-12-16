@@ -110,17 +110,26 @@ repaired_fifo AS (
       AND q.lane_shard IS NOT NULL
     RETURNING q.topic_id
 ),
+live_nodes AS MATERIALIZED (
+    SELECT n.id
+    FROM varde.node n
+    WHERE n.stopped_at IS NULL
+      AND n.expires_at > (SELECT c.clock_now FROM clk c)
+),
+dead_q AS (
+    SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues
+    FROM varde.run_queue q
+    WHERE q.state = 1
+      AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln)))
+    LIMIT ?
+),
 dead AS (
     SELECT
         q.task_id,
         q.claims,
         (q.lease_requeues >= GREATEST(5, t.retry_max_attempts)) AS crash_loop
-    FROM varde.run_queue q
+    FROM dead_q q
     JOIN varde.topic t ON t.id = q.topic_id
-    LEFT JOIN varde.node n ON n.id = q.node_id
-    WHERE q.state = 1
-      AND (n.id IS NULL OR n.stopped_at IS NOT NULL OR n.expires_at <= (SELECT c.clock_now FROM clk c))
-    LIMIT ?
 ),
 dead_agg AS (
     SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash

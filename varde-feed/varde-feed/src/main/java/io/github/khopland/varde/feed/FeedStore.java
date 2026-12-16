@@ -31,10 +31,7 @@ import org.jspecify.annotations.Nullable;
  */
 final class FeedStore {
 
-    private static final List<String> SCHEMA_RESOURCES = List.of(
-        "/io/github/khopland/varde/feed/db/V001__varde_feed.sql",
-        "/io/github/khopland/varde/feed/db/V002__varde_feed_dedup_and_metadata.sql"
-    );
+    private static final String SCHEMA_RESOURCE = "/io/github/khopland/varde/feed/db/V001__varde_feed.sql";
 
     private final DataSource dataSource;
     private final SqlSchema schema;
@@ -45,18 +42,13 @@ final class FeedStore {
     }
 
     static void migrate(DataSource dataSource) {
-        List<String> scripts = new ArrayList<>(SCHEMA_RESOURCES.size());
-        for (String resource : SCHEMA_RESOURCES) {
-            scripts.add(loadResource(resource));
-        }
+        String sql = loadResource(SCHEMA_RESOURCE);
         try (Connection conn = dataSource.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try (Statement st = conn.createStatement()) {
                 st.execute("SELECT pg_advisory_xact_lock(1003, 20)");
-                for (String sql : scripts) {
-                    st.execute(sql);
-                }
+                st.execute(sql);
                 conn.commit();
             } catch (Throwable t) {
                 try {

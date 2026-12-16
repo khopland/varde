@@ -31,8 +31,7 @@ public final class SchemaMigrator {
 
     /** Versioned scripts in order; each records its own row in {@code varde.schema_version}. */
     private static final List<Versioned> VERSIONED = List.of(
-        new Versioned(1, "V001__varde_schema.sql"),
-        new Versioned(2, "V002__varde_suspend_and_admin_metadata.sql")
+        new Versioned(1, "V001__varde_schema.sql")
     );
 
     private SchemaMigrator() {}

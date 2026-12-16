@@ -352,8 +352,8 @@ final class TaskFailer {
     }
 
     /**
-     * Parks owned active tasks ({@code Decision.suspend}) in state {@code 4} with an optional reason.
-     * Tasks with a pending cancel request transition to state {@code 0} so cancel drains immediately.
+     * Parks owned active tasks ({@code Decision.suspend}) in state {@code 3} with an optional reason.
+     * Tasks with a pending cancel request are cancelled directly into {@code task_outcome}.
      */
     int suspendBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
             throws SQLException {

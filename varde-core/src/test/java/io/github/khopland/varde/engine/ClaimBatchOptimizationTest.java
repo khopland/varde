@@ -77,25 +77,15 @@ class ClaimBatchOptimizationTest {
 
             try (Statement st = conn.createStatement()) {
                 st.execute("""
-                    INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), now(), %d, 'f-' || g, 'text', '\\x616263'::bytea
+                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload)
+                    SELECT nextval('varde.task_id_seq'), now(), %d, NULL, 'f-' || g, 0, now(), 'text', '\\x616263'::bytea
                     FROM generate_series(1, 1000) g
-                    """.formatted(fifoTopic));
-                st.execute("""
-                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, NULL, identifier, 0, created_at
-                    FROM varde.task_body WHERE topic_id = %d
                     """.formatted(fifoTopic));
 
                 st.execute("""
-                    INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), now(), %d, 's-' || (g %% 100), 'text', '\\x616263'::bytea
+                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload)
+                    SELECT nextval('varde.task_id_seq'), now(), %d, (hashtext('s-' || (g %% 100)) & 63)::smallint, 's-' || (g %% 100), 0, now(), 'text', '\\x616263'::bytea
                     FROM generate_series(1, 1000) g
-                    """.formatted(singularTopic));
-                st.execute("""
-                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, (hashtext(identifier) & 63)::smallint, identifier, 0, created_at
-                    FROM varde.task_body WHERE topic_id = %d
                     """.formatted(singularTopic));
 
                 st.execute("""
@@ -111,7 +101,6 @@ class ClaimBatchOptimizationTest {
                     WHERE task_id IN (SELECT task_id FROM varde.run_queue WHERE topic_id = %d AND state = 0 LIMIT 5)
                     """.formatted(fifoTopic));
                 st.execute("ANALYZE varde.run_queue");
-                st.execute("ANALYZE varde.task_body");
                 st.execute("SET plan_cache_mode = 'force_generic_plan'");
             }
 
@@ -164,17 +153,18 @@ class ClaimBatchOptimizationTest {
                     st.execute("SET plan_cache_mode = 'force_generic_plan'");
                 }
 
-                // 3) SINGULAR Statement 1 (context + shard discovery + advisory lock)
+                // 3) SINGULAR Statement 1 (context + shard discovery + singular_shard row lock)
                 String singularLockPlan;
                 try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskClaimer.SQL_LOCK_SHARDS_WITH_CONTEXT)) {
                     ps.setLong(1, 0L);
-                    ps.setLong(2, nodeId);
-                    ps.setLong(3, 0L);
+                    ps.setLong(2, 0L);
+                    ps.setLong(3, nodeId);
                     ps.setShort(4, singularTopic);
                     ps.setInt(5, 0);
                     ps.setShort(6, singularTopic);
-                    ps.setInt(7, TaskClaimer.topicLockBase(singularTopic));
+                    ps.setShort(7, singularTopic);
                     ps.setInt(8, 10);
+                    ps.setLong(9, nodeId);
                     singularLockPlan = readPlan(ps);
                 }
                 assertThat(singularLockPlan)
@@ -188,8 +178,8 @@ class ClaimBatchOptimizationTest {
                 try (PreparedStatement ps = conn.prepareStatement(
                         "EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
                     ps.setLong(1, 0L);
-                    ps.setLong(2, nodeId);
-                    ps.setLong(3, 0L);
+                    ps.setLong(2, 0L);
+                    ps.setLong(3, nodeId);
                     ps.setShort(4, singularTopic);
                     ps.setArray(5, conn.createArrayOf("bigint", new Long[] { 1L }));
                     ps.setArray(6, conn.createArrayOf("int4", new Integer[] { 1 }));
@@ -197,8 +187,9 @@ class ClaimBatchOptimizationTest {
                     ps.setInt(8, 1);
                     ps.setInt(9, 0);
                     ps.setShort(10, singularTopic);
-                    ps.setInt(11, TaskClaimer.topicLockBase(singularTopic));
+                    ps.setShort(11, singularTopic);
                     ps.setInt(12, 10);
+                    ps.setLong(13, nodeId);
                     singularCompleteLockPlan = readPlan(ps);
                 }
                 assertThat(singularCompleteLockPlan)
@@ -480,7 +471,7 @@ class ClaimBatchOptimizationTest {
             List<ClaimedRow> pausedRes = protocol.completeAndClaim(
                 conn, node, new long[] { claimedId }, new int[] { 1 }, dlTopic, 10, 0);
             assertThat(pausedRes).isEmpty();
-            assertThat(outcomeOf(conn, claimedId)).isEqualTo((short) 1);
+            assertThat(queueStateOf(conn, claimedId)).isNull();
             assertThat(queueStateOf(conn, otherFree)).isEqualTo((short) 0);
             protocol.resumeTopic(conn, dlTopic);
 

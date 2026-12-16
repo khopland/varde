@@ -53,6 +53,7 @@ class CrossNodeAdminWakeUpTest {
         worker = Varde.builder(db.dataSource())
             .migrateSchema(false)
             .managePartitions(false)
+            .defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
             .nodeName("worker")
             .heartbeatInterval(Duration.ofMillis(200))
             .nodeLease(Duration.ofSeconds(2))

@@ -22,10 +22,9 @@ import org.jspecify.annotations.Nullable;
  * handlers are mounted separately via {@link #handle(WorkflowHandler)}.
  *
  * <p>When {@link #start} is called inside an active {@link TopicScope} (outside a running {@link Flow},
- * for example inside a {@link io.github.khopland.varde.TaskHandler} or
- * {@link io.github.khopland.varde.steps.Pipeline} {@code withEach} step), the workflow start is
- * automatically staged on the current task's commit hook so the {@code flow_run} row and its driver task
- * commit atomically with the task and inherit {@code parentId}/{@code rootId} lineage.
+ * for example inside a {@link io.github.khopland.varde.TaskHandler} or {@link io.github.khopland.varde.BatchHandler}),
+ * the workflow start is automatically staged on the current task's commit hook so the {@code flow_run} row and its
+ * driver task commit atomically with the task and inherit {@code parentId}/{@code rootId} lineage.
  *
  * @param <I> workflow input type
  * @param <O> workflow output type ({@link Void} for workflows without a result)

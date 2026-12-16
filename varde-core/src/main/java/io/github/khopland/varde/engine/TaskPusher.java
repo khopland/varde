@@ -21,12 +21,11 @@ import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Enqueues tasks into {@code varde.task_body} + {@code varde.run_queue} using plain Java + SQL CTEs
- * (zero PL/pgSQL).
+ * Enqueues tasks into {@code varde.run_queue} using plain Java + SQL CTEs (zero PL/pgSQL).
  *
  * <ul>
- *   <li>Single plain appends use a scalar CTE (1 RTT, zero JDBC {@code Array} allocations).</li>
- *   <li>Multi-item plain appends run in a single {@code unnest} CTE (1 RTT).</li>
+ *   <li>Single plain appends use a scalar {@code INSERT} (1 RTT, zero JDBC {@code Array} allocations).</li>
+ *   <li>Multi-item plain appends run in a single {@code unnest} {@code INSERT} (1 RTT).</li>
  *   <li>{@code dedupKey} pushes pre-deduplicate in-batch keys and run in a single {@code ON CONFLICT DO NOTHING} CTE (1 RTT).</li>
  *   <li>{@code COALESCE} pushes pre-collapse in-batch identifiers and run in a single {@code ON CONFLICT DO UPDATE} CTE (1 RTT).</li>
  *   <li>Mixed batches partition into plain/dedup/coalesce groups without downgrading to per-item loops,
@@ -35,25 +34,23 @@ import org.jspecify.annotations.Nullable;
  */
 final class TaskPusher {
 
-    /** Single-item plain append CTE: 1 RTT, zero {@code createArrayOf} allocations. */
+    /** Single-item plain append: 1 RTT, zero {@code createArrayOf} allocations. */
     static final String SQL_PUSH_SINGLE_APPEND = Sql.load("push/push_single_append");
 
-    /** Single-RTT multi-item plain append CTE with inline relative delay/TTL computation. */
+    /** Single-RTT multi-item plain append with inline relative delay/TTL computation. */
     static final String SQL_PUSH_SIMPLE_BATCH = Sql.load("push/push_simple_batch");
 
     /**
      * Single-RTT batched {@code dedupKey} push CTE (input {@code dedup_key}s are pre-deduplicated in Java).
      * Inserts into {@code run_queue} in canonical {@code dedup_key} order to prevent speculative-insert deadlocks,
-     * inserts {@code task_body} only for newly inserted rows, and looks up pre-existing {@code task_id}s via
-     * {@code run_queue_dedup_uq}.
+     * and looks up pre-existing {@code task_id}s via {@code run_queue_dedup_uq}.
      */
     static final String SQL_PUSH_DEDUP_BATCH = Sql.load("push/push_dedup_batch");
 
     /**
      * Single-RTT batched {@code COALESCE} upsert CTE (input identifiers are pre-collapsed in Java).
      * Upserts {@code run_queue} in canonical ascending {@code identifier} order to avoid cross-transaction
-     * deadlocks, inserts {@code task_body} for newly enqueued rows ({@code uq.task_id = i.id}), and updates
-     * {@code task_body} via partition-pruned PK lookup for coalesced rows ({@code uq.task_id <> i.id}).
+     * deadlocks, updating inline payload/headers on coalesced rows.
      */
     static final String SQL_PUSH_COALESCE_BATCH = Sql.load("push/push_coalesce_batch");
 
@@ -125,6 +122,19 @@ final class TaskPusher {
             if (only.dedupKey() == null && only.insertion() == Insertion.APPEND) {
                 return List.of(pushSingleAppend(conn, topicId, only, offsetMicros, batchId, held));
             }
+        }
+
+        // Zero-allocation pure plain-append check before partitioning
+        boolean allPlainAppend = true;
+        for (int i = 0; i < items.size(); i++) {
+            EncodedPush item = items.get(i);
+            if (item.dedupKey() != null || item.insertion() != Insertion.APPEND) {
+                allPlainAppend = false;
+                break;
+            }
+        }
+        if (allPlainAppend) {
+            return pushSimpleBatch(conn, topicId, items, offsetMicros, batchId, held);
         }
 
         // Partition into plain appends, dedup, coalesce, and replace pushes (preserving first-seen partition order)
@@ -246,9 +256,8 @@ final class TaskPusher {
             setNullableTimestamp(ps, 13, e.expiresAt());
             setNullableLong(ps, 14, e.ttlMicros());
             ps.setShort(15, topicId);
-            ps.setShort(16, topicId);
-            ps.setBoolean(17, held);
-            setNullableLong(ps, 18, batchId);
+            ps.setBoolean(16, held);
+            setNullableLong(ps, 17, batchId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED);
@@ -311,9 +320,8 @@ final class TaskPusher {
             ps.setArray(13, conn.createArrayOf("bigint", parentIds));
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
             ps.setShort(15, topicId);
-            ps.setShort(16, topicId);
-            ps.setBoolean(17, held);
-            setNullableLong(ps, 18, batchId);
+            ps.setBoolean(16, held);
+            setNullableLong(ps, 17, batchId);
 
             List<PushResult> results = new ArrayList<>(n);
             try (ResultSet rs = ps.executeQuery()) {
@@ -399,7 +407,6 @@ final class TaskPusher {
             ps.setArray(15, conn.createArrayOf("bigint", rootIds));
             ps.setShort(16, topicId);
             ps.setShort(17, topicId);
-            ps.setShort(18, topicId);
 
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -524,7 +531,6 @@ final class TaskPusher {
             ps.setArray(13, conn.createArrayOf("bigint", parentIds));
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
             ps.setShort(15, topicId);
-            ps.setShort(16, topicId);
 
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -611,7 +617,6 @@ final class TaskPusher {
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
             ps.setShort(15, topicId);
             ps.setShort(16, topicId);
-            ps.setShort(17, topicId);
 
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

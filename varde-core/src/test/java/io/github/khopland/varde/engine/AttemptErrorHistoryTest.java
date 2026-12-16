@@ -104,8 +104,7 @@ class AttemptErrorHistoryTest {
             varde.start();
             long ok = varde.push(TaskDraft.of(topic, "ok", "x")).taskId();
             long bad = varde.push(TaskDraft.of(topic, "bad", "x")).taskId();
-            await(() -> !varde.admin().deadLetters(topic, 5).isEmpty() && varde.admin().find(ok)
-                .map(s -> s.state().equals("succeeded")).orElse(false));
+            await(() -> !varde.admin().deadLetters(topic, 5).isEmpty() && varde.admin().find(ok).isEmpty());
 
             assertThat(varde.admin().attemptErrors(ok)).isEmpty();
             assertThat(varde.admin().attemptErrors(bad))
@@ -127,7 +126,7 @@ class AttemptErrorHistoryTest {
         try (Varde varde = engine("ae-cap-node", topic, fastRetries(5), handler)) {
             varde.start();
             long id = varde.push(TaskDraft.of(topic, "k", "x")).taskId();
-            await(() -> runs.get() > 25 && varde.admin().find(id).map(s -> s.state().equals("succeeded")).orElse(false));
+            await(() -> runs.get() > 25 && varde.admin().find(id).isEmpty());
 
             List<AttemptError> history = varde.admin().attemptErrors(id);
             assertThat(history).hasSize(TaskFailer.ATTEMPT_ERROR_CAP);
@@ -151,8 +150,7 @@ class AttemptErrorHistoryTest {
             varde.start();
             long finished = varde.push(TaskDraft.of(topic, "fine", "x")).taskId();
             long dead = varde.push(TaskDraft.of(topic, "dead", "x")).taskId();
-            await(() -> !varde.admin().deadLetters(topic, 5).isEmpty()
-                && varde.admin().find(finished).map(s -> s.state().equals("succeeded")).orElse(false));
+            await(() -> !varde.admin().deadLetters(topic, 5).isEmpty() && varde.admin().find(finished).isEmpty());
             assertThat(varde.admin().attemptErrors(finished)).hasSize(1);
 
             // A recent failure is kept even after the task finished

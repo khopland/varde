@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -35,9 +36,11 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private volatile @Nullable Set<Thread> scopeOpenThreads;
     private final Object threadLock = new Object();
     private @Nullable Thread runningThread;
+    private boolean interruptThreadOnCancel;
     private volatile @Nullable List<CommitHook> hooks;
     private volatile @Nullable List<PushPath.StagedPush<?>> staged;
     private volatile @Nullable List<PushPath.StagedBatch> batches;
+    private volatile @Nullable Map<Class<?>, Object> batchContexts;
 
     ActiveTaskHandle(
         VardeEngine engine,
@@ -58,26 +61,51 @@ final class ActiveTaskHandle<T> implements Task<T> {
     void attachThread(Thread thread) {
         synchronized (threadLock) {
             runningThread = thread;
+            interruptThreadOnCancel = interruptOnCancel;
             if ((cancelRequested.get() && interruptOnCancel) || batchDeadline.isPassed()) {
                 thread.interrupt();
             }
         }
     }
 
+    void attachThreadForDeadline(Thread thread) {
+        synchronized (threadLock) {
+            runningThread = thread;
+            interruptThreadOnCancel = false;
+            if (batchDeadline.isPassed()) {
+                thread.interrupt();
+            }
+        }
+    }
+
+    void bindBatchContexts(Map<Class<?>, Object> contexts) {
+        this.batchContexts = contexts;
+    }
+
+    @Override
+    public <C> Optional<C> findContext(Class<C> type) {
+        Objects.requireNonNull(type, "type");
+        Map<Class<?>, Object> contexts = this.batchContexts;
+        if (contexts == null) {
+            return Optional.empty();
+        }
+        Object ctx = contexts.get(type);
+        return ctx != null ? Optional.of(type.cast(ctx)) : Optional.empty();
+    }
+
     void detachThread() {
         synchronized (threadLock) {
             runningThread = null;
+            interruptThreadOnCancel = false;
         }
     }
 
     void markCancelRequested() {
         cancelRequested.set(true);
-        if (interruptOnCancel) {
-            synchronized (threadLock) {
-                Thread t = runningThread;
-                if (t != null) {
-                    t.interrupt();
-                }
+        synchronized (threadLock) {
+            Thread t = runningThread;
+            if (t != null && interruptThreadOnCancel) {
+                t.interrupt();
             }
         }
     }

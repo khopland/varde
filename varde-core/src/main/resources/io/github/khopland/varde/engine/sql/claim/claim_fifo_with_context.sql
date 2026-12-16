@@ -5,6 +5,8 @@ ctx AS (
     SELECT
         t.ordering,
         t.block_lane_on_dead_letter,
+        (t.succeeded_retention_days > 0) AS record_succeeded,
+        (t.cancelled_retention_days > 0) AS record_cancelled,
         (t.paused_at IS NULL AND EXISTS (
             SELECT 1 FROM varde.node n
             WHERE n.id = ?
@@ -27,14 +29,18 @@ cancelled AS (
         LIMIT ?
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins_cancelled AS (
     INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
-    SELECT c.task_id, c.created_at, (SELECT tx_now FROM ts), c.topic_id, c.identifier, 2, c.claims, c.failures
+    SELECT c.task_id, c.created_at, (SELECT tx_now FROM ts), c.topic_id, c.identifier, 2, c.claims, c.failures,
+           c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id
     FROM cancelled c
+    WHERE (SELECT ctx.record_cancelled FROM ctx)
 ),
 %s,
 picked AS (
@@ -58,16 +64,18 @@ claimed AS (
         progress_message = NULL,
         progress_at      = NULL
     WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p))
-    RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures
+    RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id,
+              (q.batch_id IS NOT NULL) AS in_batch
 )
 SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
-       b.content_type, b.payload, b.headers, b.system_meta, b.parent_id, b.root_id,
-       NULL::boolean AS block_dl, NULL::timestamptz AS tx_now, NULL::smallint AS redirect_ordering
+       c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, c.in_batch,
+       NULL::boolean AS block_dl, NULL::timestamptz AS tx_now, NULL::smallint AS redirect_ordering,
+       NULL::boolean AS record_succeeded
 FROM claimed c
-JOIN varde.task_body b ON b.created_at = c.created_at AND b.id = c.task_id
 UNION ALL
 SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int,
-       NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint,
-       ctx.block_lane_on_dead_letter, ts.tx_now, ctx.ordering
+       NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint, NULL::boolean,
+       ctx.block_lane_on_dead_letter, ts.tx_now, ctx.ordering, ctx.record_succeeded
 FROM ctx, ts
-WHERE ctx.can_claim AND ctx.ordering <> 0
+WHERE ctx.can_claim AND (ctx.ordering <> 0 OR ctx.record_succeeded)

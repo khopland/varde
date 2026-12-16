@@ -43,11 +43,8 @@ final class UiQueries {
         @Nullable Long batchId,
         @Nullable Integer priority,
         @Nullable Instant runAt,
-        @Nullable String lockedBy,
-        List<CheckpointRow> checkpoints
+        @Nullable String lockedBy
     ) {}
-
-    record CheckpointRow(int seq, String name, @Nullable String valueType, String contentType, Instant createdAt) {}
 
     record BatchSummaryRow(
         long batchId,
@@ -231,28 +228,40 @@ final class UiQueries {
 
     static @Nullable TaskPayload loadTaskPayload(DataSource ds, long taskId, Instant createdAt, boolean hasFlow) {
         String sql = """
-            SELECT COALESCE(b.content_type, d.content_type) AS content_type,
-                   COALESCE(octet_length(b.payload), octet_length(d.payload), 0) AS payload_len,
-                   COALESCE(substring(b.payload FROM 1 FOR ?), substring(d.payload FROM 1 FOR ?)) AS payload_slice,
-                   COALESCE(b.headers, d.headers)::text AS headers_json,
+            SELECT COALESCE(q.content_type, d.content_type, o.content_type) AS content_type,
+                   COALESCE(octet_length(q.payload), octet_length(d.payload), octet_length(o.payload), 0) AS payload_len,
+                   COALESCE(
+                       substring(q.payload FROM 1 FOR ?),
+                       substring(d.payload FROM 1 FOR ?),
+                       substring(o.payload FROM 1 FOR ?)
+                   ) AS payload_slice,
+                   COALESCE(q.headers, d.headers, o.headers)::text AS headers_json,
                    COALESCE(q.batch_id, d.batch_id) AS batch_id,
                    q.priority AS priority,
                    q.run_at AS run_at,
                    n.name AS locked_by
               FROM (SELECT ?::bigint AS id, ?::timestamptz AS created_at) t
-              LEFT JOIN varde.task_body b ON b.created_at = t.created_at AND b.id = t.id
               LEFT JOIN varde.run_queue q ON q.task_id = t.id
               LEFT JOIN varde.node n ON n.id = q.node_id
               LEFT JOIN varde.dead_letter d ON d.task_id = t.id
-             WHERE b.id IS NOT NULL OR q.task_id IS NOT NULL OR d.task_id IS NOT NULL
+              LEFT JOIN LATERAL (
+                  SELECT o.content_type, o.payload, o.headers
+                    FROM varde.task_outcome o
+                   WHERE o.task_id = t.id
+                     AND o.completed_at >= t.created_at
+                   ORDER BY o.completed_at DESC
+                   LIMIT 1
+              ) o ON q.task_id IS NULL AND d.task_id IS NULL
+             WHERE q.task_id IS NOT NULL OR d.task_id IS NOT NULL OR o.content_type IS NOT NULL
             """;
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setInt(1, MAX_PAYLOAD_PREVIEW_BYTES);
             ps.setInt(2, MAX_PAYLOAD_PREVIEW_BYTES);
-            ps.setLong(3, taskId);
-            ps.setTimestamp(4, Timestamp.from(createdAt));
+            ps.setInt(3, MAX_PAYLOAD_PREVIEW_BYTES);
+            ps.setLong(4, taskId);
+            ps.setTimestamp(5, Timestamp.from(createdAt));
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -273,7 +282,6 @@ final class UiQueries {
                 String lockedBy = rs.getString(8);
                 boolean truncated = totalBytes > MAX_PAYLOAD_PREVIEW_BYTES;
                 String text = decodeTextPreview(slice, contentType);
-                List<CheckpointRow> checkpoints = hasFlow ? loadCheckpoints(conn, taskId) : List.of();
                 return new TaskPayload(
                     contentType,
                     text,
@@ -283,39 +291,12 @@ final class UiQueries {
                     batchId,
                     priority,
                     runAt,
-                    lockedBy,
-                    checkpoints
+                    lockedBy
                 );
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to load task payload", e);
         }
-    }
-
-    private static List<CheckpointRow> loadCheckpoints(Connection conn, long taskId) throws SQLException {
-        String sql = """
-            SELECT seq, name, value_type, content_type, created_at
-              FROM varde.flow_checkpoint
-             WHERE task_id = ?
-             ORDER BY seq ASC
-            """;
-        List<CheckpointRow> rows = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setLong(1, taskId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(new CheckpointRow(
-                        rs.getInt(1),
-                        rs.getString(2),
-                        rs.getString(3),
-                        rs.getString(4),
-                        rs.getTimestamp(5).toInstant()
-                    ));
-                }
-            }
-        }
-        return rows;
     }
 
     static List<BatchSummaryRow> listBatches(DataSource ds, int limit) {

@@ -19,8 +19,6 @@ import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -663,7 +661,7 @@ public final class VardeTester {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // v2 Topic, KeyTopic, TopicFamily, and KeyTopicFamily handle overloads
+    // v2 Topic and TopicFamily handle overloads
     // ---------------------------------------------------------------------------------------------
 
     /** Convenience overload of {@link #drain(TopicRef)} for a bound {@link Topic} handle. */
@@ -676,16 +674,6 @@ public final class VardeTester {
         return drain(Objects.requireNonNull(topic, "topic").ref(), timeout);
     }
 
-    /** Convenience overload of {@link #drain(TopicRef)} for a bound {@link KeyTopic} handle. */
-    public VardeAdmin.TopicStats drain(KeyTopic topic) {
-        return drain(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #drain(TopicRef, Duration)} for a bound {@link KeyTopic} handle. */
-    public VardeAdmin.TopicStats drain(KeyTopic topic, Duration timeout) {
-        return drain(Objects.requireNonNull(topic, "topic").ref(), timeout);
-    }
-
     /** Drains the topic for {@code key} in {@code family}. */
     public <K> VardeAdmin.TopicStats drain(TopicFamily<K, ?> family, K key) {
         return drain(Objects.requireNonNull(family, "family").ref(key));
@@ -693,16 +681,6 @@ public final class VardeTester {
 
     /** Drains the topic for {@code key} in {@code family} with a custom timeout. */
     public <K> VardeAdmin.TopicStats drain(TopicFamily<K, ?> family, K key, Duration timeout) {
-        return drain(Objects.requireNonNull(family, "family").ref(key), timeout);
-    }
-
-    /** Drains the topic for {@code key} in {@code family}. */
-    public <K> VardeAdmin.TopicStats drain(KeyTopicFamily<K> family, K key) {
-        return drain(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Drains the topic for {@code key} in {@code family} with a custom timeout. */
-    public <K> VardeAdmin.TopicStats drain(KeyTopicFamily<K> family, K key, Duration timeout) {
         return drain(Objects.requireNonNull(family, "family").ref(key), timeout);
     }
 
@@ -723,23 +701,6 @@ public final class VardeTester {
         return Map.copyOf(stats);
     }
 
-    /** Drains every currently active key in {@code family}. */
-    public <K> Map<K, VardeAdmin.TopicStats> drainAll(KeyTopicFamily<K> family) {
-        return drainAll(family, DEFAULT_TIMEOUT);
-    }
-
-    /** Drains every currently active key in {@code family} within {@code timeout}. */
-    public <K> Map<K, VardeAdmin.TopicStats> drainAll(KeyTopicFamily<K> family, Duration timeout) {
-        Objects.requireNonNull(family, "family");
-        long deadline = System.nanoTime() + Objects.requireNonNull(timeout, "timeout").toNanos();
-        Map<K, VardeAdmin.TopicStats> stats = new LinkedHashMap<>();
-        for (K key : family.activeKeys()) {
-            long remaining = Math.max(1L, deadline - System.nanoTime());
-            stats.put(key, drain(family.ref(key), Duration.ofNanos(remaining)));
-        }
-        return Map.copyOf(stats);
-    }
-
     /** Convenience overload of {@link #drainOnly(TopicRef)} for a bound {@link Topic} handle. */
     public VardeAdmin.TopicStats drainOnly(Topic<?> topic) {
         return drainOnly(Objects.requireNonNull(topic, "topic").ref());
@@ -750,23 +711,8 @@ public final class VardeTester {
         return drainOnly(Objects.requireNonNull(topic, "topic").ref(), timeout);
     }
 
-    /** Convenience overload of {@link #drainOnly(TopicRef)} for a bound {@link KeyTopic} handle. */
-    public VardeAdmin.TopicStats drainOnly(KeyTopic topic) {
-        return drainOnly(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #drainOnly(TopicRef, Duration)} for a bound {@link KeyTopic} handle. */
-    public VardeAdmin.TopicStats drainOnly(KeyTopic topic, Duration timeout) {
-        return drainOnly(Objects.requireNonNull(topic, "topic").ref(), timeout);
-    }
-
     /** Convenience overload of {@link #claimOnly(TopicRef)} for a bound {@link Topic} handle. */
     public Hold claimOnly(Topic<?> topic) {
-        return claimOnly(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #claimOnly(TopicRef)} for a bound {@link KeyTopic} handle. */
-    public Hold claimOnly(KeyTopic topic) {
         return claimOnly(Objects.requireNonNull(topic, "topic").ref());
     }
 
@@ -780,23 +726,8 @@ public final class VardeTester {
         deliverOnce(Objects.requireNonNull(topic, "topic").ref());
     }
 
-    /** Convenience overload of {@link #deliverTwice(TopicRef)} for a bound {@link KeyTopic} handle. */
-    public void deliverTwice(KeyTopic topic) {
-        deliverTwice(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #deliverOnce(TopicRef)} for a bound {@link KeyTopic} handle. */
-    public void deliverOnce(KeyTopic topic) {
-        deliverOnce(Objects.requireNonNull(topic, "topic").ref());
-    }
-
     /** Committed push drafts targeting {@code topic}, in commit order. */
     public <T> List<TaskDraft<T>> pushed(Topic<T> topic) {
-        return pushed(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Committed push drafts targeting {@code topic}, in commit order. */
-    public List<TaskDraft<Void>> pushed(KeyTopic topic) {
         return pushed(Objects.requireNonNull(topic, "topic").ref());
     }
 
@@ -820,18 +751,8 @@ public final class VardeTester {
         return pushedIdentifiers(Objects.requireNonNull(topic, "topic").ref());
     }
 
-    /** Committed identifiers pushed to {@code topic}, in commit order. */
-    public List<String> pushedIdentifiers(KeyTopic topic) {
-        return pushedIdentifiers(Objects.requireNonNull(topic, "topic").ref());
-    }
-
     /** Committed identifiers pushed to {@code key} in {@code family}, in commit order. */
     public <K> List<String> pushedIdentifiers(TopicFamily<K, ?> family, K key) {
-        return pushedIdentifiers(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Committed identifiers pushed to {@code key} in {@code family}, in commit order. */
-    public <K> List<String> pushedIdentifiers(KeyTopicFamily<K> family, K key) {
         return pushedIdentifiers(Objects.requireNonNull(family, "family").ref(key));
     }
 
@@ -845,16 +766,6 @@ public final class VardeTester {
         assertNothingPushed(Objects.requireNonNull(topic, "topic").ref());
     }
 
-    /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code topic}. */
-    public void assertPushed(KeyTopic topic, int expectedCount) {
-        assertPushed(Objects.requireNonNull(topic, "topic").ref(), expectedCount);
-    }
-
-    /** Asserts that no committed push targeted {@code topic}. */
-    public void assertNothingPushed(KeyTopic topic) {
-        assertNothingPushed(Objects.requireNonNull(topic, "topic").ref());
-    }
-
     /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code key} in {@code family}. */
     public <K> void assertPushed(TopicFamily<K, ?> family, K key, int expectedCount) {
         assertPushed(Objects.requireNonNull(family, "family").ref(key), expectedCount);
@@ -862,16 +773,6 @@ public final class VardeTester {
 
     /** Asserts that no committed push targeted {@code key} in {@code family}. */
     public <K> void assertNothingPushed(TopicFamily<K, ?> family, K key) {
-        assertNothingPushed(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code key} in {@code family}. */
-    public <K> void assertPushed(KeyTopicFamily<K> family, K key, int expectedCount) {
-        assertPushed(Objects.requireNonNull(family, "family").ref(key), expectedCount);
-    }
-
-    /** Asserts that no committed push targeted {@code key} in {@code family}. */
-    public <K> void assertNothingPushed(KeyTopicFamily<K> family, K key) {
         assertNothingPushed(Objects.requireNonNull(family, "family").ref(key));
     }
 
@@ -885,23 +786,8 @@ public final class VardeTester {
         return failNext(Objects.requireNonNull(topic, "topic").ref(), count);
     }
 
-    /** Convenience overload of {@link #failNext(TopicRef, int, Throwable)} for a bound {@link KeyTopic} handle. */
-    public VardeTester failNext(KeyTopic topic, int count, Throwable failure) {
-        return failNext(Objects.requireNonNull(topic, "topic").ref(), count, failure);
-    }
-
-    /** Convenience overload of {@link #failNext(TopicRef, int)} for a bound {@link KeyTopic} handle. */
-    public VardeTester failNext(KeyTopic topic, int count) {
-        return failNext(Objects.requireNonNull(topic, "topic").ref(), count);
-    }
-
     /** Convenience overload of {@link #pendingInjectedFailures(TopicRef)} for a bound {@link Topic} handle. */
     public int pendingInjectedFailures(Topic<?> topic) {
-        return pendingInjectedFailures(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #pendingInjectedFailures(TopicRef)} for a bound {@link KeyTopic} handle. */
-    public int pendingInjectedFailures(KeyTopic topic) {
         return pendingInjectedFailures(Objects.requireNonNull(topic, "topic").ref());
     }
 
@@ -915,16 +801,6 @@ public final class VardeTester {
         return step(Objects.requireNonNull(topic, "topic").ref(), timeout);
     }
 
-    /** Convenience overload of {@link #step(TopicRef)} for a bound {@link KeyTopic} handle. */
-    public int step(KeyTopic topic) {
-        return step(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #step(TopicRef, Duration)} for a bound {@link KeyTopic} handle. */
-    public int step(KeyTopic topic, Duration timeout) {
-        return step(Objects.requireNonNull(topic, "topic").ref(), timeout);
-    }
-
     /** Convenience overload of {@link #task(TopicRef, String)} for a bound {@link Topic} handle. */
     public VardeAdmin.TaskSummary task(Topic<?> topic, String identifier) {
         return task(Objects.requireNonNull(topic, "topic").ref(), identifier);
@@ -935,33 +811,13 @@ public final class VardeTester {
         return findTask(Objects.requireNonNull(topic, "topic").ref(), identifier);
     }
 
-    /** Convenience overload of {@link #task(TopicRef, String)} for a bound {@link KeyTopic} handle. */
-    public VardeAdmin.TaskSummary task(KeyTopic topic, String identifier) {
-        return task(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Convenience overload of {@link #findTask(TopicRef, String)} for a bound {@link KeyTopic} handle. */
-    public Optional<VardeAdmin.TaskSummary> findTask(KeyTopic topic, String identifier) {
-        return findTask(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
     /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
     public VardeAdmin.TaskSummary assertSucceeded(Topic<?> topic, String identifier) {
         return assertSucceeded(Objects.requireNonNull(topic, "topic").ref(), identifier);
     }
 
-    /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
-    public VardeAdmin.TaskSummary assertSucceeded(KeyTopic topic, String identifier) {
-        return assertSucceeded(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
     /** Asserts that the latest task {@code identifier} on {@code key} in {@code family} succeeded. */
     public <K> VardeAdmin.TaskSummary assertSucceeded(TopicFamily<K, ?> family, K key, String identifier) {
-        return assertSucceeded(Objects.requireNonNull(family, "family").ref(key), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code key} in {@code family} succeeded. */
-    public <K> VardeAdmin.TaskSummary assertSucceeded(KeyTopicFamily<K> family, K key, String identifier) {
         return assertSucceeded(Objects.requireNonNull(family, "family").ref(key), identifier);
     }
 
@@ -975,16 +831,6 @@ public final class VardeTester {
         return assertDeadLettered(Objects.requireNonNull(topic, "topic").ref(), identifier, error);
     }
 
-    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered. */
-    public VardeAdmin.TaskSummary assertDeadLettered(KeyTopic topic, String identifier) {
-        return assertDeadLettered(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a matching error. */
-    public VardeAdmin.TaskSummary assertDeadLettered(KeyTopic topic, String identifier, Predicate<String> error) {
-        return assertDeadLettered(Objects.requireNonNull(topic, "topic").ref(), identifier, error);
-    }
-
     /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
     public VardeAdmin.TaskSummary assertFiltered(Topic<?> topic, String identifier) {
         return assertFiltered(Objects.requireNonNull(topic, "topic").ref(), identifier);
@@ -995,23 +841,8 @@ public final class VardeTester {
         return assertFiltered(Objects.requireNonNull(topic, "topic").ref(), identifier, reason);
     }
 
-    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
-    public VardeAdmin.TaskSummary assertFiltered(KeyTopic topic, String identifier) {
-        return assertFiltered(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered with {@code reason}. */
-    public VardeAdmin.TaskSummary assertFiltered(KeyTopic topic, String identifier, String reason) {
-        return assertFiltered(Objects.requireNonNull(topic, "topic").ref(), identifier, reason);
-    }
-
     /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
     public VardeAdmin.TaskSummary assertCancelled(Topic<?> topic, String identifier) {
-        return assertCancelled(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
-    public VardeAdmin.TaskSummary assertCancelled(KeyTopic topic, String identifier) {
         return assertCancelled(Objects.requireNonNull(topic, "topic").ref(), identifier);
     }
 
@@ -1020,18 +851,8 @@ public final class VardeTester {
         assertNoDeadLetters(Objects.requireNonNull(topic, "topic").ref());
     }
 
-    /** Asserts that {@code topic} has no dead-lettered tasks. */
-    public void assertNoDeadLetters(KeyTopic topic) {
-        assertNoDeadLetters(Objects.requireNonNull(topic, "topic").ref());
-    }
-
     /** Convenience overload for {@link #lineage(long)} starting from {@code identifier} on {@code topic}. */
     public List<VardeAdmin.TaskSummary> lineage(Topic<?> topic, String identifier) {
-        return lineage(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Convenience overload for {@link #lineage(long)} starting from {@code identifier} on {@code topic}. */
-    public List<VardeAdmin.TaskSummary> lineage(KeyTopic topic, String identifier) {
         return lineage(Objects.requireNonNull(topic, "topic").ref(), identifier);
     }
 
@@ -1051,25 +872,6 @@ public final class VardeTester {
     @SafeVarargs
     @SuppressWarnings("varargs")
     public final <K> void assertActiveKeys(TopicFamily<K, ?> family, K... expectedKeys) {
-        assertActiveKeys(family, List.of(Objects.requireNonNull(expectedKeys, "expectedKeys")));
-    }
-
-    /** Asserts that {@code family}'s currently active keys match {@code expectedKeys} exactly (order-independent). */
-    public <K> void assertActiveKeys(KeyTopicFamily<K> family, Collection<K> expectedKeys) {
-        Objects.requireNonNull(family, "family");
-        Objects.requireNonNull(expectedKeys, "expectedKeys");
-        Set<K> expected = new LinkedHashSet<>(expectedKeys);
-        Set<K> actual = family.activeKeys();
-        if (!actual.equals(expected)) {
-            throw new AssertionError("Expected active keys on family '" + family.name()
-                + "' to be " + expected + ", but got " + actual);
-        }
-    }
-
-    /** Varargs overload of {@link #assertActiveKeys(KeyTopicFamily, Collection)}. */
-    @SafeVarargs
-    @SuppressWarnings("varargs")
-    public final <K> void assertActiveKeys(KeyTopicFamily<K> family, K... expectedKeys) {
         assertActiveKeys(family, List.of(Objects.requireNonNull(expectedKeys, "expectedKeys")));
     }
 

@@ -1,7 +1,5 @@
--- Varde schema V001: Postgres-native vertical + horizontal split
--- Hot run_queue (~72B/row, minimal partial indexes) + write-once partitioned task_body (bytea)
--- + isolated dead_letter table + partitioned metadata-only task_outcome.
--- Pure DDL: tables, indexes, constraints, sequence, and view (zero PL/pgSQL functions).
+-- Varde schema V001: single-table hot run_queue + isolated dead_letter + opt-in partitioned task_outcome.
+-- Pure DDL: tables, indexes, constraints, sequences, and view (zero PL/pgSQL functions).
 
 DO $$
 BEGIN
@@ -33,9 +31,9 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     retry_jitter              double precision NOT NULL DEFAULT 0.2,
     retry_max_attempts        int NOT NULL DEFAULT 5,
     retry_budget_ms           bigint,
-    -- Retention per outcome (whole days); dead_letter_retention_days NULL keeps dead letters until
-    -- revived or discarded
-    succeeded_retention_days  int NOT NULL DEFAULT 7,
+    -- Retention per outcome (whole days; 0 = do not record outcomes for that outcome).
+    -- dead_letter_retention_days NULL keeps dead letters until revived or discarded.
+    succeeded_retention_days  int NOT NULL DEFAULT 0,
     filtered_retention_days   int NOT NULL DEFAULT 7,
     cancelled_retention_days  int NOT NULL DEFAULT 7,
     expired_retention_days    int NOT NULL DEFAULT 7,
@@ -48,8 +46,8 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     CONSTRAINT topic_retry_attempts_chk CHECK (retry_max_attempts >= 1),
     CONSTRAINT topic_settings_version_chk CHECK (settings_version IS NULL OR settings_version >= 0),
     CONSTRAINT topic_retention_chk CHECK (
-        succeeded_retention_days >= 1 AND filtered_retention_days >= 1 AND cancelled_retention_days >= 1
-        AND expired_retention_days >= 1 AND discarded_retention_days >= 1
+        succeeded_retention_days >= 0 AND filtered_retention_days >= 0 AND cancelled_retention_days >= 0
+        AND expired_retention_days >= 0 AND discarded_retention_days >= 0
         AND (dead_letter_retention_days IS NULL OR dead_letter_retention_days >= 1))
 );
 
@@ -70,30 +68,26 @@ CREATE INDEX IF NOT EXISTS node_live_expires_idx
     WHERE stopped_at IS NULL;
 
 -- ---------------------------------------------------------------------------
+-- SINGULAR shard leases: 64 rows per SINGULAR topic (1 heap page).
+-- Nodes lease shards once and validate ownership with FOR SHARE in 1-RTT auto-commit claims;
+-- cross-node steals and explicit-tx claims take FOR UPDATE SKIP LOCKED and update node_id,
+-- so EvalPlanQual rejects any concurrent FOR SHARE on a stolen shard under READ COMMITTED.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS varde.singular_shard (
+    topic_id    smallint    NOT NULL REFERENCES varde.topic(id) ON DELETE CASCADE,
+    lane_shard  smallint    NOT NULL CHECK (lane_shard BETWEEN 0 AND 63),
+    node_id     bigint      REFERENCES varde.node(id) ON DELETE SET NULL,
+    lease_until timestamptz NOT NULL DEFAULT '-infinity',
+    PRIMARY KEY (topic_id, lane_shard)
+);
+
+-- ---------------------------------------------------------------------------
 -- Shared monotonic task ID sequence
 -- ---------------------------------------------------------------------------
 CREATE SEQUENCE IF NOT EXISTS varde.task_id_seq AS bigint;
 
 -- ---------------------------------------------------------------------------
--- Write-once immutable payload store (partitioned by created_at)
--- Never updated on claim/retry/complete; joined by (created_at, id) with partition pruning.
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS varde.task_body (
-    id            bigint NOT NULL,
-    created_at    timestamptz NOT NULL,
-    topic_id      smallint NOT NULL,
-    identifier    text NOT NULL,
-    content_type  text NOT NULL,
-    payload       bytea,
-    headers       jsonb NOT NULL DEFAULT '{}'::jsonb,
-    system_meta   jsonb NOT NULL DEFAULT '{}'::jsonb,
-    parent_id     bigint,
-    root_id       bigint,
-    PRIMARY KEY (created_at, id)
-) PARTITION BY RANGE (created_at);
-
--- ---------------------------------------------------------------------------
--- Hot scheduling table: narrow rows, minimal partial indexes, zero cold rows
+-- Hot scheduling table: self-contained rows with minimal partial indexes, zero cold rows.
 -- state: 0=ready, 1=active, 2=scheduled, 3=held (a batch callback waiting for its batch to finish)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.run_queue (
@@ -118,6 +112,12 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     progress_message     text,
     progress_at          timestamptz,
     batch_id             bigint,
+    content_type         text NOT NULL DEFAULT 'bin',
+    payload              bytea,
+    headers              jsonb NOT NULL DEFAULT '{}'::jsonb,
+    system_meta          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    parent_id            bigint,
+    root_id              bigint,
     CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2, 3)),
     CONSTRAINT run_queue_shard_chk CHECK (lane_shard IS NULL OR (lane_shard >= 0 AND lane_shard < 64)),
     CONSTRAINT run_queue_progress_chk CHECK (progress IS NULL OR (progress >= 0 AND progress <= 100))
@@ -140,8 +140,6 @@ CREATE INDEX IF NOT EXISTS run_queue_shard_ready_idx
 -- SINGULAR lane-wait index (M2: preserves order across retries). A task that was claimed and
 -- is now waiting to run again (retry backoff, uncounted retry, or Decision.later) still holds
 -- its key's place in line, so claim must find it whatever block_lane_on_dead_letter says.
--- Every such row has claims > 0 (failures > 0 implies claims > 0), so the predicate is
--- claims > 0 rather than failures > 0, which would miss uncounted retries and Decision.later.
 CREATE INDEX IF NOT EXISTS run_queue_lane_wait_idx
     ON varde.run_queue (topic_id, identifier, priority DESC, task_id ASC)
     WHERE state = 2 AND claims > 0 AND lane_shard IS NOT NULL;
@@ -163,10 +161,6 @@ CREATE INDEX IF NOT EXISTS run_queue_active_node_idx
 CREATE INDEX IF NOT EXISTS run_queue_active_ident_idx
     ON varde.run_queue (topic_id, lane_shard, identifier)
     WHERE state = 1 AND lane_shard IS NOT NULL;
-
--- Admin keyset paging (queuedTasks, activeTasks) and topic/state counts
-CREATE INDEX IF NOT EXISTS run_queue_topic_state_id_idx
-    ON varde.run_queue (topic_id, state, task_id ASC);
 
 -- Never-claimed COALESCE upsert (D7: retrying tasks have claims > 0 and never collide)
 CREATE UNIQUE INDEX IF NOT EXISTS run_queue_coalesce_uq
@@ -218,7 +212,7 @@ CREATE INDEX IF NOT EXISTS batch_finished_idx
 
 -- ---------------------------------------------------------------------------
 -- Cold dead-letter table (horizontal split: never bloats run_queue heap or vacuum)
--- Self-contained copy of payload/headers so task_body partitions can drop freely.
+-- Self-contained copy of payload/headers isolated from run_queue.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.dead_letter (
     task_id       bigint PRIMARY KEY,
@@ -277,7 +271,7 @@ CREATE INDEX IF NOT EXISTS task_attempt_error_topic_idx
     ON varde.task_attempt_error (topic_id);
 
 -- ---------------------------------------------------------------------------
--- Partitioned completion outcome log (no payload copy; joins task_body on replay)
+-- Partitioned completion outcome log (self-contained for replay; opt-in per outcome)
 -- outcome: 1=succeeded, 2=cancelled, 3=expired, 4=discarded, 5=filtered
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.task_outcome (
@@ -290,6 +284,12 @@ CREATE TABLE IF NOT EXISTS varde.task_outcome (
     claims        int NOT NULL,
     failures      int NOT NULL,
     last_error    text,
+    content_type  text NOT NULL DEFAULT 'bin',
+    payload       bytea,
+    headers       jsonb NOT NULL DEFAULT '{}'::jsonb,
+    system_meta   jsonb NOT NULL DEFAULT '{}'::jsonb,
+    parent_id     bigint,
+    root_id       bigint,
     PRIMARY KEY (completed_at, task_id),
     CONSTRAINT task_outcome_chk CHECK (outcome IN (1, 2, 3, 4, 5))
 ) PARTITION BY RANGE (completed_at);
@@ -299,15 +299,6 @@ CREATE INDEX IF NOT EXISTS task_outcome_topic_idx
 
 CREATE INDEX IF NOT EXISTS task_outcome_task_id_idx
     ON varde.task_outcome (task_id);
-
-CREATE INDEX IF NOT EXISTS task_outcome_ident_idx
-    ON varde.task_outcome (topic_id, identifier, completed_at DESC);
-
--- BRIN on created_at. Partition retention uses it to keep a task_body partition while a
--- retained outcome still points into it (a task created long before it finished), so replay
--- works for the whole retention window.
-CREATE INDEX IF NOT EXISTS task_outcome_created_brin
-    ON varde.task_outcome USING brin (created_at);
 
 -- ---------------------------------------------------------------------------
 -- Cluster-wide leases for maintenance that must run on one node at a time and cannot run inside a
@@ -320,6 +311,37 @@ CREATE TABLE IF NOT EXISTS varde.maintenance_lock (
     started_at   timestamptz NOT NULL,
     finished_at  timestamptz
 );
+
+-- ---------------------------------------------------------------------------
+-- Topic rate-limit overrides (cluster-wide live overrides for RateLimit extensions)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS varde.topic_rate_limit (
+    topic_name  text PRIMARY KEY,
+    permits     int NOT NULL,
+    per_ms      bigint NOT NULL,
+    burst       int NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT topic_rate_limit_permits_chk CHECK (permits >= 1),
+    CONSTRAINT topic_rate_limit_per_chk CHECK (per_ms >= 1),
+    CONSTRAINT topic_rate_limit_burst_chk CHECK (burst >= 1)
+);
+
+-- ---------------------------------------------------------------------------
+-- Dynamic topic family keys (cluster-wide active/inactive keys)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS varde.topic_family_key (
+    family_name  text NOT NULL,
+    key_value    text NOT NULL,
+    active       boolean NOT NULL DEFAULT true,
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (family_name, key_value),
+    CONSTRAINT topic_family_key_family_chk CHECK (char_length(family_name) > 0),
+    CONSTRAINT topic_family_key_value_chk CHECK (char_length(key_value) > 0)
+);
+
+CREATE INDEX IF NOT EXISTS topic_family_key_active_idx
+    ON varde.topic_family_key (family_name, key_value)
+    WHERE active = true;
 
 -- ---------------------------------------------------------------------------
 -- Human-friendly unified inspection view across run_queue, dead_letter, and task_outcome
@@ -341,12 +363,12 @@ SELECT tp.name AS topic,
        q.run_at,
        q.expires_at,
        n.name AS node,
-       b.parent_id,
-       b.root_id,
+       q.parent_id,
+       q.root_id,
        q.created_at,
        NULL::timestamptz AS completed_at,
-       b.content_type,
-       b.headers,
+       q.content_type,
+       q.headers,
        NULL::text AS last_error,
        CASE WHEN q.state = 1 THEN q.progress END AS progress,
        CASE WHEN q.state = 1 THEN q.progress_message END AS progress_message,
@@ -354,7 +376,6 @@ SELECT tp.name AS topic,
        q.cancel_requested_at
 FROM varde.run_queue q
 JOIN varde.topic tp ON tp.id = q.topic_id
-JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
 LEFT JOIN varde.node n ON n.id = q.node_id
 UNION ALL
 SELECT tp.name AS topic,
@@ -398,12 +419,12 @@ SELECT tp.name AS topic,
        NULL::timestamptz AS run_at,
        NULL::timestamptz AS expires_at,
        NULL::text AS node,
-       NULL::bigint AS parent_id,
-       NULL::bigint AS root_id,
+       o.parent_id,
+       o.root_id,
        o.created_at,
        o.completed_at,
-       NULL::text AS content_type,
-       '{}'::jsonb AS headers,
+       o.content_type,
+       o.headers,
        o.last_error,
        NULL::smallint AS progress,
        NULL::text AS progress_message,
@@ -412,8 +433,8 @@ SELECT tp.name AS topic,
 FROM varde.task_outcome o
 JOIN varde.topic tp ON tp.id = o.topic_id;
 
--- Bootstrap initial daily partitions (-1 to +3 days UTC) on fresh install; ongoing partitions are managed in Java
--- (PostgresProtocol.PARTITION_DAYS_BACK/AHEAD). Kept short: every attached partition is planned by task_body joins.
+-- Bootstrap initial daily task_outcome partitions (-1 to +3 days UTC) on fresh install;
+-- ongoing partitions are managed in Java (PartitionManager).
 DO $$
 DECLARE
     v_day    date;
@@ -431,10 +452,6 @@ BEGIN
         v_start  := (v_day::timestamp AT TIME ZONE 'UTC');
         v_end    := ((v_day + 1)::timestamp AT TIME ZONE 'UTC');
         v_suffix := to_char(v_day, 'YYYYMMDD');
-        EXECUTE format(
-            'CREATE TABLE IF NOT EXISTS varde.%I PARTITION OF varde.task_body FOR VALUES FROM (%L) TO (%L)',
-            'task_body_' || v_suffix, v_start, v_end
-        );
         EXECUTE format(
             'CREATE TABLE IF NOT EXISTS varde.%I PARTITION OF varde.task_outcome FOR VALUES FROM (%L) TO (%L)',
             'task_outcome_' || v_suffix, v_start, v_end

@@ -8,9 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeBinding;
@@ -37,8 +36,8 @@ import org.springframework.test.annotation.DirtiesContext;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Verifies zero-circular-dependency Spring Boot wiring of v2 {@link Topic}, {@link KeyTopic},
- * {@link KeyTopicFamily}, {@link Workflow}, and {@link FeedHandle} handles via {@link VardeBinding}
+ * Verifies zero-circular-dependency Spring Boot wiring of v2 {@link Topic},
+ * {@link TopicFamily}, {@link Workflow}, and {@link FeedHandle} handles via {@link VardeBinding}
  * beans auto-collected by {@link VardeLifecycle}.
  */
 @SpringBootTest(
@@ -57,13 +56,13 @@ class VardeBindingAutoConfigTest {
     FakeRepo repo;
 
     @Autowired
-    KeyTopic skattekortTopic;
+    Topic<Void> skattekortTopic;
 
     @Autowired
     Topic<String> auditTopic;
 
     @Autowired
-    KeyTopicFamily<Year> yearlyArchive;
+    TopicFamily<Year, Void> yearlyArchive;
 
     @Autowired
     Workflow<String, String> greetingWorkflow;
@@ -113,12 +112,12 @@ class VardeBindingAutoConfigTest {
         assertThat(repo.processed()).contains("feed-item-1");
     }
 
-    /** Producer repository depending on a {@link KeyTopic} handle — zero dependency on handler beans. */
+    /** Producer repository depending on a key-only {@link Topic} handle — zero dependency on handler beans. */
     static final class FakeRepo {
-        private final KeyTopic skattekort;
+        private final Topic<Void> skattekort;
         private final List<String> processed = new CopyOnWriteArrayList<>();
 
-        FakeRepo(KeyTopic skattekort) {
+        FakeRepo(Topic<Void> skattekort) {
             this.skattekort = skattekort;
         }
 
@@ -156,7 +155,7 @@ class VardeBindingAutoConfigTest {
         }
 
         @Bean
-        KeyTopic skattekortTopic(Varde varde) {
+        Topic<Void> skattekortTopic(Varde varde) {
             return varde.keyTopic("skattekort", TopicOptions.builder()
                 .concurrency(2)
                 .pollInterval(Duration.ofMillis(20))
@@ -172,14 +171,14 @@ class VardeBindingAutoConfigTest {
         }
 
         @Bean
-        KeyTopicFamily<Year> yearlyArchive(Varde varde) {
+        TopicFamily<Year, Void> yearlyArchive(Varde varde) {
             return varde.yearlyKeyTopic("yearly-archive")
                 .options(TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build())
                 .keys(Year.of(2025));
         }
 
         @Bean
-        FakeRepo fakeRepo(KeyTopic skattekortTopic) {
+        FakeRepo fakeRepo(Topic<Void> skattekortTopic) {
             return new FakeRepo(skattekortTopic);
         }
 
@@ -191,9 +190,9 @@ class VardeBindingAutoConfigTest {
         // Handler bindings inject BOTH topic handles and FakeRepo — zero circular dependency!
         @Bean
         VardeBinding skattekortBindings(
-            KeyTopic skattekortTopic,
+            Topic<Void> skattekortTopic,
             Topic<String> auditTopic,
-            KeyTopicFamily<Year> yearlyArchive,
+            TopicFamily<Year, Void> yearlyArchive,
             FakeRepo repo
         ) {
             VardeBinding skattekort = skattekortTopic.handle(task -> {
@@ -220,7 +219,7 @@ class VardeBindingAutoConfigTest {
 
         // FeedHandle implements VardeBinding — auto-collected by VardeLifecycle!
         @Bean
-        FeedHandle<String> itemsFeed(VardeFeeds feeds, KeyTopic skattekortTopic) {
+        FeedHandle<String> itemsFeed(VardeFeeds feeds, Topic<Void> skattekortTopic) {
             CursorSource<String, String> source = new CursorSource<>() {
                 @Override
                 public CursorCodec<String> cursors() {
@@ -241,7 +240,7 @@ class VardeBindingAutoConfigTest {
                 }
             };
             return feeds.mount(Feed.of("spring-items", source)
-                .to(skattekortTopic, id -> id)
+                .toKey(skattekortTopic, id -> id)
                 .pollInterval(Duration.ofSeconds(30)));
         }
 

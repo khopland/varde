@@ -69,12 +69,13 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
                 "Driver task identifier '" + task.identifier() + "' is not a run id", e));
         }
         FlowStore store = rt.flowStore();
-        FlowStore.Activation activation = store.activate(runId, def.name(), rt.now());
-        if (activation == null) {
+        FlowStore.ActivatedRun activated = store.activateWithJournal(runId, def.name(), rt.now());
+        if (activated == null) {
             return Decision.success();
         }
+        FlowStore.Activation activation = activated.activation();
         Outcome outcome = new Outcome(rt, task, runId, activation.activation(), activation.generation());
-        Map<String, Map<Integer, FlowStore.Event>> journal = store.loadEvents(runId, activation.generation());
+        Map<String, Map<Integer, FlowStore.Event>> journal = activated.journal();
         if (activation.compensating()) {
             return runCompensationActivation(rt, task, runId, activation, journal, outcome);
         }

@@ -114,7 +114,7 @@ public final class ObservationVardeObserver implements VardeObserver {
         return first;
     }
 
-    /** Producer context whose carrier becomes {@code task_body.system_meta}. */
+    /** Producer context whose carrier becomes {@code run_queue.system_meta}. */
     public static final class PushContext extends SenderContext<Map<String, String>> {
         private final String topic;
 
@@ -134,7 +134,7 @@ public final class ObservationVardeObserver implements VardeObserver {
         }
     }
 
-    /** Consumer context reading propagated headers from {@code task_body.system_meta}. */
+    /** Consumer context reading propagated headers from {@code run_queue.system_meta}. */
     public static final class ReceiveContext extends ReceiverContext<Map<String, String>> {
         private final String topic;
 

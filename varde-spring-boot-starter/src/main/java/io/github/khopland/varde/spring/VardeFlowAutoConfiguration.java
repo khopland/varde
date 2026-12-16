@@ -31,8 +31,6 @@ public class VardeFlowAutoConfiguration {
         VardeProperties.Flow cfg = properties.getFlow();
         VardeFlows.Builder builder = VardeFlows.builder()
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
-            .orphanedCheckpointRetention(cfg.getOrphanedCheckpointRetention())
-            .checkpointPruneInterval(cfg.getCheckpointPruneInterval())
             .runPruneInterval(cfg.getRunPruneInterval());
         registrations.orderedStream().forEach(builder::registration);
         customizers.orderedStream().forEach(customizer -> customizer.accept(builder));

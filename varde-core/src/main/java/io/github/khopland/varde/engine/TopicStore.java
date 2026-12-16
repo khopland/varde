@@ -84,6 +84,9 @@ final class TopicStore {
             }
             Short insertedId = tryInsertTopic(conn, name, options, rp, budgetMs, now);
             if (insertedId != null) {
+                if (options.ordering() == Ordering.SINGULAR) {
+                    ensureSingularShards(conn, insertedId);
+                }
                 return insertedId;
             }
         }
@@ -108,6 +111,9 @@ final class TopicStore {
                 ps.setInt(next, settingsVersion);
                 ps.setShort(next + 1, existing.id());
                 ps.executeUpdate();
+            }
+            if (options.ordering() == Ordering.SINGULAR) {
+                ensureSingularShards(conn, existing.id());
             }
             if (existing.ordering() != options.ordering().code()) {
                 boolean wasSingular = existing.ordering() == Ordering.SINGULAR.code();
@@ -258,6 +264,15 @@ final class TopicStore {
             }
         } catch (SQLException e) {
             throw translateTopicLimitOverflow(name, e);
+        }
+    }
+
+    static void ensureSingularShards(Connection conn, short topicId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "INSERT INTO varde.singular_shard (topic_id, lane_shard) "
+                + "SELECT ?, g::smallint FROM generate_series(0, 63) AS g ON CONFLICT DO NOTHING")) {
+            ps.setShort(1, topicId);
+            ps.executeUpdate();
         }
     }
 

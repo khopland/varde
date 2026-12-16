@@ -9,7 +9,6 @@ import java.util.Map;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.TopicHealthThresholds;
 import io.github.khopland.varde.TopicOptions;
 
 import org.jspecify.annotations.Nullable;
@@ -125,8 +124,6 @@ public class VardeProperties {
     public static final class Flow {
         private boolean enabled = true;
         private @Nullable Boolean migrateSchema;
-        private Duration orphanedCheckpointRetention = Duration.ofDays(7);
-        private Duration checkpointPruneInterval = Duration.ofHours(1);
         private Duration runPruneInterval = Duration.ofHours(1);
 
         public boolean isEnabled() {
@@ -147,22 +144,6 @@ public class VardeProperties {
 
         public boolean resolveMigrateSchema(boolean fallback) {
             return migrateSchema != null ? migrateSchema : fallback;
-        }
-
-        public Duration getOrphanedCheckpointRetention() {
-            return orphanedCheckpointRetention;
-        }
-
-        public void setOrphanedCheckpointRetention(Duration orphanedCheckpointRetention) {
-            this.orphanedCheckpointRetention = orphanedCheckpointRetention;
-        }
-
-        public Duration getCheckpointPruneInterval() {
-            return checkpointPruneInterval;
-        }
-
-        public void setCheckpointPruneInterval(Duration checkpointPruneInterval) {
-            this.checkpointPruneInterval = checkpointPruneInterval;
         }
 
         public Duration getRunPruneInterval() {
@@ -261,7 +242,6 @@ public class VardeProperties {
         private @Nullable Integer settingsVersion;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
-        private final HealthOverride health = new HealthOverride();
 
         public @Nullable Ordering getOrdering() {
             return ordering;
@@ -335,15 +315,10 @@ public class VardeProperties {
             return retention;
         }
 
-        public HealthOverride getHealth() {
-            return health;
-        }
-
         TopicOptions applyTo(TopicOptions base) {
             TopicOptions.Builder b = base.toBuilder()
                 .retryPolicy(retry.applyTo(base.retryPolicy()))
-                .retention(retention.applyTo(base.retention()))
-                .healthThresholds(health.applyTo(base.healthThresholds()));
+                .retention(retention.applyTo(base.retention()));
             if (ordering != null) {
                 b.ordering(ordering);
             }
@@ -367,89 +342,6 @@ public class VardeProperties {
             }
             if (listeningPollInterval != null) {
                 b.listeningPollInterval(listeningPollInterval);
-            }
-            return b.build();
-        }
-    }
-
-    /**
-     * Per-topic health threshold overrides under {@code varde.topics.<name>.health.*}.
-     */
-    public static final class HealthOverride {
-        private @Nullable Duration maxReadyAge;
-        private @Nullable Long maxBacklog;
-        private @Nullable Double maxFailureRate;
-        private @Nullable Duration failureWindow;
-        private @Nullable Integer minSampleSize;
-        private @Nullable Duration maxIdleTime;
-
-        public @Nullable Duration getMaxReadyAge() {
-            return maxReadyAge;
-        }
-
-        public void setMaxReadyAge(@Nullable Duration maxReadyAge) {
-            this.maxReadyAge = maxReadyAge;
-        }
-
-        public @Nullable Long getMaxBacklog() {
-            return maxBacklog;
-        }
-
-        public void setMaxBacklog(@Nullable Long maxBacklog) {
-            this.maxBacklog = maxBacklog;
-        }
-
-        public @Nullable Double getMaxFailureRate() {
-            return maxFailureRate;
-        }
-
-        public void setMaxFailureRate(@Nullable Double maxFailureRate) {
-            this.maxFailureRate = maxFailureRate;
-        }
-
-        public @Nullable Duration getFailureWindow() {
-            return failureWindow;
-        }
-
-        public void setFailureWindow(@Nullable Duration failureWindow) {
-            this.failureWindow = failureWindow;
-        }
-
-        public @Nullable Integer getMinSampleSize() {
-            return minSampleSize;
-        }
-
-        public void setMinSampleSize(@Nullable Integer minSampleSize) {
-            this.minSampleSize = minSampleSize;
-        }
-
-        public @Nullable Duration getMaxIdleTime() {
-            return maxIdleTime;
-        }
-
-        public void setMaxIdleTime(@Nullable Duration maxIdleTime) {
-            this.maxIdleTime = maxIdleTime;
-        }
-
-        TopicHealthThresholds applyTo(TopicHealthThresholds base) {
-            TopicHealthThresholds.Builder b = base.toBuilder();
-            if (maxReadyAge != null) {
-                b.maxReadyAge(maxReadyAge);
-            }
-            if (maxBacklog != null) {
-                b.maxBacklog(maxBacklog);
-            }
-            if (maxFailureRate != null) {
-                b.maxFailureRate(maxFailureRate);
-            }
-            if (failureWindow != null) {
-                b.failureWindow(failureWindow);
-            }
-            if (minSampleSize != null) {
-                b.minSampleSize(minSampleSize);
-            }
-            if (maxIdleTime != null) {
-                b.maxIdleTime(maxIdleTime);
             }
             return b.build();
         }

@@ -37,8 +37,8 @@ import org.jspecify.annotations.Nullable;
  *       {@code task_outcome.last_error}, and drops free-form progress messages in batch handlers.</li>
  *   <li>Dead-letters tasks whose envelope is missing, malformed or fails authentication, but retries
  *       (with a scrubbed error) when the {@link KeyProvider} itself fails, e.g. a database or KMS outage.</li>
- *   <li>Wraps single-task handlers ({@link #decryptingHandler}) and batch handlers such as a
- *       {@link io.github.khopland.varde.steps.Pipeline} ({@link #decryptingBatchHandler}).</li>
+ *   <li>Wraps single-task handlers ({@link #decryptingHandler}) and batch handlers
+ *       ({@link #decryptingBatchHandler}).</li>
  *   <li>Handles GDPR crypto-shredded subjects cleanly via {@link OnShredded}.</li>
  * </ul>
  */
@@ -219,10 +219,10 @@ public final class VardeCrypto {
     }
 
     /**
-     * Wraps a batch handler, such as a {@link io.github.khopland.varde.steps.Pipeline}, with the same
-     * decryption, shredded-key handling and error scrubbing as {@link #decryptingHandler}.
+     * Wraps a batch handler with the same decryption, shredded-key handling and error scrubbing as
+     * {@link #decryptingHandler}.
      *
-     * <p>The handler sees each task with its decrypted, decoded payload, so a pipeline written for a
+     * <p>The handler sees each task with its decrypted, decoded payload, so a batch handler written for a
      * plaintext topic runs unchanged on the encrypted one. A step that needs the subject, the raw
      * identifier or the sensitive headers gets them from {@link #decrypted(Task)}; the task's own
      * {@link Task#identifier()} stays the token stored in Postgres.

@@ -16,7 +16,6 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.ClaimGate;
-import io.github.khopland.varde.extension.NodeTaskLimit;
 import io.github.khopland.varde.extension.TopicExtension;
 
 import org.jspecify.annotations.Nullable;
@@ -41,9 +40,41 @@ class CompleteAndClaimTest {
     private static final TopicRef<String> FAILING = TopicRef.of("e1-failing", String.class);
     private static final TopicRef<String> PLAIN = TopicRef.of("e1-plain", String.class);
 
-    private final NodeTaskLimit limit = NodeTaskLimit.builder(3)
-        .appliesTo((topic, options) -> topic.equals(LIMITED.name()))
-        .build();
+    private final AtomicInteger limitInUse = new AtomicInteger();
+    private final TopicExtension limit = new TopicExtension() {
+        private final java.util.concurrent.Semaphore permits = new java.util.concurrent.Semaphore(3);
+
+        @Override public String name() { return "test-limit"; }
+        @Override public boolean appliesTo(String topic, TopicOptions options) { return topic.equals(LIMITED.name()); }
+        @Override public ClaimGate claimGate(String topic, TopicOptions options) {
+            return new ClaimGate() {
+                @Override public ClaimPermit beforeClaim(int maxTasks) {
+                    int n = 0;
+                    while (n < maxTasks && permits.tryAcquire()) {
+                        n++;
+                    }
+                    if (n == 0) {
+                        return ClaimPermit.defer(Duration.ofMillis(10));
+                    }
+                    limitInUse.addAndGet(n);
+                    return ClaimPermit.allow(n);
+                }
+                @Override public void afterClaim(int allowed, int claimed) {
+                    int unused = allowed - claimed;
+                    if (unused > 0) {
+                        permits.release(unused);
+                        limitInUse.addAndGet(-unused);
+                    }
+                }
+                @Override public void onBatchFinished(int claimed) {
+                    if (claimed > 0) {
+                        permits.release(claimed);
+                        limitInUse.addAndGet(-claimed);
+                    }
+                }
+            };
+        }
+    };
     private final AtomicInteger running = new AtomicInteger();
     private final AtomicInteger maxRunning = new AtomicInteger();
 
@@ -167,7 +198,7 @@ class CompleteAndClaimTest {
         assertThat(ext.varde().admin().stats(LIMITED).ready()).isZero();
         assertThat(engine().testHooks().prefetchedCount(LIMITED.name())).isEqualTo(17);
         assertThat(maxRunning.get()).isBetween(1, 3);
-        assertThat(limit.inUse()).isZero();
+        assertThat(limitInUse.get()).isZero();
     }
 
     @Test

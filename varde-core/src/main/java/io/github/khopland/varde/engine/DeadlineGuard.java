@@ -1,6 +1,5 @@
 package io.github.khopland.varde.engine;
 
-import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -15,7 +14,7 @@ final class DeadlineGuard implements AutoCloseable {
 
     private final @Nullable ScheduledExecutorService scheduler;
     private volatile @Nullable BatchDeadline deadline;
-    private volatile @Nullable List<? extends ActiveTaskHandle<?>> handles;
+    private volatile @Nullable ActiveTaskHandle<?> @Nullable [] handles;
     private final AtomicBoolean done = new AtomicBoolean();
     private final AtomicReference<@Nullable ScheduledFuture<?>> pending = new AtomicReference<>();
 
@@ -26,7 +25,11 @@ final class DeadlineGuard implements AutoCloseable {
         this.done.set(true);
     }
 
-    DeadlineGuard(ScheduledExecutorService scheduler, BatchDeadline deadline, List<? extends ActiveTaskHandle<?>> handles) {
+    DeadlineGuard(
+        ScheduledExecutorService scheduler,
+        BatchDeadline deadline,
+        @Nullable ActiveTaskHandle<?>[] handles
+    ) {
         this.scheduler = scheduler;
         this.deadline = deadline;
         this.handles = handles;
@@ -50,13 +53,15 @@ final class DeadlineGuard implements AutoCloseable {
 
     private void onTick() {
         BatchDeadline d = deadline;
-        List<? extends ActiveTaskHandle<?>> h = handles;
+        @Nullable ActiveTaskHandle<?>[] h = handles;
         if (done.get() || d == null || h == null) {
             return;
         }
         if (d.pass()) {
             for (ActiveTaskHandle<?> handle : h) {
-                handle.interruptForDeadline();
+                if (handle != null) {
+                    handle.interruptForDeadline();
+                }
             }
         } else {
             scheduleNext(d.remainingNanos());

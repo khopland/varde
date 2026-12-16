@@ -59,7 +59,7 @@
     <central.skipPublishing>false</central.skipPublishing>
 
     <spring-boot.version>4.2.0</spring-boot.version>
-    <jackson.version>3.3.0</jackson.version>
+    <jackson.version>3.3.1</jackson.version>
     <postgresql.version>42.7.15</postgresql.version>
     <hikari.version>7.1.0</hikari.version>
     <slf4j.version>2.0.20</slf4j.version>
@@ -68,13 +68,13 @@
     <assertj.version>3.27.7</assertj.version>
     <embedded-postgres.version>2.2.3</embedded-postgres.version>
     <embedded-postgres-binaries.version>17.12.0</embedded-postgres-binaries.version>
-    <flyway.version>13.13.0</flyway.version>
+    <flyway.version>13.14.0</flyway.version>
     <errorprone.version>2.53.0</errorprone.version>
     <nullaway.version>0.14.4</nullaway.version>
     <micrometer.version>1.18.0</micrometer.version>
     <kafka.version>4.4.0</kafka.version>
-    <rabbitmq.version>5.37.0</rabbitmq.version>
-    <awssdk.version>2.59.16</awssdk.version>
+    <rabbitmq.version>5.38.0</rabbitmq.version>
+    <awssdk.version>2.61.0</awssdk.version>
   </properties>
 
   <dependencyManagement>
@@ -302,7 +302,7 @@
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
-          <version>3.6.1</version>
+          <version>3.7.0</version>
           <configuration>
             <forkCount>${varde.test.forks}</forkCount>
             <reuseForks>true</reuseForks>
@@ -336,7 +336,7 @@
         <plugin>
           <groupId>org.codehaus.mojo</groupId>
           <artifactId>exec-maven-plugin</artifactId>
-          <version>3.5.0</version>
+          <version>3.8.0</version>
           <configuration>
             <skip>true</skip>
             <mainClass>io.github.khopland.varde.bench.VardeBenchmark</mainClass>

@@ -8,8 +8,7 @@ import io.github.khopland.varde.VardeException;
  * {@link VardeFlows.Builder#typeAlias(String, Class)}), or a step returned a value whose type cannot be captured
  * (a non-empty raw {@code List}, {@code Map} or {@code Optional} without a {@link io.github.khopland.varde.TypeRef}).
  *
- * <p>Retrying cannot fix these, so a {@link VardeFlows#checkpointed checkpointed} handler that hits one is
- * dead-lettered with its checkpoints kept: deploy the fix and revive the task to resume where it stopped.
+ * <p>Retrying cannot fix these; deploy the fix and revive or rerun the workflow to resume.
  */
 public class CheckpointException extends VardeException {
 

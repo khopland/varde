@@ -33,26 +33,18 @@ items AS MATERIALIZED (
                 ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[])
          WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, ord)
 ),
-ins_body AS (
-    INSERT INTO varde.task_body (
-        id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-        parent_id, root_id
-    )
-    SELECT id, created_at, ?, identifier, content_type, payload, headers, system_meta,
-           parent_id, root_id
-    FROM items
-    RETURNING id
-),
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
-        dedup_key, coalescable, state, priority, run_at, expires_at, batch_id
+        dedup_key, coalescable, state, priority, run_at, expires_at, batch_id,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
     SELECT
         id, created_at, ?, lane_shard, identifier,
         NULL, false,
         CASE WHEN ?::boolean THEN 3::smallint WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
-        priority, run_at, expires_at, ?::bigint
+        priority, run_at, expires_at, ?::bigint,
+        content_type, payload, headers, system_meta, parent_id, root_id
     FROM items
     RETURNING task_id
 )

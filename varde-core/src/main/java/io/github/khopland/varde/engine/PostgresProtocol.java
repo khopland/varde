@@ -123,13 +123,45 @@ public final class PostgresProtocol {
         return claimer.isFifoHint(topicId);
     }
 
+    boolean recordSucceededHint(short topicId) {
+        return claimer.recordSucceededHint(topicId);
+    }
+
     /**
      * Single-statement FIFO claim for {@code autoCommit = true} connections; {@code null} means the topic
-     * is SINGULAR (nothing changed) and the claim must be repeated inside an explicit transaction.
+     * is SINGULAR (nothing changed) and the claim must be repeated via SINGULAR.
      */
     @Nullable List<ClaimedRow> claimFifoSingleStatement(Connection conn, short topicId, long nodeId, int limit)
             throws SQLException {
         return claimer.claimFifoSingleStatement(conn, topicId, nodeId, limit);
+    }
+
+    /**
+     * Single-statement SINGULAR claim for {@code autoCommit = true} connections using leased shards in
+     * {@code varde.singular_shard}; {@code null} means fallback to transactional claim is needed.
+     */
+    @Nullable List<ClaimedRow> claimSingularSingleStatement(
+        Connection conn, short topicId, long nodeId, int limit, int startShard
+    ) throws SQLException {
+        return claimer.claimSingularSingleStatement(conn, topicId, nodeId, limit, startShard);
+    }
+
+    /**
+     * Single-statement SINGULAR E1 {@code completeAndClaim} for {@code autoCommit = true} connections;
+     * {@code null} means {@code lean_ok = false} (zero writes occurred) and caller should fall back to
+     * transactional {@link #completeAndClaim}.
+     */
+    @Nullable List<ClaimedRow> completeAndClaimSingularSingleStatement(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        short topicId,
+        int claimLimit,
+        int startShard
+    ) throws SQLException {
+        return completer.completeAndClaimSingularSingleStatement(
+            conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, startShard);
     }
 
     /**
@@ -145,11 +177,28 @@ public final class PostgresProtocol {
         short topicId,
         int claimLimit
     ) throws SQLException {
-        return completer.completeAndClaimFifoSingleStatement(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit);
+        return completeAndClaimFifoSingleStatement(conn, nodeId, doneTaskIds, doneClaims, false, topicId, claimLimit);
+    }
+
+    @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        boolean hasBatch,
+        short topicId,
+        int claimLimit
+    ) throws SQLException {
+        return completer.completeAndClaimFifoSingleStatement(
+            conn, nodeId, doneTaskIds, doneClaims, hasBatch, topicId, claimLimit);
     }
 
     public int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
-        return completer.completeBatch(conn, nodeId, taskIds, claims);
+        return completer.completeBatch(conn, nodeId, taskIds, claims, false);
+    }
+
+    int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, boolean hasBatch) throws SQLException {
+        return completer.completeBatch(conn, nodeId, taskIds, claims, hasBatch);
     }
 
     public int cancelActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
@@ -170,7 +219,20 @@ public final class PostgresProtocol {
         int claimLimit,
         int startShard
     ) throws SQLException {
-        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, startShard);
+        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, false, topicId, claimLimit, startShard);
+    }
+
+    List<ClaimedRow> completeAndClaim(
+        Connection conn,
+        long nodeId,
+        long[] doneTaskIds,
+        int[] doneClaims,
+        boolean hasBatch,
+        short topicId,
+        int claimLimit,
+        int startShard
+    ) throws SQLException {
+        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, hasBatch, topicId, claimLimit, startShard);
     }
 
     public int failBatch(
@@ -211,7 +273,7 @@ public final class PostgresProtocol {
 
     /**
      * Daily partitions kept ahead of today (UTC). Every attached partition is planned (and, for generic plans,
-     * initialized) by statements that join {@code task_body} or insert into {@code task_outcome}, so the horizon
+     * initialized) by statements that write or query {@code task_outcome}, so the horizon
      * is kept short: housekeeping re-runs {@link #ensurePartitions(Connection)} every 6 hours, and if it stops, the
      * partitions it already created last at least 72 hours past its last successful run. {@code VardeHealth} turns DEGRADED as soon as any partition for
      * today through today + 2 is missing.
@@ -495,7 +557,8 @@ public final class PostgresProtocol {
             HeadersJson.decode(rs.getString(8)),
             HeadersJson.decode(rs.getString(9)),
             parentId,
-            rootId
+            rootId,
+            rs.getBoolean(12)
         );
     }
 
@@ -572,7 +635,8 @@ public final class PostgresProtocol {
         Map<String, String> headers,
         Map<String, String> systemMeta,
         @Nullable Long parentId,
-        @Nullable Long rootId
+        @Nullable Long rootId,
+        boolean inBatch
     ) {}
 
     public record ProgressUpdate(long taskId, int claimToken, int percent, @Nullable String message) {}

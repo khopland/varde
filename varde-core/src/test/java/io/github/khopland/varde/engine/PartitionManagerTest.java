@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.engine.PostgresProtocol.ExpiredPartition;
 
@@ -90,7 +91,6 @@ class PartitionManagerTest {
             LocalDate today = dbToday(raw);
             List<String> expectedDays = days(today.minusDays(PostgresProtocol.PARTITION_DAYS_BACK),
                 today.plusDays(PostgresProtocol.PARTITION_DAYS_AHEAD));
-            assertThat(partitionDays(raw, "task_body")).containsExactlyElementsOf(expectedDays);
             assertThat(partitionDays(raw, "task_outcome")).containsExactlyElementsOf(expectedDays);
 
             raw.setAutoCommit(false);
@@ -117,15 +117,14 @@ class PartitionManagerTest {
 
             AtomicInteger rtts = new AtomicInteger();
             Connection counting = countingConnection(raw, rtts);
-            // center-1 .. center+3 = 5 days x 2 tables, none of which exist yet
-            assertThat(protocol.ensurePartitions(counting, center, 1, 3)).isEqualTo(10);
+            // center-1 .. center+3 = 5 days for task_outcome, none of which exist yet
+            assertThat(protocol.ensurePartitions(counting, center, 1, 3)).isEqualTo(5);
             // check + lock + re-check + one multi-statement DDL batch
             assertThat(rtts.get()).isEqualTo(4);
             raw.commit();
 
             for (LocalDate day = centerDay.minusDays(1); !day.isAfter(centerDay.plusDays(3)); day = day.plusDays(1)) {
                 String expectedBound = "FOR VALUES FROM ('" + day + " 00:00:00+00') TO ('" + day.plusDays(1) + " 00:00:00+00')";
-                assertThat(partitionBound(raw, "task_body_" + SUFFIX.format(day))).isEqualTo(expectedBound);
                 assertThat(partitionBound(raw, "task_outcome_" + SUFFIX.format(day))).isEqualTo(expectedBound);
             }
 
@@ -152,42 +151,39 @@ class PartitionManagerTest {
             // A test clock 20 days ahead: the default window is centred on the shifted "today"
             PostgresProtocol shifted = PostgresProtocol.create(() -> Duration.ofDays(20));
             LocalDate shiftedToday = today.plusDays(20);
-            assertThat(shifted.findMissingUpcomingPartitions(raw, 2)).hasSize(6);
-            assertThat(shifted.ensurePartitions(raw)).isEqualTo(10);
-            assertThat(partitionDays(raw, "task_body"))
+            assertThat(shifted.findMissingUpcomingPartitions(raw, 2)).hasSize(3);
+            assertThat(shifted.ensurePartitions(raw)).isEqualTo(5);
+            assertThat(partitionDays(raw, "task_outcome"))
                 .containsAll(days(shiftedToday.minusDays(1), shiftedToday.plusDays(3)));
             assertThat(shifted.findMissingUpcomingPartitions(raw, 2)).isEmpty();
         }
     }
 
     @Test
-    void droppedExpiredPartitionsStayDroppedAndLiveBodiesAreKept() throws SQLException {
+    void droppedExpiredPartitionsStayDroppedAndRecentOutcomesStayReplayable() throws SQLException {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
             Instant now = protocol.dbNow(conn);
             protocol.ensurePartitions(conn, now, 12, 0);
             short topic = protocol.ensureTopic(conn, "retain-2d",
-                TopicOptions.builder().ordering(Ordering.FIFO).succeededRetentionDays(2).build());
+                TopicOptions.builder().ordering(Ordering.FIFO).retention(Retention.allOutcomes(Duration.ofDays(2))).build());
             try (Statement st = conn.createStatement()) {
-                // Created 10 days ago, finished an hour ago: still inside retention, so its body must stay replayable
+                // Created 10 days ago, finished an hour ago: lives in today's outcome partition, stays replayable
                 st.execute("""
-                    WITH body AS (
-                        INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                        VALUES (424242, now() - interval '10 days', %d, 'keep', 'text', '\\x61'::bytea)
-                        RETURNING id, created_at
+                    INSERT INTO varde.task_outcome (
+                        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload
                     )
-                    INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures)
-                    SELECT id, created_at, now() - interval '1 hour', %d, 'keep', 1, 1, 0 FROM body
-                    """.formatted(topic, topic));
+                    VALUES (424242, now() - interval '10 days', now() - interval '1 hour', %d, 'keep', 1, 1, 0, 'text', '\\x61'::bytea)
+                    """.formatted(topic));
             }
             LocalDate today = dbToday(conn);
-            String keptBody = "task_body_" + SUFFIX.format(today.minusDays(10));
+            String todayOutcome = "task_outcome_" + SUFFIX.format(today);
+            String expiredOutcome = "task_outcome_" + SUFFIX.format(today.minusDays(10));
 
             List<ExpiredPartition> expired = protocol.findExpiredPartitions(conn, 1);
             assertThat(expired).extracting(ExpiredPartition::partitionRel)
-                .contains("task_body_" + SUFFIX.format(today.minusDays(11)),
-                    "task_outcome_" + SUFFIX.format(today.minusDays(10)))
-                .doesNotContain(keptBody);
+                .contains(expiredOutcome)
+                .doesNotContain(todayOutcome);
             conn.setAutoCommit(true);
             for (ExpiredPartition part : expired) {
                 assertThat(protocol.detachAndDropPartitionConcurrently(conn, part)).isTrue();
@@ -197,16 +193,12 @@ class PartitionManagerTest {
             AtomicInteger rtts = new AtomicInteger();
             assertThat(protocol.ensurePartitions(countingConnection(conn, rtts))).isZero();
             assertThat(rtts.get()).isEqualTo(1);
-            assertThat(partitionDays(conn, "task_body")).contains(SUFFIX.format(today.minusDays(10)));
-            assertThat(partitionDays(conn, "task_body")).doesNotContain(SUFFIX.format(today.minusDays(11)));
+            assertThat(partitionDays(conn, "task_outcome")).contains(SUFFIX.format(today));
+            assertThat(partitionDays(conn, "task_outcome")).doesNotContain(SUFFIX.format(today.minusDays(10)));
             try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("""
-                     SELECT count(*) FROM varde.task_outcome o
-                     JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
-                     WHERE o.task_id = 424242
-                     """)) {
-                rs.next();
-                assertThat(rs.getInt(1)).isEqualTo(1);
+                 ResultSet rs = st.executeQuery("SELECT payload FROM varde.task_outcome WHERE task_id = 424242")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getBytes(1)).containsExactly((byte) 'a');
             }
         }
     }

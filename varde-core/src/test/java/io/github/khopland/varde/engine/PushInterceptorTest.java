@@ -200,7 +200,7 @@ class PushInterceptorTest {
             .build()) {
             varde.start();
             long id = varde.push(TaskDraft.of(parent, "p", "x")).taskId();
-            await(() -> varde.admin().find(id).map(s -> s.state().equals("succeeded")).orElse(false));
+            await(() -> varde.admin().find(id).isEmpty());
             assertThat(caught).singleElement().extracting(Throwable::getMessage).isEqualTo("child quota exceeded");
             assertThat(varde.admin().stats(child)).satisfies(s -> assertThat(s.ready() + s.active() + s.scheduled()).isZero());
         }
@@ -304,7 +304,7 @@ class PushInterceptorTest {
 
             long id = varde.push(TaskDraft.of(topic, "k", "x")).taskId();
             try (Connection conn = ds.getConnection();
-                 PreparedStatement ps = conn.prepareStatement("SELECT headers->>'stamp' FROM varde.task_body WHERE id = ?")) {
+                 PreparedStatement ps = conn.prepareStatement("SELECT headers->>'stamp' FROM varde.run_queue WHERE task_id = ?")) {
                 ps.setLong(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();

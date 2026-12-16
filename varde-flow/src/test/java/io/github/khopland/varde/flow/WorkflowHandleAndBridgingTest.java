@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopic;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
@@ -22,7 +21,6 @@ import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.VardeBinding;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
-import io.github.khopland.varde.steps.Pipeline;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -254,36 +252,40 @@ class WorkflowHandleAndBridgingTest {
             ext.tester().drain(intake.ref());
 
             RunHandle<Receipt> run = fulfillment.run("ok-1").orElseThrow();
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ok-1", "fulfilled:500")));
-
-            // Verify driver task carries parent_id and root_id from the intake task
+            // Verify driver task carries parent_id and root_id from the intake task while queued
             Lineage lineage = driverTaskLineage("flow.order-fulfillment", run.id().toString());
             assertThat(lineage.parentId()).isEqualTo(intakeTaskId.get());
             assertThat(lineage.rootId()).isEqualTo(intakeTaskId.get());
+
+            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
+            assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ok-1", "fulfilled:500")));
         }
     }
 
     @Test
-    void workflowFromTaskAndSameKeyAndPipelineWithEachBridgeToFlow() {
+    void workflowFromTaskAndSameKeyAndBatchHandlerBridgeToFlow() {
         Topic<Order> batchTopic = ext.varde().topic("order-batch", Order.class);
         Workflow<Order, Receipt> processOrder = flows.workflow("process-order", Order.class, Receipt.class);
         Workflow<Order, Receipt> explicitOrder = flows.workflow("explicit-order", Order.class, Receipt.class);
 
-        Pipeline<Order> pipeline = Pipeline.<Order>builder()
-            .withEach((task, supplement) -> {
-                Order order = task.payload();
-                // sameKey uses task.businessKey()
-                processOrder.sameKey(order);
-                // explicit from(task) escape hatch
-                explicitOrder.from(task).start(order.id(), order);
-                return Decision.success();
-            })
-            .build();
+        io.github.khopland.varde.BatchHandler<Order> batchHandler = tasks -> {
+            java.util.Map<Long, Decision> out = new java.util.LinkedHashMap<>();
+            for (var task : tasks) {
+                io.github.khopland.varde.TopicScope.run(task, () -> {
+                    Order order = task.payload();
+                    // sameKey uses task.identifier()
+                    processOrder.sameKey(order);
+                    // explicit from(task) escape hatch
+                    explicitOrder.from(task).start(order.id(), order);
+                    out.put(task.id(), Decision.success());
+                });
+            }
+            return out;
+        };
 
-        try (VardeBinding wf1 = processOrder.handle((flow, order) -> new Receipt(order.id(), "via-pipeline"));
+        try (VardeBinding wf1 = processOrder.handle((flow, order) -> new Receipt(order.id(), "via-batch"));
              VardeBinding wf2 = explicitOrder.handle((flow, order) -> new Receipt(order.id(), "via-from"));
-             VardeBinding pipeBinding = batchTopic.handleBatch(pipeline)) {
+             VardeBinding pipeBinding = batchTopic.handleBatch(batchHandler)) {
 
             batchTopic.push("ord-99", new Order("ord-99", 777));
             ext.tester().drain(batchTopic.ref());
@@ -293,7 +295,7 @@ class WorkflowHandleAndBridgingTest {
             assertThat(tester.drive(r1)).isEqualTo(RunStatus.COMPLETED);
             assertThat(tester.drive(r2)).isEqualTo(RunStatus.COMPLETED);
 
-            assertThat(r1.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-99", "via-pipeline")));
+            assertThat(r1.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-99", "via-batch")));
             assertThat(r2.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-99", "via-from")));
         }
     }
@@ -305,7 +307,7 @@ class WorkflowHandleAndBridgingTest {
     @Test
     void flowPushToTopicKeyTopicAndTopicFamilyIsExactlyOnceAcrossCrashReplay() {
         Topic<ShipmentRequest> shipments = ext.varde().topic("shipments", ShipmentRequest.class);
-        KeyTopic auditKeys = ext.varde().keyTopic("audit-keys");
+        Topic<Void> auditKeys = ext.varde().keyTopic("audit-keys");
         TopicFamily<Year, Order> archive = ext.varde().yearlyTopic("order-archive", Order.class)
             .keys(Year.of(2026));
         Workflow<Order, Receipt> checkout = flows.workflow("checkout", Order.class, Receipt.class);
@@ -394,9 +396,9 @@ class WorkflowHandleAndBridgingTest {
     private Lineage driverTaskLineage(String driverTopic, String identifier) throws Exception {
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement(
-                 "SELECT b.parent_id, b.root_id FROM varde.task_body b "
-                     + "JOIN varde.topic t ON t.id = b.topic_id "
-                     + "WHERE t.name = ? AND b.identifier = ?")) {
+                 "SELECT q.parent_id, q.root_id FROM varde.run_queue q "
+                     + "JOIN varde.topic t ON t.id = q.topic_id "
+                     + "WHERE t.name = ? AND q.identifier = ?")) {
             ps.setString(1, driverTopic);
             ps.setString(2, identifier);
             try (ResultSet rs = ps.executeQuery()) {

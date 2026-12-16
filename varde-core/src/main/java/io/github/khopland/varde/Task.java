@@ -4,6 +4,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
 
@@ -123,26 +125,45 @@ public interface Task<T> {
     }
 
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#APPEND}. */
-    default void push(KeyTopic topic, String identifier) {
+    default void push(Topic<Void> topic, String identifier) {
         java.util.Objects.requireNonNull(topic, "topic").from(this).push(identifier);
     }
 
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#REPLACE}. */
-    default void replace(KeyTopic topic, String identifier) {
+    default void replace(Topic<Void> topic, String identifier) {
         java.util.Objects.requireNonNull(topic, "topic").from(this).replace(identifier);
     }
 
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */
-    default void coalesce(KeyTopic topic, String identifier) {
+    default void coalesce(Topic<Void> topic, String identifier) {
         java.util.Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier);
+    }
+
+    /**
+     * Returns the {@link BatchContext} bound to {@code type} for this task's claimed batch.
+     *
+     * @throws IllegalStateException if no {@link BatchContextRegistration} bound {@code type} for this topic
+     */
+    default <C> C context(Class<C> type) {
+        Objects.requireNonNull(type, "type");
+        return findContext(type).orElseThrow(() -> new IllegalStateException(
+            "No BatchContext bound for " + type.getName() + " on topic '" + topic() + "'"));
+    }
+
+    /**
+     * Returns the {@link BatchContext} bound to {@code type} for this task's claimed batch, or
+     * empty if none is registered.
+     */
+    default <C> Optional<C> findContext(Class<C> type) {
+        Objects.requireNonNull(type, "type");
+        return Optional.empty();
     }
 
     /**
      * Opens this task's observer scope (trace span, MDC, ...) on the current thread, the same scope
      * the engine opens around a single-task handler. A {@link BatchHandler} that works on its tasks
      * one by one, possibly on threads of its own, can open it around each task's work so logs and
-     * spans carry that task's context. {@link io.github.khopland.varde.steps.Pipeline} does this for
-     * every {@code withEach} step.
+     * spans carry that task's context.
      *
      * <p>Tasks the engine did not claim (test doubles, wrappers) return {@link VardeObserver.Scope#NOOP}.
      * Close the scope on the thread that opened it.

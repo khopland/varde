@@ -1,0 +1,85 @@
+package io.github.khopland.varde;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Per-batch lifecycle plugin exposed to {@link TaskHandler} and {@link BatchHandler} executions via
+ * {@link Task#context(Class)}.
+ *
+ * <p>A {@code BatchContext} is created once per claimed batch by a {@link BatchContextRegistration},
+ * bound to every task in that batch before handlers run, and asked to post-process the batch via
+ * {@link #apply(List, Map)} after handlers produce their decisions and before Varde commits them.
+ *
+ * <p>Typical uses:
+ * <ul>
+ *   <li>Read-only producer helpers that prefetch or share a per-batch lookup cache across tasks
+ *       (leave {@link #apply} as the default no-op).</li>
+ *   <li>Staged write or publication helpers where task handlers record intent per task and
+ *       {@link #apply} sends one batched HTTP/RPC call or registers {@link Task#onCommit} hooks
+ *       only for tasks whose decision is {@link Decision.Success}.</li>
+ * </ul>
+ *
+ * <p>When used with a {@link TaskHandler} whose topic has {@code batchSize > 1}, tasks in the same
+ * claimed batch execute concurrently on virtual threads, so any mutable state staged in the context
+ * must be thread-safe (for example a {@link java.util.concurrent.ConcurrentHashMap}).
+ */
+public interface BatchContext extends AutoCloseable {
+
+    /**
+     * Post-processes the batch after all handlers have finished and before Varde commits decisions.
+     *
+     * <p>Use {@link #succeeded(List, Map)} to filter to tasks that should trigger side effects.
+     * Returning a non-empty map merges each entry into the batch decisions via
+     * {@link Decision#merge(Decision, Decision)}; returning {@code Map.of()} leaves decisions
+     * unchanged. Implementations may also register {@link Task#onCommit(CommitHook)} hooks or stage
+     * downstream {@link Task#push} calls on tasks in the batch.
+     *
+     * @param tasks runnable tasks in the claimed batch, in claim order
+     * @param decisions unmodifiable map of task id to current decision
+     * @return optional decision overrides keyed by task id
+     */
+    default Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) throws Exception {
+        return Map.of();
+    }
+
+    /**
+     * Optional hook executed on Varde's completion {@link java.sql.Connection} for the tasks
+     * committing as {@link Decision.Success} in this transaction.
+     *
+     * <p>Return {@code null} (the default) when no database work is needed on commit so Varde keeps
+     * its single-statement auto-commit fast path. When a batch commit falls back to per-task
+     * commits, this is called once per committing task with a single-element list.
+     */
+    default @Nullable CommitHook onCommit(List<? extends Task<?>> succeeded) {
+        return null;
+    }
+
+    /**
+     * Releases any batch-local resources. Always called in reverse registration order after the
+     * batch commits or fails, even if a handler, {@link #apply}, or {@link #onCommit} threw.
+     */
+    @Override
+    default void close() {}
+
+    /**
+     * Returns the tasks in {@code tasks} whose current decision in {@code decisions} is
+     * {@link Decision.Success}, preserving batch order.
+     */
+    static List<Task<?>> succeeded(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) {
+        Objects.requireNonNull(tasks, "tasks");
+        Objects.requireNonNull(decisions, "decisions");
+        List<Task<?>> out = new ArrayList<>(tasks.size());
+        for (Task<?> task : tasks) {
+            if (decisions.get(task.id()) instanceof Decision.Success) {
+                out.add(task);
+            }
+        }
+        return Collections.unmodifiableList(out);
+    }
+}

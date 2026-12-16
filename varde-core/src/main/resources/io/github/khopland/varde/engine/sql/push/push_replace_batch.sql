@@ -1,6 +1,9 @@
 WITH ctx AS (
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-           COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
+           COALESCE(t.ordering = 1, false) AS is_singular,
+           COALESCE(t.cancelled_retention_days > 0, false) AS record_cancelled
+    FROM (SELECT 1) _
+    LEFT JOIN varde.topic t ON t.id = ?
 ),
 items AS MATERIALIZED (
     SELECT
@@ -49,36 +52,32 @@ superseded AS (
     DELETE FROM varde.run_queue q
     WHERE q.ctid = ANY (ARRAY(SELECT sl.tid FROM superseded_lock sl))
       AND q.state IN (0, 2)
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins_superseded AS (
     INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
-    SELECT s.task_id, s.created_at, (SELECT ts_now FROM ctx), s.topic_id, s.identifier, 2, s.claims, s.failures
+    SELECT s.task_id, s.created_at, (SELECT ts_now FROM ctx), s.topic_id, s.identifier, 2, s.claims, s.failures,
+           s.content_type, s.payload, s.headers, s.system_meta, s.parent_id, s.root_id
     FROM superseded s
+    WHERE (SELECT record_cancelled FROM ctx)
 ),
 %s,
-ins_body AS (
-    INSERT INTO varde.task_body (
-        id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-        parent_id, root_id
-    )
-    SELECT i.id, i.created_at, ?, i.identifier, i.content_type, i.payload, i.headers, i.system_meta,
-           i.parent_id, i.root_id
-    FROM items i
-    RETURNING id
-),
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
-        dedup_key, coalescable, state, priority, run_at, expires_at
+        dedup_key, coalescable, state, priority, run_at, expires_at,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
     SELECT
         i.id, i.created_at, ?, i.lane_shard, i.identifier,
         NULL, false,
         CASE WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
-        i.priority, i.run_at, i.expires_at
+        i.priority, i.run_at, i.expires_at,
+        i.content_type, i.payload, i.headers, i.system_meta, i.parent_id, i.root_id
     FROM items i
     RETURNING task_id
 )

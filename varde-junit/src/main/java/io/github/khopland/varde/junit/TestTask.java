@@ -6,9 +6,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -23,13 +25,11 @@ import io.github.khopland.varde.TopicRef;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A {@link Task} made in a test, for calling a handler, a
- * {@link io.github.khopland.varde.steps.Pipeline} or one of its steps with no database.
+ * A {@link Task} made in a test, for calling a handler directly with no database.
  *
  * <pre>{@code
- * var tasks = List.of(TestTask.of("order-1", order1), TestTask.of("order-2", order2));
- * var result = pipeline.run(tasks);
- * assertThat(result.decision(tasks.get(1))).isEqualTo(Decision.filtered("no customer"));
+ * var task = TestTask.of("order-1", order1).withContext(BillingConsumer.class, billing);
+ * assertThat(handler.handle(task)).isEqualTo(Decision.success());
  * }</pre>
  *
  * <p>Each task gets an id of its own unless {@link #withId} sets one. The {@code with...}
@@ -55,6 +55,7 @@ public final class TestTask<T> implements Task<T> {
     private final @Nullable Long parentId;
     private final @Nullable Long rootId;
     private final InstantSource clock;
+    private final Map<Class<?>, Object> contexts;
 
     private final List<CommitHook> commitHooks = new CopyOnWriteArrayList<>();
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
@@ -76,7 +77,8 @@ public final class TestTask<T> implements Task<T> {
         @Nullable Long parentId,
         @Nullable Long rootId,
         Instant deadline,
-        InstantSource clock
+        InstantSource clock,
+        Map<Class<?>, Object> contexts
     ) {
         this.id = id;
         this.topic = topic;
@@ -90,6 +92,7 @@ public final class TestTask<T> implements Task<T> {
         this.rootId = rootId;
         this.deadline = new AtomicReference<>(deadline);
         this.clock = clock;
+        this.contexts = Map.copyOf(contexts);
     }
 
     /** A task on topic {@code "test"}. */
@@ -97,7 +100,8 @@ public final class TestTask<T> implements Task<T> {
         Instant now = InstantSource.system().instant();
         return new TestTask<>(
             IDS.incrementAndGet(), "test", Objects.requireNonNull(identifier, "identifier"), payload,
-            Map.of(), 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE), InstantSource.system());
+            Map.of(), 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE),
+            InstantSource.system(), Map.of());
     }
 
     /** A task on this topic. */
@@ -107,17 +111,17 @@ public final class TestTask<T> implements Task<T> {
 
     public TestTask<T> withId(long id) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get(), clock);
+            createdAt, parentId, rootId, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withTopic(String topic) {
         return new TestTask<>(id, Objects.requireNonNull(topic, "topic"), identifier, payload, headers,
-            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock);
+            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withHeaders(Map<String, String> headers) {
         return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"),
-            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock);
+            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock, contexts);
     }
 
     /** As if the task had failed this many times before; the claim token follows. */
@@ -126,22 +130,22 @@ public final class TestTask<T> implements Task<T> {
             throw new IllegalArgumentException("failures must be >= 0");
         }
         return new TestTask<>(id, topic, identifier, payload, headers, failures, failures + 1,
-            createdAt, parentId, rootId, deadline.get(), clock);
+            createdAt, parentId, rootId, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withCreatedAt(Instant createdAt) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            Objects.requireNonNull(createdAt, "createdAt"), parentId, rootId, deadline.get(), clock);
+            Objects.requireNonNull(createdAt, "createdAt"), parentId, rootId, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get(), clock);
+            createdAt, parentId, rootId, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withDeadline(Instant deadline) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, Objects.requireNonNull(deadline, "deadline"), clock);
+            createdAt, parentId, rootId, Objects.requireNonNull(deadline, "deadline"), clock, contexts);
     }
 
     /**
@@ -150,7 +154,17 @@ public final class TestTask<T> implements Task<T> {
      */
     public TestTask<T> withClock(InstantSource clock) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get(), Objects.requireNonNull(clock, "clock"));
+            createdAt, parentId, rootId, deadline.get(), Objects.requireNonNull(clock, "clock"), contexts);
+    }
+
+    /** Binds a batch context instance retrievable via {@link #context(Class)} and {@link #findContext(Class)}. */
+    public <C> TestTask<T> withContext(Class<? super C> type, C context) {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(context, "context");
+        Map<Class<?>, Object> next = new HashMap<>(contexts);
+        next.put(type, context);
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
+            createdAt, parentId, rootId, deadline.get(), clock, next);
     }
 
     /** Makes {@link #isCancelRequested()} true, as an operator's cancel would. */
@@ -257,6 +271,13 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public boolean isCancelRequested() {
         return cancelRequested;
+    }
+
+    @Override
+    public <C> Optional<C> findContext(Class<C> type) {
+        Objects.requireNonNull(type, "type");
+        Object ctx = contexts.get(type);
+        return ctx != null ? Optional.of(type.cast(ctx)) : Optional.empty();
     }
 
     @Override

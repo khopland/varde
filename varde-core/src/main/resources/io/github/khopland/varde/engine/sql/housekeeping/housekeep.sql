@@ -35,14 +35,19 @@ expired AS (
     DELETE FROM varde.run_queue q
     WHERE q.ctid = ANY (ARRAY(SELECT x.tid FROM ttl x))
       AND q.state IN (0, 2)
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 expired_out AS (
     INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
-    SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, 3, e.claims, e.failures
+    SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, 3, e.claims, e.failures,
+           e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id
     FROM expired e
+    JOIN varde.topic t ON t.id = e.topic_id
+    WHERE t.expired_retention_days > 0
     RETURNING topic_id
 ),
 %s,
@@ -87,7 +92,7 @@ misaligned_fifo AS (
         LIMIT ?
         FOR UPDATE SKIP LOCKED
     ) m
-    WHERE t.ordering IN (0, 2)
+    WHERE t.ordering = 0
     LIMIT ?
 ),
 repaired_singular AS (
@@ -125,14 +130,14 @@ dead_agg AS (
 SELECT
     ((SELECT count(*) FROM promoted)
      + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int
-                                            AS promoted,
-    (SELECT count(*) FROM expired_out)::int AS expired,
+                                        AS promoted,
+    (SELECT count(*) FROM expired)::int AS expired,
     ARRAY(
         SELECT p.topic_id FROM promoted p
-        UNION SELECT e.topic_id FROM expired_out e
+        UNION SELECT e.topic_id FROM expired e
         UNION SELECT r.topic_id FROM repaired_singular r
         UNION SELECT r.topic_id FROM repaired_fifo r
-    )                                       AS woken,
+    )                                   AS woken,
     da.ids                                  AS dead_ids,
     da.claims                               AS dead_claims,
     da.crash                                AS dead_crash,

@@ -17,7 +17,7 @@ public interface VardeObserver {
 
     /**
      * Captures engine-level context (e.g. W3C {@code traceparent}) at push time to persist in
-     * {@code task_body.system_meta}.
+     * {@code run_queue.system_meta}.
      */
     default Map<String, String> captureSystemMeta(String topic) {
         return Map.of();
@@ -36,8 +36,8 @@ public interface VardeObserver {
      * the {@code system_meta} of {@code tasks.get(i)}.
      *
      * <p>The tasks may come from different producers, so there is no single parent trace. A batch
-     * handler (or {@link io.github.khopland.varde.steps.Pipeline}) that works on one task at a time
-     * can open that task's own scope with {@link Task#openScope()}.
+     * handler that works on one task at a time can open that task's own scope with
+     * {@link Task#openScope()}.
      */
     default Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
         return Scope.NOOP;

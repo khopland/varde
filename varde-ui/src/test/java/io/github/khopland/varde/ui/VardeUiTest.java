@@ -14,15 +14,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopic;
-import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdminObserver;
 import io.github.khopland.varde.VardeBinding;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -38,11 +37,9 @@ class VardeUiTest {
 
     private final AtomicBoolean failOnce = new AtomicBoolean(true);
     private final List<String> handled = new CopyOnWriteArrayList<>();
-    private final List<VardeAdminObserver.Event> adminEvents = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
-        .adminObserver(adminEvents::add)
         .topic(UI_TOPIC, TopicOptions.builder()
             .retryPolicy(RetryPolicy.none())
             .concurrency(1)
@@ -333,48 +330,18 @@ class VardeUiTest {
     }
 
     @Test
-    void propagatesResolvedActorToAdminObserverOnPostMutations() throws Exception {
-        adminEvents.clear();
-        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
-            .port(0)
-            .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
-            .actorResolver(ex -> ex.getRequestHeaders().getFirst("X-Operator"))
-            .build()) {
-            ui.start();
-            String base = "http://127.0.0.1:" + ui.port();
-            HttpClient client = HttpClient.newHttpClient();
-
-            HttpResponse<String> paused = client.send(
-                HttpRequest.newBuilder(URI.create(base + "/api/topics/ui+orders/pause"))
-                    .header("Authorization", "Bearer secret")
-                    .header("X-Varde-Csrf", "1")
-                    .header("X-Operator", "operator-ida")
-                    .POST(HttpRequest.BodyPublishers.noBody())
-                    .build(),
-                HttpResponse.BodyHandlers.ofString()
-            );
-            assertThat(paused.statusCode()).isEqualTo(200);
-            assertThat(adminEvents).hasSize(1);
-            assertThat(adminEvents.getFirst().actor()).isEqualTo("operator-ida");
-            assertThat(adminEvents.getFirst().action()).isEqualTo(VardeAdminObserver.Action.PAUSE);
-            assertThat(adminEvents.getFirst().topic()).isEqualTo("ui+orders");
-            assertThat(adminEvents.getFirst().affected()).isEqualTo(1);
-        }
-    }
-
-    @Test
     void exposesRuntimeMountedTopicsAndTopicFamiliesWithActivationEndpoints() throws Exception {
-        KeyTopic runtimeTopic = ext.varde().keyTopic("ui-runtime-topic", TopicOptions.builder()
+        Topic<Void> runtimeTopic = ext.varde().keyTopic("ui-runtime-topic", TopicOptions.builder()
             .concurrency(1)
             .pollInterval(Duration.ofMillis(20))
             .build());
-        KeyTopicFamily<Year> yearly = ext.varde().yearlyKeyTopic("ui-billing")
+        TopicFamily<Year, Void> yearly = ext.varde().yearlyKeyTopic("ui-billing")
             .options(TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build())
             .keys(Year.of(2025));
         List<String> processed = new CopyOnWriteArrayList<>();
 
         try (VardeBinding _ = VardeBinding.of(
-            runtimeTopic.handle(id -> Decision.success()),
+            runtimeTopic.handleKey(id -> Decision.success()),
             yearly.handle((year, task) -> {
                 processed.add(year + ":" + task.identifier());
                 return Decision.success();

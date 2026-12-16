@@ -252,7 +252,7 @@ final class SweepScenario {
     private static void vacuumAnalyze(VardeBenchmark.BenchDb db) throws SQLException {
         try (Connection c = db.raw().getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(true);
-            st.execute("VACUUM (ANALYZE) varde.run_queue, varde.task_body");
+            st.execute("VACUUM (ANALYZE) varde.run_queue");
         }
     }
 

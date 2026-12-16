@@ -68,7 +68,7 @@ final class AdminStore {
 
     /**
      * Revives dead letters as fresh ready tasks in one statement: each gets a new task id (assigned in ascending
-     * original task-id order), a new {@code task_body} with {@code revived_from}, and elevated priority 1 so it runs
+     * original task-id order), {@code revived_from} in system metadata, and elevated priority 1 so it runs
      * ahead of tasks queued behind it.
      */
     TopicEffect reviveDeadLetters(Connection conn, AdminTarget target) throws SQLException {
@@ -79,7 +79,6 @@ final class AdminStore {
         List<Object> params = new ArrayList<>();
         String targetSql = target.deadLetterSql(conn, params);
         String sql = Sql.load("admin/revive_dead_letters").formatted(targetSql, BatchSql.deadLetterMoved("del", true));
-        params.add(ts);
         params.add(ts);
         params.add(ts);
         return executeTopicEffect(conn, sql, params);
@@ -117,48 +116,33 @@ final class AdminStore {
         byte @Nullable [] payload,
         Instant now
     ) throws SQLException {
-        long newId;
-        try (PreparedStatement ps = conn.prepareStatement("SELECT nextval('varde.task_id_seq')");
-             ResultSet rs = ps.executeQuery()) {
-            rs.next();
-            newId = rs.getLong(1);
-        }
-
-        String insertBody = Sql.load("admin/revive_edited_insert_body");
         Timestamp ts = Timestamp.from(now);
-        try (PreparedStatement ps = conn.prepareStatement(insertBody)) {
-            ps.setLong(1, newId);
-            ps.setTimestamp(2, ts);
-            ps.setShort(3, row.topicId());
-            ps.setString(4, row.identifier());
-            ps.setString(5, contentType);
-            if (payload != null) {
-                ps.setBytes(6, payload);
-            } else {
-                ps.setNull(6, Types.BINARY);
-            }
-            ps.setString(7, row.headersJson());
-            ps.setString(8, row.systemMetaJson());
-            ps.setLong(9, row.taskId());
-            setNullableLong(ps, 10, row.parentId());
-            setNullableLong(ps, 11, row.rootId());
-            ps.executeUpdate();
-        }
-
         // Elevated priority (1) so revived dead letters run ahead of tasks queued behind them
         String insertQueue = Sql.load("admin/revive_edited_insert_queue");
         try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
-            ps.setLong(1, newId);
-            ps.setTimestamp(2, ts);
+            ps.setTimestamp(1, ts);
+            ps.setShort(2, row.topicId());
             ps.setShort(3, row.topicId());
-            ps.setShort(4, row.topicId());
+            ps.setString(4, row.identifier());
             ps.setString(5, row.identifier());
-            ps.setString(6, row.identifier());
-            ps.setTimestamp(7, ts);
-            setNullableLong(ps, 8, row.batchId());
-            ps.executeUpdate();
+            ps.setTimestamp(6, ts);
+            setNullableLong(ps, 7, row.batchId());
+            ps.setString(8, contentType);
+            if (payload != null) {
+                ps.setBytes(9, payload);
+            } else {
+                ps.setNull(9, Types.BINARY);
+            }
+            ps.setString(10, row.headersJson());
+            ps.setString(11, row.systemMetaJson());
+            ps.setLong(12, row.taskId());
+            setNullableLong(ps, 13, row.parentId());
+            setNullableLong(ps, 14, row.rootId());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
         }
-        return newId;
     }
 
     TopicEffect discardDeadLetters(Connection conn, AdminTarget target) throws SQLException {
@@ -326,7 +310,7 @@ final class AdminStore {
                 + "; delete them before deleting the topic");
         }
 
-        // Dead letters carry their own payload copy; their original task_body rows go in the same statement.
+        // Delete all dead letters for the topic in one statement.
         String deleteDeadSql = Sql.load("admin/drop_topic_delete_dead");
         long deadLetters;
         try (PreparedStatement ps = conn.prepareStatement(deleteDeadSql)) {
@@ -412,10 +396,9 @@ final class AdminStore {
         params.add(taskId);
         params.add(Timestamp.from(completedAt));
         List<Replayed> replayed = replay(conn, """
-            SELECT o.task_id, o.topic_id, o.identifier, b.content_type, b.payload,
-                   b.headers, b.system_meta, b.root_id
+            SELECT o.task_id, o.topic_id, o.identifier, o.content_type, o.payload,
+                   o.headers, o.system_meta, o.root_id
             FROM varde.task_outcome o
-            JOIN varde.task_body b ON b.created_at = o.created_at AND b.id = o.task_id
             WHERE o.task_id = ? AND o.completed_at = ?""", params);
         return replayed.isEmpty()
             ? Optional.empty()
@@ -429,7 +412,7 @@ final class AdminStore {
     }
 
     /**
-     * Re-pushes finished tasks from their retained {@code task_body} in one statement: each gets a new task id (in
+     * Re-pushes finished tasks from their retained {@code task_outcome} in one statement: each gets a new task id (in
      * ascending original task-id order) with {@code parent_id} = the original, {@code root_id} kept or set to the
      * original, and {@code replayed_from} in its system metadata.
      */
@@ -437,7 +420,6 @@ final class AdminStore {
         Timestamp ts = Timestamp.from(clock.txNow(conn));
         String sql = Sql.load("admin/replay").formatted(targetSql);
         List<Object> all = new ArrayList<>(params);
-        all.add(ts);
         all.add(ts);
         all.add(ts);
         List<Replayed> out = new ArrayList<>();

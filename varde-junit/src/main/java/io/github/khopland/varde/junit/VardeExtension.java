@@ -8,7 +8,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
@@ -94,6 +94,7 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
             .migrateSchema(migrate)
             .managePartitions(false)
             .clockOffsetSupplier(clock)
+            .defaultRetention(Retention.allOutcomes(Duration.ofDays(7)))
             .heartbeatInterval(Duration.ofMillis(200))
             .nodeLease(Duration.ofSeconds(2));
         for (Consumer<Varde.Builder> c : customizers) {
@@ -183,11 +184,6 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
 
     /** Convenience overload of {@link #awaitIdle(TopicRef, Duration)} for a bound {@link Topic} handle. */
     public void awaitIdle(Topic<?> topic, Duration timeout) {
-        awaitIdle(Objects.requireNonNull(topic, "topic").ref(), timeout);
-    }
-
-    /** Convenience overload of {@link #awaitIdle(TopicRef, Duration)} for a bound {@link KeyTopic} handle. */
-    public void awaitIdle(KeyTopic topic, Duration timeout) {
         awaitIdle(Objects.requireNonNull(topic, "topic").ref(), timeout);
     }
 

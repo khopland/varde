@@ -68,29 +68,18 @@ class PlanAuditTest {
             // Seed 1500 tasks per topic so Postgres planner sees realistic ready-vs-active ratios
             try (Statement st = conn.createStatement()) {
                 st.execute("""
-                    INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), now(), %d, 'f-' || g, 'text', '\\x616263'::bytea
+                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload)
+                    SELECT nextval('varde.task_id_seq'), now(), %d, NULL, 'f-' || g, 0, now(), 'text', '\\x616263'::bytea
                     FROM generate_series(1, 1500) g
-                    """.formatted(fifoTopic));
-                st.execute("""
-                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, NULL, identifier, 0, created_at
-                    FROM varde.task_body WHERE topic_id = %d
                     """.formatted(fifoTopic));
 
                 st.execute("""
-                    INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), now(), %d, 's-' || g, 'text', '\\x616263'::bytea
+                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload)
+                    SELECT nextval('varde.task_id_seq'), now(), %d, (hashtext('s-' || g) & 63)::smallint, 's-' || g, 0, now(), 'text', '\\x616263'::bytea
                     FROM generate_series(1, 1500) g
-                    """.formatted(singularTopic));
-                st.execute("""
-                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at)
-                    SELECT id, created_at, topic_id, (hashtext(identifier) & 63)::smallint, identifier, 0, created_at
-                    FROM varde.task_body WHERE topic_id = %d
                     """.formatted(singularTopic));
 
                 st.execute("ANALYZE varde.run_queue");
-                st.execute("ANALYZE varde.task_body");
             }
 
             long lastFifoId = 0;
@@ -120,14 +109,12 @@ class PlanAuditTest {
                     WHERE task_id IN (SELECT task_id FROM varde.run_queue WHERE topic_id = %d AND state = 0 LIMIT 5)
                     """.formatted(fifoTopic));
                 st.execute("VACUUM ANALYZE varde.run_queue");
-                st.execute("ANALYZE varde.task_body");
                 st.execute("SET plan_cache_mode = 'force_generic_plan'");
             }
 
             String fifoPlan = explain(conn, """
-                SELECT q.task_id, b.payload
+                SELECT q.task_id, q.payload
                 FROM varde.run_queue q
-                JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
                 WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL AND q.cancel_requested_at IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
@@ -198,7 +185,7 @@ class PlanAuditTest {
             assertThat(singularPlan).contains("run_queue_lane_wait_idx");
             assertThat(singularPlan).doesNotContain("Seq Scan on run_queue");
 
-            // Admin queuedTasks keyset paging: both filtered and unfiltered stay O(limit) on run_queue_topic_state_id_idx
+            // Admin queuedTasks keyset paging uses run_queue_pkey without Seq Scan
             String queuedFilteredPlan = explain(conn, """
                 SELECT q.task_id
                 FROM varde.run_queue q
@@ -206,7 +193,7 @@ class PlanAuditTest {
                 ORDER BY q.task_id ASC
                 LIMIT 25
                 """, fifoTopic);
-            assertThat(queuedFilteredPlan).contains("run_queue_topic_state_id_idx");
+            assertThat(queuedFilteredPlan).contains("run_queue_pkey");
             assertThat(queuedFilteredPlan).doesNotContain("Seq Scan on run_queue");
 
             String queuedAllStatesPlan = explain(conn, """
@@ -221,7 +208,7 @@ class PlanAuditTest {
                 ORDER BY q.task_id ASC
                 LIMIT 25
                 """, fifoTopic, fifoTopic, fifoTopic);
-            assertThat(queuedAllStatesPlan).contains("run_queue_topic_state_id_idx");
+            assertThat(queuedAllStatesPlan).contains("run_queue_pkey");
             assertThat(queuedAllStatesPlan).doesNotContain("Seq Scan on run_queue");
 
             // Dedup lookup and failBatch lock must use partial unique / PK indexes with no Seq Scan

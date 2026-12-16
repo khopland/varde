@@ -28,14 +28,15 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchDraft;
 import io.github.khopland.varde.BatchResult;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
@@ -43,7 +44,6 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdminObserver;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
@@ -87,7 +87,6 @@ public final class VardeEngine implements Varde {
     final boolean processingEnabled;
     final List<Pattern> includeTopicPatterns;
     final List<Pattern> excludeTopicPatterns;
-    final UnaryOperator<TopicRegistration<?>> batchContextBinder;
     final Set<String> enabledWorkerTopics = ConcurrentHashMap.newKeySet();
     final Map<String, TopicOptions> activeWorkerTopicOptions = new ConcurrentHashMap<>();
     final Duration heartbeatInterval;
@@ -103,14 +102,13 @@ public final class VardeEngine implements Varde {
     /** False when no observer is configured, so the hot path builds no {@link TaskEvent}s. */
     @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
     final boolean eventsEnabled;
-    final VardeAdminObserver adminObserver;
-    final boolean adminAuditEnabled;
-    final Supplier<@Nullable String> adminActorResolver;
     final List<TopicExtension> extensions;
+    final List<BatchContextRegistration<?>> batchContexts;
     /** Push interceptors per topic name, resolved on the first push to that topic. */
     final Map<String, List<PushInterceptor>> pushInterceptorsByTopic = new ConcurrentHashMap<>();
     final List<TopicExtension> startedExtensions = new CopyOnWriteArrayList<>();
     final PayloadCodecs codecs;
+    final Retention defaultRetention;
     final PostgresProtocol protocol;
     final EngineTestHooks testHooks;
     final EngineHealth healthReporter;
@@ -183,7 +181,6 @@ public final class VardeEngine implements Varde {
         boolean processingEnabled,
         List<Pattern> includeTopicPatterns,
         List<Pattern> excludeTopicPatterns,
-        UnaryOperator<TopicRegistration<?>> batchContextBinder,
         Duration heartbeatInterval,
         Duration nodeLease,
         Duration nodeRetention,
@@ -193,14 +190,15 @@ public final class VardeEngine implements Varde {
         TransactionBinding transactionBinding,
         Supplier<Duration> clockOffsetSupplier,
         VardeObserver observer,
-        VardeAdminObserver adminObserver,
-        Supplier<@Nullable String> adminActorResolver,
         List<TopicExtension> extensions,
+        List<BatchContextRegistration<?>> batchContexts,
         PayloadCodecs codecs,
         List<TopicRegistration<?>> initialRegistrations,
+        Retention defaultRetention,
         SqlSchema schema
     ) {
         this.schema = schema;
+        this.defaultRetention = Objects.requireNonNull(defaultRetention, "defaultRetention");
         this.testHooks = new EngineTestHooks(this);
         this.healthReporter = new EngineHealth(this);
         this.lifecycle = new EngineLifecycle(this);
@@ -220,7 +218,6 @@ public final class VardeEngine implements Varde {
         this.processingEnabled = processingEnabled;
         this.includeTopicPatterns = includeTopicPatterns;
         this.excludeTopicPatterns = excludeTopicPatterns;
-        this.batchContextBinder = batchContextBinder;
         this.heartbeatInterval = heartbeatInterval;
         this.nodeLease = nodeLease;
         this.nodeRetention = nodeRetention;
@@ -232,16 +229,23 @@ public final class VardeEngine implements Varde {
         this.clockOffsetSupplier = clockOffsetSupplier;
         this.observer = observer;
         this.eventsEnabled = !isNoop(observer);
-        this.adminObserver = adminObserver;
-        this.adminAuditEnabled = !isNoop(adminObserver);
-        this.adminActorResolver = adminActorResolver;
         this.extensions = extensions;
+        this.batchContexts = batchContexts;
         this.codecs = codecs;
         this.protocol = new PostgresProtocol(clockOffsetSupplier);
         this.batchStore = new BatchStore(new DbClock(clockOffsetSupplier));
         for (TopicRegistration<?> reg : initialRegistrations) {
             lifecycle.registerInMemory(reg);
         }
+    }
+
+    @SuppressWarnings("ReferenceEquality") // Retention.defaults() is a singleton sentinel for unset retention
+    <T> TopicRegistration<T> applyDefaultRetention(TopicRegistration<T> reg) {
+        TopicOptions opts = reg.options();
+        if (opts == null || defaultRetention == Retention.defaults() || opts.retention() != Retention.defaults()) {
+            return reg;
+        }
+        return reg.withOptions(opts.toBuilder().retention(defaultRetention).build());
     }
 
     @Override
@@ -849,11 +853,6 @@ public final class VardeEngine implements Varde {
         return observer == VardeObserver.NOOP;
     }
 
-    @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
-    static boolean isNoop(VardeAdminObserver observer) {
-        return observer == VardeAdminObserver.NOOP;
-    }
-
     /** Listener notified after a push transaction commits (used by {@code VardeTester}). */
     @FunctionalInterface
     public interface PushCaptureListener {
@@ -865,17 +864,6 @@ public final class VardeEngine implements Varde {
 
     void emit(TaskEvent event) {
         safeObserve(() -> observer.onEvent(event));
-    }
-
-    void emitAdmin(VardeAdminObserver.Event event) {
-        try {
-            adminObserver.onAdminAction(event);
-        } catch (Throwable t) {
-            if (EngineSupport.isFatalError(t)) {
-                throw (Error) t;
-            }
-            log.warn("Admin observer callback failed: {}", t.getMessage());
-        }
     }
 
     void wakeTopic(short topicId) {

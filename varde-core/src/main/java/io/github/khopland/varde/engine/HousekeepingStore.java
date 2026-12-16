@@ -182,31 +182,15 @@ final class HousekeepingStore {
 
         int total = 0;
         String deleteOutcomesSql = Sql.load("housekeeping/purge_short_retention_delete_outcomes");
-        String deleteBodiesSql = Sql.load("housekeeping/purge_short_retention_delete_bodies");
 
         for (ShortRetention sr : shortRetentions) {
             Instant cutoff = now.minus(java.time.Duration.ofDays(sr.retentionDays()));
-            List<Long> ids = new ArrayList<>();
-            List<Timestamp> createdAts = new ArrayList<>();
             try (PreparedStatement ps = conn.prepareStatement(deleteOutcomesSql)) {
                 ps.setShort(1, sr.topicId());
                 ps.setShort(2, sr.outcome());
                 ps.setTimestamp(3, Timestamp.from(cutoff));
                 ps.setInt(4, limit);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        ids.add(rs.getLong(1));
-                        createdAts.add(rs.getTimestamp(2));
-                    }
-                }
-            }
-            if (!ids.isEmpty()) {
-                try (PreparedStatement ps = conn.prepareStatement(deleteBodiesSql)) {
-                    ps.setArray(1, conn.createArrayOf("bigint", ids.toArray(Long[]::new)));
-                    ps.setArray(2, conn.createArrayOf("timestamptz", createdAts.toArray(Timestamp[]::new)));
-                    ps.executeUpdate();
-                }
-                total += ids.size();
+                total += ps.executeUpdate();
             }
         }
         return total;
@@ -216,8 +200,8 @@ final class HousekeepingStore {
 
     /**
      * Deletes up to {@code limit} dead letters per topic that died longer ago than the topic's dead-letter
-     * retention (topics without one keep theirs), with their original {@code task_body} rows. No outcome row
-     * is written. On a {@code SINGULAR} topic with {@code blockLaneOnDeadLetter}, this unblocks the key.
+     * retention (topics without one keep theirs). No outcome row is written. On a {@code SINGULAR} topic with
+     * {@code blockLaneOnDeadLetter}, this unblocks the key.
      */
     int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 4)");

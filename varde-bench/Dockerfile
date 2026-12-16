@@ -3,7 +3,7 @@
 #
 #   docker build -t varde-bench varde-bench
 #   docker run --rm varde-bench --scenario=cost --jdbc-url=jdbc:postgresql://db:5432/varde_bench --user=... --out=/results/x
-FROM eclipse-temurin:25-jre
+FROM eclipse-temurin:25_36-jre
 
 ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.source="https://github.com/khopland/varde" \

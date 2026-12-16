@@ -44,27 +44,19 @@ item AS MATERIALIZED (
         )                                                                                    AS expires_at
     FROM ctx, p
 ),
-ins_body AS (
-    INSERT INTO varde.task_body (
-        id, created_at, topic_id, identifier, content_type, payload, headers, system_meta,
-        parent_id, root_id
-    )
-    SELECT id, created_at, ?, identifier, content_type, payload, headers, system_meta,
-           parent_id, root_id
-    FROM item
-    RETURNING id
-),
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
-        dedup_key, coalescable, state, priority, run_at, expires_at, batch_id
+        dedup_key, coalescable, state, priority, run_at, expires_at, batch_id,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
     SELECT
         id, created_at, ?, lane_shard, identifier,
         NULL, false,
         CASE WHEN ?::boolean THEN 3::smallint WHEN run_at <= created_at THEN 0::smallint ELSE 2::smallint END,
-        priority, run_at, expires_at, ?::bigint
+        priority, run_at, expires_at, ?::bigint,
+        content_type, payload, headers, system_meta, parent_id, root_id
     FROM item
     RETURNING task_id
 )
-SELECT id FROM item
+SELECT task_id FROM ins_queue

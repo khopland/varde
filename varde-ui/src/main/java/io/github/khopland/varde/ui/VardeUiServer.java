@@ -25,7 +25,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
@@ -76,7 +75,6 @@ public final class VardeUiServer implements AutoCloseable {
     private final boolean configuredIsLoopback;
     private final int configuredPort;
     private final @Nullable Predicate<HttpExchange> authorizer;
-    private final Function<HttpExchange, @Nullable String> actorResolver;
     private final Semaphore inFlightRequests;
     private final byte[] indexHtml;
     private final boolean hasModernBundle;
@@ -96,7 +94,6 @@ public final class VardeUiServer implements AutoCloseable {
         this.configuredIsLoopback = UiHttp.isLoopbackHost(b.host);
         this.configuredPort = b.port;
         this.authorizer = b.authorizer;
-        this.actorResolver = b.actorResolver;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
         byte[] modernIndex = UiHttp.loadResourceOrNull(STATIC_PREFIX + "/index.html");
         if (modernIndex != null) {
@@ -520,13 +517,8 @@ public final class VardeUiServer implements AutoCloseable {
         return false;
     }
 
-    private VardeAdmin adminFor(HttpExchange ex) {
-        String actor = actorResolver.apply(ex);
-        return actor != null ? varde.admin().withActor(actor) : varde.admin();
-    }
-
     private boolean handlePost(HttpExchange ex, String path) throws IOException {
-        VardeAdmin admin = adminFor(ex);
+        VardeAdmin admin = varde.admin();
         // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
         // the request until it returns 0
         String bulkReviveTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters/revive");
@@ -955,8 +947,6 @@ public final class VardeUiServer implements AutoCloseable {
         private String host = "127.0.0.1";
         private int port = 8085;
         private @Nullable Predicate<HttpExchange> authorizer;
-        private Function<HttpExchange, @Nullable String> actorResolver =
-            ex -> ex.getPrincipal() != null ? ex.getPrincipal().getUsername() : null;
         private int maxConcurrentRequests = 8;
 
         private Builder(Varde varde, DataSource dataSource) {
@@ -987,16 +977,6 @@ public final class VardeUiServer implements AutoCloseable {
 
         public Builder authorizer(Predicate<HttpExchange> authorizer) {
             this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
-            return this;
-        }
-
-        /**
-         * Extracts the actor identity passed to
-         * {@link io.github.khopland.varde.VardeAdmin#withActor(String)} on mutating
-         * {@code POST /api/*} requests. Defaults to {@code HttpExchange.getPrincipal().getUsername()}.
-         */
-        public Builder actorResolver(Function<HttpExchange, @Nullable String> actorResolver) {
-            this.actorResolver = Objects.requireNonNull(actorResolver, "actorResolver");
             return this;
         }
 

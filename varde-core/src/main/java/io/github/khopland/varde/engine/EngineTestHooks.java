@@ -88,8 +88,8 @@ public final class EngineTestHooks {
     }
 
     /**
-     * Test hook: deletes every task in {@code run_queue}, {@code dead_letter}, {@code task_outcome}
-     * and {@code task_body}, and resumes paused topics. Topics and nodes are kept. Callers must hold
+     * Test hook: deletes every task in {@code run_queue}, {@code dead_letter}, and {@code task_outcome},
+     * and resumes paused topics. Topics and nodes are kept. Callers must hold
      * every topic and wait for {@link #isQuiescent()} first so no worker is mid-claim or mid-commit.
      */
     public void purgeTaskStateForTests() {
@@ -99,7 +99,6 @@ public final class EngineTestHooks {
                 st.execute("DELETE FROM varde.dead_letter");
                 st.execute("DELETE FROM varde.task_outcome");
                 st.execute("DELETE FROM varde.task_attempt_error");
-                st.execute("DELETE FROM varde.task_body");
                 st.execute("DELETE FROM varde.batch");
                 return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
             }
@@ -269,12 +268,11 @@ public final class EngineTestHooks {
     public List<VardeAdmin.TaskSummary> lineage(long rootTaskId) {
         return engine.tx.inTransaction(engine.dataSource, conn -> {
             try (var ps = conn.prepareStatement("""
-                SELECT v.id, v.topic, v.identifier, v.state, v.claims, v.failures, b.parent_id, b.root_id,
-                       v.created_at, v.completed_at, v.last_error, v.progress, v.progress_message
-                FROM varde.task_body b
-                JOIN varde.task_view v ON v.id = b.id
-                WHERE b.id = ? OR b.root_id = ?
-                ORDER BY b.id
+                SELECT id, topic, identifier, state, claims, failures, parent_id, root_id,
+                       created_at, completed_at, last_error, progress, progress_message
+                FROM varde.task_view
+                WHERE id = ? OR root_id = ?
+                ORDER BY id
                 """)) {
                 ps.setLong(1, rootTaskId);
                 ps.setLong(2, rootTaskId);

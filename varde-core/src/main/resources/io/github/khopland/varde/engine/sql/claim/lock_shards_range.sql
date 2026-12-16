@@ -1,7 +1,12 @@
-WITH locked_shards AS MATERIALIZED (
-    SELECT g.o AS off, sh.s AS lane_shard
+WITH ts AS (
+    SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
+),
+locked_shards AS MATERIALIZED (
+    SELECT g.o AS off, ss.ctid AS tid, ss.lane_shard
     FROM generate_series(?, 63) AS g(o)
     CROSS JOIN LATERAL (SELECT ((? + g.o) & 63)::smallint AS s) AS sh
+    JOIN varde.singular_shard ss
+      ON ss.topic_id = ? AND ss.lane_shard = sh.s
     CROSS JOIN LATERAL (
         SELECT 1 AS has_work
         FROM varde.run_queue q
@@ -12,12 +17,18 @@ WITH locked_shards AS MATERIALIZED (
         ORDER BY q.priority DESC, q.task_id ASC
         LIMIT 1
     ) w
-    WHERE CASE
-        WHEN w.has_work = 1 THEN pg_try_advisory_xact_lock(1001, ? | sh.s::int)
-        ELSE false
-    END
+    WHERE w.has_work = 1
     LIMIT ?
+    FOR UPDATE OF ss SKIP LOCKED
+),
+upd_shards AS (
+    UPDATE varde.singular_shard ss
+    SET node_id     = ?,
+        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds'
+    FROM locked_shards ls
+    WHERE ss.ctid = ls.tid
+    RETURNING ls.off, ss.lane_shard
 )
 SELECT
-    COALESCE((SELECT array_agg(ls.lane_shard ORDER BY ls.off) FROM locked_shards ls), '{}'::smallint[]) AS shards,
-    COALESCE((SELECT max(ls.off) FROM locked_shards ls), -1) AS last_off
+    COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,
+    COALESCE((SELECT max(us.off) FROM upd_shards us), -1) AS last_off

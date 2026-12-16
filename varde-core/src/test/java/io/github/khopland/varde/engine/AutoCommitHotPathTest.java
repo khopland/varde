@@ -126,8 +126,8 @@ class AutoCommitHotPathTest {
             List<ClaimedRow> next = protocol.completeAndClaimFifoSingleStatement(conn, node, healthy, healthyClaims, topic, 10);
             assertThat(next).isNotNull();
             assertThat(next).extracting(ClaimedRow::taskId).containsExactlyElementsOf(ready);
-            assertThat(outcomeOf(conn, ids[0])).isEqualTo((short) 1);
-            assertThat(outcomeOf(conn, ids[2])).isEqualTo((short) 1);
+            assertThat(outcomeCount(conn, ids[0])).isZero();
+            assertThat(outcomeCount(conn, ids[2])).isZero();
             assertThat(queueStateOf(conn, ids[0])).isNull();
             assertThat(queueStateOf(conn, ids[1])).isEqualTo((short) 1);
             assertThat(queueStateOf(conn, cancelReq)).isNull();
@@ -157,7 +157,7 @@ class AutoCommitHotPathTest {
             PostgresProtocol fresh = PostgresProtocol.create(() -> Duration.ZERO);
             assertThat(fresh.completeAndClaimFifoSingleStatement(
                 conn, node, new long[] { row.taskId() }, new int[] { row.claimToken() }, topic, 5)).isNull();
-            assertThat(outcomeOf(conn, row.taskId())).isEqualTo((short) 1);
+            assertThat(queueStateOf(conn, row.taskId())).isNull();
             assertThat(activeCount(conn, topic)).isZero();
         }
     }
@@ -271,19 +271,139 @@ class AutoCommitHotPathTest {
 
             awaitCondition(() -> handled.get() == 5 && countRows("SELECT count(*) FROM varde.run_queue q "
                 + "JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic.name() + "'") == 0);
-            awaitCondition(() -> countRows("SELECT count(*) FROM varde.task_outcome o "
-                + "JOIN varde.topic t ON t.id = o.topic_id WHERE t.name = '" + topic.name() + "'") == 5);
+            assertThat(countRows("SELECT count(*) FROM varde.task_outcome o "
+                + "JOIN varde.topic t ON t.id = o.topic_id WHERE t.name = '" + topic.name() + "'")).isZero();
         } finally {
             engine.close();
         }
 
-        // The partial batch was completed by the auto-committed E1 statement (no completeBatch + claim pair)
-        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO).autoCommit());
-        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT).autoCommit());
+        // The partial batch was completed by the lean auto-committed E1 statement (no completeBatch + claim pair)
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO_LEAN).autoCommit());
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT_LEAN).autoCommit());
         assertThat(log.allExecuted()).noneMatch(AutoCommitHotPathTest::isCompleteBatchSql);
         // No FIFO claim / E1 statement ever paid an explicit COMMIT
         for (List<String> tx : log.committedTxs()) {
             assertThat(tx).doesNotContain(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO).autoCommit(), HotPlan.pin(TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT).autoCommit());
+        }
+    }
+
+    @Test
+    void autoCommittedSingularCompleteAndClaimWithOneFencedTaskWritesNothing() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+        try (Connection conn = ds.getConnection()) {
+            assertThat(conn.getAutoCommit()).isTrue();
+            short topic = protocol.ensureTopic(conn, "ac-fence-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long node = protocol.registerNode(conn, "ac-fence-sing-node", Duration.ofSeconds(60));
+
+            protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2"), item("k3")));
+            List<ClaimedRow> active = protocol.claimSingularSingleStatement(conn, topic, node, 3, 0);
+            assertThat(active).isNotNull().hasSize(3);
+            long[] ids = active.stream().mapToLong(ClaimedRow::taskId).toArray();
+            int[] claims = active.stream().mapToInt(ClaimedRow::claimToken).toArray();
+
+            // Ready follow-up work for the same identifiers and a new one
+            List<Long> ready = protocol.pushBatch(conn, topic, List.of(item("k1"), item("k4")))
+                .stream().map(PushResult::taskId).toList();
+
+            // Fence 1 of the 3 tasks
+            exec(conn, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + ids[1]);
+
+            assertThatThrownBy(() -> protocol.completeAndClaimSingularSingleStatement(conn, node, ids, claims, topic, 10, 0))
+                .isInstanceOf(SQLException.class)
+                .extracting(e -> ((SQLException) e).getSQLState())
+                .isEqualTo(PostgresProtocol.SQLSTATE_FENCED);
+            assertThat(conn.getAutoCommit()).isTrue();
+
+            for (long id : ids) {
+                assertThat(queueStateOf(conn, id)).isEqualTo((short) 1);
+            }
+            for (long id : ready) {
+                assertThat(queueStateOf(conn, id)).isEqualTo((short) 0);
+            }
+
+            // Healthy retry completes both unfenced tasks and claims the next work in 1 auto-commit RTT
+            long[] healthy = { ids[0], ids[2] };
+            int[] healthyClaims = { claims[0], claims[2] };
+            List<ClaimedRow> next = protocol.completeAndClaimSingularSingleStatement(conn, node, healthy, healthyClaims, topic, 10, 0);
+            assertThat(next).isNotNull();
+            assertThat(queueStateOf(conn, ids[0])).isNull();
+            assertThat(queueStateOf(conn, ids[1])).isEqualTo((short) 1);
+            assertThat(queueStateOf(conn, ids[2])).isNull();
+        }
+    }
+
+    @Test
+    void singularWorkerRunsAutoCommitClaimAndCompleteWithoutExplicitCommits() throws Exception {
+        TopicRef<String> topic = TopicRef.of("ac-worker-singular", String.class);
+        SqlLog log = new SqlLog();
+        AtomicInteger handled = new AtomicInteger();
+        Varde engine = Varde.builder(log.wrap(ds))
+            .nodeName("ac-worker-sing-node")
+            .migrateSchema(false)
+            .managePartitions(false)
+            .listenNotifications(false)
+            .topic(topic, TopicOptions.builder()
+                .ordering(Ordering.SINGULAR)
+                .concurrency(1)
+                .batchSize(5)
+                .pollInterval(Duration.ofMillis(25))
+                .build(), task -> {
+                handled.incrementAndGet();
+                return Decision.success();
+            })
+            .build();
+        engine.start();
+        try {
+            engine.admin().pause(topic);
+            List<TaskDraft<String>> drafts = new ArrayList<>();
+            for (int i = 0; i < 15; i++) {
+                drafts.add(TaskDraft.of(topic, "sk-" + i, "v"));
+            }
+            engine.pushAll(drafts);
+            log.reset();
+            engine.admin().resume(topic);
+
+            awaitCondition(() -> handled.get() == 15 && countRows("SELECT count(*) FROM varde.run_queue q "
+                + "JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic.name() + "'") == 0);
+        } finally {
+            engine.close();
+        }
+
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_NO_DL).autoCommit());
+        assertThat(log.autoCommitted()).contains(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL).autoCommit());
+        assertThat(log.allExecuted()).noneMatch(AutoCommitHotPathTest::isCompleteBatchSql);
+    }
+
+    @Test
+    void singularShardLeasesRecoverAfterClockJumpAndExternalExpiry() throws Exception {
+        var offset = new java.util.concurrent.atomic.AtomicReference<>(Duration.ZERO);
+        PostgresProtocol protocol = PostgresProtocol.create(offset::get);
+        try (Connection conn = ds.getConnection()) {
+            assertThat(conn.getAutoCommit()).isTrue();
+            short topic = protocol.ensureTopic(
+                conn, "ac-singular-lease-recover", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long node = protocol.registerNode(conn, "ac-singular-lease-node", Duration.ofHours(2));
+
+            // Acquire shard lease and claim initial task
+            protocol.pushBatch(conn, topic, List.of(item("k-1")));
+            List<ClaimedRow> first = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0);
+            assertThat(first).hasSize(1);
+            protocol.completeBatch(conn, node,
+                new long[] { first.getFirst().taskId() }, new int[] { first.getFirst().claimToken() });
+
+            // 1. Virtual clock jump past the 30s shard lease TTL while JVM nanoTime barely moved
+            offset.set(Duration.ofMinutes(6));
+            protocol.pushBatch(conn, topic, List.of(item("k-1")));
+            List<ClaimedRow> afterJump = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0);
+            assertThat(afterJump).hasSize(1);
+            protocol.completeBatch(conn, node,
+                new long[] { afterJump.getFirst().taskId() }, new int[] { afterJump.getFirst().claimToken() });
+
+            // 2. External lease expiry behind JVM's back (simulating a GC pause) must not skip the shard
+            exec(conn, "UPDATE varde.singular_shard SET lease_until = now() - interval '1 hour' WHERE topic_id = " + topic);
+            protocol.pushBatch(conn, topic, List.of(item("k-1")));
+            List<ClaimedRow> afterExpiry = protocol.claimSingularSingleStatement(conn, topic, node, 5, 0);
+            assertThat(afterExpiry).hasSize(1);
         }
     }
 
@@ -380,7 +500,7 @@ class AutoCommitHotPathTest {
 
             try (Connection conn = ds.getConnection();
                  PreparedStatement ps = conn.prepareStatement(
-                     "SELECT count(DISTINCT system_meta::text), min(system_meta->>'trace') FROM varde.task_body WHERE id = ANY(?)")) {
+                     "SELECT count(DISTINCT system_meta::text), min(system_meta->>'trace') FROM varde.run_queue WHERE task_id = ANY(?)")) {
                 ps.setArray(1, conn.createArrayOf("bigint", res.stream().map(PushResult::taskId).toArray(Long[]::new)));
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();
@@ -423,7 +543,7 @@ class AutoCommitHotPathTest {
                     conn, node,
                     new long[] {next.getFirst().taskId()},
                     new int[] {next.getFirst().claimToken()},
-                    new short[] {topic},
+                    new short[] {0},
                     new String[] {"boom"},
                     new Long[] {null}
                 );

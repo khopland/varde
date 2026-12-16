@@ -502,17 +502,9 @@ final class AdminQueries {
 
     List<VardeAdmin.TaskSummary> lineage(Connection conn, long taskId, int limit) throws SQLException {
         long rootId;
-        String findRootSql = """
-            SELECT id, root_id FROM (
-                SELECT id, root_id FROM varde.task_body WHERE id = ?
-                UNION ALL
-                SELECT task_id AS id, root_id FROM varde.dead_letter WHERE task_id = ?
-            ) src
-            LIMIT 1
-            """;
+        String findRootSql = "SELECT id, root_id FROM varde.task_view WHERE id = ? LIMIT 1";
         try (PreparedStatement ps = conn.prepareStatement(findRootSql)) {
             ps.setLong(1, taskId);
-            ps.setLong(2, taskId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return List.of();
@@ -522,31 +514,18 @@ final class AdminQueries {
             }
         }
         String sql = """
-            WITH members AS (
-                SELECT id, parent_id, root_id
-                FROM varde.task_body
-                WHERE id = ? OR root_id = ?
-                UNION
-                SELECT task_id AS id, parent_id, root_id
-                FROM varde.dead_letter
-                WHERE task_id = ? OR root_id = ?
-            )
-            SELECT v.id, v.topic, v.identifier, v.state, v.claims, v.failures,
-                   COALESCE(v.parent_id, m.parent_id) AS parent_id,
-                   COALESCE(v.root_id, m.root_id) AS root_id,
-                   v.created_at, v.completed_at, v.last_error, v.progress, v.progress_message
-            FROM members m
-            JOIN varde.task_view v ON v.id = m.id
-            ORDER BY v.id ASC
+            SELECT id, topic, identifier, state, claims, failures,
+                   parent_id, root_id, created_at, completed_at, last_error, progress, progress_message
+            FROM varde.task_view
+            WHERE id = ? OR root_id = ?
+            ORDER BY id ASC
             LIMIT ?
             """;
         List<VardeAdmin.TaskSummary> out = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, rootId);
             ps.setLong(2, rootId);
-            ps.setLong(3, rootId);
-            ps.setLong(4, rootId);
-            ps.setInt(5, limit);
+            ps.setInt(3, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(readTaskSummary(rs));

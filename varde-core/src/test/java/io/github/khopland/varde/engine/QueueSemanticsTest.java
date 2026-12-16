@@ -168,79 +168,6 @@ class QueueSemanticsTest {
         }
     }
 
-    @Test
-    void lifoClaimsNewestFirstRespectsPriorityAndSupportsFusedCompleteAndClaim() throws Exception {
-        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-        try (Connection conn = ds.getConnection()) {
-            long nodeId = protocol.registerNode(conn, "lifo-node", Duration.ofMinutes(5));
-            short topic = protocol.ensureTopic(conn, "lifo-basic", TopicOptions.builder().ordering(Ordering.LIFO).build());
-
-            long t1 = protocol.pushBatch(conn, topic, List.of(encoded("id-1", "p1", Insertion.APPEND, null, (short) 0))).getFirst().taskId();
-            long t2 = protocol.pushBatch(conn, topic, List.of(encoded("id-2", "p2", Insertion.APPEND, null, (short) 0))).getFirst().taskId();
-            long t3 = protocol.pushBatch(conn, topic, List.of(encoded("id-3", "p3", Insertion.APPEND, null, (short) 0))).getFirst().taskId();
-            long hi = protocol.pushBatch(conn, topic, List.of(encoded("id-hi", "hi", Insertion.APPEND, null, (short) 5))).getFirst().taskId();
-
-            // First claim (limit 2): priority 5 first, then newest normal (t3)
-            List<ClaimedRow> batch1 = protocol.claim(conn, topic, nodeId, 2, 0);
-            assertThat(batch1).extracting(ClaimedRow::taskId).containsExactly(hi, t3);
-
-            // Fused completeAndClaim on LIFO: completes batch1 and claims t2, t1 in LIFO order
-            long[] doneIds = {hi, t3};
-            int[] doneClaims = {batch1.get(0).claimToken(), batch1.get(1).claimToken()};
-            List<ClaimedRow> batch2 = protocol.completeAndClaim(conn, nodeId, doneIds, doneClaims, topic, 2, 0);
-            assertThat(batch2).extracting(ClaimedRow::taskId).containsExactly(t2, t1);
-
-            // Dynamic ordering switch: LIFO -> FIFO -> LIFO
-            protocol.ensureTopic(conn, "lifo-basic", TopicOptions.builder().ordering(Ordering.FIFO).settingsVersion(1).build());
-            long f1 = protocol.pushBatch(conn, topic, List.of(encoded("f1", "f1", Insertion.APPEND, null))).getFirst().taskId();
-            long f2 = protocol.pushBatch(conn, topic, List.of(encoded("f2", "f2", Insertion.APPEND, null))).getFirst().taskId();
-            List<ClaimedRow> fifoBatch = protocol.claim(conn, topic, nodeId, 1, 0);
-            assertThat(fifoBatch).extracting(ClaimedRow::taskId).containsExactly(f1);
-
-            protocol.ensureTopic(conn, "lifo-basic", TopicOptions.builder().ordering(Ordering.LIFO).settingsVersion(2).build());
-            long l3 = protocol.pushBatch(conn, topic, List.of(encoded("l3", "l3", Insertion.APPEND, null))).getFirst().taskId();
-            List<ClaimedRow> lifoAgain = protocol.claim(conn, topic, nodeId, 1, 0);
-            assertThat(lifoAgain).extracting(ClaimedRow::taskId).containsExactly(l3);
-            List<ClaimedRow> remaining = protocol.claim(conn, topic, nodeId, 1, 0);
-            assertThat(remaining).extracting(ClaimedRow::taskId).containsExactly(f2);
-        }
-    }
-
-    @Test
-    void lifoEndToEndEngineProcessesNewestFirst() throws Exception {
-        TopicRef<String> topic = TopicRef.of("lifo-e2e", String.class);
-        List<String> processed = new ArrayList<>();
-        CountDownLatch done = new CountDownLatch(3);
-
-        try (Varde varde = Varde.builder(ds)
-            .nodeName("lifo-e2e")
-            .migrateSchema(false)
-            .managePartitions(false)
-            .listenNotifications(false)
-            .topic(topic, TopicOptions.builder()
-                .ordering(Ordering.LIFO)
-                .batchSize(1)
-                .concurrency(1)
-                .pollInterval(Duration.ofMillis(20))
-                .build(), task -> {
-                synchronized (processed) {
-                    processed.add(task.payload());
-                }
-                done.countDown();
-                return Decision.success();
-            })
-            .build()) {
-
-            varde.push(TaskDraft.of(topic, "a", "first"));
-            varde.push(TaskDraft.of(topic, "b", "second"));
-            varde.push(TaskDraft.of(topic, "c", "third"));
-
-            varde.start();
-            assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(processed).containsExactly("third", "second", "first");
-        }
-    }
-
     private static EncodedPush encoded(String identifier, String payload, Insertion insertion, Long delayMicros) {
         return encoded(identifier, payload, insertion, delayMicros, (short) 0);
     }
@@ -276,7 +203,7 @@ class QueueSemanticsTest {
     }
 
     private static String payloadOf(Connection conn, long taskId) throws Exception {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT payload FROM varde.task_body WHERE id = ?")) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT payload FROM varde.run_queue WHERE task_id = ?")) {
             ps.setLong(1, taskId);
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();

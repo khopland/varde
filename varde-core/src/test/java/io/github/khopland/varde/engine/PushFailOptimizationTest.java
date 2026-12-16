@@ -90,17 +90,11 @@ class PushFailOptimizationTest {
 
             try (Statement st = conn.createStatement()) {
                 st.execute("""
-                    INSERT INTO varde.task_body (id, created_at, topic_id, identifier, content_type, payload)
-                    SELECT nextval('varde.task_id_seq'), now(), %d, 'p-' || g, 'text', '\\x6162'::bytea
+                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, dedup_key, state, run_at, content_type, payload)
+                    SELECT nextval('varde.task_id_seq'), now(), %d, (hashtext('p-' || g) & 63)::smallint, 'p-' || g, 'dk-' || g, 0, now(), 'text', '\\x6162'::bytea
                     FROM generate_series(1, 1000) g
                     """.formatted(topic));
-                st.execute("""
-                    INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, dedup_key, state, run_at)
-                    SELECT id, created_at, topic_id, (hashtext(identifier) & 63)::smallint, identifier, 'dk-' || id, 0, created_at
-                    FROM varde.task_body WHERE topic_id = %d
-                    """.formatted(topic));
                 st.execute("VACUUM ANALYZE varde.run_queue");
-                st.execute("ANALYZE varde.task_body");
                 st.execute("SET plan_cache_mode = 'force_generic_plan'");
             }
 
@@ -126,7 +120,6 @@ class PushFailOptimizationTest {
                     ps.setArray(15, conn.createArrayOf("bigint", new Long[] { null }));
                     ps.setShort(16, topic);
                     ps.setShort(17, topic);
-                    ps.setShort(18, topic);
                     dedupPlan = readPlan(ps);
                 }
                 assertThat(dedupPlan)
@@ -222,13 +215,12 @@ class PushFailOptimizationTest {
 
             // Verify state=2 (delayed), priority=3, expires_at = created_at + 120s, run_at = created_at + 60s
             try (PreparedStatement ps = raw.prepareStatement("""
-                SELECT q.state, q.priority,
-                       extract(epoch FROM (q.run_at - q.created_at))::int,
-                       extract(epoch FROM (q.expires_at - q.created_at))::int,
-                       b.parent_id, b.root_id
-                FROM varde.run_queue q
-                JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
-                WHERE q.task_id = ?
+                SELECT state, priority,
+                       extract(epoch FROM (run_at - created_at))::int,
+                       extract(epoch FROM (expires_at - created_at))::int,
+                       parent_id, root_id
+                FROM varde.run_queue
+                WHERE task_id = ?
                 """)) {
                 ps.setLong(1, res.getFirst().taskId());
                 try (ResultSet rs = ps.executeQuery()) {
@@ -328,13 +320,12 @@ class PushFailOptimizationTest {
 
             // Check k-new: maxPriority=5, minDelay=5s (state=2), latest payload="n3", headers={"n":"3"}, ttl=90s, parentId=30, rootId=2
             try (PreparedStatement ps = raw.prepareStatement("""
-                SELECT q.state, q.priority,
-                       extract(epoch FROM (q.run_at - q.created_at))::int,
-                       extract(epoch FROM (q.expires_at - q.created_at))::int,
-                       b.payload, b.headers::text, b.system_meta::text, b.parent_id, b.root_id
-                FROM varde.run_queue q
-                JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
-                WHERE q.task_id = ?
+                SELECT state, priority,
+                       extract(epoch FROM (run_at - created_at))::int,
+                       extract(epoch FROM (expires_at - created_at))::int,
+                       payload, headers::text, system_meta::text, parent_id, root_id
+                FROM varde.run_queue
+                WHERE task_id = ?
                 """)) {
                 ps.setLong(1, newId);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -353,10 +344,9 @@ class PushFailOptimizationTest {
 
             // Check k-existing: state=0 (promoted by immediate draft), maxPriority=4, payload="e2", preserved parentId=10, rootId=1
             try (PreparedStatement ps = raw.prepareStatement("""
-                SELECT q.state, q.priority, b.payload, b.parent_id, b.root_id
-                FROM varde.run_queue q
-                JOIN varde.task_body b ON b.created_at = q.created_at AND b.id = q.task_id
-                WHERE q.task_id = ?
+                SELECT state, priority, payload, parent_id, root_id
+                FROM varde.run_queue
+                WHERE task_id = ?
                 """)) {
                 ps.setLong(1, existingId);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -543,7 +533,7 @@ class PushFailOptimizationTest {
         Map<String, Long> parentIdByKey = new HashMap<>();
 
         DataSource spyDs = sqlCountingDataSource(ds, sql -> {
-            if (sql.contains("INSERT INTO varde.task_body") && sql.contains("INSERT INTO varde.run_queue")) {
+            if (sql.contains("INSERT INTO varde.run_queue")) {
                 childPushSqlCount.incrementAndGet();
             }
         });
@@ -583,6 +573,7 @@ class PushFailOptimizationTest {
             .topic(childTopic, TopicOptions.builder()
                 .concurrency(batchCount)
                 .batchSize(batchCount)
+                .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .pollInterval(Duration.ofMillis(20))
                 .build(), task -> {
                 allChildrenDone.countDown();
@@ -621,27 +612,35 @@ class PushFailOptimizationTest {
             assertThat(observedChildPushes.get()).isEqualTo(batchCount);
             assertThat(capturedChildIds).hasSize(batchCount);
 
-            // Verify every child task_body has its exact distinct parent_id, root_id, and system_meta
-            try (Connection conn = ds.getConnection();
-                 PreparedStatement ps = conn.prepareStatement("""
-                     SELECT identifier, parent_id, root_id, system_meta::text
-                     FROM varde.task_body
-                     WHERE id = ANY(?)
-                     """)) {
-                ps.setArray(1, conn.createArrayOf("bigint", capturedChildIds.toArray(Long[]::new)));
-                int verified = 0;
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        String ident = rs.getString(1);
-                        long expectedParent = parentIdByKey.get(ident);
-                        assertThat(rs.getLong(2)).isEqualTo(expectedParent);
-                        assertThat(rs.getLong(3)).isEqualTo(expectedParent);
-                        assertThat(rs.getString(4)).contains(childTopic.name());
-                        verified++;
+            // Verify every child outcome has its exact distinct parent_id, root_id, and system_meta
+            long outcomeDeadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            int verified = 0;
+            while (System.nanoTime() < outcomeDeadline) {
+                verified = 0;
+                try (Connection conn = ds.getConnection();
+                     PreparedStatement ps = conn.prepareStatement("""
+                         SELECT identifier, parent_id, root_id, system_meta::text
+                         FROM varde.task_outcome
+                         WHERE task_id = ANY(?)
+                         """)) {
+                    ps.setArray(1, conn.createArrayOf("bigint", capturedChildIds.toArray(Long[]::new)));
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String ident = rs.getString(1);
+                            long expectedParent = parentIdByKey.get(ident);
+                            assertThat(rs.getLong(2)).isEqualTo(expectedParent);
+                            assertThat(rs.getLong(3)).isEqualTo(expectedParent);
+                            assertThat(rs.getString(4)).contains(childTopic.name());
+                            verified++;
+                        }
                     }
                 }
-                assertThat(verified).isEqualTo(batchCount);
+                if (verified == batchCount) {
+                    break;
+                }
+                Thread.sleep(20);
             }
+            assertThat(verified).isEqualTo(batchCount);
         } finally {
             engine.close();
         }
@@ -669,7 +668,7 @@ class PushFailOptimizationTest {
     }
 
     private static String payloadOf(Connection conn, long taskId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT payload FROM varde.task_body WHERE id = ?")) {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT payload FROM varde.run_queue WHERE task_id = ?")) {
             ps.setLong(1, taskId);
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();

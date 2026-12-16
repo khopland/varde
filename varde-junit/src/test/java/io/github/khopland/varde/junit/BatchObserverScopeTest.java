@@ -12,10 +12,9 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeObserver;
-import io.github.khopland.varde.steps.Mode;
-import io.github.khopland.varde.steps.Pipeline;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -74,16 +73,21 @@ class BatchObserverScopeTest {
         }
     };
 
-    private final Pipeline<String> pipeline = Pipeline.<String>builder()
-        .withEach(Mode.PARALLEL, (task, s) -> {
-            seenInSteps.add(task.identifier() + "=" + current.get());
-            return Decision.success();
-        })
-        .withEach(Mode.SEQUENTIAL, (task, s) -> {
-            seenInSteps.add(task.identifier() + "~" + current.get());
-            return Decision.success();
-        })
-        .build();
+    private final BatchHandler<String> perTaskScopedBatch = tasks -> {
+        for (Task<String> task : tasks) {
+            try (VardeObserver.Scope _ = task.openScope()) {
+                seenInSteps.add(task.identifier() + "=" + current.get());
+            }
+        }
+        Map<Long, Decision> out = new LinkedHashMap<>();
+        for (Task<String> task : tasks) {
+            try (VardeObserver.Scope _ = task.openScope()) {
+                seenInSteps.add(task.identifier() + "~" + current.get());
+                out.put(task.id(), Decision.success());
+            }
+        }
+        return out;
+    };
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
@@ -97,7 +101,7 @@ class BatchObserverScopeTest {
             }
             return out;
         })
-        .topicBatch(PIPE, TopicOptions.builder().batchSize(10).pollInterval(Duration.ofMillis(20)).build(), pipeline));
+        .topicBatch(PIPE, TopicOptions.builder().batchSize(10).pollInterval(Duration.ofMillis(20)).build(), perTaskScopedBatch));
 
     private void pushWithReqIds(TopicRef<String> topic, String... identifiers) {
         for (String id : identifiers) {

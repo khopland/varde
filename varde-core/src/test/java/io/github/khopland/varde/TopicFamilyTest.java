@@ -16,8 +16,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.engine.TopicFamilySync;
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.steps.Mode;
-import io.github.khopland.varde.steps.Steps;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -87,7 +85,7 @@ class TopicFamilyTest {
             assertThat(yearly.activeKeys()).containsExactly(Year.of(2025), Year.of(2026));
             assertThat(yearly.activeKeyStrings()).containsExactly("2025", "2026");
 
-            KeyTopicFamily<String> strFamily = varde.keyTopicFamily("tf-str", String.class)
+            TopicFamily<String, Void> strFamily = varde.keyTopicFamily("tf-str", String.class)
                 .naming(k -> "custom/" + k)
                 .options(k -> TopicOptions.builder().concurrency("vip".equals(k) ? 8 : 2).build())
                 .keys("vip", "std");
@@ -124,7 +122,7 @@ class TopicFamilyTest {
     }
 
     @Test
-    void handleBatchAndPipelineWithTopicScopeChainingAcrossYearlyFamilies() throws Exception {
+    void handleBatchAndChainingWithTopicScopeAcrossYearlyFamilies() throws Exception {
         try (Varde varde = newEngine()) {
             varde.start();
 
@@ -132,7 +130,7 @@ class TopicFamilyTest {
                 .options(fastOptions())
                 .keys(Year.of(2025), Year.of(2026));
 
-            KeyTopicFamily<Year> recomputeTopics = varde.yearlyKeyTopic("tf-recompute")
+            TopicFamily<Year, Void> recomputeTopics = varde.yearlyKeyTopic("tf-recompute")
                 .options(fastOptions())
                 .keys(Year.of(2025), Year.of(2026));
 
@@ -149,12 +147,11 @@ class TopicFamilyTest {
             CountDownLatch batchDone = new CountDownLatch(2);
 
             try (VardeBinding binding = VardeBinding.of(
-                computeTopics.handlePipeline((year, p) -> p
-                    .withEach(Mode.PARALLEL, Steps.each((task, _) -> {
-                        // ScopedValue TopicScope is active inside withEach: stages atomically with lineage
-                        recomputeTopics.at(year).push(task.identifier());
-                        return Decision.success();
-                    }))),
+                computeTopics.handle((year, task) -> {
+                    // ScopedValue TopicScope is active inside handle: stages atomically with lineage
+                    recomputeTopics.at(year).push(task.identifier());
+                    return Decision.success();
+                }),
                 recomputeTopics.handle((year, task) -> {
                     chainedTasks.computeIfAbsent(year, _ -> new CopyOnWriteArrayList<>()).add(task.identifier());
                     if (task.parentId() != null) {
@@ -213,7 +210,7 @@ class TopicFamilyTest {
             varde.start();
             VardeEngine engine = (VardeEngine) varde;
 
-            KeyTopicFamily<Year> yearly = varde.yearlyKeyTopic("tf-rt-lifecycle")
+            TopicFamily<Year, Void> yearly = varde.yearlyKeyTopic("tf-rt-lifecycle")
                 .options(TopicOptions.builder()
                     .concurrency(1)
                     .batchSize(1)
@@ -313,7 +310,7 @@ class TopicFamilyTest {
         // First node activates 2026 & 2027, then deactivates 2026
         try (Varde first = newEngine()) {
             first.start();
-            KeyTopicFamily<Year> f1 = first.yearlyKeyTopic(familyName).keys(Year.of(2026));
+            TopicFamily<Year, Void> f1 = first.yearlyKeyTopic(familyName).keys(Year.of(2026));
             try (VardeBinding _ = f1.handleKey((y, id) -> Decision.success())) {
                 f1.activate(Year.of(2027));
                 f1.deactivate(Year.of(2026));
@@ -324,7 +321,7 @@ class TopicFamilyTest {
         // on start(), it must mount 2027 from DB and keep 2026 deactivated!
         try (Varde second = newEngine()) {
             VardeEngine engine = (VardeEngine) second;
-            KeyTopicFamily<Year> f2 = second.yearlyKeyTopic(familyName)
+            TopicFamily<Year, Void> f2 = second.yearlyKeyTopic(familyName)
                 .options(fastOptions())
                 .keys(Year.of(2026));
 
@@ -371,8 +368,8 @@ class TopicFamilyTest {
             awaitTrue(engineB::isListening);
 
             // Node A is producer/controller only (no handler bound); Node B processes the family
-            KeyTopicFamily<Year> familyA = nodeA.yearlyKeyTopic(familyName);
-            KeyTopicFamily<Year> familyB = nodeB.yearlyKeyTopic(familyName)
+            TopicFamily<Year, Void> familyA = nodeA.yearlyKeyTopic(familyName);
+            TopicFamily<Year, Void> familyB = nodeB.yearlyKeyTopic(familyName)
                 .options(TopicOptions.builder()
                     .pollInterval(Duration.ofSeconds(30))
                     .listeningPollInterval(Duration.ofSeconds(30))

@@ -1,15 +1,17 @@
 WITH ts AS (
-    SELECT (now() + (?::bigint * interval '1 microsecond')) AS tx_now
+    SELECT (now() + (?::bigint * interval '1 microsecond')) AS tx_now,
+           (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
 ),
 ctx AS (
     SELECT
         t.ordering,
         t.block_lane_on_dead_letter,
+        (t.succeeded_retention_days > 0) AS record_succeeded,
         (t.paused_at IS NULL AND EXISTS (
             SELECT 1 FROM varde.node n
             WHERE n.id = ?
               AND n.stopped_at IS NULL
-              AND n.expires_at > (clock_timestamp() + (?::bigint * interval '1 microsecond'))
+              AND n.expires_at > (SELECT ts.wall_now FROM ts)
         )) AS can_claim,
         ((SELECT q0.lane_shard FROM varde.run_queue q0
           WHERE q0.topic_id = t.id
@@ -36,22 +38,26 @@ locked AS MATERIALIZED (
 del AS (
     DELETE FROM varde.run_queue q
     WHERE q.ctid = ANY (ARRAY(SELECT l.tid FROM locked l))
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 del_stats AS (
     SELECT count(*)::int AS done_count FROM del
 ),
 ins_done AS (
     INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        content_type, payload, headers, system_meta, parent_id, root_id
     )
     SELECT d.task_id, d.created_at, (SELECT tx_now FROM ts),
-           d.topic_id, d.identifier, 1, d.claims, d.failures
+           d.topic_id, d.identifier, 1, d.claims, d.failures,
+           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
     FROM del d
+    WHERE (SELECT c.record_succeeded FROM ctx c)
 ),
 %s,
 locked_shards AS MATERIALIZED (
-    SELECT g.o AS off, sh.s AS lane_shard
+    SELECT g.o AS off, ss.ctid AS tid, ss.lane_shard
     FROM generate_series(
         0,
         CASE WHEN (SELECT ds.done_count = ? FROM del_stats ds)
@@ -59,6 +65,8 @@ locked_shards AS MATERIALIZED (
              THEN 63 ELSE -1 END
     ) AS g(o)
     CROSS JOIN LATERAL (SELECT ((? + g.o) & 63)::smallint AS s) AS sh
+    JOIN varde.singular_shard ss
+      ON ss.topic_id = ? AND ss.lane_shard = sh.s
     CROSS JOIN LATERAL (
         SELECT 1 AS has_work
         FROM varde.run_queue q
@@ -69,11 +77,17 @@ locked_shards AS MATERIALIZED (
         ORDER BY q.priority DESC, q.task_id ASC
         LIMIT 1
     ) w
-    WHERE CASE
-        WHEN w.has_work = 1 THEN pg_try_advisory_xact_lock(1001, ? | sh.s::int)
-        ELSE false
-    END
+    WHERE w.has_work = 1
     LIMIT ?
+    FOR UPDATE OF ss SKIP LOCKED
+),
+upd_shards AS (
+    UPDATE varde.singular_shard ss
+    SET node_id     = ?,
+        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds'
+    FROM locked_shards ls
+    WHERE ss.ctid = ls.tid
+    RETURNING ls.off, ss.lane_shard
 )
 SELECT
     ds.done_count,
@@ -81,8 +95,9 @@ SELECT
     c.block_lane_on_dead_letter,
     c.can_claim,
     ts.tx_now,
-    COALESCE((SELECT array_agg(ls.lane_shard ORDER BY ls.off) FROM locked_shards ls), '{}'::smallint[]) AS shards,
-    COALESCE((SELECT max(ls.off) FROM locked_shards ls), -1) AS last_off
+    COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,
+    COALESCE((SELECT max(us.off) FROM upd_shards us), -1) AS last_off,
+    COALESCE(c.record_succeeded, false) AS record_succeeded
 FROM del_stats ds
 CROSS JOIN ts
 LEFT JOIN ctx c ON true

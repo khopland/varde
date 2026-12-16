@@ -65,7 +65,7 @@ jobs:
       - name: Warm Maven repository
         if: steps.check-cache.outputs.cache-hit != 'true'
         run: |
-          mvn -B -ntp -T 1C test-compile install -DskipTests
+          mvn -B -ntp -T 1C test-compile install -DskipTests -DskipFrontend=true
           mvn -B -ntp -pl varde-core surefire:test -Dtest=NonExistent -Dsurefire.failIfNoSpecifiedTests=false
           rm -rf ~/.m2/repository/io/github/khopland/varde
       - name: Save Maven cache
@@ -157,6 +157,15 @@ jobs:
           key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             varde-maven-v2-${{ runner.os }}-
+      - name: Cache frontend node_modules
+        id: npm-cache
+        uses: actions/cache@v4
+        with:
+          path: varde-ui/frontend/node_modules
+          key: varde-npm-v1-${{ runner.os }}-${{ hashFiles('varde-ui/frontend/package-lock.json') }}
+      - name: Mark cached node_modules up to date
+        if: steps.npm-cache.outputs.cache-hit == 'true'
+        run: touch varde-ui/frontend/node_modules/.package-lock.json
       - name: Compile and test addon modules
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' test-compile install -DskipTests
@@ -216,7 +225,7 @@ jobs:
           restore-keys: |
             varde-maven-v2-${{ runner.os }}-
       - name: Install all modules (skip tests)
-        run: mvn -B -ntp -T 1C install -DskipTests
+        run: mvn -B -ntp -T 1C install -DskipTests -DskipFrontend=true
       # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
       - name: Check Javadoc
         run: mvn -B -ntp -T 1C -q -Ddoclint=all,-missing javadoc:jar
@@ -272,6 +281,15 @@ jobs:
           key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             varde-maven-v2-${{ runner.os }}-
+      - name: Restore frontend node_modules
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: varde-ui/frontend/node_modules
+          key: varde-npm-v1-${{ runner.os }}-${{ hashFiles('varde-ui/frontend/package-lock.json') }}
+      - name: Mark cached node_modules up to date
+        if: steps.npm-cache.outputs.cache-hit == 'true'
+        run: touch varde-ui/frontend/node_modules/.package-lock.json
       - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/10)
         run: scripts/flake-hunt.sh --fail-fast --fast-compile 1 "${{ needs.prepare.outputs.modules }}" "${{ needs.prepare.outputs.classes }}"
       - name: Upload failing reports

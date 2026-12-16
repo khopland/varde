@@ -93,6 +93,50 @@ public interface Varde extends AutoCloseable {
     /** Administrative and inspection operations. */
     VardeAdmin admin();
 
+    /**
+     * Returns a lightweight executable handle for a typed topic without requiring a handler up front.
+     * Mount a handler separately with {@link Topic#handle(TaskHandler)}, {@link Topic#handleBatch(BatchHandler)},
+     * or {@link Topic#handlePipeline(Consumer)}.
+     */
+    default <T> Topic<T> topic(String name, Class<T> payloadType) {
+        return topic(TopicRef.of(name, payloadType));
+    }
+
+    /** Returns a lightweight executable handle for a typed topic using a {@link TypeRef}. */
+    default <T> Topic<T> topic(String name, TypeRef<T> payloadType) {
+        return topic(TopicRef.of(name, payloadType));
+    }
+
+    /** Returns a lightweight executable handle for an existing {@link TopicRef}. */
+    default <T> Topic<T> topic(TopicRef<T> ref) {
+        return new Topic<>(this, ref, TopicOptions.defaults());
+    }
+
+    /** Returns a lightweight executable handle for a typed topic with default {@link TopicOptions}. */
+    default <T> Topic<T> topic(String name, Class<T> payloadType, TopicOptions options) {
+        return topic(TopicRef.of(name, payloadType), options);
+    }
+
+    /** Returns a lightweight executable handle for a typed topic with default {@link TopicOptions}. */
+    default <T> Topic<T> topic(String name, TypeRef<T> payloadType, TopicOptions options) {
+        return topic(TopicRef.of(name, payloadType), options);
+    }
+
+    /** Returns a lightweight executable handle for an existing {@link TopicRef} with default {@link TopicOptions}. */
+    default <T> Topic<T> topic(TopicRef<T> ref, TopicOptions options) {
+        return new Topic<>(this, ref, options);
+    }
+
+    /** Returns a lightweight executable handle for a payload-less key-only topic. */
+    default KeyTopic keyTopic(String name) {
+        return new KeyTopic(this, TopicRef.of(name, Void.class), TopicOptions.defaults());
+    }
+
+    /** Returns a lightweight executable handle for a payload-less key-only topic with default {@link TopicOptions}. */
+    default KeyTopic keyTopic(String name, TopicOptions options) {
+        return new KeyTopic(this, TopicRef.of(name, Void.class), options);
+    }
+
     /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */
     String schema();
 

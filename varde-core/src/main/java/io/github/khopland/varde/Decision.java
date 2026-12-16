@@ -17,6 +17,50 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
         return SUCCESS;
     }
 
+    /**
+     * Stages a follow-up task on {@code topic} reusing the current {@link TopicScope} task's
+     * identifier and returns {@link #success()}.
+     *
+     * @throws IllegalStateException if called outside an active {@link TopicScope}
+     */
+    static <T> Decision next(Topic<T> topic, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic").sameKey(payload);
+        return SUCCESS;
+    }
+
+    /**
+     * Stages a follow-up task on {@code topic} with {@code identifier} on the current
+     * {@link TopicScope} task and returns {@link #success()}.
+     *
+     * @throws IllegalStateException if called outside an active {@link TopicScope}
+     */
+    static <T> Decision next(Topic<T> topic, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic").from(TopicScope.requireCurrent()).push(identifier, payload);
+        return SUCCESS;
+    }
+
+    /**
+     * Stages a key-only follow-up task on {@code topic} reusing the current {@link TopicScope}
+     * task's identifier and returns {@link #success()}.
+     *
+     * @throws IllegalStateException if called outside an active {@link TopicScope}
+     */
+    static Decision next(KeyTopic topic) {
+        Objects.requireNonNull(topic, "topic").sameKey();
+        return SUCCESS;
+    }
+
+    /**
+     * Stages a key-only follow-up task on {@code topic} with {@code identifier} on the current
+     * {@link TopicScope} task and returns {@link #success()}.
+     *
+     * @throws IllegalStateException if called outside an active {@link TopicScope}
+     */
+    static Decision next(KeyTopic topic, String identifier) {
+        Objects.requireNonNull(topic, "topic").from(TopicScope.requireCurrent()).push(identifier);
+        return SUCCESS;
+    }
+
     static Decision cancelled() {
         return CANCELLED;
     }

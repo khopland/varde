@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 
@@ -132,7 +133,7 @@ final class PipelineExecutor {
                 Decision current = decisionFor(decisions, task);
                 TaskSupplement view = store.unrestrictedTaskView(task.id());
                 try (VardeObserver.Scope _ = task.openScope()) {
-                    hook.run(task, current, view);
+                    TopicScope.run(task, () -> hook.run(task, current, view));
                 } catch (SupplementException e) {
                     throw e;
                 } catch (Exception e) {
@@ -297,7 +298,7 @@ final class PipelineExecutor {
     private static <T> Decision applyEach(PipelineNode.Each<T> each, Task<T> task, SupplementStore store) {
         TaskSupplement view = store.restrictedTaskView(task.id(), each.readable(), each.writable(), each.cacheable());
         try (VardeObserver.Scope _ = task.openScope()) {
-            Decision decision = each.step().apply(task, view);
+            Decision decision = TopicScope.call(task, () -> each.step().apply(task, view));
             if (decision == null) {
                 return Decision.retry(new VardeException("Step returned no decision for task " + task.id()));
             }

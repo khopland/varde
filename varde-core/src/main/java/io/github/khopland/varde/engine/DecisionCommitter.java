@@ -14,6 +14,7 @@ import java.util.function.BiPredicate;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
@@ -286,7 +287,7 @@ final class DecisionCommitter<T> {
                     java.sql.Connection hookConn = SchemaJdbc.unwrap(conn);
                     for (ActiveTaskHandle<T> h : succeededHandles) {
                         for (CommitHook hook : h.commitHooks()) {
-                            hook.onCommit(hookConn);
+                            TopicScope.run(h, () -> hook.onCommit(hookConn));
                         }
                     }
                     engine.pushes.pushStagedBatched(conn, succeededHandles, committedPushes);

@@ -5,13 +5,15 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
 
@@ -26,6 +28,7 @@ import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.feed.source.AckSource;
+import io.github.khopland.varde.feed.source.PartitionedSource;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -62,14 +65,19 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
     private static final Logger log = LoggerFactory.getLogger(VardeFeeds.class);
 
+    private final ReentrantLock feedLock = new ReentrantLock();
     private final Map<String, Feed<?>> feeds;
+    private final Map<String, Feed<?>> pendingTopicMounts = new LinkedHashMap<>();
+    private final Set<String> mountedTopics = new LinkedHashSet<>();
+    private final Set<String> openedSources = new LinkedHashSet<>();
+    private final Map<String, AutoCloseable> partitionListeners = new LinkedHashMap<>();
     private final boolean autoStart;
     private final boolean migrateSchema;
 
-    private final AtomicBoolean sourcesOpened = new AtomicBoolean();
     private final AtomicBoolean migrated = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private volatile boolean configuredOnBuilder;
 
     private final FeedPoller poller;
     private final FeedPartitionKeeper keeper;
@@ -80,13 +88,13 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     private volatile InstantSource clock = InstantSource.system();
 
     private VardeFeeds(Builder builder) {
-        this.feeds = Collections.unmodifiableMap(new LinkedHashMap<>(builder.feeds));
+        this.feeds = new LinkedHashMap<>(builder.feeds);
         this.autoStart = builder.autoStart;
         this.migrateSchema = builder.migrateSchema;
         this.poller = new FeedPoller(
             started::get, this::requireVarde, this::requireDataSource, this::requireStore, () -> this.clock);
         this.keeper = new FeedPartitionKeeper(
-            this.feeds.values(), builder.keeperInterval, () -> !closed.get() && started.get(),
+            this::feeds, builder.keeperInterval, () -> !closed.get() && started.get(),
             this::requireVarde, this::requireStore, () -> this.clock);
     }
 
@@ -111,12 +119,149 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     public List<Feed<?>> feeds() {
-        return List.copyOf(feeds.values());
+        feedLock.lock();
+        try {
+            return List.copyOf(feeds.values());
+        } finally {
+            feedLock.unlock();
+        }
     }
 
     /** True once feeds have started (automatically via {@link Varde#start()} or explicitly via {@link #start()}). */
     public boolean isRunning() {
         return started.get() && !closed.get();
+    }
+
+    /** Returns {@code true} if a feed named {@code feedName} is currently mounted. */
+    public boolean isMounted(String feedName) {
+        Objects.requireNonNull(feedName, "feedName");
+        feedLock.lock();
+        try {
+            return feeds.containsKey(feedName);
+        } finally {
+            feedLock.unlock();
+        }
+    }
+
+    /**
+     * Mounts {@code feed} onto this {@link VardeFeeds} instance. May be called before
+     * {@link #configure(Varde.Builder)}, before {@link #start()}, or at runtime while
+     * {@code VardeFeeds} is already running.
+     *
+     * @return a {@link FeedHandle} implementing {@link io.github.khopland.varde.VardeBinding}
+     */
+    public <E> FeedHandle<E> mount(Feed<E> feed) {
+        validateFeed(feed);
+        boolean shouldStartNow;
+        feedLock.lock();
+        try {
+            if (feeds.containsKey(feed.name())) {
+                throw new IllegalArgumentException("Duplicate feed name: '" + feed.name() + "'");
+            }
+            feeds.put(feed.name(), feed);
+            shouldStartNow = isRunning();
+            if (!shouldStartNow && configuredOnBuilder) {
+                pendingTopicMounts.put(feed.name(), feed);
+            }
+        } finally {
+            feedLock.unlock();
+        }
+
+        if (shouldStartNow) {
+            boolean sourceOpened = false;
+            boolean topicMounted = false;
+            @Nullable AutoCloseable listener = null;
+            try {
+                FeedStore s = requireStore();
+                Varde engine = requireVarde();
+                s.ensureFeeds(List.of(feed.name()), clock.instant());
+                openSource(feed);
+                sourceOpened = true;
+                listener = attachPartitionListener(feed);
+                engine.mountTopic(feedTopicRegistration(feed));
+                topicMounted = true;
+                feedLock.lock();
+                try {
+                    openedSources.add(feed.name());
+                    mountedTopics.add(feed.name());
+                    if (listener != null) {
+                        partitionListeners.put(feed.name(), listener);
+                    }
+                } finally {
+                    feedLock.unlock();
+                }
+                keeper.seedFeedPartitionsQuietly(feed, false);
+            } catch (RuntimeException | Error e) {
+                if (listener != null) {
+                    closeQuietly(listener, "partition listener for '" + feed.name() + "'");
+                }
+                if (topicMounted) {
+                    Varde engine = this.varde;
+                    if (engine != null && engine.isLifecycleActive()) {
+                        try {
+                            engine.unmountTopic(feed.topic());
+                        } catch (RuntimeException suppressed) {
+                            e.addSuppressed(suppressed);
+                        }
+                    }
+                }
+                if (sourceOpened) {
+                    closeSourceQuietly(feed);
+                }
+                feedLock.lock();
+                try {
+                    feeds.remove(feed.name(), feed);
+                    openedSources.remove(feed.name());
+                    mountedTopics.remove(feed.name());
+                    partitionListeners.remove(feed.name());
+                } finally {
+                    feedLock.unlock();
+                }
+                throw e;
+            }
+        }
+        return new FeedHandle<>(this, feed);
+    }
+
+    /**
+     * Gracefully unmounts the feed named {@code feedName}, stopping its worker and closing its
+     * source without affecting other mounted feeds. Idempotent.
+     *
+     * @return {@code true} if the feed was mounted and has now been unmounted
+     */
+    public boolean unmount(String feedName) {
+        Objects.requireNonNull(feedName, "feedName");
+        @Nullable Feed<?> feed;
+        @Nullable AutoCloseable listener;
+        boolean wasMounted;
+        boolean wasOpened;
+        @Nullable Varde engine;
+
+        feedLock.lock();
+        try {
+            feed = feeds.remove(feedName);
+            if (feed == null) {
+                return false;
+            }
+            pendingTopicMounts.remove(feedName);
+            listener = partitionListeners.remove(feedName);
+            wasMounted = mountedTopics.remove(feedName);
+            wasOpened = openedSources.remove(feedName);
+            engine = this.varde;
+        } finally {
+            feedLock.unlock();
+        }
+
+        if (listener != null) {
+            closeQuietly(listener, "partition listener for '" + feedName + "'");
+        }
+        if (wasMounted && engine != null && engine.isLifecycleActive()) {
+            engine.unmountTopic(feed.topic());
+        }
+        if (wasOpened) {
+            closeSourceQuietly(feed);
+        }
+        return true;
     }
 
     /**
@@ -134,14 +279,16 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
      */
     public Varde.Builder configure(Varde.Builder builder) {
         Objects.requireNonNull(builder, "builder");
-        for (Feed<?> feed : feeds.values()) {
-            TopicOptions options = TopicOptions.builder()
-                .ordering(Ordering.SINGULAR)
-                .batchSize(1)
-                .concurrency(feed.concurrency())
-                .retryPolicy(FEED_RETRY)
-                .build();
-            builder.topic(feed.topic(), options, task -> poller.handlePoll(feed, task));
+        feedLock.lock();
+        try {
+            configuredOnBuilder = true;
+            for (Feed<?> feed : feeds.values()) {
+                builder.topic(feedTopicRegistration(feed));
+                mountedTopics.add(feed.name());
+            }
+            pendingTopicMounts.clear();
+        } finally {
+            feedLock.unlock();
         }
         builder.extension(new LifecycleExtension());
         return builder;
@@ -162,6 +309,17 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             return;
         }
         closed.set(false);
+        List<Feed<?>> toOpen;
+        List<Feed<?>> toMount;
+        feedLock.lock();
+        try {
+            toOpen = new ArrayList<>(feeds.values());
+            toMount = new ArrayList<>(pendingTopicMounts.values());
+            pendingTopicMounts.clear();
+        } finally {
+            feedLock.unlock();
+        }
+        List<Feed<?>> newlyMounted = new ArrayList<>();
         try {
             SqlSchema schema = SqlSchema.of(engine.schema());
             DataSource schemaDs = schema.wrap(ds);
@@ -171,11 +329,53 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 FeedStore.migrate(schemaDs);
                 migrated.set(true);
             }
-            created.ensureFeeds(feeds.keySet(), clock.instant());
-            openSourcesOnce();
+            if (!toOpen.isEmpty()) {
+                List<String> names = toOpen.stream().map(Feed::name).toList();
+                created.ensureFeeds(names, clock.instant());
+            }
+            for (Feed<?> feed : toOpen) {
+                openSource(feed);
+                @Nullable AutoCloseable listener = attachPartitionListener(feed);
+                feedLock.lock();
+                try {
+                    openedSources.add(feed.name());
+                    if (listener != null) {
+                        partitionListeners.put(feed.name(), listener);
+                    }
+                } finally {
+                    feedLock.unlock();
+                }
+            }
+            for (Feed<?> feed : toMount) {
+                if (!isMounted(feed.name())) {
+                    continue;
+                }
+                engine.mountTopic(feedTopicRegistration(feed));
+                newlyMounted.add(feed);
+                feedLock.lock();
+                try {
+                    mountedTopics.add(feed.name());
+                } finally {
+                    feedLock.unlock();
+                }
+            }
         } catch (RuntimeException | Error e) {
             // Leave VardeFeeds startable again: a later start() retries from scratch.
-            closeSourcesOnce();
+            for (Feed<?> feed : newlyMounted) {
+                try {
+                    engine.unmountTopic(feed.topic());
+                } catch (RuntimeException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                feedLock.lock();
+                try {
+                    mountedTopics.remove(feed.name());
+                    pendingTopicMounts.put(feed.name(), feed);
+                } finally {
+                    feedLock.unlock();
+                }
+            }
+            closeAllSourcesAndListeners();
             started.set(false);
             throw e;
         }
@@ -247,6 +447,61 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         Feed.checkPartition(partition);
         String beginning = FeedCursors.encodeBeginning(feed, partition);
         requireStore().seekPartition(feed.name(), partition, beginning, "RESET_BEGINNING", clock.instant());
+        wakePartition(feed, partition);
+    }
+
+    /**
+     * Resets every active partition of {@code feedName} to its beginning cursor, invokes any
+     * configured {@code onReset} callbacks on the {@link Feed} and its {@link PartitionedSource},
+     * unpauses the feed if paused, and wakes all partitions to restart reading immediately.
+     */
+    public void resetAndRestart(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        List<String> partitions = FeedCursors.readPartitions(feed);
+        List<FeedStore.PartitionSeek> seeks = new ArrayList<>(partitions.size());
+        for (String p : partitions) {
+            Feed.checkPartition(p);
+            seeks.add(new FeedStore.PartitionSeek(p, FeedCursors.encodeBeginning(feed, p)));
+        }
+        FeedStore s = requireStore();
+        Instant now = clock.instant();
+        if (!seeks.isEmpty()) {
+            s.seekAllPartitions(feed.name(), seeks, "RESET_RESTART", "beginning", now);
+        }
+        feed.runResetHooks(partitions);
+        if (feed.source() instanceof PartitionedSource<?, ?, ?> ps) {
+            ps.fireResetHooks(partitions);
+        }
+        List<FeedStore.PartitionRow> rows = s.listPartitions(feed.name());
+        boolean feedPaused = rows.stream().anyMatch(FeedStore.PartitionRow::feedPaused);
+        if (feedPaused) {
+            s.setPaused(feed.name(), null, false, now);
+        }
+        for (String p : partitions) {
+            wakePartition(feed, p);
+        }
+    }
+
+    /**
+     * Resets {@code partition} of {@code feedName} to its beginning cursor, invokes any configured
+     * {@code onReset} callbacks for that partition, unpauses it if paused, and wakes it to restart
+     * reading immediately.
+     */
+    public void resetAndRestart(String feedName, String partition) {
+        Feed<?> feed = requireFeed(feedName);
+        Feed.checkPartition(partition);
+        String beginning = FeedCursors.encodeBeginning(feed, partition);
+        FeedStore s = requireStore();
+        Instant now = clock.instant();
+        s.seekPartition(feed.name(), partition, beginning, "RESET_RESTART", now);
+        List<String> single = List.of(partition);
+        feed.runResetHooks(single);
+        if (feed.source() instanceof PartitionedSource<?, ?, ?> ps) {
+            ps.fireResetHooks(single);
+        }
+        s.findPartition(feed.name(), partition)
+            .filter(FeedStore.PartitionRow::partitionPaused)
+            .ifPresent(_row -> s.setPaused(feed.name(), partition, false, now));
         wakePartition(feed, partition);
     }
 
@@ -390,12 +645,22 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         }
         started.set(false);
         keeper.stop();
-        closeSourcesOnce();
+        closeAllSourcesAndListeners();
     }
 
     // -------------------------------------------------------------------------
     // Internals
     // -------------------------------------------------------------------------
+
+    private <E> Varde.TopicRegistration<String> feedTopicRegistration(Feed<E> feed) {
+        TopicOptions options = TopicOptions.builder()
+            .ordering(Ordering.SINGULAR)
+            .batchSize(1)
+            .concurrency(feed.concurrency())
+            .retryPolicy(FEED_RETRY)
+            .build();
+        return Varde.TopicRegistration.of(feed.topic(), options, task -> poller.handlePoll(feed, task));
+    }
 
     private void wakePartition(Feed<?> feed, String partition) {
         Varde engine = this.varde;
@@ -408,38 +673,107 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         }
     }
 
-    private void openSourcesOnce() {
-        if (!sourcesOpened.compareAndSet(false, true)) {
+    private void openSource(Feed<?> feed) {
+        try {
+            feed.source().open();
+        } catch (Exception e) {
+            throw new VardeException("Failed to open feed source for '" + feed.name() + "'", e);
+        }
+    }
+
+    private @Nullable AutoCloseable attachPartitionListener(Feed<?> feed) {
+        if (feed.source() instanceof PartitionedSource<?, ?, ?> ps) {
+            return ps.onPartitionsChanged(change -> onDynamicPartitionChange(feed, change));
+        }
+        return null;
+    }
+
+    private void onDynamicPartitionChange(Feed<?> feed, PartitionedSource.PartitionChange change) {
+        if (!isRunning() || !isMounted(feed.name())) {
             return;
         }
-        for (Feed<?> feed : feeds.values()) {
+        Varde engine = this.varde;
+        FeedStore s = this.store;
+        if (engine == null || s == null) {
+            return;
+        }
+        for (String removed : change.removed()) {
             try {
-                feed.source().open();
-            } catch (Exception e) {
-                throw new VardeException("Failed to open feed source for '" + feed.name() + "'", e);
+                engine.cancelPending(feed.topic(), removed);
+            } catch (RuntimeException e) {
+                log.warn("Failed to cancel pending poll tasks for removed partition {}/{}", feed.name(), removed, e);
+            }
+        }
+        if (!change.added().isEmpty()) {
+            try {
+                keeper.seedPartitions(feed, change.added(), engine, s, clock.instant(), true);
+            } catch (RuntimeException e) {
+                log.warn("Failed to seed newly activated partitions {} for feed '{}'", change.added(), feed.name(), e);
             }
         }
     }
 
-    private void closeSourcesOnce() {
-        if (!sourcesOpened.compareAndSet(true, false)) {
-            return;
-        }
-        for (Feed<?> feed : feeds.values()) {
-            try {
-                feed.source().close();
-            } catch (Exception e) {
-                log.warn("Failed to close feed source for '{}'", feed.name(), e);
+    private void closeAllSourcesAndListeners() {
+        List<AutoCloseable> listeners;
+        List<Feed<?>> toClose = new ArrayList<>();
+        feedLock.lock();
+        try {
+            listeners = new ArrayList<>(partitionListeners.values());
+            partitionListeners.clear();
+            for (String name : openedSources) {
+                Feed<?> feed = feeds.get(name);
+                if (feed != null) {
+                    toClose.add(feed);
+                }
             }
+            openedSources.clear();
+        } finally {
+            feedLock.unlock();
+        }
+        for (AutoCloseable listener : listeners) {
+            closeQuietly(listener, "partition listener");
+        }
+        for (Feed<?> feed : toClose) {
+            closeSourceQuietly(feed);
+        }
+    }
+
+    private static void closeSourceQuietly(Feed<?> feed) {
+        try {
+            feed.source().close();
+        } catch (Exception e) {
+            log.warn("Failed to close feed source for '{}'", feed.name(), e);
+        }
+    }
+
+    private static void closeQuietly(AutoCloseable closeable, String label) {
+        try {
+            closeable.close();
+        } catch (Exception e) {
+            log.warn("Failed to close {}", label, e);
+        }
+    }
+
+    private static void validateFeed(Feed<?> feed) {
+        Objects.requireNonNull(feed, "feed");
+        if (!feed.hasSink()) {
+            throw new IllegalStateException(
+                "Feed '" + feed.name() + "' must declare at least one sink via to(...), toDraft(...), route(...), dispatch(...), onEntry(...), or onPage(...)");
         }
     }
 
     private Feed<?> requireFeed(String name) {
-        Feed<?> feed = feeds.get(Objects.requireNonNull(name, "feedName"));
-        if (feed == null) {
-            throw new IllegalArgumentException("Unknown feed: '" + name + "'");
+        Objects.requireNonNull(name, "feedName");
+        feedLock.lock();
+        try {
+            Feed<?> feed = feeds.get(name);
+            if (feed == null) {
+                throw new IllegalArgumentException("Unknown feed: '" + name + "'");
+            }
+            return feed;
+        } finally {
+            feedLock.unlock();
         }
-        return feed;
     }
 
     private Varde requireVarde() {
@@ -497,11 +831,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         private Builder() {}
 
         public Builder feed(Feed<?> feed) {
-            Objects.requireNonNull(feed, "feed");
-            if (!feed.hasSink()) {
-                throw new IllegalStateException(
-                    "Feed '" + feed.name() + "' must declare at least one sink via to(...), toDraft(...), route(...), onEntry(...), or onPage(...)");
-            }
+            validateFeed(feed);
             if (feeds.putIfAbsent(feed.name(), feed) != null) {
                 throw new IllegalArgumentException("Duplicate feed name: '" + feed.name() + "'");
             }

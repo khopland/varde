@@ -77,7 +77,7 @@ final class FeedReplayRunner {
         String nextText = FeedCursors.encodeChecked(source.cursors(), nextCursor);
         List<E> accepted = feed.applyFilter(inBounds);
 
-        for (TaskDraft<?> draft : feed.routeEntries(accepted)) {
+        for (TaskDraft<?> draft : feed.routeEntries(row.partition(), accepted)) {
             task.push(tagReplayDraft(draft, replayId));
         }
         if (!finished) {

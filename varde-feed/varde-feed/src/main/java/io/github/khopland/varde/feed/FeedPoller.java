@@ -23,6 +23,7 @@ import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Delivery;
 import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.varde.feed.source.PartitionedSource;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -110,6 +111,9 @@ final class FeedPoller {
         FeedStore store = storeSupplier.get();
         InstantSource clock = clockSupplier.get();
         CursorSource<E, C> source = feed.cursorSource();
+        if (source instanceof PartitionedSource<?, ?, ?> ps && !ps.isPartitionActive(partition)) {
+            return Decision.success();
+        }
         Instant now = clock.instant();
 
         FeedStore.PartitionRow row = store.findPartition(feed.name(), partition).orElse(null);
@@ -138,7 +142,7 @@ final class FeedPoller {
 
         // Fast in-memory filtering before any TaskDraft creation or DB writes
         List<E> accepted = feed.applyFilter(page.entries());
-        List<TaskDraft<?>> drafts = feed.routeEntries(accepted);
+        List<TaskDraft<?>> drafts = feed.routeEntries(partition, accepted);
         for (TaskDraft<?> draft : drafts) {
             task.push(draft);
         }
@@ -208,7 +212,7 @@ final class FeedPoller {
                 if (failure == null) {
                     try {
                         kept = feed.applyFilter(List.of(d.entry()));
-                        routed = feed.routeEntries(kept);
+                        routed = feed.routeEntries(lane, kept);
                     } catch (Exception e) {
                         failure = e;
                     }

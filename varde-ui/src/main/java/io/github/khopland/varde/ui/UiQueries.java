@@ -37,6 +37,9 @@ final class UiQueries {
         boolean payloadTruncated,
         String headersJson,
         @Nullable Long batchId,
+        @Nullable Integer priority,
+        @Nullable Instant runAt,
+        @Nullable String lockedBy,
         List<CheckpointRow> checkpoints
     ) {}
 
@@ -220,30 +223,46 @@ final class UiQueries {
 
     static @Nullable TaskPayload loadTaskPayload(DataSource ds, long taskId, Instant createdAt, boolean hasFlow) {
         String sql = """
-            SELECT content_type,
-                   octet_length(payload) AS payload_len,
-                   substring(payload FROM 1 FOR ?) AS payload_slice,
-                   headers::text AS headers_json,
-                   (system_meta->>'batchId')::bigint AS batch_id
-              FROM varde.task_body
-             WHERE created_at = ? AND id = ?
+            SELECT COALESCE(b.content_type, d.content_type) AS content_type,
+                   COALESCE(octet_length(b.payload), octet_length(d.payload), 0) AS payload_len,
+                   COALESCE(substring(b.payload FROM 1 FOR ?), substring(d.payload FROM 1 FOR ?)) AS payload_slice,
+                   COALESCE(b.headers, d.headers)::text AS headers_json,
+                   COALESCE(q.batch_id, d.batch_id) AS batch_id,
+                   q.priority AS priority,
+                   q.run_at AS run_at,
+                   n.name AS locked_by
+              FROM (SELECT ?::bigint AS id, ?::timestamptz AS created_at) t
+              LEFT JOIN varde.task_body b ON b.created_at = t.created_at AND b.id = t.id
+              LEFT JOIN varde.run_queue q ON q.task_id = t.id
+              LEFT JOIN varde.node n ON n.id = q.node_id
+              LEFT JOIN varde.dead_letter d ON d.task_id = t.id
+             WHERE b.id IS NOT NULL OR q.task_id IS NOT NULL OR d.task_id IS NOT NULL
             """;
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setInt(1, MAX_PAYLOAD_PREVIEW_BYTES);
-            ps.setTimestamp(2, Timestamp.from(createdAt));
+            ps.setInt(2, MAX_PAYLOAD_PREVIEW_BYTES);
             ps.setLong(3, taskId);
+            ps.setTimestamp(4, Timestamp.from(createdAt));
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
                 }
                 String contentType = rs.getString(1);
+                if (contentType == null) {
+                    contentType = "application/octet-stream";
+                }
                 int totalBytes = rs.getInt(2);
                 byte[] slice = rs.getBytes(3);
                 String headersJson = rs.getString(4);
                 long rawBatchId = rs.getLong(5);
                 Long batchId = rs.wasNull() ? null : rawBatchId;
+                int rawPriority = rs.getInt(6);
+                Integer priority = rs.wasNull() ? null : rawPriority;
+                Timestamp rawRunAt = rs.getTimestamp(7);
+                Instant runAt = rawRunAt != null ? rawRunAt.toInstant() : null;
+                String lockedBy = rs.getString(8);
                 boolean truncated = totalBytes > MAX_PAYLOAD_PREVIEW_BYTES;
                 String text = decodeTextPreview(slice, contentType);
                 List<CheckpointRow> checkpoints = hasFlow ? loadCheckpoints(conn, taskId) : List.of();
@@ -254,6 +273,9 @@ final class UiQueries {
                     truncated,
                     headersJson != null ? headersJson : "{}",
                     batchId,
+                    priority,
+                    runAt,
+                    lockedBy,
                     checkpoints
                 );
             }
@@ -335,11 +357,14 @@ final class UiQueries {
 
     static List<BatchChildRow> listBatchChildren(DataSource ds, long batchId, int limit) {
         String sql = """
-            SELECT v.task_id, v.topic, v.identifier, v.state, v.failures, v.created_at, v.completed_at, v.last_error
+            SELECT v.id, v.topic, v.identifier, v.state, v.failures, v.created_at, v.completed_at, v.last_error
               FROM varde.task_view v
-              JOIN varde.task_body b ON b.created_at = v.created_at AND b.id = v.task_id
-             WHERE (b.system_meta->>'batchId')::bigint = ?
-             ORDER BY v.task_id ASC
+             WHERE v.id IN (
+                 SELECT task_id FROM varde.run_queue WHERE batch_id = ?
+                 UNION ALL
+                 SELECT task_id FROM varde.dead_letter WHERE batch_id = ?
+             )
+             ORDER BY v.id ASC
              LIMIT ?
             """;
         List<BatchChildRow> rows = new ArrayList<>();
@@ -347,7 +372,8 @@ final class UiQueries {
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setLong(1, batchId);
-            ps.setInt(2, limit);
+            ps.setLong(2, batchId);
+            ps.setInt(3, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Timestamp comp = rs.getTimestamp(7);

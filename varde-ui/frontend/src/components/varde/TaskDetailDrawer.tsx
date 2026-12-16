@@ -1,6 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, RotateCcw, XCircle } from 'lucide-react';
+import { FastForward, GitBranch, RotateCcw, Trash2, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useAppContext } from '@/lib/app-context';
@@ -21,7 +21,13 @@ export function TaskDetailDrawer() {
     queryFn: api.capabilities,
   });
 
-  const { data: task, isLoading } = useQuery({
+  const {
+    data: task,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ['task-detail', selectedTaskId],
     queryFn: () => api.taskDetail(selectedTaskId!),
     enabled: selectedTaskId != null,
@@ -42,8 +48,19 @@ export function TaskDetailDrawer() {
 
   const retryMutation = useMutation({
     mutationFn: (id: number) => api.retryTask(id),
-    onSuccess: () => {
-      toast.success(`Task #${selectedTaskId} queued for retry`);
+    onSuccess: (res) => {
+      if (res.affected > 0) toast.success(`Task #${selectedTaskId} revived for retry`);
+      else toast.warning(`No dead-letter task revived for #${selectedTaskId}`);
+      invalidateAll();
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const discardMutation = useMutation({
+    mutationFn: (id: number) => api.discardTask(id),
+    onSuccess: (res) => {
+      if (res.affected > 0) toast.success(`Task #${selectedTaskId} discarded`);
+      else toast.warning(`No dead-letter task discarded for #${selectedTaskId}`);
       invalidateAll();
     },
     onError: (err: Error) => toast.error(err.message),
@@ -51,8 +68,9 @@ export function TaskDetailDrawer() {
 
   const runNowMutation = useMutation({
     mutationFn: (id: number) => api.runNowTask(id),
-    onSuccess: () => {
-      toast.success(`Task #${selectedTaskId} scheduled immediately`);
+    onSuccess: (res) => {
+      if (res.affected > 0) toast.success(`Task #${selectedTaskId} scheduled immediately`);
+      else toast.warning(`Task #${selectedTaskId} was not eligible for run-now`);
       invalidateAll();
     },
     onError: (err: Error) => toast.error(err.message),
@@ -60,8 +78,9 @@ export function TaskDetailDrawer() {
 
   const cancelMutation = useMutation({
     mutationFn: (id: number) => api.cancelTask(id),
-    onSuccess: () => {
-      toast.success(`Task #${selectedTaskId} canceled`);
+    onSuccess: (res) => {
+      if (res.affected > 0) toast.success(`Task #${selectedTaskId} canceled`);
+      else toast.warning(`Task #${selectedTaskId} was not queued or active`);
       invalidateAll();
     },
     onError: (err: Error) => toast.error(err.message),
@@ -69,6 +88,9 @@ export function TaskDetailDrawer() {
 
   const canMutate = capabilities?.canMutate ?? false;
   const checkpointEntries = task ? Object.entries(task.checkpoints) : [];
+  const isDeadLetter = task?.state === 'FAILED';
+  const canRunNow = task?.state === 'READY' || task?.state === 'RETRY';
+  const canCancel = task?.state === 'READY' || task?.state === 'RUNNING' || task?.state === 'RETRY';
 
   return (
     <Sheet open={selectedTaskId != null} onOpenChange={(open) => !open && setSelectedTaskId(null)}>
@@ -81,43 +103,76 @@ export function TaskDetailDrawer() {
             {task && <StatusBadge state={task.state} />}
           </div>
           <SheetDescription className="font-mono">
-            {task ? `${task.topic} · attempt ${task.attempt}/${task.maxAttempts}` : 'Loading task details...'}
+            {task
+              ? `${task.topic} · attempt ${task.attempt}/${task.maxAttempts}`
+              : isError
+                ? 'Failed to load task'
+                : 'Loading task details...'}
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          {isLoading || !task ? (
+          {isError ? (
+            <div className="space-y-3 rounded-md border border-red-500/30 bg-red-500/10 p-4 text-xs">
+              <div className="font-medium text-red-600 dark:text-red-400">
+                Could not load task #{selectedTaskId}
+              </div>
+              <p className="font-mono text-[11px] text-muted-foreground">
+                {error instanceof Error ? error.message : 'Unknown error'}
+              </p>
+              <Button size="sm" variant="outline" onClick={() => void refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : isLoading || !task ? (
             <div className="py-12 text-center text-xs text-muted-foreground">Loading...</div>
           ) : (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!canMutate || retryMutation.isPending}
-                  onClick={() => retryMutation.mutate(task.id)}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Retry
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!canMutate || runNowMutation.isPending}
-                  onClick={() => runNowMutation.mutate(task.id)}
-                >
-                  <FastForward className="h-3.5 w-3.5" />
-                  Run now
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!canMutate || cancelMutation.isPending}
-                  onClick={() => cancelMutation.mutate(task.id)}
-                >
-                  <XCircle className="h-3.5 w-3.5 text-red-500" />
-                  Cancel
-                </Button>
+                {isDeadLetter && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canMutate || retryMutation.isPending}
+                      onClick={() => retryMutation.mutate(task.id)}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Revive
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canMutate || discardMutation.isPending}
+                      onClick={() => discardMutation.mutate(task.id)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                      Discard
+                    </Button>
+                  </>
+                )}
+                {canRunNow && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canMutate || runNowMutation.isPending}
+                    onClick={() => runNowMutation.mutate(task.id)}
+                  >
+                    <FastForward className="h-3.5 w-3.5" />
+                    Run now
+                  </Button>
+                )}
+                {canCancel && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canMutate || cancelMutation.isPending}
+                    onClick={() => cancelMutation.mutate(task.id)}
+                  >
+                    <XCircle className="h-3.5 w-3.5 text-red-500" />
+                    Cancel
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"

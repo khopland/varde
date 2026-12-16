@@ -1,5 +1,19 @@
 export type TaskState = 'READY' | 'RUNNING' | 'RETRY' | 'FAILED' | 'DONE' | 'CANCELED';
 
+export type BulkAction = 'retry' | 'cancel' | 'delete';
+
+export interface TopicFamilyKey {
+  key: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface TopicFamily {
+  name: string;
+  activeKeys: string[];
+  keys: TopicFamilyKey[];
+}
+
 export interface Capabilities {
   flows: boolean;
   feeds: boolean;
@@ -130,7 +144,17 @@ export interface FlowRunSummary {
   runId: string;
   flowName: string;
   flowVersion: number;
-  state: 'RUNNING' | 'WAITING' | 'COMPLETED' | 'FAILED' | 'CANCELED' | string;
+  state:
+    | 'RUNNING'
+    | 'WAITING'
+    | 'COMPLETED'
+    | 'FAILED'
+    | 'CANCELLED'
+    | 'TERMINATED'
+    | 'STUCK'
+    | 'COMPENSATING'
+    | 'COMPENSATION_FAILED'
+    | string;
   inputJson: string | null;
   outputJson: string | null;
   error: string | null;
@@ -144,8 +168,11 @@ export interface FlowRunSummary {
 }
 
 export interface FlowEvent {
+  generation: number;
+  branchPath: string;
   seq: number;
   kind: string;
+  status: string;
   stepName: string | null;
   payloadJson: string | null;
   taskId: number | null;

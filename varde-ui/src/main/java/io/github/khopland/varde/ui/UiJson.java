@@ -1,13 +1,21 @@
 package io.github.khopland.varde.ui;
 
+import java.time.Instant;
 import java.util.List;
 
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-/** Zero-dependency JSON encoders for {@link VardeUiServer} API responses. */
+/** Jackson-backed JSON encoders for {@link VardeUiServer} API responses. */
 final class UiJson {
+
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     private UiJson() {}
 
@@ -21,555 +29,512 @@ final class UiJson {
         boolean paused
     ) {}
 
-    record FamilyKeyRow(String key, boolean active, java.time.Instant updatedAt) {}
+    record FamilyKeyRow(String key, boolean active, Instant updatedAt) {}
 
     record FamilyRow(String name, List<FamilyKeyRow> keys) {}
 
+    record DeadLetterRow(long taskId, String identifier, int failures, Instant deadAt, @Nullable String lastError) {}
+
     static String families(List<FamilyRow> rows) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < rows.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            FamilyRow f = rows.get(i);
-            List<String> activeKeys = f.keys().stream()
-                .filter(FamilyKeyRow::active)
-                .map(FamilyKeyRow::key)
-                .toList();
-            sb.append("{\"name\":").append(quote(f.name()))
-                .append(",\"activeKeys\":").append(stringList(activeKeys))
-                .append(",\"keys\":[");
-            for (int j = 0; j < f.keys().size(); j++) {
-                if (j > 0) {
-                    sb.append(',');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (FamilyRow f : rows) {
+            ObjectNode obj = arr.addObject();
+            obj.put("name", f.name());
+            ArrayNode activeKeys = obj.putArray("activeKeys");
+            ArrayNode keys = obj.putArray("keys");
+            for (FamilyKeyRow k : f.keys()) {
+                if (k.active()) {
+                    activeKeys.add(k.key());
                 }
-                FamilyKeyRow k = f.keys().get(j);
-                sb.append("{\"key\":").append(quote(k.key()))
-                    .append(",\"active\":").append(k.active())
-                    .append(",\"updatedAt\":").append(quote(k.updatedAt().toString()))
-                    .append('}');
+                keys.addObject()
+                    .put("key", k.key())
+                    .put("active", k.active())
+                    .put("updatedAt", k.updatedAt().toString());
             }
-            sb.append("]}");
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String health(VardeHealth h) {
-        return "{\"status\":" + quote(h.status().name())
-            + ",\"nodeId\":" + h.nodeId()
-            + ",\"running\":" + h.running()
-            + ",\"fenced\":" + h.fenced()
-            + ",\"lastHeartbeatOk\":" + h.lastHeartbeatOk()
-            + ",\"missingPartitions\":" + stringList(h.missingPartitions())
-            + ",\"topicConfigDrifts\":" + stringList(h.topicConfigDrifts())
-            + "}";
+        ObjectNode obj = MAPPER.createObjectNode();
+        obj.put("status", h.status().name());
+        obj.put("nodeId", h.nodeId());
+        obj.put("running", h.running());
+        obj.put("fenced", h.fenced());
+        obj.put("lastHeartbeatOk", h.lastHeartbeatOk());
+        ArrayNode missing = obj.putArray("missingPartitions");
+        for (String p : h.missingPartitions()) missing.add(p);
+        ArrayNode drifts = obj.putArray("topicConfigDrifts");
+        for (String d : h.topicConfigDrifts()) drifts.add(d);
+        return write(obj);
     }
 
     static String topics(List<TopicRow> rows) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < rows.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            TopicRow r = rows.get(i);
-            sb.append("{\"name\":").append(quote(r.name()))
-                .append(",\"ordering\":").append(quote(r.ordering()))
-                .append(",\"ready\":").append(r.ready())
-                .append(",\"active\":").append(r.active())
-                .append(",\"scheduled\":").append(r.scheduled())
-                .append(",\"deadLetter\":").append(r.deadLetter())
-                .append(",\"paused\":").append(r.paused())
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (TopicRow r : rows) {
+            arr.addObject()
+                .put("name", r.name())
+                .put("ordering", r.ordering())
+                .put("ready", r.ready())
+                .put("active", r.active())
+                .put("scheduled", r.scheduled())
+                .put("deadLetter", r.deadLetter())
+                .put("paused", r.paused());
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String attempts(List<VardeAdmin.AttemptError> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.AttemptError a = list.get(i);
-            sb.append("{\"attempt\":").append(a.attempt())
-                .append(",\"failedAt\":").append(quote(a.failedAt().toString()))
-                .append(",\"node\":").append(a.node() != null ? quote(a.node()) : "null")
-                .append(",\"kind\":").append(quote(a.kind().name()))
-                .append(",\"error\":").append(a.error() != null ? quote(a.error()) : "null")
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.AttemptError a : list) {
+            ObjectNode obj = arr.addObject();
+            obj.put("attempt", a.attempt());
+            obj.put("failedAt", a.failedAt().toString());
+            putOptString(obj, "node", a.node());
+            obj.put("kind", a.kind().name());
+            putOptString(obj, "error", a.error());
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
-    record DeadLetterRow(long taskId, String identifier, int failures, java.time.Instant deadAt, @Nullable String lastError) {}
-
     static String deadLetterRows(List<DeadLetterRow> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            DeadLetterRow d = list.get(i);
-            sb.append("{\"taskId\":").append(d.taskId())
-                .append(",\"identifier\":").append(quote(d.identifier()))
-                .append(",\"failures\":").append(d.failures())
-                .append(",\"deadAt\":").append(quote(d.deadAt().toString()))
-                .append(",\"lastError\":").append(d.lastError() != null ? quote(d.lastError()) : "null")
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (DeadLetterRow d : list) {
+            ObjectNode obj = arr.addObject();
+            obj.put("taskId", d.taskId());
+            obj.put("identifier", d.identifier());
+            obj.put("failures", d.failures());
+            obj.put("deadAt", d.deadAt().toString());
+            putOptString(obj, "lastError", d.lastError());
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String outcomes(List<VardeAdmin.CompletedTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.CompletedTask o = list.get(i);
-            sb.append("{\"taskId\":").append(o.taskId())
-                .append(",\"identifier\":").append(quote(o.identifier()))
-                .append(",\"outcome\":").append(quote(o.outcome().name()))
-                .append(",\"failures\":").append(o.failures())
-                .append(",\"completedAt\":").append(quote(o.completedAt().toString()))
-                .append(",\"lastError\":").append(o.lastError() != null ? quote(o.lastError()) : "null")
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.CompletedTask o : list) {
+            ObjectNode obj = arr.addObject();
+            obj.put("taskId", o.taskId());
+            obj.put("identifier", o.identifier());
+            obj.put("outcome", o.outcome().name());
+            obj.put("failures", o.failures());
+            obj.put("completedAt", o.completedAt().toString());
+            putOptString(obj, "lastError", o.lastError());
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String outcomeCounts(VardeAdmin.OutcomeCounts counts) {
-        StringBuilder sb = new StringBuilder("{\"total\":").append(counts.total());
-        counts.counts().forEach((outcome, n) -> sb.append(',').append(quote(outcome.name())).append(':').append(n));
-        return sb.append('}').toString();
+        ObjectNode obj = MAPPER.createObjectNode();
+        obj.put("total", counts.total());
+        counts.counts().forEach((outcome, n) -> obj.put(outcome.name(), n));
+        return write(obj);
     }
 
     static String nodes(List<VardeAdmin.NodeInfo> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.NodeInfo n = list.get(i);
-            sb.append("{\"id\":").append(n.id())
-                .append(",\"name\":").append(quote(n.name()))
-                .append(",\"alive\":").append(n.alive())
-                .append(",\"startedAt\":").append(quote(n.startedAt().toString()))
-                .append(",\"heartbeatAt\":").append(quote(n.heartbeatAt().toString()))
-                .append(",\"expiresAt\":").append(quote(n.expiresAt().toString()))
-                .append(",\"stoppedAt\":").append(n.stoppedAt() != null ? quote(n.stoppedAt().toString()) : "null")
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.NodeInfo n : list) {
+            ObjectNode obj = arr.addObject();
+            obj.put("id", n.id());
+            obj.put("name", n.name());
+            obj.put("alive", n.alive());
+            obj.put("startedAt", n.startedAt().toString());
+            obj.put("heartbeatAt", n.heartbeatAt().toString());
+            obj.put("expiresAt", n.expiresAt().toString());
+            putOptInstant(obj, "stoppedAt", n.stoppedAt());
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String queuedTasks(List<VardeAdmin.QueuedTask> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            VardeAdmin.QueuedTask t = list.get(i);
-            sb.append("{\"taskId\":").append(t.taskId())
-                .append(",\"identifier\":").append(quote(t.identifier()))
-                .append(",\"state\":").append(quote(t.state().name()))
-                .append(",\"priority\":").append(t.priority())
-                .append(",\"claims\":").append(t.claims())
-                .append(",\"failures\":").append(t.failures())
-                .append(",\"runAt\":").append(quote(t.runAt().toString()))
-                .append(",\"node\":").append(t.nodeName() != null ? quote(t.nodeName()) : "null")
-                .append(",\"progress\":").append(t.progress() != null ? t.progress().toString() : "null")
-                .append(",\"cancelRequested\":").append(t.cancelRequestedAt() != null)
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.QueuedTask t : list) {
+            ObjectNode obj = arr.addObject();
+            obj.put("taskId", t.taskId());
+            obj.put("identifier", t.identifier());
+            obj.put("state", t.state().name());
+            obj.put("priority", t.priority());
+            obj.put("claims", t.claims());
+            obj.put("failures", t.failures());
+            obj.put("runAt", t.runAt().toString());
+            putOptString(obj, "node", t.nodeName());
+            putOptInt(obj, "progress", t.progress());
+            obj.put("cancelRequested", t.cancelRequestedAt() != null);
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String taskSummaries(List<VardeAdmin.TaskSummary> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            appendTaskSummary(sb, list.get(i));
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.TaskSummary t : list) {
+            arr.add(taskSummaryNode(t));
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String taskDetail(VardeAdmin.TaskSummary summary, UiQueries.@Nullable TaskPayload payload) {
-        StringBuilder sb = new StringBuilder("{\"summary\":");
-        appendTaskSummary(sb, summary);
-        sb.append(",\"payload\":");
+        ObjectNode root = MAPPER.createObjectNode();
+        root.set("summary", taskSummaryNode(summary));
         if (payload == null) {
-            sb.append("null");
+            root.putNull("payload");
         } else {
-            sb.append("{\"contentType\":").append(quote(payload.contentType()))
-                .append(",\"payloadText\":").append(optQuote(payload.payloadText()))
-                .append(",\"payloadBytes\":").append(payload.payloadBytes())
-                .append(",\"payloadTruncated\":").append(payload.payloadTruncated())
-                .append(",\"headers\":").append(payload.headersJson())
-                .append(",\"batchId\":").append(payload.batchId() != null ? payload.batchId() : "null")
-                .append(",\"checkpoints\":[");
-            for (int i = 0; i < payload.checkpoints().size(); i++) {
-                if (i > 0) sb.append(',');
-                UiQueries.CheckpointRow c = payload.checkpoints().get(i);
-                sb.append("{\"seq\":").append(c.seq())
-                    .append(",\"name\":").append(quote(c.name()))
-                    .append(",\"valueType\":").append(optQuote(c.valueType()))
-                    .append(",\"contentType\":").append(quote(c.contentType()))
-                    .append(",\"createdAt\":").append(quote(c.createdAt().toString()))
-                    .append('}');
+            ObjectNode p = root.putObject("payload");
+            p.put("contentType", payload.contentType());
+            putOptString(p, "payloadText", payload.payloadText());
+            p.put("payloadBytes", payload.payloadBytes());
+            p.put("payloadTruncated", payload.payloadTruncated());
+            p.set("headers", parseRawJson(payload.headersJson()));
+            putOptLong(p, "batchId", payload.batchId());
+            putOptInt(p, "priority", payload.priority());
+            putOptInstant(p, "runAt", payload.runAt());
+            putOptString(p, "lockedBy", payload.lockedBy());
+            ArrayNode cps = p.putArray("checkpoints");
+            for (UiQueries.CheckpointRow c : payload.checkpoints()) {
+                ObjectNode cp = cps.addObject();
+                cp.put("seq", c.seq());
+                cp.put("name", c.name());
+                putOptString(cp, "valueType", c.valueType());
+                cp.put("contentType", c.contentType());
+                cp.put("createdAt", c.createdAt().toString());
             }
-            sb.append("]}");
         }
-        return sb.append('}').toString();
+        return write(root);
     }
 
     static String capabilities(UiQueries.Capabilities c) {
-        return "{\"flow\":" + c.flow()
-            + ",\"feed\":" + c.feed()
-            + ",\"recurring\":" + c.recurring()
-            + ",\"writable\":" + c.writable()
-            + "}";
+        ObjectNode obj = MAPPER.createObjectNode();
+        obj.put("flow", c.flow());
+        obj.put("feed", c.feed());
+        obj.put("recurring", c.recurring());
+        obj.put("writable", c.writable());
+        return write(obj);
     }
 
     static String snapshots(List<VardeAdmin.TopicQueueSnapshot> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            VardeAdmin.TopicQueueSnapshot s = list.get(i);
-            sb.append("{\"topic\":").append(quote(s.topic()))
-                .append(",\"ready\":").append(s.ready())
-                .append(",\"active\":").append(s.active())
-                .append(",\"scheduled\":").append(s.scheduled())
-                .append(",\"deadLetter\":").append(s.deadLetter())
-                .append(",\"failing\":").append(s.failing())
-                .append(",\"oldestReadyAt\":").append(optInstant(s.oldestReadyAt()))
-                .append(",\"oldestFailingAt\":").append(optInstant(s.oldestFailingAt()))
-                .append(",\"takenAt\":").append(quote(s.takenAt().toString()))
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.TopicQueueSnapshot s : list) {
+            ObjectNode obj = arr.addObject();
+            obj.put("topic", s.topic());
+            obj.put("ready", s.ready());
+            obj.put("active", s.active());
+            obj.put("scheduled", s.scheduled());
+            obj.put("deadLetter", s.deadLetter());
+            obj.put("failing", s.failing());
+            putOptInstant(obj, "oldestReadyAt", s.oldestReadyAt());
+            putOptInstant(obj, "oldestFailingAt", s.oldestFailingAt());
+            obj.put("takenAt", s.takenAt().toString());
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String indexStats(List<VardeAdmin.IndexStats> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            VardeAdmin.IndexStats s = list.get(i);
-            sb.append("{\"name\":").append(quote(s.name()))
-                .append(",\"sizeBytes\":").append(s.sizeBytes())
-                .append(",\"estimatedBloat\":").append(s.estimatedBloat())
-                .append(",\"valid\":").append(s.valid())
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.IndexStats s : list) {
+            arr.addObject()
+                .put("name", s.name())
+                .put("sizeBytes", s.sizeBytes())
+                .put("estimatedBloat", s.estimatedBloat())
+                .put("valid", s.valid());
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String rateLimits(List<VardeAdmin.RateLimitOverride> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            appendRateLimit(sb, list.get(i));
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (VardeAdmin.RateLimitOverride r : list) {
+            arr.add(rateLimitNode(r));
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String rateLimit(VardeAdmin.RateLimitOverride r) {
-        StringBuilder sb = new StringBuilder();
-        appendRateLimit(sb, r);
-        return sb.toString();
+        return write(rateLimitNode(r));
     }
 
     static String preview(long count, List<VardeAdmin.TaskSummary> samples) {
-        return "{\"count\":" + count + ",\"samples\":" + taskSummaries(samples) + "}";
+        ObjectNode root = MAPPER.createObjectNode();
+        root.put("count", count);
+        ArrayNode arr = root.putArray("samples");
+        for (VardeAdmin.TaskSummary t : samples) {
+            arr.add(taskSummaryNode(t));
+        }
+        return write(root);
     }
 
     static String batches(List<UiQueries.BatchSummaryRow> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            appendBatch(sb, list.get(i));
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (UiQueries.BatchSummaryRow b : list) {
+            arr.add(batchNode(b));
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String batchDetail(UiQueries.BatchSummaryRow batch, List<UiQueries.BatchChildRow> children) {
-        StringBuilder sb = new StringBuilder("{\"batch\":");
-        appendBatch(sb, batch);
-        sb.append(",\"children\":[");
-        for (int i = 0; i < children.size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.BatchChildRow c = children.get(i);
-            sb.append("{\"taskId\":").append(c.taskId())
-                .append(",\"topic\":").append(quote(c.topic()))
-                .append(",\"identifier\":").append(quote(c.identifier()))
-                .append(",\"state\":").append(quote(c.state()))
-                .append(",\"failures\":").append(c.failures())
-                .append(",\"createdAt\":").append(quote(c.createdAt().toString()))
-                .append(",\"completedAt\":").append(optInstant(c.completedAt()))
-                .append(",\"lastError\":").append(optQuote(c.lastError()))
-                .append('}');
+        ObjectNode root = MAPPER.createObjectNode();
+        root.set("batch", batchNode(batch));
+        ArrayNode arr = root.putArray("children");
+        for (UiQueries.BatchChildRow c : children) {
+            ObjectNode obj = arr.addObject();
+            obj.put("taskId", c.taskId());
+            obj.put("topic", c.topic());
+            obj.put("identifier", c.identifier());
+            obj.put("state", c.state());
+            obj.put("failures", c.failures());
+            obj.put("createdAt", c.createdAt().toString());
+            putOptInstant(obj, "completedAt", c.completedAt());
+            putOptString(obj, "lastError", c.lastError());
         }
-        return sb.append("]}").toString();
+        return write(root);
     }
 
     static String flowRuns(List<UiQueries.FlowRunRow> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            appendFlowRun(sb, list.get(i));
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (UiQueries.FlowRunRow r : list) {
+            arr.add(flowRunNode(r));
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String flowRunDetail(UiQueries.FlowRunDetail d) {
-        StringBuilder sb = new StringBuilder("{\"run\":");
-        appendFlowRun(sb, d.run());
-        sb.append(",\"inputText\":").append(optQuote(d.inputText()))
-            .append(",\"outputText\":").append(optQuote(d.outputText()))
-            .append(",\"events\":[");
-        for (int i = 0; i < d.events().size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.FlowEventRow e = d.events().get(i);
-            sb.append("{\"generation\":").append(e.generation())
-                .append(",\"branchPath\":").append(quote(e.branchPath()))
-                .append(",\"seq\":").append(e.seq())
-                .append(",\"kind\":").append(quote(e.kind()))
-                .append(",\"name\":").append(quote(e.name()))
-                .append(",\"status\":").append(quote(e.status()))
-                .append(",\"attempt\":").append(e.attempt())
-                .append(",\"valueType\":").append(optQuote(e.valueType()))
-                .append(",\"payloadText\":").append(optQuote(e.payloadText()))
-                .append(",\"errorJson\":").append(e.errorJson() != null ? e.errorJson() : "null")
-                .append(",\"durationMs\":").append(e.durationMs() != null ? e.durationMs() : "null")
-                .append(",\"createdAt\":").append(quote(e.createdAt().toString()))
-                .append('}');
+        ObjectNode root = MAPPER.createObjectNode();
+        root.set("run", flowRunNode(d.run()));
+        putOptString(root, "inputText", d.inputText());
+        putOptString(root, "outputText", d.outputText());
+        ArrayNode events = root.putArray("events");
+        for (UiQueries.FlowEventRow e : d.events()) {
+            ObjectNode obj = events.addObject();
+            obj.put("generation", e.generation());
+            obj.put("branchPath", e.branchPath());
+            obj.put("seq", e.seq());
+            obj.put("kind", e.kind());
+            obj.put("name", e.name());
+            obj.put("status", e.status());
+            obj.put("attempt", e.attempt());
+            putOptString(obj, "valueType", e.valueType());
+            putOptString(obj, "payloadText", e.payloadText());
+            putOptRawJson(obj, "errorJson", e.errorJson());
+            putOptInt(obj, "durationMs", e.durationMs());
+            obj.put("createdAt", e.createdAt().toString());
         }
-        sb.append("],\"state\":[");
-        for (int i = 0; i < d.state().size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.FlowStateRow s = d.state().get(i);
-            sb.append("{\"stateKey\":").append(quote(s.stateKey()))
-                .append(",\"contentType\":").append(quote(s.contentType()))
-                .append(",\"payloadText\":").append(optQuote(s.payloadText()))
-                .append(",\"updatedAt\":").append(quote(s.updatedAt().toString()))
-                .append('}');
+        ArrayNode state = root.putArray("state");
+        for (UiQueries.FlowStateRow s : d.state()) {
+            ObjectNode obj = state.addObject();
+            obj.put("stateKey", s.stateKey());
+            obj.put("contentType", s.contentType());
+            putOptString(obj, "payloadText", s.payloadText());
+            obj.put("updatedAt", s.updatedAt().toString());
         }
-        sb.append("],\"signals\":[");
-        for (int i = 0; i < d.signals().size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.FlowSignalRow s = d.signals().get(i);
-            sb.append("{\"id\":").append(s.id())
-                .append(",\"signalName\":").append(quote(s.signalName()))
-                .append(",\"dedupKey\":").append(optQuote(s.dedupKey()))
-                .append(",\"contentType\":").append(quote(s.contentType()))
-                .append(",\"payloadText\":").append(optQuote(s.payloadText()))
-                .append(",\"receivedAt\":").append(quote(s.receivedAt().toString()))
-                .append(",\"consumedAt\":").append(optInstant(s.consumedAt()))
-                .append(",\"consumedSeq\":").append(s.consumedSeq() != null ? s.consumedSeq() : "null")
-                .append('}');
+        ArrayNode signals = root.putArray("signals");
+        for (UiQueries.FlowSignalRow s : d.signals()) {
+            ObjectNode obj = signals.addObject();
+            obj.put("id", s.id());
+            obj.put("signalName", s.signalName());
+            putOptString(obj, "dedupKey", s.dedupKey());
+            obj.put("contentType", s.contentType());
+            putOptString(obj, "payloadText", s.payloadText());
+            obj.put("receivedAt", s.receivedAt().toString());
+            putOptInstant(obj, "consumedAt", s.consumedAt());
+            putOptInt(obj, "consumedSeq", s.consumedSeq());
         }
-        sb.append("],\"children\":");
-        sb.append(flowRuns(d.children()));
-        return sb.append('}').toString();
+        ArrayNode children = root.putArray("children");
+        for (UiQueries.FlowRunRow c : d.children()) {
+            children.add(flowRunNode(c));
+        }
+        return write(root);
     }
 
     static String feeds(List<UiQueries.FeedSummaryRow> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            appendFeedSummary(sb, list.get(i));
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (UiQueries.FeedSummaryRow f : list) {
+            arr.add(feedSummaryNode(f));
         }
-        return sb.append(']').toString();
+        return write(arr);
     }
 
     static String feedDetail(UiQueries.FeedDetail d) {
-        StringBuilder sb = new StringBuilder("{\"summary\":");
-        appendFeedSummary(sb, d.summary());
-        sb.append(",\"partitions\":[");
-        for (int i = 0; i < d.partitions().size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.FeedPartitionRow p = d.partitions().get(i);
-            sb.append("{\"partitionName\":").append(quote(p.partitionName()))
-                .append(",\"cursorValue\":").append(optQuote(p.cursorValue()))
-                .append(",\"version\":").append(p.version())
-                .append(",\"paused\":").append(p.paused())
-                .append(",\"itemsIngested\":").append(p.itemsIngested())
-                .append(",\"itemsRejected\":").append(p.itemsRejected())
-                .append(",\"failures\":").append(p.failures())
-                .append(",\"failingSince\":").append(optInstant(p.failingSince()))
-                .append(",\"lastError\":").append(optQuote(p.lastError()))
-                .append(",\"lastPolledAt\":").append(optInstant(p.lastPolledAt()))
-                .append(",\"lastMovedAt\":").append(optInstant(p.lastMovedAt()))
-                .append('}');
+        ObjectNode root = MAPPER.createObjectNode();
+        root.set("summary", feedSummaryNode(d.summary()));
+        ArrayNode partitions = root.putArray("partitions");
+        for (UiQueries.FeedPartitionRow p : d.partitions()) {
+            ObjectNode obj = partitions.addObject();
+            obj.put("partitionName", p.partitionName());
+            putOptString(obj, "cursorValue", p.cursorValue());
+            obj.put("version", p.version());
+            obj.put("paused", p.paused());
+            obj.put("itemsIngested", p.itemsIngested());
+            obj.put("itemsRejected", p.itemsRejected());
+            obj.put("failures", p.failures());
+            putOptInstant(obj, "failingSince", p.failingSince());
+            putOptString(obj, "lastError", p.lastError());
+            putOptInstant(obj, "lastPolledAt", p.lastPolledAt());
+            putOptInstant(obj, "lastMovedAt", p.lastMovedAt());
         }
-        sb.append("],\"replays\":[");
-        for (int i = 0; i < d.replays().size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.FeedReplayRow r = d.replays().get(i);
-            sb.append("{\"id\":").append(quote(r.id()))
-                .append(",\"partitionName\":").append(quote(r.partitionName()))
-                .append(",\"fromCursor\":").append(quote(r.fromCursor()))
-                .append(",\"toCursor\":").append(quote(r.toCursor()))
-                .append(",\"currentCursor\":").append(quote(r.currentCursor()))
-                .append(",\"status\":").append(quote(r.status()))
-                .append(",\"itemsReplayed\":").append(r.itemsReplayed())
-                .append(",\"createdAt\":").append(quote(r.createdAt().toString()))
-                .append(",\"finishedAt\":").append(optInstant(r.finishedAt()))
-                .append('}');
+        ArrayNode replays = root.putArray("replays");
+        for (UiQueries.FeedReplayRow r : d.replays()) {
+            ObjectNode obj = replays.addObject();
+            obj.put("id", r.id());
+            obj.put("partitionName", r.partitionName());
+            obj.put("fromCursor", r.fromCursor());
+            obj.put("toCursor", r.toCursor());
+            obj.put("currentCursor", r.currentCursor());
+            obj.put("status", r.status());
+            obj.put("itemsReplayed", r.itemsReplayed());
+            obj.put("createdAt", r.createdAt().toString());
+            putOptInstant(obj, "finishedAt", r.finishedAt());
         }
-        sb.append("],\"history\":[");
-        for (int i = 0; i < d.history().size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.FeedHistoryRow h = d.history().get(i);
-            sb.append("{\"id\":").append(h.id())
-                .append(",\"partitionName\":").append(optQuote(h.partitionName()))
-                .append(",\"action\":").append(quote(h.action()))
-                .append(",\"detail\":").append(optQuote(h.detail()))
-                .append(",\"occurredAt\":").append(quote(h.occurredAt().toString()))
-                .append('}');
+        ArrayNode history = root.putArray("history");
+        for (UiQueries.FeedHistoryRow h : d.history()) {
+            ObjectNode obj = history.addObject();
+            obj.put("id", h.id());
+            putOptString(obj, "partitionName", h.partitionName());
+            obj.put("action", h.action());
+            putOptString(obj, "detail", h.detail());
+            obj.put("occurredAt", h.occurredAt().toString());
         }
-        return sb.append("]}").toString();
+        return write(root);
     }
 
     static String schedules(List<UiQueries.ScheduleRow> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            UiQueries.ScheduleRow s = list.get(i);
-            sb.append("{\"name\":").append(quote(s.name()))
-                .append(",\"topicName\":").append(quote(s.topicName()))
-                .append(",\"identifier\":").append(quote(s.identifier()))
-                .append(",\"cronExpr\":").append(optQuote(s.cronExpr()))
-                .append(",\"intervalMs\":").append(s.intervalMs() != null ? s.intervalMs() : "null")
-                .append(",\"zoneId\":").append(quote(s.zoneId()))
-                .append(",\"paused\":").append(s.paused())
-                .append(",\"nextFireAt\":").append(quote(s.nextFireAt().toString()))
-                .append(",\"lastFiredAt\":").append(optInstant(s.lastFiredAt()))
-                .append(",\"updatedAt\":").append(quote(s.updatedAt().toString()))
-                .append('}');
+        ArrayNode arr = MAPPER.createArrayNode();
+        for (UiQueries.ScheduleRow s : list) {
+            ObjectNode obj = arr.addObject();
+            obj.put("name", s.name());
+            obj.put("topicName", s.topicName());
+            obj.put("identifier", s.identifier());
+            putOptString(obj, "cronExpr", s.cronExpr());
+            putOptLong(obj, "intervalMs", s.intervalMs());
+            obj.put("zoneId", s.zoneId());
+            obj.put("paused", s.paused());
+            obj.put("nextFireAt", s.nextFireAt().toString());
+            putOptInstant(obj, "lastFiredAt", s.lastFiredAt());
+            obj.put("updatedAt", s.updatedAt().toString());
         }
-        return sb.append(']').toString();
-    }
-
-    private static void appendTaskSummary(StringBuilder sb, VardeAdmin.TaskSummary t) {
-        sb.append("{\"taskId\":").append(t.taskId())
-            .append(",\"topic\":").append(quote(t.topic()))
-            .append(",\"identifier\":").append(quote(t.identifier()))
-            .append(",\"state\":").append(quote(t.state()))
-            .append(",\"claims\":").append(t.claims())
-            .append(",\"failures\":").append(t.failures())
-            .append(",\"parentId\":").append(t.parentId() != null ? t.parentId() : "null")
-            .append(",\"rootId\":").append(t.rootId() != null ? t.rootId() : "null")
-            .append(",\"createdAt\":").append(quote(t.createdAt().toString()))
-            .append(",\"completedAt\":").append(optInstant(t.completedAt()))
-            .append(",\"lastError\":").append(optQuote(t.lastError()))
-            .append(",\"progress\":").append(t.progress() != null ? t.progress() : "null")
-            .append(",\"progressMessage\":").append(optQuote(t.progressMessage()))
-            .append('}');
-    }
-
-    private static void appendRateLimit(StringBuilder sb, VardeAdmin.RateLimitOverride r) {
-        sb.append("{\"topic\":").append(quote(r.topic()))
-            .append(",\"permits\":").append(r.permits())
-            .append(",\"perMs\":").append(r.per().toMillis())
-            .append(",\"burst\":").append(r.burst())
-            .append(",\"updatedAt\":").append(quote(r.updatedAt().toString()))
-            .append('}');
-    }
-
-    private static void appendBatch(StringBuilder sb, UiQueries.BatchSummaryRow b) {
-        sb.append("{\"batchId\":").append(b.batchId())
-            .append(",\"createdAt\":").append(quote(b.createdAt().toString()))
-            .append(",\"finishedAt\":").append(optInstant(b.finishedAt()))
-            .append(",\"result\":").append(optQuote(b.result()))
-            .append(",\"total\":").append(b.total())
-            .append(",\"pending\":").append(b.pending())
-            .append(",\"succeeded\":").append(b.succeeded())
-            .append(",\"filtered\":").append(b.filtered())
-            .append(",\"cancelled\":").append(b.cancelled())
-            .append(",\"expired\":").append(b.expired())
-            .append(",\"discarded\":").append(b.discarded())
-            .append(",\"deadLettered\":").append(b.deadLettered())
-            .append(",\"onCompleted\":").append(b.onCompleted() != null ? b.onCompleted() : "null")
-            .append(",\"onExhausted\":").append(b.onExhausted() != null ? b.onExhausted() : "null")
-            .append(",\"onDiscarded\":").append(b.onDiscarded() != null ? b.onDiscarded() : "null")
-            .append(",\"onCancelled\":").append(b.onCancelled() != null ? b.onCancelled() : "null")
-            .append('}');
-    }
-
-    private static void appendFlowRun(StringBuilder sb, UiQueries.FlowRunRow r) {
-        sb.append("{\"id\":").append(quote(r.id()))
-            .append(",\"workflowName\":").append(quote(r.workflowName()))
-            .append(",\"businessKey\":").append(quote(r.businessKey()))
-            .append(",\"status\":").append(quote(r.status()))
-            .append(",\"workflowVersion\":").append(r.workflowVersion())
-            .append(",\"generation\":").append(r.generation())
-            .append(",\"failedActivations\":").append(r.failedActivations())
-            .append(",\"parentRunId\":").append(optQuote(r.parentRunId()))
-            .append(",\"cancelRequested\":").append(r.cancelRequested())
-            .append(",\"errorJson\":").append(r.errorJson() != null ? r.errorJson() : "null")
-            .append(",\"createdAt\":").append(quote(r.createdAt().toString()))
-            .append(",\"updatedAt\":").append(quote(r.updatedAt().toString()))
-            .append(",\"finishedAt\":").append(optInstant(r.finishedAt()))
-            .append('}');
-    }
-
-    private static void appendFeedSummary(StringBuilder sb, UiQueries.FeedSummaryRow f) {
-        sb.append("{\"feedName\":").append(quote(f.feedName()))
-            .append(",\"paused\":").append(f.paused())
-            .append(",\"skipFailing\":").append(f.skipFailing())
-            .append(",\"partitionCount\":").append(f.partitionCount())
-            .append(",\"pausedPartitions\":").append(f.pausedPartitions())
-            .append(",\"failingPartitions\":").append(f.failingPartitions())
-            .append(",\"itemsIngested\":").append(f.itemsIngested())
-            .append(",\"itemsRejected\":").append(f.itemsRejected())
-            .append(",\"lastPolledAt\":").append(optInstant(f.lastPolledAt()))
-            .append(",\"lastMovedAt\":").append(optInstant(f.lastMovedAt()))
-            .append(",\"updatedAt\":").append(quote(f.updatedAt().toString()))
-            .append('}');
-    }
-
-    private static String optQuote(@Nullable String s) {
-        return s != null ? quote(s) : "null";
-    }
-
-    private static String optInstant(java.time.@Nullable Instant i) {
-        return i != null ? quote(i.toString()) : "null";
+        return write(arr);
     }
 
     static String quote(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 4);
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        return sb.append('"').toString();
+        return MAPPER.writeValueAsString(s);
     }
 
-    private static String stringList(List<String> list) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(quote(list.get(i)));
+    private static ObjectNode taskSummaryNode(VardeAdmin.TaskSummary t) {
+        ObjectNode obj = MAPPER.createObjectNode();
+        obj.put("taskId", t.taskId());
+        obj.put("topic", t.topic());
+        obj.put("identifier", t.identifier());
+        obj.put("state", t.state());
+        obj.put("claims", t.claims());
+        obj.put("failures", t.failures());
+        putOptLong(obj, "parentId", t.parentId());
+        putOptLong(obj, "rootId", t.rootId());
+        obj.put("createdAt", t.createdAt().toString());
+        putOptInstant(obj, "completedAt", t.completedAt());
+        putOptString(obj, "lastError", t.lastError());
+        putOptInt(obj, "progress", t.progress());
+        putOptString(obj, "progressMessage", t.progressMessage());
+        return obj;
+    }
+
+    private static ObjectNode rateLimitNode(VardeAdmin.RateLimitOverride r) {
+        return MAPPER.createObjectNode()
+            .put("topic", r.topic())
+            .put("permits", r.permits())
+            .put("perMs", r.per().toMillis())
+            .put("burst", r.burst())
+            .put("updatedAt", r.updatedAt().toString());
+    }
+
+    private static ObjectNode batchNode(UiQueries.BatchSummaryRow b) {
+        ObjectNode obj = MAPPER.createObjectNode();
+        obj.put("batchId", b.batchId());
+        obj.put("createdAt", b.createdAt().toString());
+        putOptInstant(obj, "finishedAt", b.finishedAt());
+        putOptString(obj, "result", b.result());
+        obj.put("total", b.total());
+        obj.put("pending", b.pending());
+        obj.put("succeeded", b.succeeded());
+        obj.put("filtered", b.filtered());
+        obj.put("cancelled", b.cancelled());
+        obj.put("expired", b.expired());
+        obj.put("discarded", b.discarded());
+        obj.put("deadLettered", b.deadLettered());
+        putOptLong(obj, "onCompleted", b.onCompleted());
+        putOptLong(obj, "onExhausted", b.onExhausted());
+        putOptLong(obj, "onDiscarded", b.onDiscarded());
+        putOptLong(obj, "onCancelled", b.onCancelled());
+        return obj;
+    }
+
+    private static ObjectNode flowRunNode(UiQueries.FlowRunRow r) {
+        ObjectNode obj = MAPPER.createObjectNode();
+        obj.put("id", r.id());
+        obj.put("workflowName", r.workflowName());
+        obj.put("businessKey", r.businessKey());
+        obj.put("status", r.status());
+        obj.put("workflowVersion", r.workflowVersion());
+        obj.put("generation", r.generation());
+        obj.put("failedActivations", r.failedActivations());
+        putOptString(obj, "parentRunId", r.parentRunId());
+        obj.put("cancelRequested", r.cancelRequested());
+        putOptRawJson(obj, "errorJson", r.errorJson());
+        obj.put("createdAt", r.createdAt().toString());
+        obj.put("updatedAt", r.updatedAt().toString());
+        putOptInstant(obj, "finishedAt", r.finishedAt());
+        return obj;
+    }
+
+    private static ObjectNode feedSummaryNode(UiQueries.FeedSummaryRow f) {
+        ObjectNode obj = MAPPER.createObjectNode();
+        obj.put("feedName", f.feedName());
+        obj.put("paused", f.paused());
+        obj.put("skipFailing", f.skipFailing());
+        obj.put("partitionCount", f.partitionCount());
+        obj.put("pausedPartitions", f.pausedPartitions());
+        obj.put("failingPartitions", f.failingPartitions());
+        obj.put("itemsIngested", f.itemsIngested());
+        obj.put("itemsRejected", f.itemsRejected());
+        putOptInstant(obj, "lastPolledAt", f.lastPolledAt());
+        putOptInstant(obj, "lastMovedAt", f.lastMovedAt());
+        obj.put("updatedAt", f.updatedAt().toString());
+        return obj;
+    }
+
+    private static void putOptString(ObjectNode obj, String field, @Nullable String value) {
+        if (value != null) obj.put(field, value);
+        else obj.putNull(field);
+    }
+
+    private static void putOptInstant(ObjectNode obj, String field, @Nullable Instant value) {
+        if (value != null) obj.put(field, value.toString());
+        else obj.putNull(field);
+    }
+
+    private static void putOptInt(ObjectNode obj, String field, @Nullable Integer value) {
+        if (value != null) obj.put(field, value);
+        else obj.putNull(field);
+    }
+
+    private static void putOptLong(ObjectNode obj, String field, @Nullable Long value) {
+        if (value != null) obj.put(field, value);
+        else obj.putNull(field);
+    }
+
+    private static void putOptRawJson(ObjectNode obj, String field, @Nullable String rawJson) {
+        if (rawJson == null) {
+            obj.putNull(field);
+        } else {
+            obj.set(field, parseRawJson(rawJson));
         }
-        return sb.append(']').toString();
+    }
+
+    private static JsonNode parseRawJson(String rawJson) {
+        try {
+            return MAPPER.readTree(rawJson);
+        } catch (JacksonException e) {
+            return MAPPER.getNodeFactory().stringNode(rawJson);
+        }
+    }
+
+    private static String write(JsonNode node) {
+        return MAPPER.writeValueAsString(node);
     }
 }

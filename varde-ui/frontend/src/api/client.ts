@@ -3,6 +3,7 @@ import type {
   AttemptSummary,
   BatchDetail,
   BatchSummary,
+  BulkAction,
   BulkPreview,
   Capabilities,
   FeedDetail,
@@ -17,6 +18,7 @@ import type {
   SnapshotPoint,
   TaskDetail,
   TaskSummary,
+  TopicFamily,
 } from './types';
 
 const TOKEN_STORAGE_KEY = 'varde_ui_bearer_token';
@@ -109,6 +111,56 @@ function toQueueStateParam(state?: string): string | undefined {
   if (s === 'RETRY') return 'SCHEDULED';
   if (s === 'READY') return 'READY';
   return undefined;
+}
+
+export interface BulkTarget {
+  scope: 'DEAD_LETTER' | 'QUEUE';
+  queueState?: string;
+}
+
+export function resolveBulkTarget(action: BulkAction, state?: string): BulkTarget | null {
+  if (action === 'retry' || action === 'delete') {
+    if (state && state !== 'FAILED') return null;
+    return { scope: 'DEAD_LETTER' };
+  }
+  if (state && state !== 'READY' && state !== 'RUNNING' && state !== 'RETRY') {
+    return null;
+  }
+  return { scope: 'QUEUE', queueState: toQueueStateParam(state) };
+}
+
+export function rateToPermitsPerMs(ratePerSec: number): { permits: number; perMs: number } {
+  if (!Number.isFinite(ratePerSec) || ratePerSec <= 0) {
+    return { permits: 1, perMs: 1000 };
+  }
+  if (Number.isInteger(ratePerSec)) {
+    return { permits: Math.max(1, ratePerSec), perMs: 1000 };
+  }
+  if (ratePerSec < 1) {
+    return { permits: 1, perMs: Math.max(1, Math.round(1000 / ratePerSec)) };
+  }
+  // Preserve up to 2 decimal places as exact integer permits over a scaled window
+  const scaled = Math.round(ratePerSec * 100);
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const g = gcd(scaled, 100);
+  return { permits: Math.max(1, scaled / g), perMs: Math.round((100 / g) * 1000) };
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      out[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
 }
 
 interface RawTaskSummary {
@@ -272,7 +324,7 @@ export const api = {
     state?: string;
     dedupKey?: string;
     limit?: number;
-    offset?: number;
+    after?: number;
   }): Promise<TaskSummary[]> => {
     if (IS_FIXTURES_MODE) return fixtures.getFixtureTasks(params);
     if (params.dedupKey) {
@@ -283,19 +335,33 @@ export const api = {
     }
     const topicsToQuery = params.topic
       ? [params.topic]
-      : (await request<Array<{ name: string }>>('/api/topics')).slice(0, 8).map((t) => t.name);
+      : (
+          await request<
+            Array<{ name: string; ready: number; active: number; scheduled: number; deadLetter: number }>
+          >('/api/topics')
+        )
+          .filter((t) => {
+            if (params.state === 'FAILED') return t.deadLetter > 0;
+            if (params.state === 'READY') return t.ready > 0;
+            if (params.state === 'RUNNING') return t.active > 0;
+            if (params.state === 'RETRY') return t.scheduled > 0;
+            return true;
+          })
+          .map((t) => t.name);
 
-    const perTopicLimit = params.topic ? (params.limit ?? 50) : Math.max(10, Math.ceil((params.limit ?? 50) / Math.max(topicsToQuery.length, 1)));
-    const results: TaskSummary[] = [];
+    const limit = params.limit ?? 50;
+    const perTopicLimit = params.topic ? limit : Math.max(10, Math.ceil(limit / Math.max(topicsToQuery.length, 1)));
+    const afterParam = params.topic && params.after && params.after > 0 ? params.after : undefined;
 
-    for (const topicName of topicsToQuery) {
+    const batches = await mapWithConcurrency(topicsToQuery, 6, async (topicName) => {
       const enc = encodeURIComponent(topicName);
+      const rows: TaskSummary[] = [];
       if (params.state === 'FAILED') {
         const dls = await request<
           Array<{ taskId: number; identifier: string; failures: number; deadAt: string; lastError: string | null }>
         >(`/api/topics/${enc}/dead-letters${qs({ limit: perTopicLimit })}`);
         for (const d of dls) {
-          results.push({
+          rows.push({
             id: d.taskId,
             topic: topicName,
             state: 'FAILED',
@@ -328,7 +394,7 @@ export const api = {
         for (const o of outs) {
           const mapped = mapBackendState(o.outcome);
           if (params.state && mapped !== params.state) continue;
-          results.push({
+          rows.push({
             id: o.taskId,
             topic: topicName,
             state: mapped,
@@ -361,9 +427,9 @@ export const api = {
             node: string | null;
             progress: number | null;
           }>
-        >(`/api/topics/${enc}/tasks${qs({ state: qState, limit: perTopicLimit })}`);
+        >(`/api/topics/${enc}/tasks${qs({ state: qState, after: afterParam, limit: perTopicLimit })}`);
         for (const q of queued) {
-          results.push({
+          rows.push({
             id: q.taskId,
             topic: topicName,
             state: mapBackendState(q.state),
@@ -383,8 +449,9 @@ export const api = {
           });
         }
       }
-    }
-    return results.slice(0, params.limit ?? 50);
+      return rows;
+    });
+    return batches.flat().slice(0, limit);
   },
 
   taskDetail: async (id: number): Promise<TaskDetail> => {
@@ -399,6 +466,9 @@ export const api = {
         payloadText: string | null;
         headers: unknown;
         batchId: number | null;
+        priority: number | null;
+        runAt: string | null;
+        lockedBy: string | null;
         checkpoints: Array<{ seq: number; name: string; valueType: string | null; createdAt: string }>;
       } | null;
     }>(`/api/tasks/${id}`);
@@ -409,6 +479,9 @@ export const api = {
     }
     return {
       ...base,
+      priority: raw.payload?.priority ?? base.priority,
+      runAt: raw.payload?.runAt ?? base.runAt,
+      lockedBy: raw.payload?.lockedBy ?? base.lockedBy,
       payload: raw.payload?.payloadText ?? null,
       headers: raw.payload?.headers != null ? JSON.stringify(raw.payload.headers) : null,
       batchId: raw.payload?.batchId ?? null,
@@ -437,22 +510,28 @@ export const api = {
     return raw.map(adaptTaskSummary);
   },
 
-  retryTask: async (id: number): Promise<{ ok: boolean }> => {
-    if (IS_FIXTURES_MODE) return { ok: fixtures.mutateFixtureTaskState(id, 'READY') };
-    await request(`/api/dead-letters/${id}/revive`, 'POST');
-    return { ok: true };
+  retryTask: async (id: number): Promise<{ affected: number }> => {
+    if (IS_FIXTURES_MODE) return { affected: fixtures.mutateFixtureTaskState(id, 'READY') ? 1 : 0 };
+    const res = await request<{ revived: number }>(`/api/dead-letters/${id}/revive`, 'POST');
+    return { affected: res.revived };
   },
 
-  cancelTask: async (id: number): Promise<{ ok: boolean }> => {
-    if (IS_FIXTURES_MODE) return { ok: fixtures.mutateFixtureTaskState(id, 'CANCELED') };
-    await request(`/api/tasks/${id}/cancel`, 'POST');
-    return { ok: true };
+  discardTask: async (id: number): Promise<{ affected: number }> => {
+    if (IS_FIXTURES_MODE) return { affected: fixtures.mutateFixtureTaskState(id, 'CANCELED') ? 1 : 0 };
+    const res = await request<{ discarded: number }>(`/api/dead-letters/${id}/discard`, 'POST');
+    return { affected: res.discarded };
   },
 
-  runNowTask: async (id: number): Promise<{ ok: boolean }> => {
-    if (IS_FIXTURES_MODE) return { ok: fixtures.mutateFixtureTaskState(id, 'READY') };
-    await request(`/api/tasks/${id}/run-now`, 'POST');
-    return { ok: true };
+  cancelTask: async (id: number): Promise<{ affected: number }> => {
+    if (IS_FIXTURES_MODE) return { affected: fixtures.mutateFixtureTaskState(id, 'CANCELED') ? 1 : 0 };
+    const res = await request<{ cancelled: number }>(`/api/tasks/${id}/cancel`, 'POST');
+    return { affected: res.cancelled };
+  },
+
+  runNowTask: async (id: number): Promise<{ affected: number }> => {
+    if (IS_FIXTURES_MODE) return { affected: fixtures.mutateFixtureTaskState(id, 'READY') ? 1 : 0 };
+    const res = await request<{ promoted: number }>(`/api/tasks/${id}/run-now`, 'POST');
+    return { affected: res.promoted };
   },
 
   pauseTopic: async (topic: string): Promise<{ ok: boolean }> => {
@@ -473,6 +552,41 @@ export const api = {
     return { ok: true };
   },
 
+  deleteTopic: async (topic: string): Promise<{ deleted: boolean; outcomes: number }> => {
+    if (IS_FIXTURES_MODE) return { deleted: true, outcomes: 0 };
+    return request<{ deleted: boolean; outcomes: number }>(
+      `/api/topics/${encodeURIComponent(topic)}/delete`,
+      'POST',
+    );
+  },
+
+  families: async (): Promise<TopicFamily[]> => {
+    if (IS_FIXTURES_MODE) return fixtures.getFixtureFamilies();
+    return request<TopicFamily[]>('/api/families');
+  },
+
+  activateFamilyKey: async (family: string, key: string): Promise<{ activated: boolean }> => {
+    if (IS_FIXTURES_MODE) {
+      fixtures.mutateFixtureFamilyKey(family, key, true);
+      return { activated: true };
+    }
+    return request<{ activated: boolean }>(
+      `/api/families/${encodeURIComponent(family)}/keys/${encodeURIComponent(key)}/activate`,
+      'POST',
+    );
+  },
+
+  deactivateFamilyKey: async (family: string, key: string): Promise<{ deactivated: boolean }> => {
+    if (IS_FIXTURES_MODE) {
+      fixtures.mutateFixtureFamilyKey(family, key, false);
+      return { deactivated: true };
+    }
+    return request<{ deactivated: boolean }>(
+      `/api/families/${encodeURIComponent(family)}/keys/${encodeURIComponent(key)}/deactivate`,
+      'POST',
+    );
+  },
+
   rateLimits: async (): Promise<RateLimitEntry[]> => {
     if (IS_FIXTURES_MODE) return fixtures.getFixtureRateLimits();
     const raw = await request<
@@ -489,8 +603,8 @@ export const api = {
 
   setRateLimit: async (topic: string, ratePerSec: number, burst: number): Promise<{ ok: boolean }> => {
     if (IS_FIXTURES_MODE) return { ok: true };
-    const permits = Math.max(1, Math.round(ratePerSec));
-    await request(`/api/topics/${encodeURIComponent(topic)}/rate-limit${qs({ permits, perMs: 1000, burst })}`, 'POST');
+    const { permits, perMs } = rateToPermitsPerMs(ratePerSec);
+    await request(`/api/topics/${encodeURIComponent(topic)}/rate-limit${qs({ permits, perMs, burst })}`, 'POST');
     return { ok: true };
   },
 
@@ -500,14 +614,17 @@ export const api = {
     return { ok: true };
   },
 
-  bulkPreview: async (params: { topic?: string; state?: string; limit?: number }): Promise<BulkPreview> => {
-    if (IS_FIXTURES_MODE) return fixtures.previewFixtureBulk(params);
-    if (!params.topic) return { count: 0, ids: [] };
-    const scope = params.state === 'FAILED' ? 'DEAD_LETTER' : 'QUEUE';
+  bulkPreview: async (
+    action: BulkAction,
+    params: { topic?: string; state?: string; limit?: number },
+  ): Promise<BulkPreview> => {
+    const target = resolveBulkTarget(action, params.state);
+    if (!target || !params.topic) return { count: 0, ids: [] };
+    if (IS_FIXTURES_MODE) return fixtures.previewFixtureBulk(action, params);
     const raw = await request<{ count: number; samples: RawTaskSummary[] }>(
       `/api/topics/${encodeURIComponent(params.topic)}/preview${qs({
-        scope,
-        state: scope === 'QUEUE' ? toQueueStateParam(params.state) : undefined,
+        scope: target.scope,
+        state: target.queueState,
         limit: params.limit ?? 20,
       })}`,
     );
@@ -515,28 +632,48 @@ export const api = {
   },
 
   bulkAction: async (
-    action: 'retry' | 'cancel' | 'delete',
+    action: BulkAction,
     params: { topic?: string; state?: string; limit?: number },
   ): Promise<{ affected: number }> => {
+    const target = resolveBulkTarget(action, params.state);
+    if (!target) {
+      throw new ApiError(400, `Bulk ${action} is not supported for state ${params.state}`);
+    }
     if (IS_FIXTURES_MODE) {
-      const p = fixtures.previewFixtureBulk(params);
+      const p = fixtures.previewFixtureBulk(action, params);
       return { affected: p.count };
     }
     if (!params.topic) throw new ApiError(400, 'Select a topic before running bulk actions');
     const enc = encodeURIComponent(params.topic);
-    if (action === 'retry') {
-      const res = await request<{ revived: number }>(`/api/topics/${enc}/dead-letters/revive${qs({ limit: params.limit ?? 500 })}`, 'POST');
-      return { affected: res.revived };
+    const batchSize = Math.min(params.limit ?? 500, 500);
+    const maxBatches = 20;
+    let total = 0;
+
+    for (let i = 0; i < maxBatches; i++) {
+      let step = 0;
+      if (action === 'retry') {
+        const res = await request<{ revived: number }>(
+          `/api/topics/${enc}/dead-letters/revive${qs({ limit: batchSize })}`,
+          'POST',
+        );
+        step = res.revived;
+      } else if (action === 'delete') {
+        const res = await request<{ discarded: number }>(
+          `/api/topics/${enc}/dead-letters/discard${qs({ limit: batchSize })}`,
+          'POST',
+        );
+        step = res.discarded;
+      } else {
+        const res = await request<{ cancelled: number }>(
+          `/api/topics/${enc}/tasks/cancel${qs({ state: target.queueState, limit: batchSize })}`,
+          'POST',
+        );
+        step = res.cancelled;
+      }
+      total += step;
+      if (step < batchSize) break;
     }
-    if (action === 'delete') {
-      const res = await request<{ discarded: number }>(`/api/topics/${enc}/dead-letters/discard${qs({ limit: params.limit ?? 500 })}`, 'POST');
-      return { affected: res.discarded };
-    }
-    const res = await request<{ cancelled: number }>(
-      `/api/topics/${enc}/tasks/cancel${qs({ state: toQueueStateParam(params.state), limit: params.limit ?? 500 })}`,
-      'POST',
-    );
-    return { affected: res.cancelled };
+    return { affected: total };
   },
 
   batches: async (_state?: string, limit = 50): Promise<BatchSummary[]> => {
@@ -683,6 +820,8 @@ export const api = {
       inputText: string | null;
       outputText: string | null;
       events: Array<{
+        generation: number;
+        branchPath: string;
         seq: number;
         kind: string;
         name: string;
@@ -732,8 +871,11 @@ export const api = {
         completedAt: raw.run.finishedAt,
       },
       events: raw.events.map((e) => ({
+        generation: e.generation,
+        branchPath: e.branchPath,
         seq: e.seq,
-        kind: `${e.kind}_${e.status}`,
+        kind: e.kind,
+        status: e.status,
         stepName: e.name || null,
         payloadJson: e.payloadText,
         taskId: null,

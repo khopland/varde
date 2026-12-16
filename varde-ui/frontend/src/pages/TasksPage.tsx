@@ -3,8 +3,8 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FastForward, GitBranch, Layers, RotateCcw, Search, Trash2, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
-import { api } from '@/api/client';
-import type { TaskState } from '@/api/types';
+import { api, resolveBulkTarget } from '@/api/client';
+import type { BulkAction, TaskState } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
 import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
@@ -40,16 +40,17 @@ export function TasksPage() {
   const [topic, setTopic] = React.useState(search.topic ?? '');
   const [state, setState] = React.useState(search.state ?? '');
   const [dedupKey, setDedupKey] = React.useState(search.dedupKey ?? '');
-  const [offset, setOffset] = React.useState(0);
+  const [cursorStack, setCursorStack] = React.useState<number[]>([]);
   const limit = 50;
+  const after = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined;
 
-  const [bulkAction, setBulkAction] = React.useState<'retry' | 'cancel' | 'delete' | null>(null);
+  const [bulkAction, setBulkAction] = React.useState<BulkAction | null>(null);
 
   React.useEffect(() => {
     setTopic(search.topic ?? '');
     setState(search.state ?? '');
     setDedupKey(search.dedupKey ?? '');
-    setOffset(0);
+    setCursorStack([]);
   }, [search.topic, search.state, search.dedupKey]);
 
   const { data: capabilities } = useQuery({
@@ -63,14 +64,14 @@ export function TasksPage() {
   });
 
   const { data: tasks = [], isLoading } = useQuery({
-    queryKey: ['tasks', topic, state, dedupKey, offset],
+    queryKey: ['tasks', topic, state, dedupKey, after],
     queryFn: () =>
       api.tasks({
         topic: topic || undefined,
         state: state || undefined,
         dedupKey: dedupKey.trim() || undefined,
         limit,
-        offset,
+        after,
       }),
     refetchInterval: refreshMs > 0 ? refreshMs : false,
   });
@@ -78,7 +79,7 @@ export function TasksPage() {
   const { data: preview, isFetching: previewLoading } = useQuery({
     queryKey: ['bulk-preview', bulkAction, topic, state],
     queryFn: () =>
-      api.bulkPreview({
+      api.bulkPreview(bulkAction!, {
         topic: topic || undefined,
         state: state || undefined,
         limit: 500,
@@ -87,14 +88,18 @@ export function TasksPage() {
   });
 
   const runBulk = useMutation({
-    mutationFn: (action: 'retry' | 'cancel' | 'delete') =>
+    mutationFn: (action: BulkAction) =>
       api.bulkAction(action, {
         topic: topic || undefined,
         state: state || undefined,
         limit: 500,
       }),
     onSuccess: (res, action) => {
-      toast.success(`Bulk ${action} affected ${formatNumber(res.affected)} task(s)`);
+      if (res.affected > 0) {
+        toast.success(`Bulk ${action} affected ${formatNumber(res.affected)} task(s)`);
+      } else {
+        toast.warning(`Bulk ${action} affected 0 tasks`);
+      }
       setBulkAction(null);
       void queryClient.invalidateQueries({ queryKey: ['tasks'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
@@ -104,8 +109,9 @@ export function TasksPage() {
 
   const quickRetry = useMutation({
     mutationFn: (id: number) => api.retryTask(id),
-    onSuccess: (_res, id) => {
-      toast.success(`Task #${id} queued for retry`);
+    onSuccess: (res, id) => {
+      if (res.affected > 0) toast.success(`Task #${id} revived for retry`);
+      else toast.warning(`Task #${id} was not in dead-letter queue`);
       void queryClient.invalidateQueries({ queryKey: ['tasks'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
@@ -114,14 +120,19 @@ export function TasksPage() {
 
   const quickRunNow = useMutation({
     mutationFn: (id: number) => api.runNowTask(id),
-    onSuccess: (_res, id) => {
-      toast.success(`Task #${id} scheduled now`);
+    onSuccess: (res, id) => {
+      if (res.affected > 0) toast.success(`Task #${id} scheduled now`);
+      else toast.warning(`Task #${id} was not eligible for run-now`);
       void queryClient.invalidateQueries({ queryKey: ['tasks'] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
   const canMutate = capabilities?.canMutate ?? false;
+  const canBulkRetry = canMutate && Boolean(topic) && resolveBulkTarget('retry', state || undefined) != null;
+  const canBulkCancel = canMutate && Boolean(topic) && resolveBulkTarget('cancel', state || undefined) != null;
+  const canBulkDelete = canMutate && Boolean(topic) && resolveBulkTarget('delete', state || undefined) != null;
+  const canPage = Boolean(topic) && !dedupKey.trim() && (state === '' || state === 'READY' || state === 'RUNNING' || state === 'RETRY');
 
   return (
     <div className="space-y-4">
@@ -136,7 +147,8 @@ export function TasksPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={!canMutate}
+            disabled={!canBulkRetry}
+            title={!topic ? 'Select a topic first' : !canBulkRetry ? 'Bulk retry applies to dead-letter (Failed) tasks' : undefined}
             onClick={() => setBulkAction('retry')}
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -145,7 +157,8 @@ export function TasksPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={!canMutate}
+            disabled={!canBulkCancel}
+            title={!topic ? 'Select a topic first' : !canBulkCancel ? 'Bulk cancel applies to queued (Ready/Running/Retry) tasks' : undefined}
             onClick={() => setBulkAction('cancel')}
           >
             <XCircle className="h-3.5 w-3.5" />
@@ -154,7 +167,8 @@ export function TasksPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={!canMutate}
+            disabled={!canBulkDelete}
+            title={!topic ? 'Select a topic first' : !canBulkDelete ? 'Bulk delete applies to dead-letter (Failed) tasks' : undefined}
             onClick={() => setBulkAction('delete')}
           >
             <Trash2 className="h-3.5 w-3.5 text-red-500" />
@@ -171,7 +185,7 @@ export function TasksPage() {
               type="button"
               onClick={() => {
                 setState(s.value);
-                setOffset(0);
+                setCursorStack([]);
               }}
               className={cn(
                 'rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
@@ -190,7 +204,7 @@ export function TasksPage() {
           value={topic}
           onChange={(e) => {
             setTopic(e.target.value);
-            setOffset(0);
+            setCursorStack([]);
           }}
           className="h-8 rounded-md border border-border bg-card px-2.5 text-xs font-mono outline-none focus:ring-2 focus:ring-ring"
         >
@@ -208,7 +222,7 @@ export function TasksPage() {
             value={dedupKey}
             onChange={(e) => {
               setDedupKey(e.target.value);
-              setOffset(0);
+              setCursorStack([]);
             }}
             placeholder="Exact dedup key..."
             className="pl-8 font-mono text-xs"
@@ -302,12 +316,12 @@ export function TasksPage() {
                         >
                           <GitBranch className="h-3.5 w-3.5" />
                         </Button>
-                        {(t.state === 'FAILED' || t.state === 'CANCELED') && (
+                        {t.state === 'FAILED' && (
                           <Button
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7"
-                            title="Retry task"
+                            title="Revive dead-letter task"
                             disabled={!canMutate}
                             onClick={() => quickRetry.mutate(t.id)}
                           >
@@ -338,22 +352,26 @@ export function TasksPage() {
 
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span>
-          Showing {tasks.length} task(s) from offset {offset}
+          Showing {tasks.length} task(s)
+          {canPage ? ` · page ${cursorStack.length + 1}` : ''}
         </span>
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
             size="sm"
-            disabled={offset === 0}
-            onClick={() => setOffset(Math.max(0, offset - limit))}
+            disabled={!canPage || cursorStack.length === 0}
+            onClick={() => setCursorStack((prev) => prev.slice(0, -1))}
           >
             Previous
           </Button>
           <Button
             variant="outline"
             size="sm"
-            disabled={tasks.length < limit}
-            onClick={() => setOffset(offset + limit)}
+            disabled={!canPage || tasks.length < limit}
+            onClick={() => {
+              const lastId = tasks[tasks.length - 1]?.id;
+              if (lastId != null) setCursorStack((prev) => [...prev, lastId]);
+            }}
           >
             Next
           </Button>

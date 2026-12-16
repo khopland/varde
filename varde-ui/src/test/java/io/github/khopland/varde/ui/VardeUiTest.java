@@ -458,10 +458,31 @@ class VardeUiTest {
                 .contains("\"recurring\":false")
                 .contains("\"writable\":true");
 
-            // Task detail includes payload
+            // Task detail includes payload and real queue metadata
             HttpResponse<String> detail = get(client, base + "/api/tasks/" + pushed.taskId());
             assertThat(detail.statusCode()).isEqualTo(200);
-            assertThat(detail.body()).contains("detail-payload").contains("detail-key-1");
+            assertThat(detail.body())
+                .contains("detail-payload")
+                .contains("detail-key-1")
+                .contains("\"priority\":0")
+                .contains("\"runAt\":\"");
+
+            // Batch detail returns batch summary and real children (and child task detail includes batchId)
+            var batchRes = ext.varde().pushBatch(io.github.khopland.varde.BatchDraft.builder()
+                .add(TaskDraft.builder(UI_TOPIC, "batch-child-1").payload("c1").delay(Duration.ofHours(1)).priority(7).build())
+                .add(TaskDraft.builder(UI_TOPIC, "batch-child-2").payload("c2").delay(Duration.ofHours(1)).build())
+                .build());
+            HttpResponse<String> batchDetail = get(client, base + "/api/batches/" + batchRes.batchId());
+            assertThat(batchDetail.statusCode()).isEqualTo(200);
+            assertThat(batchDetail.body())
+                .contains("\"batchId\":" + batchRes.batchId())
+                .contains("\"identifier\":\"batch-child-1\"")
+                .contains("\"identifier\":\"batch-child-2\"");
+            HttpResponse<String> childDetail = get(client, base + "/api/tasks/" + batchRes.children().getFirst().taskId());
+            assertThat(childDetail.statusCode()).isEqualTo(200);
+            assertThat(childDetail.body())
+                .contains("\"batchId\":" + batchRes.batchId())
+                .contains("\"priority\":7");
 
             // Task lineage returns at least the task itself
             HttpResponse<String> lineage = get(client, base + "/api/tasks/" + pushed.taskId() + "/lineage");

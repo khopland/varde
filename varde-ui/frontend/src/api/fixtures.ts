@@ -2,6 +2,7 @@ import type {
   AttemptSummary,
   BatchDetail,
   BatchSummary,
+  BulkAction,
   BulkPreview,
   Capabilities,
   FeedDetail,
@@ -17,6 +18,7 @@ import type {
   TaskDetail,
   TaskState,
   TaskSummary,
+  TopicFamily,
 } from './types';
 
 const now = Date.now();
@@ -299,12 +301,12 @@ const fixtureFlows: FlowRunDetail[] = [
       completedAt: null,
     },
     events: [
-      { seq: 1, kind: 'FLOW_STARTED', stepName: null, payloadJson: JSON.stringify({ orderId: 'ORD-88412' }), taskId: null, childRunId: null, createdAt: iso(-185) },
-      { seq: 2, kind: 'STEP_COMPLETED', stepName: 'validate-order', payloadJson: JSON.stringify({ ok: true }), taskId: 1001, childRunId: null, createdAt: iso(-178) },
-      { seq: 3, kind: 'STEP_COMPLETED', stepName: 'authorize-payment', payloadJson: JSON.stringify({ authRef: 'vp_772189' }), taskId: 1002, childRunId: null, createdAt: iso(-168) },
-      { seq: 4, kind: 'CHILD_FLOW_STARTED', stepName: 'reserve-inventory', payloadJson: null, taskId: null, childRunId: 'flw_01JRX8K9B2C1D0', createdAt: iso(-167) },
-      { seq: 5, kind: 'STEP_STARTED', stepName: 'request-shipping-quote', payloadJson: null, taskId: 1004, childRunId: null, createdAt: iso(-165) },
-      { seq: 6, kind: 'WAIT_SIGNAL', stepName: 'await-warehouse-pack', payloadJson: JSON.stringify({ signal: 'warehouse.packed' }), taskId: null, childRunId: null, createdAt: iso(-15) },
+      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ orderId: 'ORD-88412' }), taskId: null, childRunId: null, createdAt: iso(-185) },
+      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'validate-order', payloadJson: JSON.stringify({ ok: true }), taskId: 1001, childRunId: null, createdAt: iso(-178) },
+      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'authorize-payment', payloadJson: JSON.stringify({ authRef: 'vp_772189' }), taskId: 1002, childRunId: null, createdAt: iso(-168) },
+      { generation: 0, branchPath: 'b0', seq: 4, kind: 'CHILD_FLOW_STARTED', status: 'OK', stepName: 'reserve-inventory', payloadJson: null, taskId: null, childRunId: 'flw_01JRX8K9B2C1D0', createdAt: iso(-167) },
+      { generation: 0, branchPath: 'b1', seq: 4, kind: 'STEP_STARTED', status: 'OK', stepName: 'request-shipping-quote', payloadJson: null, taskId: 1004, childRunId: null, createdAt: iso(-165) },
+      { generation: 0, branchPath: '', seq: 5, kind: 'WAIT_SIGNAL', status: 'OK', stepName: 'await-warehouse-pack', payloadJson: JSON.stringify({ signal: 'warehouse.packed' }), taskId: null, childRunId: null, createdAt: iso(-15) },
     ],
     state: {
       paymentRef: '"vp_772189"',
@@ -351,10 +353,10 @@ const fixtureFlows: FlowRunDetail[] = [
       completedAt: iso(-3910),
     },
     events: [
-      { seq: 1, kind: 'FLOW_STARTED', stepName: null, payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-4200) },
-      { seq: 2, kind: 'STEP_COMPLETED', stepName: 'fetch-ledger', payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-4100) },
-      { seq: 3, kind: 'STEP_COMPLETED', stepName: 'generate-payouts', payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-3980) },
-      { seq: 4, kind: 'FLOW_COMPLETED', stepName: null, payloadJson: JSON.stringify({ settledCount: 412 }), taskId: null, childRunId: null, createdAt: iso(-3910) },
+      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-4200) },
+      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'fetch-ledger', payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-4100) },
+      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'generate-payouts', payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-3980) },
+      { generation: 0, branchPath: '', seq: 4, kind: 'FLOW_COMPLETED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ settledCount: 412 }), taskId: null, childRunId: null, createdAt: iso(-3910) },
     ],
     state: { settledCount: '412' },
     signals: [],
@@ -649,7 +651,50 @@ export function mutateFixtureSchedulePause(name: string, paused: boolean): void 
   if (sched) sched.paused = paused;
 }
 
-export function previewFixtureBulk(params: { topic?: string; state?: string }): BulkPreview {
-  const matched = getFixtureTasks(params);
+const fixtureFamiliesData: TopicFamily[] = [
+  {
+    name: 'billing',
+    activeKeys: ['2026'],
+    keys: [
+      { key: '2025', active: false, updatedAt: iso(-86400) },
+      { key: '2026', active: true, updatedAt: iso(-3600) },
+    ],
+  },
+];
+
+export function getFixtureFamilies(): TopicFamily[] {
+  return fixtureFamiliesData.map((f) => ({
+    name: f.name,
+    activeKeys: f.keys.filter((k) => k.active).map((k) => k.key),
+    keys: f.keys.map((k) => ({ ...k })),
+  }));
+}
+
+export function mutateFixtureFamilyKey(family: string, key: string, active: boolean): void {
+  const f = fixtureFamiliesData.find((x) => x.name === family);
+  if (!f) return;
+  const existing = f.keys.find((k) => k.key === key);
+  if (existing) {
+    existing.active = active;
+    existing.updatedAt = new Date().toISOString();
+  } else if (active) {
+    f.keys.push({ key, active: true, updatedAt: new Date().toISOString() });
+  }
+  f.activeKeys = f.keys.filter((k) => k.active).map((k) => k.key);
+}
+
+export function previewFixtureBulk(
+  action: BulkAction,
+  params: { topic?: string; state?: string },
+): BulkPreview {
+  const effectiveState =
+    action === 'retry' || action === 'delete'
+      ? 'FAILED'
+      : params.state && ['READY', 'RUNNING', 'RETRY'].includes(params.state)
+        ? params.state
+        : undefined;
+  const matched = getFixtureTasks({ topic: params.topic, state: effectiveState }).filter((t) =>
+    action === 'cancel' ? t.state === 'READY' || t.state === 'RUNNING' || t.state === 'RETRY' : t.state === 'FAILED',
+  );
   return { count: matched.length, ids: matched.map((t) => t.id) };
 }

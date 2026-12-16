@@ -13,13 +13,18 @@ import { DagCanvas } from '@/components/varde/DagCanvas';
 import { StatusBadge } from '@/components/varde/StatusBadge';
 import { JsonCodeBlock } from '@/components/varde/JsonCodeBlock';
 
-function inferEventState(kind: string): string {
+function inferEventState(kind: string, status?: string): string {
+  const s = (status ?? '').toUpperCase();
   const k = kind.toUpperCase();
-  if (k.includes('FAIL') || k.includes('ERROR')) return 'FAILED';
-  if (k.includes('COMPLET') || k.includes('DONE')) return 'COMPLETED';
+  if (s === 'FAILED' || s === 'TIMED_OUT' || k.includes('FAIL') || k.includes('ERROR')) return 'FAILED';
+  if (s === 'SKIPPED' || k.includes('CANCEL')) return 'CANCELLED';
   if (k.includes('WAIT') || k.includes('SLEEP') || k.includes('SIGNAL')) return 'WAITING';
-  if (k.includes('CANCEL')) return 'CANCELED';
+  if (s === 'OK' || k.includes('COMPLET') || k.includes('DONE')) return 'COMPLETED';
   return 'RUNNING';
+}
+
+function eventKey(ev: { generation: number; branchPath: string; seq: number }): string {
+  return `${ev.generation}:${ev.branchPath}:${ev.seq}`;
 }
 
 export function FlowsPage() {
@@ -69,55 +74,44 @@ export function FlowsPage() {
       },
     });
 
-    const stepNodes = new Map<string, string>();
-    let prevId = rootId;
+    const prevByBranch = new Map<string, string>();
+    const mainPrev = (branch: string): string => {
+      const existing = prevByBranch.get(branch);
+      if (existing) return existing;
+      if (branch && prevByBranch.has('')) return prevByBranch.get('')!;
+      return rootId;
+    };
 
     for (const ev of events) {
       if (ev.kind === 'FLOW_STARTED') continue;
-      const key = ev.stepName ? `step:${ev.stepName}` : `ev:${ev.seq}`;
-      const existingId = stepNodes.get(key);
-      const nodeId = existingId ?? `node-${ev.seq}`;
-      const evState = inferEventState(ev.kind);
+      const nodeId = `node-${eventKey(ev)}`;
+      const evState = inferEventState(ev.kind, ev.status);
+      const branch = ev.branchPath ?? '';
+      const parentNodeId = mainPrev(branch);
 
-      if (!existingId) {
-        stepNodes.set(key, nodeId);
-        nodes.push({
-          id: nodeId,
-          type: 'varde',
-          position: { x: 0, y: 0 },
-          data: {
-            title: ev.stepName ?? ev.kind,
-            subtitle: ev.kind,
-            state: evState,
-            meta: ev.taskId ? `task #${ev.taskId}` : formatRelativeTime(ev.createdAt),
-            kind: ev.kind.includes('WAIT') ? 'wait' : 'step',
-            taskId: ev.taskId,
-            runId: ev.childRunId,
-          },
-        });
-        edges.push({
-          id: `fe-${prevId}-${nodeId}`,
-          source: prevId,
-          target: nodeId,
-          animated: evState === 'RUNNING' || evState === 'WAITING',
-          markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
-          style: { stroke: evState === 'FAILED' ? '#ef4444' : 'var(--muted-foreground)', strokeWidth: 1.5 },
-        });
-        prevId = nodeId;
-      } else {
-        const idx = nodes.findIndex((n) => n.id === nodeId);
-        if (idx >= 0) {
-          nodes[idx] = {
-            ...nodes[idx],
-            data: {
-              ...nodes[idx].data,
-              subtitle: ev.kind,
-              state: evState,
-              taskId: ev.taskId ?? nodes[idx].data.taskId,
-            },
-          };
-        }
-      }
+      nodes.push({
+        id: nodeId,
+        type: 'varde',
+        position: { x: 0, y: 0 },
+        data: {
+          title: ev.stepName ?? ev.kind,
+          subtitle: branch ? `${ev.kind} · ${branch}` : ev.kind,
+          state: evState,
+          meta: ev.taskId ? `task #${ev.taskId}` : formatRelativeTime(ev.createdAt),
+          kind: ev.kind.toUpperCase().includes('WAIT') ? 'wait' : 'step',
+          taskId: ev.taskId,
+          runId: ev.childRunId,
+        },
+      });
+      edges.push({
+        id: `fe-${parentNodeId}-${nodeId}`,
+        source: parentNodeId,
+        target: nodeId,
+        animated: evState === 'RUNNING' || evState === 'WAITING',
+        markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
+        style: { stroke: evState === 'FAILED' ? '#ef4444' : 'var(--muted-foreground)', strokeWidth: 1.5 },
+      });
+      prevByBranch.set(branch, nodeId);
 
       if (ev.childRunId) {
         const childRun = children.find((c) => c.runId === ev.childRunId);
@@ -173,7 +167,11 @@ export function FlowsPage() {
           <option value="WAITING">Waiting</option>
           <option value="COMPLETED">Completed</option>
           <option value="FAILED">Failed</option>
-          <option value="CANCELED">Canceled</option>
+          <option value="CANCELLED">Cancelled</option>
+          <option value="TERMINATED">Terminated</option>
+          <option value="STUCK">Stuck</option>
+          <option value="COMPENSATING">Compensating</option>
+          <option value="COMPENSATION_FAILED">Compensation failed</option>
         </select>
       </div>
 
@@ -267,13 +265,14 @@ export function FlowsPage() {
                 <Card>
                   <CardContent className="divide-y divide-border p-0">
                     {detail.events.map((ev) => (
-                      <div key={ev.seq} className="flex items-start justify-between gap-3 p-3 text-xs">
+                      <div key={eventKey(ev)} className="flex items-start justify-between gap-3 p-3 text-xs">
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                              #{ev.seq}
+                              #{ev.seq}{ev.branchPath ? ` (${ev.branchPath})` : ''}
                             </span>
                             <span className="font-mono font-semibold">{ev.kind}</span>
+                            {ev.status && <StatusBadge state={ev.status} showDot={false} />}
                             {ev.stepName && (
                               <span className="font-mono text-primary">{ev.stepName}</span>
                             )}

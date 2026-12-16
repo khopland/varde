@@ -20,6 +20,10 @@
       <artifactId>varde-core</artifactId>
     </dependency>
     <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
+    <dependency>
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
     </dependency>
@@ -69,7 +73,7 @@
               <executable>sh</executable>
               <arguments>
                 <argument>-c</argument>
-                <argument>[ -d node_modules ] || npm ci --no-audit --no-fund; npm run build</argument>
+                <argument>([ -d node_modules ] &amp;&amp; [ package-lock.json -ot node_modules/.package-lock.json ] || npm ci --no-audit --no-fund) &amp;&amp; npm run build</argument>
               </arguments>
             </configuration>
           </execution>

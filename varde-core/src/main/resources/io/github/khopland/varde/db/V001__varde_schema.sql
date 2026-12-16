@@ -87,28 +87,29 @@ CREATE SEQUENCE IF NOT EXISTS varde.task_id_seq AS bigint;
 
 -- ---------------------------------------------------------------------------
 -- Hot scheduling table: self-contained rows with minimal partial indexes, zero cold rows.
--- Fixed-width NOT NULL columns lead in descending alignment order to avoid heap tuple padding;
--- empty headers/system_meta are stored as NULL (0 bytes in heap & WAL).
+-- Immutable prefix leads, followed by the hot-mutated claim/retry cluster (for tight Postgres
+-- UPDATE prefix/suffix WAL deltas), then nullable metadata and variable-length payload at the end.
+-- Empty headers/system_meta are stored as NULL (0 bytes in heap & WAL).
 -- state: 0=ready, 1=active, 2=scheduled
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.run_queue (
     task_id              bigint PRIMARY KEY,
     created_at           timestamptz NOT NULL,
-    run_at               timestamptz NOT NULL,
-    claims               int NOT NULL DEFAULT 0,
-    failures             int NOT NULL DEFAULT 0,
     topic_id             smallint NOT NULL,
-    state                smallint NOT NULL,
     priority             smallint NOT NULL DEFAULT 0,
-    lease_requeues       smallint NOT NULL DEFAULT 0,
     coalescable          boolean NOT NULL DEFAULT false,
+    lane_shard           smallint,
+    state                smallint NOT NULL,
+    lease_requeues       smallint NOT NULL DEFAULT 0,
+    claims               int NOT NULL DEFAULT 0,
     node_id              bigint,
+    run_at               timestamptz NOT NULL,
+    failures             int NOT NULL DEFAULT 0,
     first_failed_at      timestamptz,
     expires_at           timestamptz,
     cancel_requested_at  timestamptz,
     parent_id            bigint,
     root_id              bigint,
-    lane_shard           smallint,
     identifier           text NOT NULL,
     content_type         text NOT NULL DEFAULT 'bin',
     dedup_key            text,
@@ -118,7 +119,7 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2)),
     CONSTRAINT run_queue_shard_chk CHECK (lane_shard IS NULL OR (lane_shard >= 0 AND lane_shard < 64)),
     CONSTRAINT run_queue_cancel_active_chk CHECK (cancel_requested_at IS NULL OR state = 1)
-) WITH (fillfactor = 80);
+) WITH (fillfactor = 70);
 
 -- Ready queues (FIFO has lane_shard IS NULL; 64-way sharded SINGULAR has lane_shard IS NOT NULL)
 CREATE INDEX IF NOT EXISTS run_queue_fifo_ready_idx

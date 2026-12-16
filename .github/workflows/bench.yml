@@ -31,14 +31,6 @@ concurrency:
   group: bench
   cancel-in-progress: false
 
-env:
-  MAVEN_OPTS: >-
-    -Daether.transport.http.retryHandler.count=6
-    -Daether.transport.http.retryHandler.interval=2000
-    -Daether.transport.http.retryHandler.intervalMax=30000
-    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
-    -Dmaven.artifact.threads=3
-
 jobs:
   bench:
     runs-on: ubuntu-latest
@@ -49,11 +41,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: maven
+      - uses: ./.github/actions/setup-maven
       - name: Package the harness
         run: mvn -B -ntp -pl varde-bench -am package -DskipTests -Dmaven.javadoc.skip=true
       - name: Start Postgres 17
@@ -89,7 +77,7 @@ jobs:
             tail -60 bench.out
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-${{ steps.run.outputs.name || inputs.scenario }}

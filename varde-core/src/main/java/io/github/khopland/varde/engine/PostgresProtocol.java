@@ -26,7 +26,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Delegates each lifecycle phase to its dedicated store class:
  * {@link TopicStore}, {@link NodeLeaseStore}, {@link TaskPusher}, {@link TaskClaimer},
- * {@link TaskCompleter}, {@link HousekeepingStore}, {@link PartitionManager}, and {@link AdminStore}.
+ * {@link TaskCompleter}, {@link HousekeepingStore}, and {@link AdminStore}.
  */
 public final class PostgresProtocol {
 

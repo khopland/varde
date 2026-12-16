@@ -30,6 +30,7 @@ final class TopicStore {
     /** Maximum persisted topic ID supported by {@code smallint varde.topic.id}. */
     static final int MAX_TOPIC_ID = Short.MAX_VALUE;
     private static final String SQLSTATE_NUMERIC_OUT_OF_RANGE = "22003";
+    private static final String SQL_GET_OR_CREATE_TOPIC = Sql.load("topic/get_or_create_topic_insert");
 
     private final DbClock clock;
 
@@ -47,19 +48,20 @@ final class TopicStore {
     }
 
     short getOrCreateTopic(Connection conn, String name) throws SQLException {
-        Short existing = findTopicId(conn, name);
-        if (existing != null) {
-            return existing;
-        }
-        Instant now = clock.txNow(conn);
-        String insertSql = Sql.load("topic/get_or_create_topic_insert");
-        try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+        try (PreparedStatement ps = conn.prepareStatement(SQL_GET_OR_CREATE_TOPIC)) {
             ps.setString(1, name);
-            ps.setTimestamp(2, Timestamp.from(now));
-            ps.executeUpdate();
+            ps.setLong(2, clock.offsetMicros());
+            ps.setString(3, name);
+            ps.setString(4, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getShort(1);
+                }
+            }
         } catch (SQLException e) {
             throw translateTopicLimitOverflow(name, e);
         }
+        // Only reached when a concurrent creator committed between NOT EXISTS and ON CONFLICT.
         Short id = findTopicId(conn, name);
         if (id == null) {
             throw new SQLException("Failed to create or fetch topic: " + name);

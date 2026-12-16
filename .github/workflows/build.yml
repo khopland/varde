@@ -18,17 +18,10 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  MAVEN_OPTS: >-
-    -Daether.transport.http.retryHandler.count=6
-    -Daether.transport.http.retryHandler.interval=2000
-    -Daether.transport.http.retryHandler.intervalMax=30000
-    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
-    -Dmaven.artifact.threads=3
-
 jobs:
-  # Single runner warms the Maven cache on miss (e.g. pom.xml changes) so downstream parallel
-  # jobs never stampede Maven Central with HTTP 429s. On cache hit, lookup-only exits in ~1s.
+  # Single runner warms the Maven cache on miss (e.g. pom.xml changes) via Google's Maven
+  # Central GCS mirror so downstream parallel jobs run offline (-o) on exact cache hits and
+  # never stampede repo.maven.apache.org with HTTP 429s. On cache hit, lookup-only exits in ~1s.
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -45,35 +38,41 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           lookup-only: true
-      - name: Restore prior Maven cache
+      - name: Set up Maven
         if: steps.check-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/setup-maven
         with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
-            varde-maven-${{ runner.os }}-
-      - name: Set up Java 25
-        if: steps.check-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
+          offline: 'false'
       - name: Warm Maven repository
         if: steps.check-cache.outputs.cache-hit != 'true'
         run: |
-          mvn -B -ntp -T 1C test-compile install -DskipTests -DskipFrontend=true
-          mvn -B -ntp -pl varde-core surefire:test -Dtest=NonExistent -Dsurefire.failIfNoSpecifiedTests=false
+          .github/scripts/mvn-with-fallback.sh -B -T 1C test-compile install -DskipTests -DskipFrontend=true
+          # Match a real test class with a non-existent method so Surefire resolves and caches
+          # surefire-junit-platform without executing test bodies.
+          .github/scripts/mvn-with-fallback.sh -B -pl varde-core surefire:test \
+            -Dtest='RetryPolicyTest#nonExistentMethod' -Dsurefire.failIfNoSpecifiedTests=false
+          # Warm plugins invoked only by downstream jobs (javadoc, benchmark exec, help:evaluate).
+          .github/scripts/mvn-with-fallback.sh -B -pl varde-core -q -Ddoclint=all,-missing javadoc:jar
+          .github/scripts/mvn-with-fallback.sh -B -pl varde-bench exec:help -q
+          .github/scripts/mvn-with-fallback.sh -B help:evaluate -Dexpression=project.version -q -DforceStdout >/dev/null
+          version=$(mvn -B -o help:evaluate -Dexpression=project.version -q -DforceStdout)
+          # Warm standalone example projects (separate Spring Boot parent POM and Surefire provider).
+          for example in examples/*/; do
+            [ -f "$example/pom.xml" ] || continue
+            .github/scripts/mvn-with-fallback.sh -B -f "$example" -Dvarde.version="$version" verify -DskipTests
+            .github/scripts/mvn-with-fallback.sh -B -f "$example" -Dvarde.version="$version" surefire:test \
+              -Dtest='*#nonExistentMethod' -Dsurefire.failIfNoSpecifiedTests=false
+          done
           rm -rf ~/.m2/repository/io/github/khopland/varde
+          find ~/.m2/repository \( -name '_remote.repositories' -o -name '*.lastUpdated' \) -delete
       - name: Save Maven cache
         if: steps.check-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
       - name: Find changed and affected test classes
         if: github.event_name == 'pull_request'
         id: changed
@@ -88,17 +87,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Compile and test varde-core
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-core -am test-compile install -DskipTests
@@ -117,17 +106,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Compile and test varde-junit
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -146,17 +125,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Cache frontend node_modules
         id: npm-cache
         uses: actions/cache@v4
@@ -184,17 +153,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Compile and test varde-bench
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-bench -am test-compile install -DskipTests
@@ -213,17 +172,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Install all modules (skip tests)
         run: mvn -B -ntp -T 1C install -DskipTests -DskipFrontend=true
       # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
@@ -270,17 +219,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Restore frontend node_modules
         id: npm-cache
         uses: actions/cache/restore@v4
@@ -307,17 +246,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Extended SqlStateMachineRandomTest soak for core changes
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
@@ -339,17 +268,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Restore Maven cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.m2/repository
-          key: varde-maven-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            varde-maven-v2-${{ runner.os }}-
+      - uses: ./.github/actions/setup-maven
       - name: Run Postgres 17 benchmark harness
         run: |
           mvn -B -ntp -pl varde-bench -am test-compile exec:java \

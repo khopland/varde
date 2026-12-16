@@ -17,25 +17,13 @@ on:
 permissions:
   contents: read
 
-env:
-  MAVEN_OPTS: >-
-    -Daether.transport.http.retryHandler.count=6
-    -Daether.transport.http.retryHandler.interval=2000
-    -Daether.transport.http.retryHandler.intervalMax=30000
-    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
-    -Dmaven.artifact.threads=3
-
 jobs:
   random-state-machine:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: maven
+      - uses: ./.github/actions/setup-maven
       - name: Build modules
         run: mvn -B -ntp -pl varde-junit -am install -DskipTests
       - name: Random state-machine run

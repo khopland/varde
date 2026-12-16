@@ -1,0 +1,72 @@
+name: Set up Maven
+description: >-
+  Sets up Java 25, restores the shared Maven repository cache, configures Google's Maven
+  Central GCS mirror via global settings, and enables offline mode (-o) on exact cache hits.
+
+inputs:
+  restore-cache:
+    description: Restore the shared varde-maven-v3 repository cache
+    required: false
+    default: 'true'
+  offline:
+    description: Enable Maven offline mode (-o) when the cache is an exact hit
+    required: false
+    default: 'true'
+
+outputs:
+  cache-hit:
+    description: Whether the exact Maven cache key matched
+    value: ${{ steps.maven-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Java 25
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '25'
+
+    - name: Restore Maven cache
+      id: maven-cache
+      if: inputs.restore-cache == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.m2/repository
+        key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+        restore-keys: |
+          varde-maven-v3-${{ runner.os }}-
+          varde-maven-v2-${{ runner.os }}-
+
+    - name: Configure Maven mirror, retries, and offline mode
+      shell: bash
+      env:
+        RESTORE_CACHE: ${{ inputs.restore-cache }}
+        OFFLINE: ${{ inputs.offline }}
+        CACHE_HIT: ${{ steps.maven-cache.outputs.cache-hit }}
+      run: |
+        # Strip repository-origin and negative-cache markers on partial cache restores so
+        # artifacts from older caches or Central fallback resolve cleanly against the mirror.
+        if [ "$RESTORE_CACHE" = "true" ] && [ "$CACHE_HIT" != "true" ] && [ -d "$HOME/.m2/repository" ]; then
+          find "$HOME/.m2/repository" \( -name '_remote.repositories' -o -name '*.lastUpdated' \) -delete
+        fi
+
+        opts="-Daether.transport.http.retryHandler.count=6 -Daether.transport.http.retryHandler.interval=2000 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504 -Dmaven.artifact.threads=3"
+        if [ -n "${MAVEN_OPTS:-}" ]; then
+          opts="${MAVEN_OPTS} ${opts}"
+        fi
+        echo "MAVEN_OPTS=${opts}" >> "$GITHUB_ENV"
+
+        args="${MAVEN_ARGS:-}"
+        case " $args " in
+          *" -ntp "*|*" --no-transfer-progress "*) ;;
+          *) args="${args:+$args }-ntp" ;;
+        esac
+        args="${args} -gs ${GITHUB_WORKSPACE}/.github/maven-settings.xml"
+        if [ "$OFFLINE" = "true" ] && [ "$CACHE_HIT" = "true" ]; then
+          args="${args} -o"
+          echo "Maven offline mode enabled (-o) after exact cache hit."
+        else
+          echo "Maven online mode configured with Google Maven Central mirror."
+        fi
+        echo "MAVEN_ARGS=${args}" >> "$GITHUB_ENV"

@@ -81,11 +81,19 @@ jobs:
           server-password: CENTRAL_TOKEN
           gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Configure Maven Central mirror
+        run: |
+          args="${MAVEN_ARGS:-}"
+          case " $args " in
+            *" -ntp "*|*" --no-transfer-progress "*) ;;
+            *) args="${args:+$args }-ntp" ;;
+          esac
+          echo "MAVEN_ARGS=${args} -gs ${GITHUB_WORKSPACE}/.github/maven-settings.xml" >> "$GITHUB_ENV"
       - name: Set the version
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: >-
-          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set
+          .github/scripts/mvn-with-fallback.sh -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set
           -DnewVersion="$VERSION" -DprocessAllModules -DgenerateBackupPoms=false
       # A pre-release version such as 1.2.0-rc.1 is built, tested and signed but not uploaded, so
       # trying a release doesn't spend the namespace's monthly Maven Central file limit.
@@ -98,9 +106,9 @@ jobs:
         run: |
           if [[ "$VERSION" == *-* ]]; then
             echo "::notice::$VERSION is a pre-release version: built and signed, not uploaded to Maven Central."
-            mvn -B -ntp -Prelease verify
+            .github/scripts/mvn-with-fallback.sh -B -ntp -Prelease verify
           else
-            mvn -B -ntp -Prelease deploy
+            .github/scripts/mvn-with-fallback.sh -B -ntp -Prelease deploy
           fi
       - name: Keep test reports
         if: failure()

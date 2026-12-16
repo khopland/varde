@@ -230,6 +230,13 @@ final class EngineLifecycle {
                 );
                 this.engine.wakeUpBus.start();
 
+                // Initialize worker/deadline executors before extensions start so extensions (e.g. VardeFeeds)
+                // that mount topics inside onStart() can immediately start their TopicWorkers.
+                if (engine.processingEnabled) {
+                    this.engine.deadlineScheduler = singleThreadScheduler("varde-deadline-" + id, true);
+                    this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
+                }
+
                 // Every node starts its extensions: push-only nodes still run their push interceptors, and
                 // onStart/onClose must bracket those (workerTopics() is empty and nodeId() is 0 there)
                 startExtensions();
@@ -242,8 +249,6 @@ final class EngineLifecycle {
                     Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
                 this.engine.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(r ->
                     Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
-                this.engine.deadlineScheduler = singleThreadScheduler("varde-deadline-" + id, true);
-                this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
                 long hbMs = engine.heartbeatInterval.toMillis();
                 var _ = engine.heartbeatScheduler.scheduleWithFixedDelay(engine.housekeeper::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);

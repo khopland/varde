@@ -128,8 +128,13 @@ async function refresh(fromTimer) {
     pill.textContent = h.status + ' (node ' + h.nodeId + ')';
     pill.className = 'pill ' + h.status;
 
-    const [topics, nodes] = await Promise.all([apiFetch('/api/topics'), apiFetch('/api/nodes')]);
+    const [topics, families, nodes] = await Promise.all([
+      apiFetch('/api/topics'),
+      apiFetch('/api/families'),
+      apiFetch('/api/nodes')
+    ]);
     renderTopics(topics);
+    renderFamilies(families);
     renderNodes(nodes);
 
     setError('');
@@ -184,6 +189,34 @@ function renderTopics(topics) {
       claiming.prepend(label);
     }
     tr.appendChild(claiming);
+    tb.appendChild(tr);
+  }
+}
+
+function renderFamilies(families) {
+  const card = document.getElementById('familiesCard');
+  const tb = document.getElementById('familiesBody');
+  tb.replaceChildren();
+  if (!families.length) {
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = 'block';
+  for (const f of families) {
+    const tr = document.createElement('tr');
+    tr.appendChild(tdText(f.name, 'mono'));
+    tr.appendChild(tdText(f.activeKeys.length ? f.activeKeys.join(', ') : 'none', 'mono'));
+    const keysTd = document.createElement('td');
+    keysTd.className = 'actions';
+    const encFamily = encodeURIComponent(f.name);
+    for (const k of f.keys) {
+      const encKey = encodeURIComponent(k.key);
+      const btn = k.active
+        ? actionButton(k.key + ' ×', () => postAction('/api/families/' + encFamily + '/keys/' + encKey + '/deactivate', 'Deactivate'), 'secondary')
+        : actionButton('Activate ' + k.key, () => postAction('/api/families/' + encFamily + '/keys/' + encKey + '/activate', 'Activate'));
+      keysTd.appendChild(btn);
+    }
+    tr.appendChild(keysTd);
     tb.appendChild(tr);
   }
 }

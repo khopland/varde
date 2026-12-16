@@ -8,6 +8,8 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -177,6 +179,16 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
                 throw new AssertionError("Interrupted waiting for lease loss", e);
             }
         }
+    }
+
+    /** Convenience overload of {@link #awaitIdle(TopicRef, Duration)} for a bound {@link Topic} handle. */
+    public void awaitIdle(Topic<?> topic, Duration timeout) {
+        awaitIdle(Objects.requireNonNull(topic, "topic").ref(), timeout);
+    }
+
+    /** Convenience overload of {@link #awaitIdle(TopicRef, Duration)} for a bound {@link KeyTopic} handle. */
+    public void awaitIdle(KeyTopic topic, Duration timeout) {
+        awaitIdle(Objects.requireNonNull(topic, "topic").ref(), timeout);
     }
 
     /** Waits until no tasks remain ready or active on the given topic. */

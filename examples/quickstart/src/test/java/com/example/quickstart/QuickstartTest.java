@@ -5,7 +5,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Year;
 
+import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.KeyTopicFamily;
+import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -35,7 +39,22 @@ class QuickstartTest {
     OrderService orderService;
 
     @Autowired
+    OrderHandlers orderHandlers;
+
+    @Autowired
     QuickstartConfig config;
+
+    @Autowired
+    Topic<Topics.OrderPlaced> orderFulfillment;
+
+    @Autowired
+    KeyTopic orderNotification;
+
+    @Autowired
+    KeyTopicFamily<Year> yearlyArchive;
+
+    @Autowired
+    Topic<String> orderDigest;
 
     @Autowired
     JdbcTemplate jdbc;
@@ -65,31 +84,37 @@ class QuickstartTest {
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM demo_orders WHERE id = 'ord-rollback'", Integer.class))
             .isZero();
-        varde.assertNothingPushed(Topics.ORDER_FULFILLMENT);
+        varde.assertNothingPushed(orderFulfillment);
     }
 
     @Test
-    void committedOrderIsFulfilledAtomicallyWithTaskCompletion() {
+    void committedOrderIsFulfilledAndChainsDownstreamTopicsAtomically() {
         orderService.placeOrder("ord-42", "ada@example.com", 4200, false);
-        varde.assertPushed(Topics.ORDER_FULFILLMENT, 1);
+        varde.assertPushed(orderFulfillment, 1);
 
-        varde.drain(Topics.ORDER_FULFILLMENT);
+        varde.drain(orderFulfillment);
+        varde.drain(orderNotification);
+        varde.drainAll(yearlyArchive);
 
         assertThat(jdbc.queryForObject("SELECT status FROM demo_orders WHERE id = 'ord-42'", String.class))
             .isEqualTo("FULFILLED");
+        assertThat(orderHandlers.notificationsSent()).contains("ord-42");
+        assertThat(orderHandlers.archivedOrders()).contains(Year.now() + ":ord-42");
+        assertThat(varde.lineage(orderFulfillment, "ord-42")).hasSize(3);
     }
 
     @Test
     void recurringDigestFiresWhenTheClockMoves() {
         varde.advanceClock(Duration.ofMinutes(5).plusSeconds(1));
-        varde.drain(Topics.ORDER_DIGEST);
+        varde.drain(orderDigest);
 
         assertThat(config.digestsSent()).contains("send-digest");
     }
 
     @Test
-    void adminUiReportsUpWithBearerToken() throws Exception {
-        HttpResponse<String> health = HttpClient.newHttpClient().send(
+    void adminUiReportsUpAndExposesTopicFamiliesWithBearerToken() throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        HttpResponse<String> health = client.send(
             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/health"))
                 .header("Authorization", "Bearer quickstart-secret")
                 .GET().build(),
@@ -97,5 +122,16 @@ class QuickstartTest {
         );
         assertThat(health.statusCode()).isEqualTo(200);
         assertThat(health.body()).contains("\"status\":\"UP\"");
+
+        HttpResponse<String> families = client.send(
+            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/families"))
+                .header("Authorization", "Bearer quickstart-secret")
+                .GET().build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertThat(families.statusCode()).isEqualTo(200);
+        assertThat(families.body())
+            .contains("\"name\":\"order-archive\"")
+            .contains("\"" + Year.now() + "\"");
     }
 }

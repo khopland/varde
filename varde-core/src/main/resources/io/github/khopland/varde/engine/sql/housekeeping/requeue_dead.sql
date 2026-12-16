@@ -6,9 +6,18 @@ requeue_in AS MATERIALIZED (
     SELECT u.id, u.claims
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
 ),
+crashed_in AS MATERIALIZED (
+    SELECT u.id, u.claims
+    FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
+),
+cancel_in AS (
+    SELECT id, claims FROM requeue_in
+    UNION ALL
+    SELECT id, claims FROM crashed_in
+),
 cancelled AS (
     DELETE FROM varde.run_queue q
-    USING requeue_in u
+    USING cancel_in u
     WHERE q.task_id = u.id
       AND q.claims  = u.claims
       AND q.state   = 1
@@ -42,10 +51,11 @@ requeued AS (
 ),
 crashed AS (
     DELETE FROM varde.run_queue q
-    USING unnest(?::bigint[], ?::int4[]) AS u(id, claims)
+    USING crashed_in u
     WHERE q.task_id = u.id
       AND q.claims  = u.claims
       AND q.state   = 1
+      AND q.cancel_requested_at IS NULL
     RETURNING q.*
 ),
 crashed_dl AS (

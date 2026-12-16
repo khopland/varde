@@ -26,7 +26,7 @@ uniq AS (
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
 ),
 locked AS MATERIALIZED (
-    SELECT q.ctid AS tid
+    SELECT q.task_id
     FROM uniq u
     JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
     WHERE q.node_id = ?
@@ -34,14 +34,15 @@ locked AS MATERIALIZED (
     ORDER BY q.task_id ASC
     FOR UPDATE OF q
 ),
+gate AS MATERIALIZED (
+    SELECT (SELECT count(*)::int FROM locked) AS matched, ?::int AS expected
+),
 del AS (
     DELETE FROM varde.run_queue q
-    WHERE q.ctid = ANY (ARRAY(SELECT l.tid FROM locked l))
+    WHERE (SELECT g.matched = g.expected FROM gate g)
+      AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l))
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
-),
-del_stats AS (
-    SELECT count(*)::int AS done_count FROM del
 ),
 ins_done AS (
     INSERT INTO varde.task_outcome (
@@ -55,10 +56,10 @@ ins_done AS (
     WHERE (SELECT c.record_succeeded FROM ctx c)
 ),
 locked_shards AS MATERIALIZED (
-    SELECT g.o AS off, ss.ctid AS tid, ss.lane_shard
+    SELECT g.o AS off, ss.topic_id, ss.lane_shard
     FROM generate_series(
         0,
-        CASE WHEN (SELECT ds.done_count = ? FROM del_stats ds)
+        CASE WHEN (SELECT gt.matched = gt.expected FROM gate gt)
               AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.has_ready FROM ctx c), false)
              THEN 63 ELSE -1 END
     ) AS g(o)
@@ -82,19 +83,21 @@ locked_shards AS MATERIALIZED (
 upd_shards AS (
     UPDATE varde.singular_shard ss
     SET node_id     = ?,
-        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds'
+        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds',
+        epoch       = ss.epoch + 1
     FROM locked_shards ls
-    WHERE ss.ctid = ls.tid
+    WHERE ss.topic_id = ls.topic_id
+      AND ss.lane_shard = ls.lane_shard
     RETURNING ls.off, ss.lane_shard
 )
 SELECT
-    ds.done_count,
+    gt.matched AS done_count,
     c.ordering,
     c.can_claim,
     ts.tx_now,
     COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,
     COALESCE((SELECT max(us.off) FROM upd_shards us), -1) AS last_off,
     COALESCE(c.record_succeeded, false) AS record_succeeded
-FROM del_stats ds
+FROM gate gt
 CROSS JOIN ts
 LEFT JOIN ctx c ON true

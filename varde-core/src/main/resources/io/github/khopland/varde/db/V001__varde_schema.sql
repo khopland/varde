@@ -70,15 +70,17 @@ CREATE INDEX IF NOT EXISTS node_live_expires_idx
 
 -- ---------------------------------------------------------------------------
 -- SINGULAR shard leases: 64 rows per SINGULAR topic (1 heap page).
--- Nodes lease shards once and validate ownership with FOR SHARE in 1-RTT auto-commit claims;
--- cross-node steals and explicit-tx claims take FOR UPDATE SKIP LOCKED and update node_id,
--- so EvalPlanQual rejects any concurrent FOR SHARE on a stolen shard under READ COMMITTED.
+-- Nodes lease shards once and validate ownership + epoch with FOR SHARE in 1-RTT auto-commit claims;
+-- renewals, cross-node steals, explicit-tx FOR UPDATE claims, and node unregistration all increment
+-- epoch, so EvalPlanQual rejects any concurrent FOR SHARE whose statement snapshot predates a
+-- conflicting claim or ownership change under READ COMMITTED.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.singular_shard (
     topic_id    smallint    NOT NULL REFERENCES varde.topic(id) ON DELETE CASCADE,
     lane_shard  smallint    NOT NULL CHECK (lane_shard BETWEEN 0 AND 63),
     node_id     bigint      REFERENCES varde.node(id) ON DELETE SET NULL,
     lease_until timestamptz NOT NULL DEFAULT '-infinity',
+    epoch       bigint      NOT NULL DEFAULT 0,
     PRIMARY KEY (topic_id, lane_shard)
 );
 

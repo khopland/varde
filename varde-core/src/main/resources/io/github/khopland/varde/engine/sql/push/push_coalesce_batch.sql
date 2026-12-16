@@ -54,7 +54,7 @@ upsert_queue AS (
     DO UPDATE SET
         priority     = GREATEST(q.priority, EXCLUDED.priority),
         run_at       = LEAST(q.run_at, EXCLUDED.run_at),
-        state        = CASE WHEN LEAST(q.run_at, EXCLUDED.run_at) <= EXCLUDED.created_at THEN 0::smallint ELSE 2::smallint END,
+        state        = CASE WHEN q.state = 0 OR LEAST(q.run_at, EXCLUDED.run_at) <= EXCLUDED.created_at THEN 0::smallint ELSE 2::smallint END,
         expires_at   = EXCLUDED.expires_at,
         content_type = EXCLUDED.content_type,
         payload      = EXCLUDED.payload,

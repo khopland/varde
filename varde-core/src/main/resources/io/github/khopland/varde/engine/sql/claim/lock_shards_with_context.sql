@@ -21,7 +21,7 @@ ctx AS (
     WHERE t.id = ?
 ),
 locked_shards AS MATERIALIZED (
-    SELECT g.o AS off, ss.ctid AS tid, ss.lane_shard
+    SELECT g.o AS off, ss.topic_id, ss.lane_shard
     FROM generate_series(
         0,
         CASE WHEN COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.has_ready FROM ctx c), false) THEN 63 ELSE -1 END
@@ -46,9 +46,11 @@ locked_shards AS MATERIALIZED (
 upd_shards AS (
     UPDATE varde.singular_shard ss
     SET node_id     = ?,
-        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds'
+        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds',
+        epoch       = ss.epoch + 1
     FROM locked_shards ls
-    WHERE ss.ctid = ls.tid
+    WHERE ss.topic_id = ls.topic_id
+      AND ss.lane_shard = ls.lane_shard
     RETURNING ls.off, ss.lane_shard
 )
 SELECT

@@ -42,7 +42,7 @@ items AS MATERIALIZED (
          WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, suspended, suspend_reason, ord)
 ),
 superseded_lock AS MATERIALIZED (
-    SELECT q.ctid AS tid
+    SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.topic_id = ?
       AND q.identifier = ANY (SELECT i.identifier FROM items i)
@@ -52,7 +52,7 @@ superseded_lock AS MATERIALIZED (
 ),
 superseded AS (
     DELETE FROM varde.run_queue q
-    WHERE q.ctid = ANY (ARRAY(SELECT sl.tid FROM superseded_lock sl))
+    WHERE q.task_id = ANY (ARRAY(SELECT sl.task_id FROM superseded_lock sl))
       AND q.state IN (0, 2)
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id

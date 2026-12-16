@@ -3,7 +3,7 @@ WITH uniq AS (
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
 ),
 locked AS MATERIALIZED (
-    SELECT q.ctid AS tid
+    SELECT q.task_id
     FROM uniq u
     JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
     WHERE q.node_id = ?
@@ -13,7 +13,7 @@ locked AS MATERIALIZED (
 ),
 del AS (
     DELETE FROM varde.run_queue q
-    WHERE q.ctid = ANY (ARRAY(SELECT l.tid FROM locked l))
+    WHERE q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l))
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),

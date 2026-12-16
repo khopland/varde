@@ -197,6 +197,42 @@ class TlaCounterexampleReplayTest {
         }
     }
 
+    @Test
+    void coalescePushWithOlderTransactionTimestampDoesNotDemoteReadyTask() throws Exception {
+        try (Connection txOld = ds.getConnection();
+             Connection connNew = ds.getConnection()) {
+            short topicId = ensureTopic(connNew, "tla-coalesce-no-demote", Ordering.SINGULAR);
+
+            // Start an older transaction so its now() (transaction_timestamp) precedes connNew's push
+            txOld.setAutoCommit(false);
+            Instant oldNow = PROTOCOL.dbNow(txOld);
+            while (!PROTOCOL.dbNow(connNew).isAfter(oldNow)) {
+                Thread.sleep(2);
+            }
+
+            // connNew pushes an immediately ready COALESCE task (state = 0, run_at = connNewNow > oldNow)
+            long id = pushSimple(connNew, topicId, "k-demote", "v1", true);
+
+            // txOld coalesces a delayed update onto the same key; LEAST(q.run_at, EXCLUDED.run_at) = q.run_at > oldNow,
+            // so without checking q.state = 0 it would demote the already-ready task back to state = 2.
+            long mergedId = PROTOCOL.pushBatch(txOld, topicId, List.of(new PostgresProtocol.EncodedPush(
+                "k-demote", "text", "v2".getBytes(StandardCharsets.UTF_8), "{}", "{}",
+                true, (short) 0, null, oldNow.plus(Duration.ofHours(1)), null, null, null
+            ))).getFirst().taskId();
+            txOld.commit();
+            txOld.setAutoCommit(true);
+
+            assertThat(mergedId).isEqualTo(id);
+            try (PreparedStatement ps = connNew.prepareStatement("SELECT state FROM varde.run_queue WHERE task_id = ?")) {
+                ps.setLong(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getShort(1)).isEqualTo((short) 0);
+                }
+            }
+        }
+    }
+
     private static long pushWithPriority(Connection conn, short topicId, int priority, boolean delayed) throws SQLException {
         Instant runAt = delayed ? PROTOCOL.dbNow(conn).plus(Duration.ofHours(1)) : null;
         return PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(

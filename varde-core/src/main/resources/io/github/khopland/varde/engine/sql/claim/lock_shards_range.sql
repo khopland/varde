@@ -2,7 +2,7 @@ WITH ts AS (
     SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
 ),
 locked_shards AS MATERIALIZED (
-    SELECT g.o AS off, ss.ctid AS tid, ss.lane_shard
+    SELECT g.o AS off, ss.topic_id, ss.lane_shard
     FROM generate_series(?, 63) AS g(o)
     CROSS JOIN LATERAL (SELECT ((? + g.o) & 63)::smallint AS s) AS sh
     JOIN varde.singular_shard ss
@@ -24,9 +24,11 @@ locked_shards AS MATERIALIZED (
 upd_shards AS (
     UPDATE varde.singular_shard ss
     SET node_id     = ?,
-        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds'
+        lease_until = (SELECT ts.wall_now FROM ts) + interval '15 seconds',
+        epoch       = ss.epoch + 1
     FROM locked_shards ls
-    WHERE ss.ctid = ls.tid
+    WHERE ss.topic_id = ls.topic_id
+      AND ss.lane_shard = ls.lane_shard
     RETURNING ls.off, ss.lane_shard
 )
 SELECT

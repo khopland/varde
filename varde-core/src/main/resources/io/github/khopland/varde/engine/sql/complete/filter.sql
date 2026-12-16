@@ -4,7 +4,7 @@ WITH uniq AS (
     ORDER BY u.id
 ),
 locked AS MATERIALIZED (
-    SELECT q.ctid AS tid, u.reason
+    SELECT q.task_id, u.reason
     FROM uniq u
     JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
     WHERE q.node_id = ?
@@ -15,7 +15,7 @@ locked AS MATERIALIZED (
 del AS (
     DELETE FROM varde.run_queue q
     USING locked l
-    WHERE q.ctid = l.tid
+    WHERE q.task_id = l.task_id
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, l.reason,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),

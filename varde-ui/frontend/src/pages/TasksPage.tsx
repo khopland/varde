@@ -1,0 +1,410 @@
+import * as React from 'react';
+import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FastForward, GitBranch, Layers, RotateCcw, Search, Trash2, XCircle } from 'lucide-react';
+import { toast } from 'sonner';
+import { api } from '@/api/client';
+import type { TaskState } from '@/api/types';
+import { useAppContext } from '@/lib/app-context';
+import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { StatusBadge } from '@/components/varde/StatusBadge';
+
+const STATES: Array<{ value: '' | TaskState; label: string }> = [
+  { value: '', label: 'All' },
+  { value: 'READY', label: 'Ready' },
+  { value: 'RUNNING', label: 'Running' },
+  { value: 'RETRY', label: 'Retry' },
+  { value: 'FAILED', label: 'Failed' },
+  { value: 'DONE', label: 'Done' },
+  { value: 'CANCELED', label: 'Canceled' },
+];
+
+export function TasksPage() {
+  const { refreshMs, setSelectedTaskId } = useAppContext();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const search = useSearch({ strict: false }) as { topic?: string; state?: string; dedupKey?: string };
+
+  const [topic, setTopic] = React.useState(search.topic ?? '');
+  const [state, setState] = React.useState(search.state ?? '');
+  const [dedupKey, setDedupKey] = React.useState(search.dedupKey ?? '');
+  const [offset, setOffset] = React.useState(0);
+  const limit = 50;
+
+  const [bulkAction, setBulkAction] = React.useState<'retry' | 'cancel' | 'delete' | null>(null);
+
+  React.useEffect(() => {
+    setTopic(search.topic ?? '');
+    setState(search.state ?? '');
+    setDedupKey(search.dedupKey ?? '');
+    setOffset(0);
+  }, [search.topic, search.state, search.dedupKey]);
+
+  const { data: capabilities } = useQuery({
+    queryKey: ['capabilities'],
+    queryFn: api.capabilities,
+  });
+
+  const { data: overview } = useQuery({
+    queryKey: ['overview'],
+    queryFn: api.overview,
+  });
+
+  const { data: tasks = [], isLoading } = useQuery({
+    queryKey: ['tasks', topic, state, dedupKey, offset],
+    queryFn: () =>
+      api.tasks({
+        topic: topic || undefined,
+        state: state || undefined,
+        dedupKey: dedupKey.trim() || undefined,
+        limit,
+        offset,
+      }),
+    refetchInterval: refreshMs > 0 ? refreshMs : false,
+  });
+
+  const { data: preview, isFetching: previewLoading } = useQuery({
+    queryKey: ['bulk-preview', bulkAction, topic, state],
+    queryFn: () =>
+      api.bulkPreview({
+        topic: topic || undefined,
+        state: state || undefined,
+        limit: 500,
+      }),
+    enabled: bulkAction != null,
+  });
+
+  const runBulk = useMutation({
+    mutationFn: (action: 'retry' | 'cancel' | 'delete') =>
+      api.bulkAction(action, {
+        topic: topic || undefined,
+        state: state || undefined,
+        limit: 500,
+      }),
+    onSuccess: (res, action) => {
+      toast.success(`Bulk ${action} affected ${formatNumber(res.affected)} task(s)`);
+      setBulkAction(null);
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const quickRetry = useMutation({
+    mutationFn: (id: number) => api.retryTask(id),
+    onSuccess: (_res, id) => {
+      toast.success(`Task #${id} queued for retry`);
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const quickRunNow = useMutation({
+    mutationFn: (id: number) => api.runNowTask(id),
+    onSuccess: (_res, id) => {
+      toast.success(`Task #${id} scheduled now`);
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const canMutate = capabilities?.canMutate ?? false;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">Tasks</h1>
+          <p className="text-xs text-muted-foreground">
+            Filter by topic, state, or dedup key. Click any row to inspect payload, attempts, and checkpoints.
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!canMutate}
+            onClick={() => setBulkAction('retry')}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Bulk retry
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!canMutate}
+            onClick={() => setBulkAction('cancel')}
+          >
+            <XCircle className="h-3.5 w-3.5" />
+            Bulk cancel
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!canMutate}
+            onClick={() => setBulkAction('delete')}
+          >
+            <Trash2 className="h-3.5 w-3.5 text-red-500" />
+            Bulk delete
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1 rounded-md border border-border bg-card p-1">
+          {STATES.map((s) => (
+            <button
+              key={s.value || 'ALL'}
+              type="button"
+              onClick={() => {
+                setState(s.value);
+                setOffset(0);
+              }}
+              className={cn(
+                'rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                state === s.value
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+              )}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+
+        <select
+          aria-label="Filter by topic"
+          value={topic}
+          onChange={(e) => {
+            setTopic(e.target.value);
+            setOffset(0);
+          }}
+          className="h-8 rounded-md border border-border bg-card px-2.5 text-xs font-mono outline-none focus:ring-2 focus:ring-ring"
+        >
+          <option value="">All topics</option>
+          {(overview?.topics ?? []).map((t) => (
+            <option key={t.topic} value={t.topic}>
+              {t.topic}
+            </option>
+          ))}
+        </select>
+
+        <div className="relative w-56">
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+          <Input
+            value={dedupKey}
+            onChange={(e) => {
+              setDedupKey(e.target.value);
+              setOffset(0);
+            }}
+            placeholder="Exact dedup key..."
+            className="pl-8 font-mono text-xs"
+          />
+        </div>
+      </div>
+
+      <Card>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>ID</TableHead>
+                <TableHead>Topic</TableHead>
+                <TableHead>State</TableHead>
+                <TableHead>Attempt</TableHead>
+                <TableHead>Progress / Error</TableHead>
+                <TableHead>Run at</TableHead>
+                <TableHead>Worker</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                    Loading tasks...
+                  </TableCell>
+                </TableRow>
+              ) : tasks.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                    No tasks match the current filters.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                tasks.map((t) => (
+                  <TableRow
+                    key={t.id}
+                    onClick={() => setSelectedTaskId(t.id)}
+                    className="cursor-pointer"
+                  >
+                    <TableCell className="font-mono font-medium">#{t.id}</TableCell>
+                    <TableCell>
+                      <div className="font-mono font-medium">{t.topic}</div>
+                      {t.dedupKey && (
+                        <div className="font-mono text-[10px] text-muted-foreground">{t.dedupKey}</div>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge state={t.state} />
+                    </TableCell>
+                    <TableCell className="font-mono tabular-nums text-muted-foreground">
+                      {t.attempt}/{t.maxAttempts}
+                    </TableCell>
+                    <TableCell className="max-w-xs">
+                      {t.lastError ? (
+                        <p className="truncate font-mono text-[11px] text-red-600 dark:text-red-400">
+                          {t.lastError}
+                        </p>
+                      ) : t.progress != null ? (
+                        <div className="flex items-center gap-2">
+                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full rounded-full bg-primary"
+                              style={{ width: `${Math.min(100, Math.max(0, t.progress))}%` }}
+                            />
+                          </div>
+                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            {t.progress}%
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="font-mono text-[11px] text-muted-foreground">
+                      {formatRelativeTime(t.runAt)}
+                    </TableCell>
+                    <TableCell className="font-mono text-[11px] text-muted-foreground">
+                      {t.lockedBy ?? '—'}
+                    </TableCell>
+                    <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          title="Open lineage DAG"
+                          onClick={() => void navigate({ to: '/dags', search: { taskId: String(t.id) } as never })}
+                        >
+                          <GitBranch className="h-3.5 w-3.5" />
+                        </Button>
+                        {(t.state === 'FAILED' || t.state === 'CANCELED') && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            title="Retry task"
+                            disabled={!canMutate}
+                            onClick={() => quickRetry.mutate(t.id)}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {(t.state === 'READY' || t.state === 'RETRY') && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            title="Run now"
+                            disabled={!canMutate}
+                            onClick={() => quickRunNow.mutate(t.id)}
+                          >
+                            <FastForward className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>
+          Showing {tasks.length} task(s) from offset {offset}
+        </span>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={offset === 0}
+            onClick={() => setOffset(Math.max(0, offset - limit))}
+          >
+            Previous
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={tasks.length < limit}
+            onClick={() => setOffset(offset + limit)}
+          >
+            Next
+          </Button>
+        </div>
+      </div>
+
+      <Dialog open={bulkAction != null} onOpenChange={(open) => !open && setBulkAction(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 capitalize">
+              <Layers className="h-4 w-4 text-primary" />
+              Dry-run bulk {bulkAction}
+            </DialogTitle>
+            <DialogDescription>
+              Scope: topic <span className="font-mono">{topic || 'ALL'}</span> · state{' '}
+              <span className="font-mono">{state || 'ALL'}</span> (capped at 500 tasks per batch).
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
+            {previewLoading ? (
+              <span className="text-muted-foreground">Calculating affected tasks...</span>
+            ) : preview ? (
+              <div className="space-y-2">
+                <div className="font-medium">
+                  Matched <span className="font-mono text-primary">{formatNumber(preview.count)}</span> task(s)
+                </div>
+                {preview.ids.length > 0 && (
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    Sample IDs: {preview.ids.slice(0, 12).map((id) => `#${id}`).join(', ')}
+                    {preview.ids.length > 12 ? ` (+${preview.ids.length - 12} more)` : ''}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBulkAction(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant={bulkAction === 'delete' ? 'destructive' : 'default'}
+              disabled={!bulkAction || !preview || preview.count === 0 || runBulk.isPending}
+              onClick={() => bulkAction && runBulk.mutate(bulkAction)}
+            >
+              Confirm {bulkAction} ({preview?.count ?? 0})
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

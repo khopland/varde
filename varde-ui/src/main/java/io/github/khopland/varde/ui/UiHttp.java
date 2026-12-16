@@ -24,7 +24,7 @@ import org.jspecify.annotations.Nullable;
 final class UiHttp {
 
     private static final String CSP_HEADER =
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'";
 
     private UiHttp() {}
 
@@ -129,18 +129,63 @@ final class UiHttp {
     }
 
     static void sendBytes(HttpExchange ex, int status, String contentType, byte[] body, boolean noStore) throws IOException {
+        sendBytes(ex, status, contentType, body, noStore ? "no-store" : null);
+    }
+
+    static void sendBytes(
+        HttpExchange ex, int status, String contentType, byte[] body, @Nullable String cacheControl
+    ) throws IOException {
         Headers h = ex.getResponseHeaders();
         h.set("Content-Type", contentType);
         h.set("X-Content-Type-Options", "nosniff");
         h.set("X-Frame-Options", "DENY");
         h.set("Referrer-Policy", "no-referrer");
         h.set("Content-Security-Policy", CSP_HEADER);
-        if (noStore) {
-            h.set("Cache-Control", "no-store");
+        if (cacheControl != null) {
+            h.set("Cache-Control", cacheControl);
         }
         ex.sendResponseHeaders(status, body.length);
         try (OutputStream out = ex.getResponseBody()) {
             out.write(body);
+        }
+    }
+
+    static String contentTypeForPath(String path) {
+        if (path.endsWith(".js") || path.endsWith(".mjs")) {
+            return "application/javascript; charset=utf-8";
+        }
+        if (path.endsWith(".css")) {
+            return "text/css; charset=utf-8";
+        }
+        if (path.endsWith(".html")) {
+            return "text/html; charset=utf-8";
+        }
+        if (path.endsWith(".svg")) {
+            return "image/svg+xml";
+        }
+        if (path.endsWith(".png")) {
+            return "image/png";
+        }
+        if (path.endsWith(".ico")) {
+            return "image/x-icon";
+        }
+        if (path.endsWith(".woff2")) {
+            return "font/woff2";
+        }
+        if (path.endsWith(".json") || path.endsWith(".map")) {
+            return "application/json; charset=utf-8";
+        }
+        return "application/octet-stream";
+    }
+
+    static byte @Nullable [] loadResourceOrNull(String path) {
+        try (InputStream in = VardeUiServer.class.getResourceAsStream(path)) {
+            if (in == null) {
+                return null;
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to load UI resource: " + path, e);
         }
     }
 

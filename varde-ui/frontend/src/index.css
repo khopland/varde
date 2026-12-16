@@ -1,0 +1,141 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: oklch(0.99 0.002 250);
+  --foreground: oklch(0.16 0.012 255);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.16 0.012 255);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.16 0.012 255);
+  --primary: oklch(0.49 0.14 235);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.955 0.006 250);
+  --secondary-foreground: oklch(0.24 0.012 255);
+  --muted: oklch(0.955 0.005 250);
+  --muted-foreground: oklch(0.48 0.012 255);
+  --accent: oklch(0.945 0.012 245);
+  --accent-foreground: oklch(0.2 0.014 255);
+  --destructive: oklch(0.56 0.21 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.9 0.006 250);
+  --input: oklch(0.89 0.006 250);
+  --ring: oklch(0.49 0.14 235);
+  --radius: 0.5rem;
+  --sidebar: oklch(0.975 0.004 250);
+  --sidebar-foreground: oklch(0.24 0.012 255);
+  --sidebar-border: oklch(0.91 0.006 250);
+
+  --status-ready: oklch(0.54 0.16 245);
+  --status-running: oklch(0.62 0.17 155);
+  --status-retry: oklch(0.66 0.16 65);
+  --status-failed: oklch(0.56 0.21 25);
+  --status-done: oklch(0.55 0.14 155);
+  --status-paused: oklch(0.56 0.12 300);
+}
+
+.dark {
+  --background: oklch(0.135 0.01 255);
+  --foreground: oklch(0.94 0.006 250);
+  --card: oklch(0.165 0.012 255);
+  --card-foreground: oklch(0.94 0.006 250);
+  --popover: oklch(0.17 0.012 255);
+  --popover-foreground: oklch(0.94 0.006 250);
+  --primary: oklch(0.68 0.15 228);
+  --primary-foreground: oklch(0.13 0.01 255);
+  --secondary: oklch(0.22 0.012 255);
+  --secondary-foreground: oklch(0.92 0.006 250);
+  --muted: oklch(0.21 0.012 255);
+  --muted-foreground: oklch(0.66 0.01 250);
+  --accent: oklch(0.24 0.016 250);
+  --accent-foreground: oklch(0.96 0.006 250);
+  --destructive: oklch(0.62 0.21 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.26 0.012 255);
+  --input: oklch(0.26 0.012 255);
+  --ring: oklch(0.68 0.15 228);
+  --sidebar: oklch(0.115 0.01 255);
+  --sidebar-foreground: oklch(0.88 0.008 250);
+  --sidebar-border: oklch(0.23 0.012 255);
+
+  --status-ready: oklch(0.68 0.15 235);
+  --status-running: oklch(0.72 0.17 155);
+  --status-retry: oklch(0.76 0.15 70);
+  --status-failed: oklch(0.66 0.21 25);
+  --status-done: oklch(0.7 0.14 155);
+  --status-paused: oklch(0.7 0.13 300);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+.react-flow__controls {
+  box-shadow: none !important;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background: var(--card) !important;
+  color: var(--foreground) !important;
+  border-bottom-color: var(--border) !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--accent) !important;
+}
+
+.react-flow__minimap {
+  background: var(--card) !important;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}

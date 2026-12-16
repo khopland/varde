@@ -16,8 +16,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
@@ -58,8 +60,9 @@ import org.slf4j.LoggerFactory;
 public final class VardeUiServer implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(VardeUiServer.class);
-    private static final String HTML_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.html";
-    private static final String JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
+    private static final String STATIC_PREFIX = "/io/github/khopland/varde/ui/static";
+    private static final String LEGACY_HTML_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.html";
+    private static final String LEGACY_JS_RESOURCE = "/io/github/khopland/varde/ui/varde-ui.js";
     private static final String CSRF_HEADER = "X-Varde-Csrf";
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
@@ -75,7 +78,9 @@ public final class VardeUiServer implements AutoCloseable {
     private final Function<HttpExchange, @Nullable String> actorResolver;
     private final Semaphore inFlightRequests;
     private final byte[] indexHtml;
-    private final byte[] appJs;
+    private final boolean hasModernBundle;
+    private final byte @Nullable [] legacyAppJs;
+    private final ConcurrentHashMap<String, byte[]> staticCache = new ConcurrentHashMap<>();
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
 
     private @Nullable HttpServer server;
@@ -91,8 +96,16 @@ public final class VardeUiServer implements AutoCloseable {
         this.authorizer = b.authorizer;
         this.actorResolver = b.actorResolver;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
-        this.indexHtml = UiHttp.loadResource(HTML_RESOURCE);
-        this.appJs = UiHttp.loadResource(JS_RESOURCE);
+        byte[] modernIndex = UiHttp.loadResourceOrNull(STATIC_PREFIX + "/index.html");
+        if (modernIndex != null) {
+            this.indexHtml = modernIndex;
+            this.hasModernBundle = true;
+            this.legacyAppJs = UiHttp.loadResourceOrNull(LEGACY_JS_RESOURCE);
+        } else {
+            this.indexHtml = UiHttp.loadResource(LEGACY_HTML_RESOURCE);
+            this.hasModernBundle = false;
+            this.legacyAppJs = UiHttp.loadResource(LEGACY_JS_RESOURCE);
+        }
     }
 
     public static Builder builder(Varde varde, DataSource dataSource) {
@@ -165,16 +178,10 @@ public final class VardeUiServer implements AutoCloseable {
             String method = ex.getRequestMethod();
             String path = ex.getRequestURI().getRawPath();
 
-            if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
-                UiHttp.sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml, false);
-                return;
-            }
-            if ("GET".equals(method) && "/app.js".equals(path)) {
-                UiHttp.sendBytes(ex, 200, "application/javascript; charset=utf-8", appJs, false);
-                return;
-            }
-
             if (!path.startsWith("/api/")) {
+                if ("GET".equals(method) && serveStatic(ex, path)) {
+                    return;
+                }
                 UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
                 return;
             }
@@ -229,7 +236,55 @@ public final class VardeUiServer implements AutoCloseable {
         }
     }
 
+    private boolean serveStatic(HttpExchange ex, String path) throws IOException {
+        if ("/".equals(path) || "/index.html".equals(path)) {
+            UiHttp.sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml, "no-cache");
+            return true;
+        }
+        if ("/app.js".equals(path) && legacyAppJs != null) {
+            UiHttp.sendBytes(ex, 200, "application/javascript; charset=utf-8", legacyAppJs, "no-cache");
+            return true;
+        }
+        if (!hasModernBundle) {
+            return false;
+        }
+        if (path.contains("..") || path.contains("\\")) {
+            return false;
+        }
+        byte[] asset = loadStaticAsset(path);
+        if (asset != null) {
+            String cache = path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+            UiHttp.sendBytes(ex, 200, UiHttp.contentTypeForPath(path), asset, cache);
+            return true;
+        }
+        // Client-side SPA routes (no file extension) fall back to index.html
+        int lastSlash = path.lastIndexOf('/');
+        String lastSeg = lastSlash >= 0 ? path.substring(lastSlash + 1) : path;
+        if (!lastSeg.contains(".")) {
+            UiHttp.sendBytes(ex, 200, "text/html; charset=utf-8", indexHtml, "no-cache");
+            return true;
+        }
+        return false;
+    }
+
+    private byte @Nullable [] loadStaticAsset(String path) {
+        byte[] cached = staticCache.get(path);
+        if (cached != null) {
+            return cached;
+        }
+        byte[] loaded = UiHttp.loadResourceOrNull(STATIC_PREFIX + path);
+        if (loaded != null && staticCache.size() < 256) {
+            staticCache.putIfAbsent(path, loaded);
+        }
+        return loaded;
+    }
+
     private boolean handleGet(HttpExchange ex, String path) throws IOException {
+        if ("/api/capabilities".equals(path)) {
+            UiHttp.sendJson(ex, 200, UiJson.capabilities(
+                UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null)));
+            return true;
+        }
         if ("/api/health".equals(path)) {
             UiHttp.sendJson(ex, 200, UiJson.health(varde.health()));
             return true;
@@ -242,8 +297,98 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, UiJson.families(listFamilies()));
             return true;
         }
+        if ("/api/snapshots".equals(path)) {
+            UiHttp.sendJson(ex, 200, UiJson.snapshots(varde.admin().queueSnapshots()));
+            return true;
+        }
+        if ("/api/index-stats".equals(path)) {
+            UiHttp.sendJson(ex, 200, UiJson.indexStats(varde.admin().indexStats()));
+            return true;
+        }
+        if ("/api/rate-limits".equals(path)) {
+            UiHttp.sendJson(ex, 200, UiJson.rateLimits(varde.admin().rateLimits()));
+            return true;
+        }
         if ("/api/nodes".equals(path)) {
             UiHttp.sendJson(ex, 200, UiJson.nodes(varde.admin().nodes()));
+            return true;
+        }
+        if ("/api/batches".equals(path)) {
+            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
+            UiHttp.sendJson(ex, 200, UiJson.batches(UiQueries.listBatches(dataSource, limit)));
+            return true;
+        }
+        if (path.startsWith("/api/batches/") && path.indexOf('/', "/api/batches/".length()) < 0) {
+            long batchId = parseId(path.substring("/api/batches/".length()));
+            UiQueries.BatchSummaryRow batch = UiQueries.findBatch(dataSource, batchId);
+            if (batch == null) {
+                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+                return true;
+            }
+            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 200);
+            UiHttp.sendJson(ex, 200, UiJson.batchDetail(batch, UiQueries.listBatchChildren(dataSource, batchId, limit)));
+            return true;
+        }
+        if ("/api/flows".equals(path)) {
+            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            if (!caps.flow()) {
+                UiHttp.sendJson(ex, 200, "[]");
+                return true;
+            }
+            String query = ex.getRequestURI().getRawQuery();
+            String workflow = UiHttp.parseQueryParam(query, "workflow");
+            Integer statusCode = UiQueries.parseFlowStatusCode(UiHttp.parseQueryParam(query, "status"));
+            String key = UiHttp.parseQueryParam(query, "key");
+            int limit = UiHttp.parseQueryInt(query, "limit", 50);
+            UiHttp.sendJson(ex, 200, UiJson.flowRuns(UiQueries.listFlowRuns(dataSource, workflow, statusCode, key, limit)));
+            return true;
+        }
+        if (path.startsWith("/api/flows/") && path.indexOf('/', "/api/flows/".length()) < 0) {
+            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            if (!caps.flow()) {
+                UiHttp.sendJson(ex, 404, "{\"error\":\"flow_not_enabled\"}");
+                return true;
+            }
+            UUID runId = UUID.fromString(path.substring("/api/flows/".length()));
+            UiQueries.FlowRunDetail detail = UiQueries.loadFlowRunDetail(dataSource, runId);
+            if (detail == null) {
+                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.flowRunDetail(detail));
+            return true;
+        }
+        if ("/api/feeds".equals(path)) {
+            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            if (!caps.feed()) {
+                UiHttp.sendJson(ex, 200, "[]");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.feeds(UiQueries.listFeeds(dataSource)));
+            return true;
+        }
+        if (path.startsWith("/api/feeds/") && path.indexOf('/', "/api/feeds/".length()) < 0) {
+            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            if (!caps.feed()) {
+                UiHttp.sendJson(ex, 404, "{\"error\":\"feed_not_enabled\"}");
+                return true;
+            }
+            String feedName = UiHttp.decodePathSegment(path.substring("/api/feeds/".length()));
+            UiQueries.FeedDetail detail = UiQueries.loadFeedDetail(dataSource, feedName);
+            if (detail == null) {
+                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.feedDetail(detail));
+            return true;
+        }
+        if ("/api/schedules".equals(path)) {
+            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            if (!caps.recurring()) {
+                UiHttp.sendJson(ex, 200, "[]");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.schedules(UiQueries.listSchedules(dataSource)));
             return true;
         }
         if ("/api/tasks/search".equals(path)) {
@@ -257,16 +402,43 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, UiJson.taskSummaries(varde.admin().searchByIdentifier(ident, limit)));
             return true;
         }
+        String lineageId = UiHttp.extractMiddle(path, "/api/tasks/", "/lineage");
+        if (lineageId != null) {
+            long id = parseId(lineageId);
+            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 500);
+            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(varde.admin().lineage(id, limit)));
+            return true;
+        }
         String attemptsId = UiHttp.extractMiddle(path, "/api/tasks/", "/attempts");
         if (attemptsId != null) {
-            long id;
-            try {
-                id = Long.parseLong(attemptsId);
-            } catch (NumberFormatException e) {
-                UiHttp.sendJson(ex, 400, "{\"error\":\"bad task id\"}");
+            long id = parseId(attemptsId);
+            UiHttp.sendJson(ex, 200, UiJson.attempts(varde.admin().attemptErrors(id)));
+            return true;
+        }
+        if (path.startsWith("/api/tasks/") && path.indexOf('/', "/api/tasks/".length()) < 0) {
+            long id = parseId(path.substring("/api/tasks/".length()));
+            Optional<VardeAdmin.TaskSummary> summary = varde.admin().find(id);
+            if (summary.isEmpty()) {
+                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
                 return true;
             }
-            UiHttp.sendJson(ex, 200, UiJson.attempts(varde.admin().attemptErrors(id)));
+            boolean hasFlow = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null).flow();
+            UiQueries.TaskPayload payload = UiQueries.loadTaskPayload(dataSource, id, summary.get().createdAt(), hasFlow);
+            UiHttp.sendJson(ex, 200, UiJson.taskDetail(summary.get(), payload));
+            return true;
+        }
+        String previewTopic = UiHttp.extractMiddle(path, "/api/topics/", "/preview");
+        if (previewTopic != null) {
+            String topic = UiHttp.decodePathSegment(previewTopic);
+            String query = ex.getRequestURI().getRawQuery();
+            String scopeParam = UiHttp.parseQueryParam(query, "scope");
+            VardeAdmin.SelectorScope scope = scopeParam == null || scopeParam.isBlank()
+                ? VardeAdmin.SelectorScope.DEAD_LETTER
+                : VardeAdmin.SelectorScope.valueOf(scopeParam.toUpperCase(Locale.ROOT));
+            VardeAdmin.Selector sel = buildSelectorFromQuery(topic, query, 20);
+            long count = varde.admin().count(scope, sel);
+            List<VardeAdmin.TaskSummary> samples = count > 0 ? varde.admin().preview(scope, sel) : List.of();
+            UiHttp.sendJson(ex, 200, UiJson.preview(count, samples));
             return true;
         }
         String deadLetterTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters");
@@ -446,6 +618,112 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"" + (activate ? "activated" : "deactivated") + "\":" + changed + "}");
             return true;
         }
+        String rescheduleIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/reschedule");
+        if (rescheduleIdStr != null) {
+            long id = parseId(rescheduleIdStr);
+            Instant runAt = UiHttp.parseQueryInstant(ex.getRequestURI().getRawQuery(), "runAt");
+            if (runAt == null) {
+                UiHttp.sendJson(ex, 400, "{\"error\":\"missing runAt\"}");
+                return true;
+            }
+            int updated = admin.reschedule(runAt, id);
+            UiHttp.sendJson(ex, 200, "{\"rescheduled\":" + updated + "}");
+            return true;
+        }
+        String reprioritizeIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/reprioritize");
+        if (reprioritizeIdStr != null) {
+            long id = parseId(reprioritizeIdStr);
+            String pStr = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "priority");
+            if (pStr == null || pStr.isBlank()) {
+                UiHttp.sendJson(ex, 400, "{\"error\":\"missing priority\"}");
+                return true;
+            }
+            int updated = admin.reprioritize(Integer.parseInt(pStr), id);
+            UiHttp.sendJson(ex, 200, "{\"reprioritized\":" + updated + "}");
+            return true;
+        }
+        String rateLimitClearTopic = UiHttp.extractMiddle(path, "/api/topics/", "/rate-limit/clear");
+        if (rateLimitClearTopic != null) {
+            boolean cleared = admin.clearRateLimit(UiHttp.decodePathSegment(rateLimitClearTopic));
+            UiHttp.sendJson(ex, 200, "{\"cleared\":" + cleared + "}");
+            return true;
+        }
+        String rateLimitTopic = UiHttp.extractMiddle(path, "/api/topics/", "/rate-limit");
+        if (rateLimitTopic != null) {
+            String query = ex.getRequestURI().getRawQuery();
+            String permitsStr = UiHttp.parseQueryParam(query, "permits");
+            String perMsStr = UiHttp.parseQueryParam(query, "perMs");
+            String burstStr = UiHttp.parseQueryParam(query, "burst");
+            if (permitsStr == null || perMsStr == null) {
+                UiHttp.sendJson(ex, 400, "{\"error\":\"missing permits or perMs\"}");
+                return true;
+            }
+            int permits = Integer.parseInt(permitsStr);
+            long perMs = Long.parseLong(perMsStr);
+            int burst = burstStr != null && !burstStr.isBlank() ? Integer.parseInt(burstStr) : permits;
+            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(
+                UiHttp.decodePathSegment(rateLimitTopic), permits, Duration.ofMillis(perMs), burst);
+            UiHttp.sendJson(ex, 200, UiJson.rateLimit(saved));
+            return true;
+        }
+        String bulkCancelTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/cancel");
+        if (bulkCancelTopic != null) {
+            VardeAdmin.Selector sel = buildSelectorFromQuery(
+                UiHttp.decodePathSegment(bulkCancelTopic), ex.getRequestURI().getRawQuery(), 500);
+            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + admin.cancel(sel) + "}");
+            return true;
+        }
+        String bulkRunNowTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/run-now");
+        if (bulkRunNowTopic != null) {
+            VardeAdmin.Selector sel = buildSelectorFromQuery(
+                UiHttp.decodePathSegment(bulkRunNowTopic), ex.getRequestURI().getRawQuery(), 500);
+            UiHttp.sendJson(ex, 200, "{\"promoted\":" + admin.runNow(sel) + "}");
+            return true;
+        }
+        String bulkReplayTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcomes/replay");
+        if (bulkReplayTopic != null) {
+            VardeAdmin.Selector sel = buildSelectorFromQuery(
+                UiHttp.decodePathSegment(bulkReplayTopic), ex.getRequestURI().getRawQuery(), 500);
+            VardeAdmin.ReplayResult res = admin.replay(sel);
+            UiHttp.sendJson(ex, 200, "{\"replayed\":" + res.replayed() + ",\"lastTaskId\":" + res.lastTaskId() + "}");
+            return true;
+        }
+        String pauseFeed = UiHttp.extractMiddle(path, "/api/feeds/", "/pause");
+        if (pauseFeed != null) {
+            boolean ok = UiQueries.setFeedPaused(dataSource, UiHttp.decodePathSegment(pauseFeed), true);
+            UiHttp.sendJson(ex, 200, "{\"paused\":" + ok + "}");
+            return true;
+        }
+        String resumeFeed = UiHttp.extractMiddle(path, "/api/feeds/", "/resume");
+        if (resumeFeed != null) {
+            boolean ok = UiQueries.setFeedPaused(dataSource, UiHttp.decodePathSegment(resumeFeed), false);
+            UiHttp.sendJson(ex, 200, "{\"resumed\":" + ok + "}");
+            return true;
+        }
+        if (path.startsWith("/api/feeds/") && (path.endsWith("/pause") || path.endsWith("/resume"))) {
+            boolean pause = path.endsWith("/pause");
+            String inner = path.substring("/api/feeds/".length(), path.length() - (pause ? "/pause".length() : "/resume".length()));
+            int marker = inner.indexOf("/partitions/");
+            if (marker > 0) {
+                String feedName = UiHttp.decodePathSegment(inner.substring(0, marker));
+                String partName = UiHttp.decodePathSegment(inner.substring(marker + "/partitions/".length()));
+                boolean ok = UiQueries.setFeedPartitionPaused(dataSource, feedName, partName, pause);
+                UiHttp.sendJson(ex, 200, "{\"" + (pause ? "paused" : "resumed") + "\":" + ok + "}");
+                return true;
+            }
+        }
+        String pauseSchedule = UiHttp.extractMiddle(path, "/api/schedules/", "/pause");
+        if (pauseSchedule != null) {
+            boolean ok = UiQueries.setSchedulePaused(dataSource, UiHttp.decodePathSegment(pauseSchedule), true);
+            UiHttp.sendJson(ex, 200, "{\"paused\":" + ok + "}");
+            return true;
+        }
+        String resumeSchedule = UiHttp.extractMiddle(path, "/api/schedules/", "/resume");
+        if (resumeSchedule != null) {
+            boolean ok = UiQueries.setSchedulePaused(dataSource, UiHttp.decodePathSegment(resumeSchedule), false);
+            UiHttp.sendJson(ex, 200, "{\"resumed\":" + ok + "}");
+            return true;
+        }
         return false;
     }
 
@@ -499,6 +777,45 @@ public final class VardeUiServer implements AutoCloseable {
         } catch (SQLException e) {
             throw new VardeException("Failed to list topic families", e);
         }
+    }
+
+    private static long parseId(String raw) {
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid numeric id: " + raw, e);
+        }
+    }
+
+    private static VardeAdmin.Selector buildSelectorFromQuery(String topic, @Nullable String query, int defaultLimit) {
+        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
+            .limit(UiHttp.parseQueryInt(query, "limit", defaultLimit));
+        String ident = UiHttp.parseQueryParam(query, "identifier");
+        if (ident != null && !ident.isBlank()) {
+            b.identifier(ident);
+        }
+        String state = UiHttp.parseQueryParam(query, "state");
+        if (state != null && !state.isBlank()) {
+            b.state(VardeAdmin.QueueState.valueOf(state.toUpperCase(Locale.ROOT)));
+        }
+        String outcome = UiHttp.parseQueryParam(query, "outcome");
+        if (outcome != null && !outcome.isBlank()) {
+            b.outcome(VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)));
+        }
+        String err = UiHttp.parseQueryParam(query, "errorContains");
+        if (err != null && !err.isBlank()) {
+            b.errorContains(err);
+        }
+        Instant from = UiHttp.parseQueryInstant(query, "from");
+        Instant to = UiHttp.parseQueryInstant(query, "to");
+        if (from != null || to != null) {
+            b.completedBetween(from, to);
+        }
+        String after = UiHttp.parseQueryParam(query, "afterTaskId");
+        if (after != null && !after.isBlank()) {
+            b.afterTaskId(Long.parseLong(after));
+        }
+        return b.build();
     }
 
     /** Single-flight coalescing so concurrent browser tabs share one topic-summary DB query with zero staleness. */

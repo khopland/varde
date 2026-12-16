@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
   },
   server: {
@@ -23,11 +23,19 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          'tanstack-vendor': ['@tanstack/react-query', '@tanstack/react-router', '@tanstack/react-table'],
-          'xyflow-vendor': ['@xyflow/react'],
+        codeSplitting: {
+          groups: [
+            {
+              name: 'tanstack-vendor',
+              test: /node_modules\/@tanstack\/(react-query|react-router|react-table)/,
+            },
+            {
+              name: 'xyflow-vendor',
+              test: /node_modules\/@xyflow\/react/,
+            },
+          ],
         },
       },
     },

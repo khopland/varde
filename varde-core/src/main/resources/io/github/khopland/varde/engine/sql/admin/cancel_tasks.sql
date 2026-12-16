@@ -1,7 +1,7 @@
 WITH target AS (%s),
 del AS (
     DELETE FROM varde.run_queue q
-    WHERE q.task_id IN (SELECT task_id FROM target) AND q.state IN (0, 2)
+    WHERE q.task_id IN (SELECT task_id FROM target) AND q.state IN (0, 2, 3)
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),

@@ -3,10 +3,18 @@ package io.github.khopland.varde.feed;
 import java.time.Duration;
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Per-feed polling and concurrency settings, mirroring {@link io.github.khopland.varde.TopicOptions}.
  */
-public record FeedOptions(int pageSize, Duration pollInterval, int concurrency, PoisonPolicy poisonPolicy) {
+public record FeedOptions(
+    int pageSize,
+    Duration pollInterval,
+    int concurrency,
+    PoisonPolicy poisonPolicy,
+    @Nullable Boolean startPaused
+) {
 
     public static final int DEFAULT_PAGE_SIZE = 100;
     public static final Duration DEFAULT_POLL_INTERVAL = Duration.ofSeconds(5);
@@ -14,9 +22,14 @@ public record FeedOptions(int pageSize, Duration pollInterval, int concurrency, 
 
     private static final FeedOptions DEFAULTS = new FeedOptions(DEFAULT_PAGE_SIZE, DEFAULT_POLL_INTERVAL, DEFAULT_CONCURRENCY);
 
-    /** Options with the default {@link PoisonPolicy#HALT}. */
+    /** Options with the default {@link PoisonPolicy#HALT} and inherited {@code startPaused}. */
     public FeedOptions(int pageSize, Duration pollInterval, int concurrency) {
-        this(pageSize, pollInterval, concurrency, PoisonPolicy.HALT);
+        this(pageSize, pollInterval, concurrency, PoisonPolicy.HALT, null);
+    }
+
+    /** Options with inherited {@code startPaused}. */
+    public FeedOptions(int pageSize, Duration pollInterval, int concurrency, PoisonPolicy poisonPolicy) {
+        this(pageSize, pollInterval, concurrency, poisonPolicy, null);
     }
 
     public FeedOptions {
@@ -42,19 +55,23 @@ public record FeedOptions(int pageSize, Duration pollInterval, int concurrency, 
     }
 
     public FeedOptions withPageSize(int pageSize) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy);
+        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused);
     }
 
     public FeedOptions withPollInterval(Duration pollInterval) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy);
+        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused);
     }
 
     public FeedOptions withConcurrency(int concurrency) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy);
+        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused);
     }
 
     public FeedOptions withPoisonPolicy(PoisonPolicy poisonPolicy) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy);
+        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused);
+    }
+
+    public FeedOptions withStartPaused(@Nullable Boolean startPaused) {
+        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused);
     }
 
     public static final class Builder {
@@ -62,6 +79,7 @@ public record FeedOptions(int pageSize, Duration pollInterval, int concurrency, 
         private Duration pollInterval = DEFAULT_POLL_INTERVAL;
         private int concurrency = DEFAULT_CONCURRENCY;
         private PoisonPolicy poisonPolicy = PoisonPolicy.HALT;
+        private @Nullable Boolean startPaused;
 
         private Builder() {}
 
@@ -85,8 +103,13 @@ public record FeedOptions(int pageSize, Duration pollInterval, int concurrency, 
             return this;
         }
 
+        public Builder startPaused(@Nullable Boolean startPaused) {
+            this.startPaused = startPaused;
+            return this;
+        }
+
         public FeedOptions build() {
-            return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy);
+            return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused);
         }
     }
 }

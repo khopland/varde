@@ -45,8 +45,12 @@ public final class PostgresProtocol {
     private final AdminQueries adminQueries;
 
     PostgresProtocol(Supplier<Duration> clockOffsetSupplier) {
+        this(clockOffsetSupplier, false);
+    }
+
+    PostgresProtocol(Supplier<Duration> clockOffsetSupplier, boolean startNewTopicsPaused) {
         this.clock = new DbClock(clockOffsetSupplier);
-        this.topicStore = new TopicStore(clock);
+        this.topicStore = new TopicStore(clock, startNewTopicsPaused);
         this.nodeLeaseStore = new NodeLeaseStore(clock);
         this.pusher = new TaskPusher(clock);
         this.claimer = new TaskClaimer(clock);
@@ -197,6 +201,12 @@ public final class PostgresProtocol {
         return completer.completeBatch(conn, nodeId, taskIds, claims);
     }
 
+    int completeBatchWithDetail(
+        Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] details
+    ) throws SQLException {
+        return completer.completeBatchWithDetail(conn, nodeId, taskIds, claims, details);
+    }
+
     public int cancelActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
         return completer.cancelActiveBatch(conn, nodeId, taskIds, claims);
     }
@@ -246,6 +256,12 @@ public final class PostgresProtocol {
     public int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros)
             throws SQLException {
         return failer.laterBatch(conn, nodeId, taskIds, claims, delayMicros);
+    }
+
+    /** Suspends owned active tasks in state {@code 3} with optional reasons. */
+    public int suspendBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
+            throws SQLException {
+        return failer.suspendBatch(conn, nodeId, taskIds, claims, reasons);
     }
 
     // --- Housekeeping ---
@@ -360,8 +376,21 @@ public final class PostgresProtocol {
         return adminStore.pauseTopic(conn, topicId);
     }
 
+    public boolean pauseTopic(Connection conn, short topicId, @Nullable String reason, @Nullable String pausedBy)
+            throws SQLException {
+        return adminStore.pauseTopic(conn, topicId, reason, pausedBy);
+    }
+
     public boolean resumeTopic(Connection conn, short topicId) throws SQLException {
         return adminStore.resumeTopic(conn, topicId);
+    }
+
+    public TopicEffect suspendTasks(Connection conn, AdminTarget target, @Nullable String reason) throws SQLException {
+        return adminStore.suspendTasks(conn, target, reason);
+    }
+
+    public TopicEffect resumeSuspended(Connection conn, AdminTarget target) throws SQLException {
+        return adminStore.resumeSuspended(conn, target);
     }
 
     Optional<AdminStore.DroppedTopic> dropTopic(Connection conn, String name) throws SQLException {
@@ -456,6 +485,16 @@ public final class PostgresProtocol {
         return adminQueries.preview(conn, target, kind);
     }
 
+    List<VardeAdmin.TaskSummary> query(
+        Connection conn, AdminTarget target, AdminTarget.Kind kind, boolean descending
+    ) throws SQLException {
+        return adminQueries.query(conn, target, kind, descending);
+    }
+
+    Optional<Long> resolveTaskId(Connection conn, Instant timestamp, boolean preceding) throws SQLException {
+        return adminQueries.resolveTaskId(conn, timestamp, preceding);
+    }
+
     List<VardeAdmin.TaskSummary> lineage(Connection conn, long taskId, int limit) throws SQLException {
         return adminQueries.lineage(conn, taskId, limit);
     }
@@ -466,8 +505,24 @@ public final class PostgresProtocol {
         return adminStore.setRateLimit(conn, topic, permits, per, burst);
     }
 
+    VardeAdmin.RateLimitOverride setRateLimit(
+        Connection conn,
+        String topic,
+        int permits,
+        Duration per,
+        int burst,
+        @Nullable String updatedBy,
+        @Nullable Long expectedRevision
+    ) throws SQLException {
+        return adminStore.setRateLimit(conn, topic, permits, per, burst, updatedBy, expectedRevision);
+    }
+
     boolean clearRateLimit(Connection conn, String topic) throws SQLException {
         return adminStore.clearRateLimit(conn, topic);
+    }
+
+    boolean clearRateLimit(Connection conn, String topic, @Nullable Long expectedRevision) throws SQLException {
+        return adminStore.clearRateLimit(conn, topic, expectedRevision);
     }
 
     List<VardeAdmin.RateLimitOverride> rateLimits(Connection conn) throws SQLException {
@@ -541,10 +596,32 @@ public final class PostgresProtocol {
         @Nullable Long parentId,
         @Nullable Long rootId,
         @Nullable Long delayMicros,
-        @Nullable Long ttlMicros
+        @Nullable Long ttlMicros,
+        boolean suspended,
+        @Nullable String suspendReason
     ) {
         public EncodedPush {
             java.util.Objects.requireNonNull(insertion, "insertion");
+        }
+
+        public EncodedPush(
+            String identifier,
+            String contentType,
+            byte @Nullable [] payload,
+            @Nullable String headersJson,
+            @Nullable String systemMetaJson,
+            Insertion insertion,
+            short priority,
+            @Nullable String dedupKey,
+            @Nullable Instant runAt,
+            @Nullable Instant expiresAt,
+            @Nullable Long parentId,
+            @Nullable Long rootId,
+            @Nullable Long delayMicros,
+            @Nullable Long ttlMicros
+        ) {
+            this(identifier, contentType, payload, headersJson, systemMetaJson,
+                insertion, priority, dedupKey, runAt, expiresAt, parentId, rootId, delayMicros, ttlMicros, false, null);
         }
 
         public EncodedPush(
@@ -563,7 +640,7 @@ public final class PostgresProtocol {
         ) {
             this(identifier, contentType, payload, headersJson, systemMetaJson,
                 coalescable ? Insertion.COALESCE : Insertion.APPEND,
-                priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null);
+                priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null, false, null);
         }
 
         public boolean coalescable() {

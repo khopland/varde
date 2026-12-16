@@ -6,9 +6,11 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -118,42 +120,119 @@ final class FeedPoller {
 
         FeedStore.PartitionRow row = store.findPartition(feed.name(), partition).orElse(null);
         if (row == null || row.cursor() == null) {
-            String initial = FeedCursors.encodeChecked(source.cursors(), source.beginning(partition));
-            row = store.ensurePartition(feed.name(), partition, initial, now);
+            String initial = FeedCursors.encodeInitial(feed, partition);
+            String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
+            row = store.ensurePartition(feed.name(), partition, initial, forward, now);
             if (row.cursor() == null) {
-                store.seekPartition(feed.name(), partition, initial, "INIT", now);
+                store.seekPartition(feed.name(), partition, initial, forward, false, "INIT", now);
                 row = store.findPartition(feed.name(), partition)
                     .orElseThrow(() -> new VardeException("Partition disappeared: " + feed.name() + "/" + partition));
             }
         }
-        if (row.paused()) {
+        if (row.paused() || row.completed()) {
             return Decision.success();
         }
 
         String currentText = Objects.requireNonNull(row.cursor(), "cursor");
         C cursor = source.cursors().decode(currentText);
-        Page<E, C> page = source.read(partition, cursor, feed.pageSize());
+        boolean backward = feed.direction() == FeedDirection.BACKWARD
+            || (feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD && !row.initialScanDone());
+        Page<E, C> page = backward
+            ? feed.<C>reverseCursorSource().readBackward(partition, cursor, feed.pageSize())
+            : source.read(partition, cursor, feed.pageSize());
         String nextText = FeedCursors.encodeChecked(source.cursors(), page.next());
 
-        if (page.isEmpty() && nextText.equals(currentText)) {
+        List<E> rawEntries = page.entries();
+        boolean stopped = false;
+        if (feed.hasStopWhen() && !rawEntries.isEmpty()) {
+            for (int i = 0; i < rawEntries.size(); i++) {
+                if (feed.shouldStop(rawEntries.get(i))) {
+                    rawEntries = rawEntries.subList(0, i);
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+
+        boolean passEnded = stopped || !page.more() || (page.isEmpty() && nextText.equals(currentText));
+        boolean transitionToForward = backward
+            && feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD
+            && passEnded;
+        boolean markCompleted = !transitionToForward && (
+            stopped || (feed.direction().isOneShot() && passEnded)
+        );
+        String storedNextCursor = transitionToForward
+            ? Objects.requireNonNullElse(row.forwardCursor(), nextText)
+            : nextText;
+
+        if (!markCompleted && !transitionToForward && page.isEmpty() && nextText.equals(currentText)) {
             store.recordEmptyPoll(feed.name(), partition, row.version(), clock.instant());
             return pollAgainLater(feed, partition, task);
         }
 
-        // Fast in-memory filtering before any TaskDraft creation or DB writes
-        List<E> accepted = feed.applyFilter(page.entries());
+        // Fast in-memory filtering before any deduplication, TaskDraft creation, or DB writes
+        List<E> accepted = feed.applyFilter(rawEntries);
+        final long expectedVersion = row.version();
+
+        if (feed.hasDeduplication()) {
+            Varde engine = vardeSupplier.get();
+            DataSource ds = dataSourceSupplier.get();
+            try (Connection conn = ds.getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                Varde.Pusher pusher = engine.on(conn);
+                try {
+                    Instant commitTime = clock.instant();
+                    List<E> unseen = deduplicate(store, conn, feed, partition, accepted, commitTime);
+                    if (!unseen.isEmpty() && feed.hasWriters()) {
+                        feed.writeDirect(unseen, conn);
+                    }
+                    List<TaskDraft<?>> drafts = feed.routeEntries(partition, unseen);
+                    for (TaskDraft<?> draft : drafts) {
+                        pusher.push(draft);
+                    }
+                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, storedNextCursor,
+                            unseen.size(), 0, true, markCompleted, transitionToForward, commitTime)) {
+                        throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+                    }
+                    conn.commit();
+                    pusher.afterCommit();
+                } catch (Throwable t) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException suppressed) {
+                        t.addSuppressed(suppressed);
+                    }
+                    throw t;
+                } finally {
+                    if (!conn.isClosed()) {
+                        conn.setAutoCommit(prevAuto);
+                    }
+                }
+            }
+            if (!markCompleted) {
+                TaskDraft.Builder<String> nextPoll = TaskDraft.builder(feed.topic(), partition).coalesce();
+                if (!page.more() && !transitionToForward) {
+                    nextPoll.delay(feed.pollInterval());
+                }
+                task.push(nextPoll.build());
+            }
+            return Decision.success();
+        }
+
         List<TaskDraft<?>> drafts = feed.routeEntries(partition, accepted);
         for (TaskDraft<?> draft : drafts) {
             task.push(draft);
         }
 
-        TaskDraft.Builder<String> nextPoll = TaskDraft.builder(feed.topic(), partition).coalesce();
-        if (!page.more()) {
-            nextPoll.delay(feed.pollInterval());
+        if (!markCompleted) {
+            TaskDraft.Builder<String> nextPoll = TaskDraft.builder(feed.topic(), partition).coalesce();
+            if (!page.more() && !transitionToForward) {
+                nextPoll.delay(feed.pollInterval());
+            }
+            task.push(nextPoll.build());
         }
-        task.push(nextPoll.build());
 
-        final long expectedVersion = row.version();
         final int acceptedCount = accepted.size();
         task.onCommit(conn -> {
             if (!accepted.isEmpty() && feed.hasWriters()) {
@@ -165,11 +244,52 @@ final class FeedPoller {
                     throw new VardeException("Direct feed writer failed on " + feed.name() + "/" + partition, e);
                 }
             }
-            if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, nextText, acceptedCount, 0, true, clock.instant())) {
+            if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, storedNextCursor,
+                    acceptedCount, 0, true, markCompleted, transitionToForward, clock.instant())) {
                 throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
             }
         });
         return Decision.success();
+    }
+
+    static <E> List<E> deduplicate(
+        FeedStore store,
+        Connection conn,
+        Feed<E> feed,
+        String partition,
+        List<E> accepted,
+        Instant now
+    ) throws SQLException {
+        if (!feed.hasDeduplication() || accepted.isEmpty()) {
+            return accepted;
+        }
+        Set<String> seenInPage = new LinkedHashSet<>();
+        List<E> pageUnique = new ArrayList<>(accepted.size());
+        List<@Nullable String> entryKeys = new ArrayList<>(accepted.size());
+        List<String> keysToClaim = new ArrayList<>(accepted.size());
+        for (E entry : accepted) {
+            @Nullable String key = feed.dedupKey(entry);
+            if (key != null) {
+                if (!seenInPage.add(key)) {
+                    continue;
+                }
+                keysToClaim.add(key);
+            }
+            pageUnique.add(entry);
+            entryKeys.add(key);
+        }
+        if (keysToClaim.isEmpty()) {
+            return pageUnique;
+        }
+        Set<String> claimed = store.claimUnseenKeys(conn, feed.name(), partition, keysToClaim, now);
+        List<E> unseen = new ArrayList<>(pageUnique.size());
+        for (int i = 0; i < pageUnique.size(); i++) {
+            @Nullable String key = entryKeys.get(i);
+            if (key == null || claimed.contains(key)) {
+                unseen.add(pageUnique.get(i));
+            }
+        }
+        return unseen;
     }
 
     private <E, R> Decision handleAckPoll(Feed<E> feed, String lane, Task<String> task) throws Exception {
@@ -181,7 +301,7 @@ final class FeedPoller {
         Instant now = clock.instant();
 
         FeedStore.PartitionRow row = store.ensurePartition(feed.name(), lane, null, now);
-        if (row.paused()) {
+        if (row.paused() || row.completed()) {
             return Decision.success();
         }
 
@@ -275,14 +395,21 @@ final class FeedPoller {
             conn.setAutoCommit(false);
             Varde.Pusher pusher = engine.on(conn);
             try {
-                if (!accepted.isEmpty() && feed.hasWriters()) {
-                    feed.writeDirect(accepted, conn);
+                Instant commitTime = clock.instant();
+                List<E> toWrite = accepted;
+                List<TaskDraft<?>> toPush = drafts;
+                if (feed.hasDeduplication() && !accepted.isEmpty()) {
+                    toWrite = deduplicate(store, conn, feed, lane, accepted, commitTime);
+                    toPush = feed.routeEntries(lane, toWrite);
                 }
-                for (TaskDraft<?> draft : drafts) {
+                if (!toWrite.isEmpty() && feed.hasWriters()) {
+                    feed.writeDirect(toWrite, conn);
+                }
+                for (TaskDraft<?> draft : toPush) {
                     pusher.push(draft);
                 }
-                if (!store.advancePartition(conn, feed.name(), lane, row.version(), null, accepted.size(), rejected.size(), !halting,
-                        clock.instant())) {
+                if (!store.advancePartition(conn, feed.name(), lane, row.version(), null, toWrite.size(), rejected.size(), !halting,
+                        commitTime)) {
                     throw new FeedChangedException("Ack lane changed concurrently: " + feed.name() + "/" + lane);
                 }
                 conn.commit();

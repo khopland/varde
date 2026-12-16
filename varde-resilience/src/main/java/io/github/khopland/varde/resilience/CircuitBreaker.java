@@ -193,7 +193,7 @@ public final class CircuitBreaker implements TopicExtension {
             case Decision.Success _ -> Outcome.SUCCESS;
             case Decision.Retry r -> failureWhen.test(r.cause()) ? Outcome.FAILURE : Outcome.NEUTRAL;
             case Decision.DeadLetter d -> failureWhen.test(d.cause()) ? Outcome.FAILURE : Outcome.NEUTRAL;
-            case Decision.Filtered _, Decision.Later _, Decision.Cancelled _ -> Outcome.NEUTRAL;
+            case Decision.Filtered _, Decision.Later _, Decision.Cancelled _, Decision.Suspend _ -> Outcome.NEUTRAL;
         };
     }
 

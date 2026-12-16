@@ -6,13 +6,15 @@ SELECT t.name,
        COALESCE(q.failing, 0) + COALESCE(d.dead_letter, 0)   AS failing,
        q.oldest_ready_at,
        LEAST(q.oldest_failing_at, d.oldest_dead_at)          AS oldest_failing_at,
-       now() + (? * interval '1 microsecond')                AS taken_at
+       now() + (? * interval '1 microsecond')                AS taken_at,
+       COALESCE(q.suspended, 0)                              AS suspended
 FROM varde.topic t
 LEFT JOIN (
     SELECT topic_id,
            count(*) FILTER (WHERE state = 0)                 AS ready,
            count(*) FILTER (WHERE state = 1)                 AS active,
            count(*) FILTER (WHERE state = 2)                 AS scheduled,
+           count(*) FILTER (WHERE state = 3)                 AS suspended,
            count(*) FILTER (WHERE failures > 0)              AS failing,
            min(created_at) FILTER (WHERE state = 0)          AS oldest_ready_at,
            min(first_failed_at) FILTER (WHERE failures > 0)  AS oldest_failing_at

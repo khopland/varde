@@ -155,12 +155,13 @@ final class FeedPartitionKeeper {
         } else {
             Optional<FeedStore.PartitionRow> existing = store.findPartition(feed.name(), partition);
             if (existing.isEmpty()) {
-                String initial = FeedCursors.encodeBeginning(feed, partition);
-                store.ensurePartition(feed.name(), partition, initial, now);
+                String initial = FeedCursors.encodeInitial(feed, partition);
+                String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
+                store.ensurePartition(feed.name(), partition, initial, forward, now);
             }
         }
         FeedStore.PartitionRow row = store.findPartition(feed.name(), partition).orElse(null);
-        if (row != null && !row.paused() && !queued.contains(partition)) {
+        if (row != null && !row.paused() && !row.completed() && !queued.contains(partition)) {
             engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
         }
     }

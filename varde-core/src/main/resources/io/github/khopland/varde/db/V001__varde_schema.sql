@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     dead_letter_retention_days int,
     settings_version          int,
     paused_at                 timestamptz,
+    paused_reason             text,
+    paused_by                 text,
     created_at                timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT topic_ordering_chk CHECK (ordering IN (0, 1)),
     CONSTRAINT topic_retry_attempts_chk CHECK (retry_max_attempts >= 1),
@@ -90,7 +92,7 @@ CREATE SEQUENCE IF NOT EXISTS varde.task_id_seq AS bigint;
 -- Immutable prefix leads, followed by the hot-mutated claim/retry cluster (for tight Postgres
 -- UPDATE prefix/suffix WAL deltas), then nullable metadata and variable-length payload at the end.
 -- Empty headers/system_meta are stored as NULL (0 bytes in heap & WAL).
--- state: 0=ready, 1=active, 2=scheduled
+-- state: 0=ready, 1=active, 2=scheduled, 3=suspended
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.run_queue (
     task_id              bigint PRIMARY KEY,
@@ -116,7 +118,8 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     payload              bytea,
     headers              jsonb,
     system_meta          jsonb,
-    CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2)),
+    suspend_reason       text,
+    CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2, 3)),
     CONSTRAINT run_queue_shard_chk CHECK (lane_shard IS NULL OR (lane_shard >= 0 AND lane_shard < 64)),
     CONSTRAINT run_queue_cancel_active_chk CHECK (cancel_requested_at IS NULL OR state = 1)
 ) WITH (fillfactor = 70);
@@ -164,6 +167,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS run_queue_coalesce_uq
 CREATE UNIQUE INDEX IF NOT EXISTS run_queue_dedup_uq
     ON varde.run_queue (topic_id, dedup_key)
     WHERE dedup_key IS NOT NULL;
+
+-- Suspended (parked) tasks
+CREATE INDEX IF NOT EXISTS run_queue_suspended_idx
+    ON varde.run_queue (topic_id, task_id ASC)
+    WHERE state = 3;
 
 -- ---------------------------------------------------------------------------
 -- Cold dead-letter table (horizontal split: never bloats run_queue heap or vacuum)
@@ -267,6 +275,8 @@ CREATE TABLE IF NOT EXISTS varde.topic_rate_limit (
     per_ms      bigint NOT NULL,
     burst       int NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now(),
+    updated_by  text,
+    revision    bigint NOT NULL DEFAULT 1,
     CONSTRAINT topic_rate_limit_permits_chk CHECK (permits >= 1),
     CONSTRAINT topic_rate_limit_per_chk CHECK (per_ms >= 1),
     CONSTRAINT topic_rate_limit_burst_chk CHECK (burst >= 1)
@@ -300,6 +310,7 @@ SELECT tp.name AS topic,
            WHEN 0 THEN 'ready'
            WHEN 1 THEN 'active'
            WHEN 2 THEN 'scheduled'
+           WHEN 3 THEN 'suspended'
            ELSE 'unknown'
        END AS state,
        q.claims,
@@ -314,7 +325,7 @@ SELECT tp.name AS topic,
        NULL::timestamptz AS completed_at,
        q.content_type,
        COALESCE(q.headers, '{}'::jsonb) AS headers,
-       NULL::text AS last_error,
+       CASE WHEN q.state = 3 THEN q.suspend_reason END AS last_error,
        q.cancel_requested_at
 FROM varde.run_queue q
 JOIN varde.topic tp ON tp.id = q.topic_id

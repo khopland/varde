@@ -19,6 +19,7 @@ import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.LiveBridge;
 import io.github.khopland.varde.feed.source.LiveSource;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
 
 import org.jspecify.annotations.Nullable;
 
@@ -54,7 +55,10 @@ public final class Feed<E> {
     private final String name;
     private final FeedSource source;
     private final FeedOptions options;
+    private final FeedDirection direction;
     private final @Nullable Predicate<E> filter;
+    private final @Nullable Predicate<E> stopWhen;
+    private final @Nullable Function<E, @Nullable String> dedupKeyFn;
     private final List<Routing<E>> routes;
     private final List<FeedDispatcher<E>> dispatchers;
     private final List<TopicRef<?>> targets;
@@ -68,7 +72,10 @@ public final class Feed<E> {
         String name,
         FeedSource source,
         FeedOptions options,
+        FeedDirection direction,
         @Nullable Predicate<E> filter,
+        @Nullable Predicate<E> stopWhen,
+        @Nullable Function<E, @Nullable String> dedupKeyFn,
         List<Routing<E>> routes,
         List<FeedDispatcher<E>> dispatchers,
         List<TopicRef<?>> targets,
@@ -80,7 +87,10 @@ public final class Feed<E> {
         this.name = name;
         this.source = source;
         this.options = options;
+        this.direction = direction;
         this.filter = filter;
+        this.stopWhen = stopWhen;
+        this.dedupKeyFn = dedupKeyFn;
         this.routes = List.copyOf(routes);
         this.dispatchers = List.copyOf(dispatchers);
         this.targets = List.copyOf(targets);
@@ -113,7 +123,7 @@ public final class Feed<E> {
                 "Feed name must match [a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}, not '" + name + "'");
         }
         return new Feed<>(
-            name, source, FeedOptions.defaults(), null,
+            name, source, FeedOptions.defaults(), FeedDirection.FORWARD, null, null, null,
             List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
     }
 
@@ -127,7 +137,59 @@ public final class Feed<E> {
             ? predicate::test
             : entry -> this.filter.test(entry) && predicate.test(entry);
         return new Feed<>(
-            name, source, options, combined, routes, dispatchers, targets,
+            name, source, options, direction, combined, stopWhen, dedupKeyFn, routes, dispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
+    }
+
+    /**
+     * Enables persistent cross-page deduplication keyed by {@code keyFn}. Keys are stored in
+     * {@code varde.feed_seen_key} inside the same transaction as direct writers, downstream task
+     * pushes, and cursor advance. Returning {@code null} for an entry bypasses deduplication for
+     * that entry.
+     */
+    public Feed<E> deduplicateBy(Function<? super E, @Nullable String> keyFn) {
+        Objects.requireNonNull(keyFn, "keyFn");
+        Function<E, @Nullable String> fn = keyFn::apply;
+        return new Feed<>(
+            name, source, options, direction, filter, stopWhen, fn, routes, dispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
+    }
+
+    /**
+     * Sets the reading direction for this cursor-backed feed (default {@link FeedDirection#FORWARD}).
+     * {@link FeedDirection#BACKWARD} and {@link FeedDirection#BACKWARD_THEN_FORWARD} require a
+     * {@link ReverseCursorSource}.
+     */
+    public Feed<E> direction(FeedDirection direction) {
+        Objects.requireNonNull(direction, "direction");
+        if (direction != FeedDirection.FORWARD && acknowledged()) {
+            throw new IllegalStateException("Feed '" + name + "' reads an AckSource and only supports FeedDirection.FORWARD");
+        }
+        if (direction.startsBackward() && !(source instanceof ReverseCursorSource<?, ?>)) {
+            throw new IllegalStateException(
+                "Feed '" + name + "' requires a ReverseCursorSource for direction " + direction);
+        }
+        return new Feed<>(
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, routes, dispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
+    }
+
+    /**
+     * Registers a stop predicate evaluated on each read entry in page order. When an entry matches,
+     * neither that entry nor any later entry on the page is processed, and the current pass ends
+     * (marking the partition completed, or switching to forward reading for
+     * {@link FeedDirection#BACKWARD_THEN_FORWARD}). Chained predicates are OR-combined.
+     */
+    public Feed<E> stopWhen(Predicate<? super E> predicate) {
+        Objects.requireNonNull(predicate, "predicate");
+        if (acknowledged()) {
+            throw new IllegalStateException("Feed '" + name + "' reads an AckSource and does not support stopWhen");
+        }
+        Predicate<E> combined = this.stopWhen == null
+            ? predicate::test
+            : entry -> this.stopWhen.test(entry) || predicate.test(entry);
+        return new Feed<>(
+            name, source, options, direction, filter, combined, dedupKeyFn, routes, dispatchers, targets,
             pageWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
@@ -257,7 +319,7 @@ public final class Feed<E> {
         List<TopicRef<?>> nextTargets = new ArrayList<>(targets);
         nextTargets.add(topic);
         return new Feed<>(
-            name, source, options, filter, nextRoutes, dispatchers, nextTargets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, nextRoutes, dispatchers, nextTargets,
             pageWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
@@ -273,7 +335,7 @@ public final class Feed<E> {
         List<Routing<E>> nextRoutes = new ArrayList<>(routes);
         nextRoutes.add(routing);
         return new Feed<>(
-            name, source, options, filter, nextRoutes, dispatchers, targets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, nextRoutes, dispatchers, targets,
             pageWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
@@ -287,7 +349,7 @@ public final class Feed<E> {
         List<FeedDispatcher<E>> nextDispatchers = new ArrayList<>(dispatchers);
         nextDispatchers.add(dispatcher);
         return new Feed<>(
-            name, source, options, filter, routes, nextDispatchers, targets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, routes, nextDispatchers, targets,
             pageWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
@@ -300,7 +362,7 @@ public final class Feed<E> {
         List<Runnable> nextReset = new ArrayList<>(resetRunnables);
         nextReset.add(action);
         return new Feed<>(
-            name, source, options, filter, routes, dispatchers, targets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, routes, dispatchers, targets,
             pageWriters, entryWriters, nextReset, partitionResetHooks);
     }
 
@@ -313,7 +375,7 @@ public final class Feed<E> {
         List<Consumer<String>> nextHooks = new ArrayList<>(partitionResetHooks);
         nextHooks.add(partitionAction);
         return new Feed<>(
-            name, source, options, filter, routes, dispatchers, targets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, routes, dispatchers, targets,
             pageWriters, entryWriters, resetRunnables, nextHooks);
     }
 
@@ -326,7 +388,7 @@ public final class Feed<E> {
         List<EntryWriter<E>> nextWriters = new ArrayList<>(entryWriters);
         nextWriters.add(writer);
         return new Feed<>(
-            name, source, options, filter, routes, dispatchers, targets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, routes, dispatchers, targets,
             pageWriters, nextWriters, resetRunnables, partitionResetHooks);
     }
 
@@ -339,7 +401,7 @@ public final class Feed<E> {
         List<PageWriter<E>> nextWriters = new ArrayList<>(pageWriters);
         nextWriters.add(writer);
         return new Feed<>(
-            name, source, options, filter, routes, dispatchers, targets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, routes, dispatchers, targets,
             nextWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
@@ -349,7 +411,7 @@ public final class Feed<E> {
             throw new IllegalStateException("Feed '" + name + "' reads a cursor source, which can't dead-letter an entry");
         }
         return new Feed<>(
-            name, source, options, filter, routes, dispatchers, targets,
+            name, source, options, direction, filter, stopWhen, dedupKeyFn, routes, dispatchers, targets,
             pageWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
@@ -363,6 +425,14 @@ public final class Feed<E> {
 
     public Feed<E> concurrency(int concurrency) {
         return options(options.withConcurrency(concurrency));
+    }
+
+    /**
+     * Starts this feed paused when its row is first inserted into {@code varde.feed}. Existing rows
+     * retain their persisted pause state across restarts.
+     */
+    public Feed<E> startPaused(@Nullable Boolean startPaused) {
+        return options(options.withStartPaused(startPaused));
     }
 
     /**
@@ -417,6 +487,30 @@ public final class Feed<E> {
 
     public PoisonPolicy poisonPolicy() {
         return options.poisonPolicy();
+    }
+
+    public @Nullable Boolean startPaused() {
+        return options.startPaused();
+    }
+
+    public FeedDirection direction() {
+        return direction;
+    }
+
+    public boolean hasDeduplication() {
+        return dedupKeyFn != null;
+    }
+
+    @Nullable String dedupKey(E entry) {
+        return dedupKeyFn == null ? null : dedupKeyFn.apply(entry);
+    }
+
+    boolean hasStopWhen() {
+        return stopWhen != null;
+    }
+
+    boolean shouldStop(E entry) {
+        return stopWhen != null && stopWhen.test(entry);
     }
 
     boolean hasSink() {
@@ -499,6 +593,15 @@ public final class Feed<E> {
         }
         throw new UnsupportedOperationException(
             "Feed '" + name + "' uses an AckSource whose position is owned by the broker; it cannot be sought or replayed");
+    }
+
+    @SuppressWarnings("unchecked")
+    <C> ReverseCursorSource<E, C> reverseCursorSource() {
+        if (source instanceof ReverseCursorSource<?, ?> reverse) {
+            return (ReverseCursorSource<E, C>) reverse;
+        }
+        throw new UnsupportedOperationException(
+            "Feed '" + name + "' does not implement ReverseCursorSource");
     }
 
     @SuppressWarnings("unchecked")

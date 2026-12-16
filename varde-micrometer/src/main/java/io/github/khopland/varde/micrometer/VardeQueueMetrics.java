@@ -51,6 +51,7 @@ public final class VardeQueueMetrics implements MeterBinder {
         "ready", s -> (double) s.ready(),
         "active", s -> (double) s.active(),
         "scheduled", s -> (double) s.scheduled(),
+        "suspended", s -> (double) s.suspended(),
         "dead_letter", s -> (double) s.deadLetter()
     );
 

@@ -64,11 +64,13 @@ final class AdminQueries {
             SELECT COALESCE(q.ready, 0),
                    COALESCE(q.active, 0),
                    COALESCE(q.scheduled, 0),
-                   (SELECT count(*) FROM varde.dead_letter WHERE topic_id = ?)
+                   (SELECT count(*) FROM varde.dead_letter WHERE topic_id = ?),
+                   COALESCE(q.suspended, 0)
             FROM (
                 SELECT count(*) FILTER (WHERE state = 0) AS ready,
                        count(*) FILTER (WHERE state = 1) AS active,
-                       count(*) FILTER (WHERE state = 2) AS scheduled
+                       count(*) FILTER (WHERE state = 2) AS scheduled,
+                       count(*) FILTER (WHERE state = 3) AS suspended
                 FROM varde.run_queue
                 WHERE topic_id = ?
             ) q
@@ -78,11 +80,11 @@ final class AdminQueries {
             ps.setShort(2, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    return new VardeAdmin.TopicStats(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4));
+                    return new VardeAdmin.TopicStats(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5));
                 }
             }
         }
-        return new VardeAdmin.TopicStats(0, 0, 0, 0);
+        return new VardeAdmin.TopicStats(0, 0, 0, 0, 0);
     }
 
     Optional<NextScheduled> nextScheduledRun(Connection conn, short topicId) throws SQLException {
@@ -121,7 +123,8 @@ final class AdminQueries {
                         rs.getLong(6),
                         oldestReady != null ? oldestReady.toInstant() : null,
                         oldestFailing != null ? oldestFailing.toInstant() : null,
-                        takenAt
+                        takenAt,
+                        rs.getLong(10)
                     ));
                 }
             }
@@ -219,7 +222,9 @@ final class AdminQueries {
                     Ordering.fromCode(rs.getShort(2)),
                     TopicStore.readRetention(rs, 4),
                     pausedTs != null ? pausedTs.toInstant() : null,
-                    processingLocally.contains(name)
+                    processingLocally.contains(name),
+                    rs.getString(10),
+                    rs.getString(11)
                 ));
             }
         }
@@ -286,7 +291,7 @@ final class AdminQueries {
         String sql = state != null
             ? """
               SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures,
-                     q.created_at, q.run_at, q.expires_at, n.name, q.cancel_requested_at
+                     q.created_at, q.run_at, q.expires_at, n.name, q.cancel_requested_at, q.suspend_reason
               FROM varde.run_queue q
               LEFT JOIN varde.node n ON n.id = q.node_id
               WHERE q.topic_id = ? AND q.state = ? AND q.task_id > ?
@@ -295,16 +300,19 @@ final class AdminQueries {
               """
             : """
               SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures,
-                     q.created_at, q.run_at, q.expires_at, n.name, q.cancel_requested_at
+                     q.created_at, q.run_at, q.expires_at, n.name, q.cancel_requested_at, q.suspend_reason
               FROM (
-                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at, suspend_reason
                    FROM varde.run_queue WHERE topic_id = ? AND state = 0 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
                   UNION ALL
-                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at, suspend_reason
                    FROM varde.run_queue WHERE topic_id = ? AND state = 1 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
                   UNION ALL
-                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at, suspend_reason
                    FROM varde.run_queue WHERE topic_id = ? AND state = 2 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
+                  UNION ALL
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at, suspend_reason
+                   FROM varde.run_queue WHERE topic_id = ? AND state = 3 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
               ) q
               LEFT JOIN varde.node n ON n.id = q.node_id
               ORDER BY q.task_id ASC
@@ -327,7 +335,10 @@ final class AdminQueries {
                 ps.setShort(7, topicId);
                 ps.setLong(8, afterTaskId);
                 ps.setInt(9, limit);
-                ps.setInt(10, limit);
+                ps.setShort(10, topicId);
+                ps.setLong(11, afterTaskId);
+                ps.setInt(12, limit);
+                ps.setInt(13, limit);
             }
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -345,7 +356,8 @@ final class AdminQueries {
                         rs.getTimestamp(8).toInstant(),
                         expiresTs != null ? expiresTs.toInstant() : null,
                         rs.getString(10),
-                        cancelTs != null ? cancelTs.toInstant() : null
+                        cancelTs != null ? cancelTs.toInstant() : null,
+                        rs.getString(12)
                     ));
                 }
             }
@@ -466,18 +478,24 @@ final class AdminQueries {
 
     List<VardeAdmin.TaskSummary> preview(Connection conn, AdminTarget target, AdminTarget.Kind kind)
             throws SQLException {
+        return query(conn, target, kind, false);
+    }
+
+    List<VardeAdmin.TaskSummary> query(
+        Connection conn, AdminTarget target, AdminTarget.Kind kind, boolean descending
+    ) throws SQLException {
         List<Object> params = new ArrayList<>();
-        String inner = target.readOnlySql(kind, true, params);
+        String inner = target.readOnlySql(kind, true, descending, params);
+        String dir = descending ? "DESC" : "ASC";
         String sql = """
             WITH target AS (
             """ + inner + """
             )
             SELECT v.id, v.topic, v.identifier, v.state, v.claims, v.failures,
-                   v.parent_id, v.root_id, v.created_at, v.completed_at, v.last_error
+                   v.parent_id, v.root_id, v.created_at, v.completed_at, v.last_error, v.headers
             FROM target t
             JOIN varde.task_view v ON v.id = t.task_id
-            ORDER BY v.id ASC
-            """;
+            ORDER BY v.id""" + " " + dir + "\n";
         List<VardeAdmin.TaskSummary> out = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             AdminTarget.bind(ps, params);
@@ -488,6 +506,26 @@ final class AdminQueries {
             }
         }
         return out;
+    }
+
+    Optional<Long> resolveTaskId(Connection conn, Instant timestamp, boolean preceding) throws SQLException {
+        String agg = preceding ? "max" : "min";
+        String op = preceding ? "<=" : ">=";
+        String dir = preceding ? "DESC" : "ASC";
+        String sql = Sql.load("admin/resolve_task_id").formatted(agg, op, dir, op, dir, op, dir);
+        Timestamp ts = Timestamp.from(timestamp);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, ts);
+            ps.setTimestamp(2, ts);
+            ps.setTimestamp(3, ts);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                long id = rs.getLong(1);
+                return rs.wasNull() ? Optional.empty() : Optional.of(id);
+            }
+        }
     }
 
     List<VardeAdmin.TaskSummary> lineage(Connection conn, long taskId, int limit) throws SQLException {
@@ -505,7 +543,7 @@ final class AdminQueries {
         }
         String sql = """
             SELECT id, topic, identifier, state, claims, failures,
-                   parent_id, root_id, created_at, completed_at, last_error
+                   parent_id, root_id, created_at, completed_at, last_error, headers
             FROM varde.task_view
             WHERE id = ? OR root_id = ?
             ORDER BY id ASC
@@ -527,7 +565,7 @@ final class AdminQueries {
 
     List<VardeAdmin.RateLimitOverride> rateLimits(Connection conn) throws SQLException {
         String sql = """
-            SELECT topic_name, permits, per_ms, burst, updated_at
+            SELECT topic_name, permits, per_ms, burst, updated_at, updated_by, revision
             FROM varde.topic_rate_limit
             ORDER BY topic_name
             """;
@@ -540,7 +578,9 @@ final class AdminQueries {
                     rs.getInt(2),
                     java.time.Duration.ofMillis(rs.getLong(3)),
                     rs.getInt(4),
-                    rs.getTimestamp(5).toInstant()
+                    rs.getTimestamp(5).toInstant(),
+                    rs.getString(6),
+                    rs.getLong(7)
                 ));
             }
         }
@@ -564,7 +604,8 @@ final class AdminQueries {
             rootId,
             rs.getTimestamp(9).toInstant(),
             completedTs != null ? completedTs.toInstant() : null,
-            rs.getString(11)
+            rs.getString(11),
+            HeadersJson.decode(rs.getString(12))
         );
     }
 }

@@ -33,11 +33,13 @@ items AS MATERIALIZED (
             CASE WHEN u.ttl_us IS NOT NULL
                  THEN ctx.ts_now + (u.ttl_us * interval '1 microsecond')
                  ELSE NULL::timestamptz END
-        )                                                                                   AS expires_at
+        )                                                                                   AS expires_at,
+        COALESCE(u.suspended, false)                                                        AS suspended,
+        u.suspend_reason                                                                    AS suspend_reason
     FROM ctx,
          unnest(?::text[], ?::text[], ?::bytea[], ?::jsonb[], ?::jsonb[], ?::int2[], ?::timestamptz[], ?::bigint[],
-                ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[])
-         WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, ord)
+                ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[], ?::boolean[], ?::text[])
+         WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, suspended, suspend_reason, ord)
 ),
 superseded_lock AS MATERIALIZED (
     SELECT q.ctid AS tid
@@ -69,14 +71,15 @@ ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
         dedup_key, coalescable, state, priority, run_at, expires_at,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, suspend_reason
     )
     SELECT
         i.id, i.created_at, ?, i.lane_shard, i.identifier,
         NULL, false,
-        CASE WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
+        CASE WHEN i.suspended THEN 3::smallint WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
         i.priority, i.run_at, i.expires_at,
-        i.content_type, i.payload, i.headers, i.system_meta, i.parent_id, i.root_id
+        i.content_type, i.payload, i.headers, i.system_meta, i.parent_id, i.root_id,
+        CASE WHEN i.suspended THEN i.suspend_reason ELSE NULL END
     FROM items i
     RETURNING task_id
 )

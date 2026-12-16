@@ -113,11 +113,11 @@ final class DecisionCommitter<T> {
         @Nullable BatchContext @Nullable [] activeContexts
     ) {
         int n = rows.size();
-        // Zero-allocation fast check for the 99% case: all succeeded, no hooks, no staged pushes
+        // Zero-allocation fast check for the 99% case: all succeeded without detail, no hooks, no staged pushes
         boolean allSucceededPlain = n > 0;
         for (int i = 0; i < n; i++) {
             Decision d = decisions[i];
-            if (!(d instanceof Decision.Success)) {
+            if (!(d instanceof Decision.Success s) || s.detail() != null) {
                 allSucceededPlain = false;
                 break;
             }
@@ -164,7 +164,7 @@ final class DecisionCommitter<T> {
             try {
                 CommitResult result = prefetchLimit > 0
                     ? completeAndClaim(rows, prefetchLimit)
-                    : commitInTransaction(rows, rows, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0);
+                    : commitInTransaction(rows, rows, List.of(), false, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0);
                 prefetchedCount = result.next().rows().size();
                 return result;
             } finally {
@@ -175,18 +175,27 @@ final class DecisionCommitter<T> {
         }
 
         List<PostgresProtocol.ClaimedRow> succeeded = new ArrayList<>();
+        List<@Nullable String> succeededDetails = new ArrayList<>();
+        boolean hasSucceededDetail = false;
         List<ActiveTaskHandle<T>> succeededHandles = new ArrayList<>();
         List<PostgresProtocol.ClaimedRow> cancelled = new ArrayList<>();
         List<FilteredItem> filtered = new ArrayList<>();
         List<FailedItem> failed = new ArrayList<>();
         List<LaterItem> later = new ArrayList<>();
+        List<SuspendItem> suspended = new ArrayList<>();
 
         for (int i = 0; i < n; i++) {
             PostgresProtocol.ClaimedRow row = rows.get(i);
             Decision d = decisions[i] != null ? decisions[i] : EngineSupport.MISSING_DECISION;
             switch (d) {
-                case Decision.Success _ -> {
+                case Decision.Success s -> {
                     succeeded.add(row);
+                    if (s.detail() != null) {
+                        hasSucceededDetail = true;
+                        succeededDetails.add(EngineSupport.formatReason(s.detail()));
+                    } else {
+                        succeededDetails.add(null);
+                    }
                     ActiveTaskHandle<T> h = handles[i];
                     if (h != null) {
                         succeededHandles.add(h);
@@ -209,6 +218,11 @@ final class DecisionCommitter<T> {
                     null
                 ));
                 case Decision.Later l -> later.add(new LaterItem(row.taskId(), row.claimToken(), EngineSupport.clampDelay(l.delay())));
+                case Decision.Suspend s -> suspended.add(new SuspendItem(
+                    row.taskId(),
+                    row.claimToken(),
+                    s.reason() != null ? EngineSupport.formatReason(s.reason()) : null
+                ));
             }
         }
 
@@ -219,7 +233,7 @@ final class DecisionCommitter<T> {
         // Fused: the completion transaction completes with complete_and_claim instead of a plain
         // completion, then runs hooks, staged pushes and the other decisions; the claim costs no extra
         // round trip. FIFO only, so no SINGULAR shard lock is held while user hooks run.
-        boolean fused = !succeeded.isEmpty() && engine.protocol.isFifoHint(worker.topicId);
+        boolean fused = !succeeded.isEmpty() && !hasSucceededDetail && engine.protocol.isFifoHint(worker.topicId);
         TopicWorker<T>.GateGrant grant = null;
         int prefetchLimit = 0;
         if (claimLimit > 0
@@ -243,7 +257,8 @@ final class DecisionCommitter<T> {
         int prefetchedCount = 0;
         try {
             CommitResult result = commitInTransaction(
-                rows, succeeded, succeededHandles, contextHooks, cancelled, filtered, failed, later, prefetchLimit);
+                rows, succeeded, succeededDetails, hasSucceededDetail, succeededHandles, contextHooks,
+                cancelled, filtered, failed, later, suspended, prefetchLimit);
             prefetchedCount = result.next().rows().size();
             return result;
         } finally {
@@ -338,12 +353,15 @@ final class DecisionCommitter<T> {
     private CommitResult commitInTransaction(
         List<PostgresProtocol.ClaimedRow> rows,
         List<PostgresProtocol.ClaimedRow> succeeded,
+        List<@Nullable String> succeededDetails,
+        boolean hasSucceededDetail,
         List<ActiveTaskHandle<T>> succeededHandles,
         List<CommitHook> contextHooks,
         List<PostgresProtocol.ClaimedRow> cancelled,
         List<FilteredItem> filtered,
         List<FailedItem> failed,
         List<LaterItem> later,
+        List<SuspendItem> suspended,
         int prefetchLimit
     ) {
         // Snapshot each handle's handler-staged push count so pushes staged inside CommitHooks are
@@ -379,6 +397,13 @@ final class DecisionCommitter<T> {
                         int nextShard = worker.shardCursor.getAndIncrement() & 63;
                         prefetchHolder.set(engine.protocol.completeAndClaim(
                             conn, engine.nodeId.get(), ids, claims, worker.topicId, prefetchLimit, nextShard));
+                    } else if (hasSucceededDetail) {
+                        @Nullable String[] details = succeededDetails.toArray(new @Nullable String[0]);
+                        int completed = engine.protocol.completeBatchWithDetail(
+                            conn, engine.nodeId.get(), ids, claims, details);
+                        if (completed < succeeded.size()) {
+                            throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
+                        }
                     } else {
                         int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims);
                         if (completed < succeeded.size()) {
@@ -457,6 +482,20 @@ final class DecisionCommitter<T> {
                     engine.protocol.laterBatch(conn, engine.nodeId.get(), ids, claims, delayMicros);
                 }
 
+                if (!suspended.isEmpty()) {
+                    int n = suspended.size();
+                    long[] ids = new long[n];
+                    int[] claims = new int[n];
+                    @Nullable String[] reasons = new @Nullable String[n];
+                    for (int i = 0; i < n; i++) {
+                        SuspendItem s = suspended.get(i);
+                        ids[i] = s.taskId();
+                        claims[i] = s.claimToken();
+                        reasons[i] = s.reason();
+                    }
+                    engine.protocol.suspendBatch(conn, engine.nodeId.get(), ids, claims, reasons);
+                }
+
                 BiPredicate<String, List<Long>> lose = engine.testLoseCommit.get();
                 if (lose != null) {
                     List<Long> batchIds = new ArrayList<>(rows.size());
@@ -521,10 +560,11 @@ final class DecisionCommitter<T> {
             Duration handler = durationNanos != null ? Duration.ofNanos(durationNanos[i]) : Duration.ZERO;
             PostgresProtocol.FailOutcome fo = result.failOutcomes().get(row.taskId());
             TaskEvent event = switch (d) {
-                case Decision.Success _ -> new TaskEvent.Completed(run, handler, commitDuration);
+                case Decision.Success s -> new TaskEvent.Completed(run, handler, commitDuration, s.detail());
                 case Decision.Cancelled _ -> new TaskEvent.Cancelled(run, handler, commitDuration);
                 case Decision.Filtered f -> new TaskEvent.Filtered(run, handler, commitDuration, f.reason());
                 case Decision.Later l -> new TaskEvent.Later(run, handler, commitDuration, EngineSupport.clampDelay(l.delay()));
+                case Decision.Suspend s -> new TaskEvent.Suspended(run, handler, commitDuration, s.reason());
                 case Decision.Retry r -> fo == null
                     ? lost(run, handler, commitDuration, d)
                     : fo.dead()
@@ -588,6 +628,8 @@ final class DecisionCommitter<T> {
     record FailedItem(long taskId, int claimToken, short kind, String error, @Nullable Long retryInMs) {}
 
     record LaterItem(long taskId, int claimToken, Duration delay) {}
+
+    record SuspendItem(long taskId, int claimToken, @Nullable String reason) {}
 
     record FilteredItem(long taskId, int claimToken, String reason) {}
 

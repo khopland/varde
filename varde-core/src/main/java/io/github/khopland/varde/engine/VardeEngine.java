@@ -106,6 +106,7 @@ public final class VardeEngine implements Varde {
     final List<TopicExtension> startedExtensions = new CopyOnWriteArrayList<>();
     final PayloadCodecs codecs;
     final Retention defaultRetention;
+    final boolean startNewTopicsPaused;
     final PostgresProtocol protocol;
     final EngineTestHooks testHooks;
     final EngineHealth healthReporter;
@@ -190,10 +191,12 @@ public final class VardeEngine implements Varde {
         PayloadCodecs codecs,
         List<TopicRegistration<?>> initialRegistrations,
         Retention defaultRetention,
+        boolean startNewTopicsPaused,
         SqlSchema schema
     ) {
         this.schema = schema;
         this.defaultRetention = Objects.requireNonNull(defaultRetention, "defaultRetention");
+        this.startNewTopicsPaused = startNewTopicsPaused;
         this.testHooks = new EngineTestHooks(this);
         this.healthReporter = new EngineHealth(this);
         this.lifecycle = new EngineLifecycle(this);
@@ -227,7 +230,7 @@ public final class VardeEngine implements Varde {
         this.extensions = extensions;
         this.batchContexts = batchContexts;
         this.codecs = codecs;
-        this.protocol = new PostgresProtocol(clockOffsetSupplier);
+        this.protocol = new PostgresProtocol(clockOffsetSupplier, startNewTopicsPaused);
         for (TopicRegistration<?> reg : initialRegistrations) {
             lifecycle.registerInMemory(reg);
         }

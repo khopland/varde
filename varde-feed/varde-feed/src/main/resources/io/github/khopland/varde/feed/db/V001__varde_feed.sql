@@ -7,6 +7,9 @@
 CREATE TABLE IF NOT EXISTS varde.feed (
     feed_name       text PRIMARY KEY,
     paused          boolean NOT NULL DEFAULT false,
+    paused_at       timestamptz,
+    paused_reason   text,
+    paused_by       text,
     skip_failing    integer NOT NULL DEFAULT 0,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
@@ -15,21 +18,39 @@ CREATE TABLE IF NOT EXISTS varde.feed (
 -- One row per feed partition (or queue lane): its runtime state. paused is the partition's own
 -- pause; a partition is polled only when neither it nor its feed is paused.
 CREATE TABLE IF NOT EXISTS varde.feed_partition (
-    feed_name       text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
-    partition_name  text NOT NULL,
-    cursor_value    text,
-    version         bigint NOT NULL DEFAULT 0,
-    paused          boolean NOT NULL DEFAULT false,
-    items_ingested  bigint NOT NULL DEFAULT 0,
-    items_rejected  bigint NOT NULL DEFAULT 0,
-    failures        integer NOT NULL DEFAULT 0,
-    failing_since   timestamptz,
-    last_error      text,
-    last_polled_at  timestamptz,
-    last_moved_at   timestamptz,
-    updated_at      timestamptz NOT NULL DEFAULT now(),
+    feed_name            text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
+    partition_name       text NOT NULL,
+    cursor_value         text,
+    version              bigint NOT NULL DEFAULT 0,
+    paused               boolean NOT NULL DEFAULT false,
+    paused_at            timestamptz,
+    paused_reason        text,
+    paused_by            text,
+    completed            boolean NOT NULL DEFAULT false,
+    completed_at         timestamptz,
+    initial_scan_done    boolean NOT NULL DEFAULT false,
+    forward_cursor_value text,
+    items_ingested       bigint NOT NULL DEFAULT 0,
+    items_rejected       bigint NOT NULL DEFAULT 0,
+    failures             integer NOT NULL DEFAULT 0,
+    failing_since        timestamptz,
+    last_error           text,
+    last_polled_at       timestamptz,
+    last_moved_at        timestamptz,
+    updated_at           timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (feed_name, partition_name)
 );
+
+CREATE TABLE IF NOT EXISTS varde.feed_seen_key (
+    feed_name       text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
+    partition_name  text NOT NULL,
+    dedup_key       text NOT NULL,
+    seen_at         timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (feed_name, partition_name, dedup_key)
+);
+
+CREATE INDEX IF NOT EXISTS feed_seen_key_feed_seen_idx
+    ON varde.feed_seen_key (feed_name, partition_name, seen_at DESC);
 
 CREATE TABLE IF NOT EXISTS varde.feed_replay (
     id              text PRIMARY KEY,

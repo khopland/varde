@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.feed.VardeFeeds;
 
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -34,6 +35,20 @@ public class VardeAdminAutoConfiguration {
         @ConditionalOnMissingBean
         public VardeAdminController vardeAdminController(Varde varde) {
             return new VardeAdminController(varde);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass({RestController.class, VardeFeeds.class})
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnBean(VardeFeeds.class)
+    @ConditionalOnProperty(prefix = "varde.admin", name = "enabled", havingValue = "true")
+    static class MvcFeedAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public VardeFeedAdminController vardeFeedAdminController(VardeFeeds feeds) {
+            return new VardeFeedAdminController(feeds);
         }
     }
 

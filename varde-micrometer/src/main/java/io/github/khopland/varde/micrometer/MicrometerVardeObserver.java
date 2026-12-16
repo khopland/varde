@@ -158,6 +158,11 @@ public final class MicrometerVardeObserver implements VardeObserver {
     }
 
     @Override
+    public void onSuspend(String topic, Duration handlerDuration) {
+        recordOutcome(topic, "suspended", handlerDuration);
+    }
+
+    @Override
     public void onHeartbeat(boolean alive, Duration duration) {
         (alive ? heartbeatAliveTimer : heartbeatFailedTimer).record(duration);
     }

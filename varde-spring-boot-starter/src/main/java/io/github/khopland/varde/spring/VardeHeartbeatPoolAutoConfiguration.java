@@ -10,6 +10,8 @@ import com.zaxxer.hikari.HikariDataSource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -35,7 +37,13 @@ public class VardeHeartbeatPoolAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public VardeHeartbeatPool vardeHeartbeatPool(DataSource dataSource, VardeProperties properties) {
+    public VardeHeartbeatPool vardeHeartbeatPool(
+        BeanFactory beanFactory,
+        @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+        ObjectProvider<DataSource> defaultDataSource,
+        VardeProperties properties
+    ) {
+        DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         HikariDataSource primary = unwrapHikari(dataSource);
         if (primary == null || primary.getJdbcUrl() == null) {
             return new VardeHeartbeatPool(null, () -> {});

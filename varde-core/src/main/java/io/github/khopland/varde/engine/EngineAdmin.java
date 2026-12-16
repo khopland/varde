@@ -2,7 +2,9 @@ package io.github.khopland.varde.engine;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -10,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
 
@@ -82,8 +85,14 @@ final class EngineAdmin implements VardeAdmin {
     PostgresProtocol.TopicEffect bulk(
         Selector selector, AdminTarget.Kind kind, TargetWork work
     ) {
+        return bulk(selector, kind, false, work);
+    }
+
+    PostgresProtocol.TopicEffect bulk(
+        Selector selector, AdminTarget.Kind kind, boolean allowSuspendReason, TargetWork work
+    ) {
         Objects.requireNonNull(selector, "selector");
-        AdminTarget.validate(selector, kind);
+        AdminTarget.validate(selector, kind, allowSuspendReason);
         return engine.tx.inTransaction(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, selector.topic());
             if (tid == null) {
@@ -120,6 +129,112 @@ final class EngineAdmin implements VardeAdmin {
         PostgresProtocol.TopicEffect cancelled = bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::cancelTasks);
         engine.announceTopics(cancelled.topicIds());
         return cancelled.affected();
+    }
+
+    @Override
+    public int suspend(@Nullable String reason, long... taskIds) {
+        if (taskIds.length == 0) {
+            return 0;
+        }
+        PostgresProtocol.TopicEffect suspended = engine.tx.inTransaction(engine.dataSource,
+            conn -> engine.protocol.suspendTasks(conn, AdminTarget.ids(taskIds), reason));
+        engine.announceTopics(suspended.topicIds());
+        return suspended.affected();
+    }
+
+    @Override
+    public int suspend(Selector selector, @Nullable String reason) {
+        PostgresProtocol.TopicEffect suspended = bulk(selector, AdminTarget.Kind.QUEUE,
+            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason));
+        engine.announceTopics(suspended.topicIds());
+        return suspended.affected();
+    }
+
+    @Override
+    public int resumeSuspended(long... taskIds) {
+        if (taskIds.length == 0) {
+            return 0;
+        }
+        PostgresProtocol.TopicEffect resumed = engine.tx.inTransaction(engine.dataSource,
+            conn -> engine.protocol.resumeSuspended(conn, AdminTarget.ids(taskIds)));
+        engine.announceTopics(resumed.topicIds());
+        return resumed.affected();
+    }
+
+    @Override
+    public int resumeSuspended(Selector selector) {
+        PostgresProtocol.TopicEffect resumed =
+            bulk(selector, AdminTarget.Kind.QUEUE, true, engine.protocol::resumeSuspended);
+        engine.announceTopics(resumed.topicIds());
+        return resumed.affected();
+    }
+
+    @Override
+    public List<Long> pushRaw(String topic, List<ManualTask> tasks) {
+        Objects.requireNonNull(topic, "topic");
+        if (topic.isBlank()) {
+            throw new IllegalArgumentException("topic must not be blank");
+        }
+        Objects.requireNonNull(tasks, "tasks");
+        if (tasks.isEmpty()) {
+            return List.of();
+        }
+        String systemMetaJson = HeadersJson.encode(engine.safeCaptureSystemMeta(topic));
+        List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(tasks.size());
+        boolean hasReady = false;
+        boolean hasScheduled = false;
+        for (ManualTask task : tasks) {
+            Objects.requireNonNull(task, "task");
+            EngineSupport.validateNoNul(task.identifier(), "identifier");
+            byte[] payload = task.payload();
+            if (engine.maxPayloadBytes > 0 && payload != null && payload.length > engine.maxPayloadBytes) {
+                throw new IllegalArgumentException(
+                    "Encoded payload for topic '" + topic + "' is " + payload.length
+                        + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
+            }
+            boolean suspended = task.suspended();
+            boolean ready = !suspended && task.runAt() == null;
+            boolean scheduled = !suspended && !ready;
+            hasReady |= ready;
+            hasScheduled |= scheduled;
+            encoded.add(new PostgresProtocol.EncodedPush(
+                task.identifier(),
+                task.contentType(),
+                payload,
+                HeadersJson.encode(task.headers()),
+                systemMetaJson,
+                task.insertion(),
+                (short) 0,
+                null,
+                task.runAt(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                suspended,
+                suspended && task.suspendReason() != null ? EngineSupport.formatReason(task.suspendReason()) : null
+            ));
+        }
+        record RawPushResult(short topicId, List<Long> taskIds) {}
+        RawPushResult pushed = engine.tx.inTransaction(engine.dataSource, conn -> {
+            short topicId = engine.pushes.resolveOrCreateTopicId(conn, topic, false);
+            List<PushResult> results = new ArrayList<>(encoded.size());
+            for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
+                int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
+                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to)));
+            }
+            List<Long> ids = results.stream().map(PushResult::taskId).toList();
+            return new RawPushResult(topicId, ids);
+        });
+        engine.topicIds.putIfAbsent(topic, pushed.topicId());
+        if (hasReady) {
+            engine.announceTopic(pushed.topicId());
+        }
+        if (hasScheduled) {
+            engine.wakeHousekeeper();
+        }
+        return pushed.taskIds();
     }
 
     @Override
@@ -273,15 +388,20 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public boolean pause(TopicRef<?> topic) {
-        return pause(Objects.requireNonNull(topic, "topic").name());
+        return pause(Objects.requireNonNull(topic, "topic").name(), null, null);
     }
 
     @Override
     public boolean pause(String topic) {
+        return pause(topic, null, null);
+    }
+
+    @Override
+    public boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy) {
         Objects.requireNonNull(topic, "topic");
         return engine.tx.inTransaction(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
-            return tid != null && engine.protocol.pauseTopic(conn, tid);
+            return tid != null && engine.protocol.pauseTopic(conn, tid, reason, pausedBy);
         });
     }
 
@@ -527,6 +647,11 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public List<TaskSummary> preview(SelectorScope scope, Selector selector) {
+        return query(scope, selector, false);
+    }
+
+    @Override
+    public List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending) {
         Objects.requireNonNull(scope, "scope");
         Objects.requireNonNull(selector, "selector");
         AdminTarget.Kind kind = toKind(scope);
@@ -536,8 +661,15 @@ final class EngineAdmin implements VardeAdmin {
             if (tid == null) {
                 return List.of();
             }
-            return engine.protocol.preview(conn, AdminTarget.selector(tid, selector), kind);
+            return engine.protocol.query(conn, AdminTarget.selector(tid, selector), kind, descending);
         });
+    }
+
+    @Override
+    public Optional<Long> resolveTaskId(Instant timestamp, boolean preceding) {
+        Objects.requireNonNull(timestamp, "timestamp");
+        return engine.tx.inAutoCommit(engine.dataSource,
+            conn -> engine.protocol.resolveTaskId(conn, timestamp, preceding));
     }
 
     @Override
@@ -562,7 +694,19 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public RateLimitOverride setRateLimit(String topic, int permits, java.time.Duration per, int burst) {
+    public RateLimitOverride setRateLimit(String topic, int permits, Duration per, int burst) {
+        return setRateLimit(topic, permits, per, burst, null, null);
+    }
+
+    @Override
+    public RateLimitOverride setRateLimit(
+        String topic,
+        int permits,
+        Duration per,
+        int burst,
+        @Nullable String updatedBy,
+        @Nullable Long expectedRevision
+    ) {
         Objects.requireNonNull(topic, "topic");
         if (topic.isBlank()) {
             throw new IllegalArgumentException("topic must not be blank");
@@ -577,8 +721,11 @@ final class EngineAdmin implements VardeAdmin {
         if (burst < 1) {
             throw new IllegalArgumentException("burst must be >= 1");
         }
+        if (expectedRevision != null && expectedRevision < 0) {
+            throw new IllegalArgumentException("expectedRevision must be >= 0");
+        }
         RateLimitOverride saved = engine.tx.inTransaction(engine.dataSource,
-            conn -> engine.protocol.setRateLimit(conn, topic, permits, per, burst));
+            conn -> engine.protocol.setRateLimit(conn, topic, permits, per, burst, updatedBy, expectedRevision));
         Short tid = engine.topicIds.get(topic);
         if (tid != null) {
             engine.wakeTopic(tid);
@@ -588,9 +735,17 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public boolean clearRateLimit(String topic) {
+        return clearRateLimit(topic, null);
+    }
+
+    @Override
+    public boolean clearRateLimit(String topic, @Nullable Long expectedRevision) {
         Objects.requireNonNull(topic, "topic");
+        if (expectedRevision != null && expectedRevision < 0) {
+            throw new IllegalArgumentException("expectedRevision must be >= 0");
+        }
         boolean cleared = engine.tx.inTransaction(engine.dataSource,
-            conn -> engine.protocol.clearRateLimit(conn, topic));
+            conn -> engine.protocol.clearRateLimit(conn, topic, expectedRevision));
         if (cleared) {
             Short tid = engine.topicIds.get(topic);
             if (tid != null) {

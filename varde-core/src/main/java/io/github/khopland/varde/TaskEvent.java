@@ -103,7 +103,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
      * decision (shared by every task committed in the same batch).
      */
     sealed interface Outcome extends TaskEvent
-        permits Completed, Retried, DeadLettered, Later, Filtered, Cancelled, LostClaim {
+        permits Completed, Retried, DeadLettered, Later, Suspended, Filtered, Cancelled, LostClaim {
 
         Run run();
 
@@ -117,8 +117,17 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         }
     }
 
-    /** {@link Decision#success()} committed. */
-    record Completed(Run run, Duration handlerDuration, Duration commitDuration) implements Outcome {}
+    /** {@link Decision#success()} or {@link Decision#success(String)} committed. */
+    record Completed(
+        Run run,
+        Duration handlerDuration,
+        Duration commitDuration,
+        @Nullable String detail
+    ) implements Outcome {
+        public Completed(Run run, Duration handlerDuration, Duration commitDuration) {
+            this(run, handlerDuration, commitDuration, null);
+        }
+    }
 
     /**
      * A retry committed and the task is waiting to run again.
@@ -163,6 +172,14 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
             Objects.requireNonNull(delay, "delay");
         }
     }
+
+    /** {@link Decision#suspend(String)} committed. */
+    record Suspended(
+        Run run,
+        Duration handlerDuration,
+        Duration commitDuration,
+        @Nullable String reason
+    ) implements Outcome {}
 
     /** {@link Decision#filtered(String)} committed. */
     record Filtered(Run run, Duration handlerDuration, Duration commitDuration, String reason) implements Outcome {

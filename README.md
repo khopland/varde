@@ -198,9 +198,13 @@ The wrappers decide tasks so that nothing written back to Postgres can carry per
 ## Durable Feeds (`varde-feed`)
 
 `varde-feed` reads external streams and queues into Varde with Postgres-backed cursors (`varde.feed`,
-`varde.feed_partition`, `varde.feed_replay`, `varde.feed_history`), per-partition `SINGULAR` polling, fast in-memory
-`.filter(...)`, atomic direct DB writes (`.onEntry` / `.onPage`), task routing (`.to(...)`), pause/resume per feed or
-partition, cursor seeks, and bounded range replays:
+`varde.feed_partition`, `varde.feed_replay`, `varde.feed_history`, `varde.feed_seen_key`), per-partition `SINGULAR`
+polling, fast in-memory `.filter(...)`, persistent cross-page `.deduplicateBy(...)`, atomic direct DB writes
+(`.onEntry` / `.onPage`), task routing (`.to(...)`), pause/resume with reason/actor metadata, start-paused creation
+(`.startPaused(Boolean)` or `VardeFeeds.Builder.startNewFeedsPaused(boolean)`), cursor seeks, read-only peeking
+(`peekBeginning`, `peekAt`, `peekBackward`, `peekCurrent`), synthetic `publish(...)`, and bounded range replays.
+Cursor-backed feeds support `FeedDirection.FORWARD`, `FORWARD_ONCE`, `BACKWARD`, and `BACKWARD_THEN_FORWARD` (via
+`ReverseCursorSource`), plus `.stopWhen(...)` and manual `complete(...)` / `resetAndRestart(...)`:
 
 ```java
 VardeFeeds feeds = VardeFeeds.of(
@@ -316,20 +320,22 @@ does not process the topic (a separate admin service or UI pod).
 
 | Need | `VardeAdmin` |
 |---|---|
-| Inspect a topic | `stats`, `queuedTasks` (ready / scheduled / active, keyset-paged by task id), `activeTasks`, `deadLetters` (newest first, or keyset-paged by task id), `recentOutcomes` |
-| Look back in time | `outcomes` (finished tasks in a `[from, to)` window, optional outcome filter, keyset-paged newest first), `outcomeCounts` (per outcome for one topic or every topic) |
+| Inspect a topic | `stats`, `queuedTasks` (ready / scheduled / suspended / active, keyset-paged by task id), `activeTasks`, `deadLetters` (newest first, or keyset-paged by task id), `recentOutcomes` |
+| Look back in time | `outcomes` (finished tasks in a `[from, to)` window, optional outcome filter, keyset-paged newest first), `outcomeCounts` (per outcome for one topic or every topic), `resolveTaskId(timestamp, preceding)` |
 | Find a task anywhere | `find(taskId)`, `lineage(taskId)` (full parent/root tree across queue, dead letters, and outcomes), `searchByIdentifier` |
 | Dry-run bulk actions | `count(SelectorScope, Selector)` (total matching rows), `preview(SelectorScope, Selector)` (up to `limit` matching `TaskSummary` rows) |
-| Live rate limits | `setRateLimit(topic, permits, per, burst)`, `clearRateLimit(topic)`, `rateLimits()` (persisted in `varde.topic_rate_limit`, synced by `RateLimit.builder().syncFromDatabase(...)`) |
-| Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task) |
+| Live rate limits | `setRateLimit(topic, permits, per, burst[, updatedBy, expectedRevision])`, `clearRateLimit(topic[, expectedRevision])`, `rateLimits()` (persisted in `varde.topic_rate_limit`, synced by `RateLimit.builder().syncFromDatabase(...)`) |
+| Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task), `resumeSuspended` (suspended -> ready) |
+| Park work | `suspend` (ready/scheduled -> suspended, or from a handler via `Decision.suspend(reason)` or enqueue via `TaskDraft.Builder.suspended(reason)`), `pushManual` (enqueue raw payloads/headers directly) |
 | Move work | `reschedule(runAt)` (ready/scheduled tasks; never active ones), `reprioritize(priority)` (`FIFO` topics only) |
-| Remove work | `cancel` (ready/scheduled tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
-| Stop a topic | `pause` / `resume` (cluster-wide; queued tasks keep their place) |
+| Remove work | `cancel` (ready/scheduled/suspended tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
+| Stop a topic | `pause(topic[, reason, pausedBy])` / `resume` (cluster-wide; queued tasks keep their place; new topics can also start paused via `TopicOptions.Builder.startPaused` or `Varde.Builder.startNewTopicsPaused`) |
 | Retire a topic | `deleteTopic` (removes the topic row, its dead letters, and its outcomes) |
 | Cluster state | `topics`, `nodes`, `queueSnapshots` |
 
 Every mutation takes explicit task ids or a `VardeAdmin.Selector`: one topic, optional filters (exact identifier,
-created / dead-lettered / completed time ranges, error-text substring, queue state, outcome) and a required `limit`
+created / dead-lettered / completed time ranges, error-text substring, exact header values via `header(key, value)`,
+header key presence via `headerExists(key)`, queue state, outcome) and a required `limit`
 of at most 10,000. A selector call is one SQL statement that touches at most `limit` rows, skips rows a concurrent
 claim or admin call has locked (`FOR UPDATE SKIP LOCKED`), and returns how many it changed, so incidents are handled
 in a loop without scripting task ids:
@@ -374,8 +380,15 @@ authorizer and the `X-Varde-Csrf` header, and `Host`/`Origin` are checked on eve
 ## Inspection View (`varde.task_view`)
 
 `varde.task_view` provides one row per task across `run_queue`, `dead_letter`, and `task_outcome`
-(`state` is `ready`, `active`, `scheduled`, `dead_letter`, `succeeded`, `cancelled`, `expired`, `discarded`, or
-`filtered`) for ad-hoc SQL inspection and `VardeAdmin` lookups.
+(`state` is `ready`, `active`, `scheduled`, `suspended`, `dead_letter`, `succeeded`, `cancelled`, `expired`,
+`discarded`, or `filtered`) for ad-hoc SQL inspection and `VardeAdmin` lookups. Handlers that return
+`Decision.success(detail)` store the detail string on retained `SUCCEEDED` outcomes (readable via
+`CompletedTask.detail()` / `TaskSummary.detail()`) and emit it on `TaskEvent.Completed`.
+
+In Spring Boot applications with multiple `DataSource` beans, qualify the Varde database with `@VardeDataSource` (or
+name the bean `vardeDataSource`). When `varde-feed` is on the classpath alongside `varde-spring-boot-starter`,
+`VardeFeedAdminController` can be enabled with `varde.admin.enabled=true` to expose feed inspection, pause/resume,
+peek, seek, replay, completion, and dedup-clear endpoints.
 
 ## 1.0 Scope
 

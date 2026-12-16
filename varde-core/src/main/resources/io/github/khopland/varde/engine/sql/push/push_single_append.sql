@@ -4,14 +4,14 @@ WITH ctx AS (
 )
 INSERT INTO varde.run_queue (
     task_id, created_at, run_at, topic_id, state, priority, lane_shard,
-    expires_at, parent_id, root_id, identifier, content_type, payload, headers, system_meta
+    expires_at, parent_id, root_id, identifier, content_type, payload, headers, system_meta, suspend_reason
 )
 SELECT
     nextval('varde.task_id_seq'),
     ctx.ts_now,
     v.run_at,
     ?,
-    CASE WHEN v.run_at <= ctx.ts_now THEN 0::smallint ELSE 2::smallint END,
+    CASE WHEN v.suspended THEN 3::smallint WHEN v.run_at <= ctx.ts_now THEN 0::smallint ELSE 2::smallint END,
     COALESCE(v.prio, 0::smallint),
     CASE WHEN ctx.is_singular THEN (hashtext(v.ident) & 63)::smallint ELSE NULL::smallint END,
     v.expires_at,
@@ -21,11 +21,14 @@ SELECT
     COALESCE(v.ctype, 'bin'),
     v.payload,
     v.hdrs,
-    v.smeta
+    v.smeta,
+    CASE WHEN v.suspended THEN v.suspend_reason ELSE NULL END
 FROM ctx,
      LATERAL (
          SELECT
              p.ident, p.ctype, p.payload, p.hdrs, p.smeta, p.prio, p.parent_id, p.root_id,
+             COALESCE(p.suspended, false) AS suspended,
+             p.suspend_reason,
              COALESCE(
                  p.rat,
                  CASE WHEN p.delay_us IS NOT NULL AND p.delay_us > 0
@@ -51,7 +54,9 @@ FROM ctx,
                  ?::timestamptz AS rat,
                  ?::bigint      AS delay_us,
                  ?::timestamptz AS eat,
-                 ?::bigint      AS ttl_us
+                 ?::bigint      AS ttl_us,
+                 ?::boolean     AS suspended,
+                 ?::text        AS suspend_reason
          ) p
      ) v
 RETURNING task_id

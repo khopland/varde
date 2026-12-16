@@ -351,6 +351,26 @@ final class TaskFailer {
         }
     }
 
+    /**
+     * Parks owned active tasks ({@code Decision.suspend}) in state {@code 3} with an optional reason.
+     * Tasks with a pending cancel request are cancelled directly into {@code task_outcome}.
+     */
+    int suspendBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
+            throws SQLException {
+        if (taskIds.length == 0) {
+            return 0;
+        }
+        String sql = Sql.load("fail/suspend_batch");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, clock.offsetMicros());
+            ps.setArray(2, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
+            ps.setArray(3, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
+            ps.setArray(4, conn.createArrayOf("text", reasons));
+            ps.setLong(5, nodeId);
+            return ps.executeUpdate();
+        }
+    }
+
     /** Overflow-safe exponential backoff + jitter calculation in plain Java. */
     static long computeBackoffMs(short kind, @Nullable Long customRetryMs, int newFailures, TopicRetryRow policy) {
         if (customRetryMs != null) {

@@ -565,6 +565,22 @@ public final class VardeTester {
         return assertState(topic, identifier, "cancelled");
     }
 
+    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended. */
+    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier) {
+        return assertState(topic, identifier, "suspended");
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended with this reason. */
+    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier, String reason) {
+        Objects.requireNonNull(reason, "reason");
+        VardeAdmin.TaskSummary t = assertSuspended(topic, identifier);
+        if (!reason.equals(t.lastError())) {
+            throw new AssertionError("Task '" + identifier + "' on '" + topic.name()
+                + "' is suspended with reason '" + t.lastError() + "', expected '" + reason + "'");
+        }
+        return t;
+    }
+
     private VardeAdmin.TaskSummary assertState(TopicRef<?> topic, String identifier, String expected) {
         VardeAdmin.TaskSummary t = task(topic, identifier);
         if (!expected.equals(t.state())) {
@@ -800,6 +816,16 @@ public final class VardeTester {
     /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
     public VardeAdmin.TaskSummary assertCancelled(Topic<?> topic, String identifier) {
         return assertCancelled(Objects.requireNonNull(topic, "topic").ref(), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended. */
+    public VardeAdmin.TaskSummary assertSuspended(Topic<?> topic, String identifier) {
+        return assertSuspended(Objects.requireNonNull(topic, "topic").ref(), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended with {@code reason}. */
+    public VardeAdmin.TaskSummary assertSuspended(Topic<?> topic, String identifier, String reason) {
+        return assertSuspended(Objects.requireNonNull(topic, "topic").ref(), identifier, reason);
     }
 
     /** Asserts that {@code topic} has no dead-lettered tasks. */

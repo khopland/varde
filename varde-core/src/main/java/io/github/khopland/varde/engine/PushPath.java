@@ -213,14 +213,18 @@ final class PushPath {
         if (draft.ttl() != null) {
             ttlMicros = durationToMicros(EngineSupport.clampDelay(draft.ttl()));
         }
-        boolean ready = runAt == null && delayMicros == null;
-        boolean scheduled = !ready;
+        boolean suspended = draft.suspended();
+        boolean ready = !suspended && runAt == null && delayMicros == null;
+        boolean scheduled = !suspended && !ready;
         byte[] bytes = draft.payload() != null ? codec.encode(draft.payload()) : null;
         if (engine.maxPayloadBytes > 0 && bytes != null && bytes.length > engine.maxPayloadBytes) {
             throw new IllegalArgumentException(
                 "Encoded payload for topic '" + topicName + "' is " + bytes.length
                     + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
         }
+        String suspendReason = suspended && draft.suspendReason() != null
+            ? EngineSupport.formatReason(draft.suspendReason())
+            : null;
         PostgresProtocol.EncodedPush encoded = new PostgresProtocol.EncodedPush(
             draft.identifier(),
             codec.contentType(),
@@ -235,7 +239,9 @@ final class PushPath {
             parentId,
             rootId,
             delayMicros,
-            ttlMicros
+            ttlMicros,
+            suspended,
+            suspendReason
         );
         return new EncodedDraft(encoded, ready, scheduled);
     }

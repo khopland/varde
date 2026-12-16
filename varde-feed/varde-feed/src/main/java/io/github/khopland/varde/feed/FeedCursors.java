@@ -10,6 +10,7 @@ import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Delivery;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
 import io.github.khopland.varde.feed.source.SeeksToLatest;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 
@@ -51,11 +52,47 @@ final class FeedCursors {
         }
     }
 
+    static <E> String encodeInitial(Feed<E> feed, String partition) {
+        return feed.direction().startsBackward()
+            ? encodeLatest(feed, partition)
+            : encodeBeginning(feed, partition);
+    }
+
+    static <E, C> PeekPage<E> peekForward(Feed<E> feed, String partition, String cursorText, int max) {
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        CursorSource<E, C> source = feed.cursorSource();
+        try {
+            C cursor = source.cursors().decode(cursorText);
+            Page<E, C> page = source.read(partition, cursor, max);
+            String nextText = encodeChecked(source.cursors(), page.next());
+            return new PeekPage<>(feed.name(), partition, cursorText, page.entries(), nextText, page.more());
+        } catch (Exception e) {
+            throw new VardeException("Failed to peek forward on " + feed.name() + "/" + partition, e);
+        }
+    }
+
+    static <E, C> PeekPage<E> peekBackward(Feed<E> feed, String partition, String cursorText, int max) {
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        ReverseCursorSource<E, C> source = feed.reverseCursorSource();
+        try {
+            C cursor = source.cursors().decode(cursorText);
+            Page<E, C> page = source.readBackward(partition, cursor, max);
+            String nextText = encodeChecked(source.cursors(), page.next());
+            return new PeekPage<>(feed.name(), partition, cursorText, page.entries(), nextText, page.more());
+        } catch (Exception e) {
+            throw new VardeException("Failed to peek backward on " + feed.name() + "/" + partition, e);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     static <E, C> String encodeLatest(Feed<E> feed, String partition) {
         CursorSource<E, C> source = feed.cursorSource();
         if (!(source instanceof SeeksToLatest<?> latest)) {
-            throw new UnsupportedOperationException("Feed '" + feed.name() + "' does not support resetToLatest");
+            throw new UnsupportedOperationException("Feed '" + feed.name() + "' does not support latest cursor lookup");
         }
         try {
             return encodeChecked(source.cursors(), ((SeeksToLatest<C>) latest).latest(partition));

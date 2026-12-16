@@ -76,6 +76,28 @@ final class TaskCompleter {
         }
     }
 
+    static final String SQL_FINISH_ACTIVE_DETAIL = Sql.load("complete/finish_active_detail");
+    private static final HotPlan.Pinned FINISH_ACTIVE_DETAIL = HotPlan.pin(SQL_FINISH_ACTIVE_DETAIL);
+
+    int completeBatchWithDetail(
+        Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] details
+    ) throws SQLException {
+        if (taskIds.length == 0) {
+            return 0;
+        }
+        try (PreparedStatement ps = HotPlan.prepare(conn, FINISH_ACTIVE_DETAIL)) {
+            ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
+            ps.setArray(2, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
+            ps.setArray(3, conn.createArrayOf("text", details));
+            ps.setLong(4, nodeId);
+            ps.setLong(5, clock.offsetMicros());
+            try (ResultSet rs = HotPlan.executeQuery(ps)) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
     static final String SQL_FILTER = Sql.load("complete/filter");
     private static final HotPlan.Pinned FILTER = HotPlan.pin(SQL_FILTER);
 

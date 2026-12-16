@@ -33,9 +33,15 @@ final class TopicStore {
     private static final String SQL_GET_OR_CREATE_TOPIC = Sql.load("topic/get_or_create_topic_insert");
 
     private final DbClock clock;
+    private final boolean startNewTopicsPaused;
 
     TopicStore(DbClock clock) {
+        this(clock, false);
+    }
+
+    TopicStore(DbClock clock, boolean startNewTopicsPaused) {
         this.clock = clock;
+        this.startNewTopicsPaused = startNewTopicsPaused;
     }
 
     @Nullable Short findTopicId(Connection conn, String name) throws SQLException {
@@ -49,10 +55,12 @@ final class TopicStore {
 
     short getOrCreateTopic(Connection conn, String name) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(SQL_GET_OR_CREATE_TOPIC)) {
-            ps.setString(1, name);
-            ps.setLong(2, clock.offsetMicros());
-            ps.setString(3, name);
-            ps.setString(4, name);
+            ps.setLong(1, clock.offsetMicros());
+            ps.setString(2, name);
+            ps.setBoolean(3, startNewTopicsPaused);
+            ps.setBoolean(4, startNewTopicsPaused);
+            ps.setString(5, name);
+            ps.setString(6, name);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return rs.getShort(1);
@@ -127,6 +135,16 @@ final class TopicStore {
                         ps.setShort(1, existing.id());
                         ps.executeUpdate();
                     }
+                }
+            }
+            boolean startPaused = options.startPaused() != null ? options.startPaused() : startNewTopicsPaused;
+            if (existing.settingsVersion() == null && startPaused) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE varde.topic SET paused_at = ?, paused_reason = ? WHERE id = ? AND paused_at IS NULL")) {
+                    ps.setTimestamp(1, Timestamp.from(now));
+                    ps.setString(2, "Started paused");
+                    ps.setShort(3, existing.id());
+                    ps.executeUpdate();
                 }
             }
             return existing.id();
@@ -232,7 +250,7 @@ final class TopicStore {
         );
     }
 
-    private static @Nullable Short tryInsertTopic(
+    private @Nullable Short tryInsertTopic(
         Connection conn,
         String name,
         TopicOptions options,
@@ -241,6 +259,7 @@ final class TopicStore {
         Instant now
     ) throws SQLException {
         String sql = Sql.load("topic/try_insert_topic").formatted(RETENTION_COLUMNS);
+        boolean startPaused = options.startPaused() != null ? options.startPaused() : startNewTopicsPaused;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             ps.setShort(2, options.ordering().code());
@@ -257,6 +276,13 @@ final class TopicStore {
             int next = bindRetention(ps, 9, options.retention());
             ps.setInt(next, options.settingsVersion());
             ps.setTimestamp(next + 1, Timestamp.from(now));
+            if (startPaused) {
+                ps.setTimestamp(next + 2, Timestamp.from(now));
+                ps.setString(next + 3, "Started paused");
+            } else {
+                ps.setNull(next + 2, Types.TIMESTAMP_WITH_TIMEZONE);
+                ps.setNull(next + 3, Types.VARCHAR);
+            }
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getShort(1) : null;
             }

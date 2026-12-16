@@ -218,18 +218,56 @@ final class AdminStore {
         return executeTopicEffect(conn, sql, params);
     }
 
+    TopicEffect suspendTasks(Connection conn, AdminTarget target, @Nullable String reason) throws SQLException {
+        if (target.isEmpty()) {
+            return new TopicEffect(0, Set.of());
+        }
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.queueSql(conn, "q.state IN (0, 2)", List.of(), params);
+        String sql = Sql.load("admin/suspend_tasks").formatted(targetSql);
+        params.add(reason != null ? EngineSupport.formatReason(reason) : null);
+        return executeTopicEffect(conn, sql, params);
+    }
+
+    TopicEffect resumeSuspended(Connection conn, AdminTarget target) throws SQLException {
+        if (target.isEmpty()) {
+            return new TopicEffect(0, Set.of());
+        }
+        Timestamp ts = Timestamp.from(clock.txNow(conn));
+        List<Object> params = new ArrayList<>();
+        String targetSql = target.queueSql(conn, "q.state = 3", List.of(), params);
+        String sql = Sql.load("admin/resume_suspended").formatted(targetSql);
+        params.add(ts);
+        return executeTopicEffect(conn, sql, params);
+    }
+
     boolean pauseTopic(Connection conn, short topicId) throws SQLException {
+        return pauseTopic(conn, topicId, null, null);
+    }
+
+    boolean pauseTopic(Connection conn, short topicId, @Nullable String reason, @Nullable String pausedBy)
+            throws SQLException {
         Instant now = clock.txNow(conn);
-        String sql = "UPDATE varde.topic SET paused_at = ? WHERE id = ? AND paused_at IS NULL";
+        String sql = "UPDATE varde.topic SET paused_at = ?, paused_reason = ?, paused_by = ? WHERE id = ? AND paused_at IS NULL";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, Timestamp.from(now));
-            ps.setShort(2, topicId);
+            if (reason != null) {
+                ps.setString(2, EngineSupport.formatReason(reason));
+            } else {
+                ps.setNull(2, Types.VARCHAR);
+            }
+            if (pausedBy != null) {
+                ps.setString(3, EngineSupport.formatReason(pausedBy));
+            } else {
+                ps.setNull(3, Types.VARCHAR);
+            }
+            ps.setShort(4, topicId);
             return ps.executeUpdate() > 0;
         }
     }
 
     boolean resumeTopic(Connection conn, short topicId) throws SQLException {
-        String sql = "UPDATE varde.topic SET paused_at = NULL WHERE id = ? AND paused_at IS NOT NULL";
+        String sql = "UPDATE varde.topic SET paused_at = NULL, paused_reason = NULL, paused_by = NULL WHERE id = ? AND paused_at IS NOT NULL";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setShort(1, topicId);
             return ps.executeUpdate() > 0;
@@ -243,16 +281,47 @@ final class AdminStore {
         java.time.Duration per,
         int burst
     ) throws SQLException {
+        return setRateLimit(conn, topic, permits, per, burst, null, null);
+    }
+
+    VardeAdmin.RateLimitOverride setRateLimit(
+        Connection conn,
+        String topic,
+        int permits,
+        java.time.Duration per,
+        int burst,
+        @Nullable String updatedBy,
+        @Nullable Long expectedRevision
+    ) throws SQLException {
+        if (expectedRevision != null) {
+            long currentRevision = 0L;
+            try (PreparedStatement check = conn.prepareStatement(
+                "SELECT revision FROM varde.topic_rate_limit WHERE topic_name = ? FOR UPDATE")) {
+                check.setString(1, topic);
+                try (ResultSet rs = check.executeQuery()) {
+                    if (rs.next()) {
+                        currentRevision = rs.getLong(1);
+                    }
+                }
+            }
+            if (currentRevision != expectedRevision) {
+                throw new VardeAdmin.RateLimitConflictException(
+                    "Rate limit for topic '" + topic + "' has revision " + currentRevision
+                        + ", expected " + expectedRevision);
+            }
+        }
         Instant now = clock.txNow(conn);
         String sql = """
-            INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at, updated_by, revision)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
             ON CONFLICT (topic_name) DO UPDATE
                SET permits = EXCLUDED.permits,
                    per_ms = EXCLUDED.per_ms,
                    burst = EXCLUDED.burst,
-                   updated_at = EXCLUDED.updated_at
-            RETURNING topic_name, permits, per_ms, burst, updated_at
+                   updated_at = EXCLUDED.updated_at,
+                   updated_by = EXCLUDED.updated_by,
+                   revision = varde.topic_rate_limit.revision + 1
+            RETURNING topic_name, permits, per_ms, burst, updated_at, updated_by, revision
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, topic);
@@ -260,6 +329,11 @@ final class AdminStore {
             ps.setLong(3, per.toMillis());
             ps.setInt(4, burst);
             ps.setTimestamp(5, Timestamp.from(now));
+            if (updatedBy != null) {
+                ps.setString(6, EngineSupport.formatReason(updatedBy));
+            } else {
+                ps.setNull(6, Types.VARCHAR);
+            }
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return new VardeAdmin.RateLimitOverride(
@@ -267,13 +341,36 @@ final class AdminStore {
                     rs.getInt(2),
                     java.time.Duration.ofMillis(rs.getLong(3)),
                     rs.getInt(4),
-                    rs.getTimestamp(5).toInstant()
+                    rs.getTimestamp(5).toInstant(),
+                    rs.getString(6),
+                    rs.getLong(7)
                 );
             }
         }
     }
 
     boolean clearRateLimit(Connection conn, String topic) throws SQLException {
+        return clearRateLimit(conn, topic, null);
+    }
+
+    boolean clearRateLimit(Connection conn, String topic, @Nullable Long expectedRevision) throws SQLException {
+        if (expectedRevision != null) {
+            try (PreparedStatement check = conn.prepareStatement(
+                "SELECT revision FROM varde.topic_rate_limit WHERE topic_name = ? FOR UPDATE")) {
+                check.setString(1, topic);
+                try (ResultSet rs = check.executeQuery()) {
+                    if (!rs.next()) {
+                        return false;
+                    }
+                    long currentRevision = rs.getLong(1);
+                    if (currentRevision != expectedRevision) {
+                        throw new VardeAdmin.RateLimitConflictException(
+                            "Rate limit for topic '" + topic + "' has revision " + currentRevision
+                                + ", expected " + expectedRevision);
+                    }
+                }
+            }
+        }
         try (PreparedStatement ps = conn.prepareStatement(
             "DELETE FROM varde.topic_rate_limit WHERE topic_name = ?")) {
             ps.setString(1, topic);

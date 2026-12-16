@@ -42,7 +42,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Anything that must end the activation (a timer that is not due, a {@link NonDeterminismException}, a lost fence,
  * a failed journal write) is remembered in {@link #abort()} and thrown again by every later call, so workflow code
- * that catches it cannot carry on as if nothing happened; the driver acts on it once {@link Workflow#run} returns.
+ * that catches it cannot carry on as if nothing happened; the driver acts on it once {@link WorkflowHandler#run} returns.
  */
 final class FlowContext implements Flow, StepRunner {
 

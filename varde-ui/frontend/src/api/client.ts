@@ -1,8 +1,6 @@
 import * as fixtures from './fixtures';
 import type {
   AttemptSummary,
-  BatchDetail,
-  BatchSummary,
   BulkAction,
   BulkPreview,
   Capabilities,
@@ -177,8 +175,6 @@ interface RawTaskSummary {
   createdAt: string;
   completedAt: string | null;
   lastError: string | null;
-  progress: number | null;
-  progressMessage: string | null;
 }
 
 function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
@@ -197,8 +193,6 @@ function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
     parentId: r.parentId,
     rootId: r.rootId,
     lastError: r.lastError,
-    progress: r.progress,
-    progressMessage: r.progressMessage,
   };
 }
 
@@ -217,7 +211,6 @@ export const api = {
       flowAdmin: Boolean(raw.flowAdmin),
       feeds: raw.feed,
       schedules: raw.recurring,
-      batches: true,
       canMutate: raw.writable,
     };
   },
@@ -383,8 +376,6 @@ export const api = {
             parentId: null,
             rootId: null,
             lastError: d.lastError,
-            progress: null,
-            progressMessage: null,
           });
         }
       } else if (params.state === 'DONE' || params.state === 'CANCELED') {
@@ -416,8 +407,6 @@ export const api = {
             parentId: null,
             rootId: null,
             lastError: o.lastError,
-            progress: null,
-            progressMessage: null,
           });
         }
       } else {
@@ -432,7 +421,6 @@ export const api = {
             failures: number;
             runAt: string;
             node: string | null;
-            progress: number | null;
           }>
         >(`/api/topics/${enc}/tasks${qs({ state: qState, after: afterParam, limit: perTopicLimit })}`);
         for (const q of queued) {
@@ -451,8 +439,6 @@ export const api = {
             parentId: null,
             rootId: null,
             lastError: null,
-            progress: q.progress,
-            progressMessage: null,
           });
         }
       }
@@ -472,7 +458,6 @@ export const api = {
       payload: {
         payloadText: string | null;
         headers: unknown;
-        batchId: number | null;
         priority: number | null;
         runAt: string | null;
         lockedBy: string | null;
@@ -491,7 +476,6 @@ export const api = {
       lockedBy: raw.payload?.lockedBy ?? base.lockedBy,
       payload: raw.payload?.payloadText ?? null,
       headers: raw.payload?.headers != null ? JSON.stringify(raw.payload.headers) : null,
-      batchId: raw.payload?.batchId ?? null,
       checkpoints,
     };
   },
@@ -681,96 +665,6 @@ export const api = {
       if (step < batchSize) break;
     }
     return { affected: total };
-  },
-
-  batches: async (_state?: string, limit = 50): Promise<BatchSummary[]> => {
-    if (IS_FIXTURES_MODE) return fixtures.getFixtureBatches();
-    const raw = await request<
-      Array<{
-        batchId: number;
-        createdAt: string;
-        finishedAt: string | null;
-        result: string | null;
-        total: number;
-        succeeded: number;
-        deadLettered: number;
-        onCompleted: number | null;
-      }>
-    >(`/api/batches${qs({ limit })}`);
-    return raw.map((b) => ({
-      id: b.batchId,
-      callbackTopic: b.result ?? 'batch-callback',
-      callbackPayload: '',
-      callbackTaskId: b.onCompleted,
-      total: b.total,
-      completed: b.succeeded,
-      failed: b.deadLettered,
-      state: b.finishedAt ? (b.deadLettered > 0 ? 'FAILED' : 'COMPLETED') : 'OPEN',
-      createdAt: b.createdAt,
-      completedAt: b.finishedAt,
-    }));
-  },
-
-  batchDetail: async (id: number): Promise<BatchDetail> => {
-    if (IS_FIXTURES_MODE) {
-      const detail = fixtures.getFixtureBatchDetail(id);
-      if (!detail) throw new ApiError(404, 'batch not found');
-      return detail;
-    }
-    const raw = await request<{
-      batch: {
-        batchId: number;
-        createdAt: string;
-        finishedAt: string | null;
-        result: string | null;
-        total: number;
-        succeeded: number;
-        deadLettered: number;
-        onCompleted: number | null;
-      };
-      children: Array<{
-        taskId: number;
-        topic: string;
-        identifier: string;
-        state: string;
-        failures: number;
-        createdAt: string;
-        completedAt: string | null;
-        lastError: string | null;
-      }>;
-    }>(`/api/batches/${id}`);
-    return {
-      batch: {
-        id: raw.batch.batchId,
-        callbackTopic: raw.batch.result ?? 'batch-callback',
-        callbackPayload: '',
-        callbackTaskId: raw.batch.onCompleted,
-        total: raw.batch.total,
-        completed: raw.batch.succeeded,
-        failed: raw.batch.deadLettered,
-        state: raw.batch.finishedAt ? (raw.batch.deadLettered > 0 ? 'FAILED' : 'COMPLETED') : 'OPEN',
-        createdAt: raw.batch.createdAt,
-        completedAt: raw.batch.finishedAt,
-      },
-      children: raw.children.map((c) => ({
-        id: c.taskId,
-        topic: c.topic,
-        state: mapBackendState(c.state),
-        attempt: c.failures,
-        maxAttempts: Math.max(c.failures, 1),
-        priority: 0,
-        dedupKey: c.identifier || null,
-        runAt: c.createdAt,
-        lockedBy: null,
-        createdAt: c.createdAt,
-        updatedAt: c.completedAt ?? c.createdAt,
-        parentId: null,
-        rootId: null,
-        lastError: c.lastError,
-        progress: null,
-        progressMessage: null,
-      })),
-    };
   },
 
   flowCounts: async (): Promise<FlowWorkflowCounts[]> => {

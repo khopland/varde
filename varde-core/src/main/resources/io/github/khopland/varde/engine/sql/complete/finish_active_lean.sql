@@ -3,7 +3,7 @@ WITH uniq AS (
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
 ),
 locked AS MATERIALIZED (
-    SELECT q.ctid AS tid, q.topic_id, q.batch_id
+    SELECT q.ctid AS tid, q.topic_id
     FROM uniq u
     JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
     WHERE q.node_id = ?
@@ -16,8 +16,7 @@ lean_check AS (
         SELECT 1
         FROM locked l
         LEFT JOIN varde.topic t ON t.id = l.topic_id
-        WHERE l.batch_id IS NOT NULL
-           OR COALESCE(t.succeeded_retention_days > 0, true)
+        WHERE COALESCE(t.succeeded_retention_days > 0, true)
     ) AS lean_ok
 ),
 del AS (

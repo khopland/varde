@@ -132,7 +132,6 @@ class TaskEventTest {
         Varde.Builder b = Varde.builder(ds)
             .nodeName(node)
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .topic(topic, options, handler);
         for (VardeObserver o : observers) {
@@ -258,7 +257,6 @@ class TaskEventTest {
         try (Varde varde = Varde.builder(ds)
             .nodeName("ev-lineage-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .observer(rec)
             .topic(parent, fast(), t -> {

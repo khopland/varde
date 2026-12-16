@@ -200,9 +200,6 @@ final class EngineLifecycle {
                 // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
                 long regStartNanos = System.nanoTime();
                 long id = engine.tx.inTransaction(engine.dataSource, conn -> {
-                    if (engine.managePartitions) {
-                        engine.protocol.ensurePartitions(conn);
-                    }
                     for (Varde.TopicRegistration<?> reg : startupRegs) {
                         short tid = persistTopic(conn, reg);
                         engine.topicIds.put(reg.ref().name(), tid);
@@ -255,7 +252,7 @@ final class EngineLifecycle {
                 long hbMs = engine.heartbeatInterval.toMillis();
                 var _ = engine.heartbeatScheduler.scheduleWithFixedDelay(engine.housekeeper::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
 
-                // Partition DDL only when this node manages partitions; the short-retention purge and stopped-node prune are DML and always run
+                // Retention purges, node/error pruning, and optional index maintenance
                 var _ = engine.maintenanceScheduler.scheduleWithFixedDelay(engine.housekeeper::runMaintenance, 1, 6, TimeUnit.HOURS);
 
                 this.engine.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::housekeepLoop);

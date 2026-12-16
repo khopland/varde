@@ -53,6 +53,7 @@ final class TopicWorker<T> {
     final short topicId;
     final TopicRef<T> topicRef;
     final TopicOptions options;
+    final boolean synchronousCommit;
     final @Nullable TaskHandler<T> singleHandler;
     final @Nullable BatchHandler<T> batchHandler;
     final PayloadCodec<T> codec;
@@ -100,6 +101,9 @@ final class TopicWorker<T> {
         this.topicId = topicId;
         this.topicRef = topicRef;
         this.options = options;
+        this.synchronousCommit = options.synchronousCommit() != null
+            ? options.synchronousCommit()
+            : engine.defaultSynchronousCommit;
         this.singleHandler = singleHandler;
         this.batchHandler = batchHandler;
         this.codec = codec;
@@ -438,27 +442,28 @@ final class TopicWorker<T> {
     }
 
     /**
-     * Claims up to {@code limit} tasks. Both FIFO and SINGULAR lean claims run as a single
-     * auto-committed statement (no separate COMMIT round trip); only SINGULAR cancel-drain or
-     * ordering-switch fallbacks open an explicit transaction.
+     * Claims up to {@code limit} tasks. Both FIFO and SINGULAR claims run as a single
+     * auto-committed statement (no separate COMMIT round trip); only ordering-switch fallbacks
+     * open an explicit transaction.
      */
     List<PostgresProtocol.ClaimedRow> claimBatch(int limit) {
         if (engine.protocol.isFifoHint(topicId)) {
             Optional<List<PostgresProtocol.ClaimedRow>> fifo = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
-                Optional.ofNullable(engine.protocol.claimFifoSingleStatement(conn, topicId, engine.nodeId.get(), limit)));
+                Optional.ofNullable(engine.protocol.claimFifoSingleStatement(conn, topicId, engine.nodeId.get(), limit, synchronousCommit)));
             if (fifo.isPresent()) {
                 return fifo.get();
             }
         }
         int shard = shardCursor.getAndIncrement() & 63;
         Optional<List<PostgresProtocol.ClaimedRow>> singular = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
-            Optional.ofNullable(engine.protocol.claimSingularSingleStatement(conn, topicId, engine.nodeId.get(), limit, shard)));
+            Optional.ofNullable(engine.protocol.claimSingularSingleStatement(conn, topicId, engine.nodeId.get(), limit, shard, synchronousCommit)));
         if (singular.isPresent()) {
             return singular.get();
         }
         return engine.tx.inTransactionRetrying(
             engine.dataSource,
             false,
+            synchronousCommit,
             conn -> engine.protocol.claim(conn, topicId, engine.nodeId.get(), limit, shard)
         );
     }

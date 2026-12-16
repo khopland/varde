@@ -188,21 +188,6 @@ export function TaskDetailDrawer() {
                 </Button>
               </div>
 
-              {task.progress != null && (
-                <div className="rounded-md border border-border bg-muted/30 p-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium">{task.progressMessage || 'Progress'}</span>
-                    <span className="font-mono tabular-nums">{task.progress}%</span>
-                  </div>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-primary transition-all"
-                      style={{ width: `${Math.min(100, Math.max(0, task.progress))}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
               {task.lastError && (
                 <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-red-600 dark:text-red-400">
@@ -267,26 +252,6 @@ export function TaskDetailDrawer() {
                         className="text-primary hover:underline cursor-pointer"
                       >
                         #{task.rootId}
-                      </button>
-                    ) : (
-                      '—'
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[11px] text-muted-foreground">Batch</dt>
-                  <dd className="font-mono">
-                    {task.batchId ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const bid = task.batchId;
-                          setSelectedTaskId(null);
-                          void navigate({ to: '/dags', search: { tab: 'batches', batchId: String(bid) } as never });
-                        }}
-                        className="text-primary hover:underline cursor-pointer"
-                      >
-                        Batch #{task.batchId}
                       </button>
                     ) : (
                       '—'

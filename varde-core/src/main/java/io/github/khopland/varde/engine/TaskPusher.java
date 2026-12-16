@@ -36,9 +36,15 @@ final class TaskPusher {
 
     /** Single-item plain append: 1 RTT, zero {@code createArrayOf} allocations. */
     static final String SQL_PUSH_SINGLE_APPEND = Sql.load("push/push_single_append");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_SINGLE_APPEND = HotPlan.AsyncSql.of(SQL_PUSH_SINGLE_APPEND);
+
+    /** Lean 3-array UNNEST append for immediate priority-0 items with no metadata/TTL/lineage. */
+    static final String SQL_PUSH_LEAN_BATCH = Sql.load("push/push_lean_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_LEAN_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_LEAN_BATCH);
 
     /** Single-RTT multi-item plain append with inline relative delay/TTL computation. */
     static final String SQL_PUSH_SIMPLE_BATCH = Sql.load("push/push_simple_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_SIMPLE_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_SIMPLE_BATCH);
 
     /**
      * Single-RTT batched {@code dedupKey} push CTE (input {@code dedup_key}s are pre-deduplicated in Java).
@@ -46,6 +52,7 @@ final class TaskPusher {
      * and looks up pre-existing {@code task_id}s via {@code run_queue_dedup_uq}.
      */
     static final String SQL_PUSH_DEDUP_BATCH = Sql.load("push/push_dedup_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_DEDUP_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_DEDUP_BATCH);
 
     /**
      * Single-RTT batched {@code COALESCE} upsert CTE (input identifiers are pre-collapsed in Java).
@@ -53,15 +60,16 @@ final class TaskPusher {
      * deadlocks, updating inline payload/headers on coalesced rows.
      */
     static final String SQL_PUSH_COALESCE_BATCH = Sql.load("push/push_coalesce_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_COALESCE_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_COALESCE_BATCH);
 
     /**
      * Single-RTT batched {@code REPLACE} CTE (input identifiers are pre-collapsed in Java so the last
      * draft per identifier wins). Locks and deletes existing waiting ({@code READY}/{@code SCHEDULED})
-     * rows in canonical {@code task_id} order, records them as {@code CANCELLED} in {@code task_outcome}
-     * (updating fan-in batch counters), and inserts the replacement tasks.
+     * rows in canonical {@code task_id} order, records them as {@code CANCELLED} in {@code task_outcome},
+     * and inserts the replacement tasks.
      */
-    static final String SQL_PUSH_REPLACE_BATCH =
-        Sql.load("push/push_replace_batch").formatted(BatchSql.track("superseded", BatchSql.CANCELLED));
+    static final String SQL_PUSH_REPLACE_BATCH = Sql.load("push/push_replace_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_REPLACE_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_REPLACE_BATCH);
 
     private static final int KIND_APPEND = 0;
     private static final int KIND_DEDUP = 1;
@@ -104,12 +112,28 @@ final class TaskPusher {
         };
     }
 
+    private static boolean isLean(EncodedPush e) {
+        return isEmptyJson(e.headersJson())
+            && isEmptyJson(e.systemMetaJson())
+            && e.priority() == 0
+            && e.runAt() == null
+            && e.delayMicros() == null
+            && e.expiresAt() == null
+            && e.ttlMicros() == null
+            && e.parentId() == null
+            && e.rootId() == null;
+    }
+
+    private static boolean isEmptyJson(@Nullable String json) {
+        return json == null || "{}".equals(json);
+    }
+
     List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
-        return pushBatch(conn, topicId, items, null, false);
+        return pushBatch(conn, topicId, items, true);
     }
 
     List<PushResult> pushBatch(
-        Connection conn, short topicId, List<EncodedPush> items, @Nullable Long batchId, boolean held
+        Connection conn, short topicId, List<EncodedPush> items, boolean synchronousCommit
     ) throws SQLException {
         if (items.isEmpty()) {
             return List.of();
@@ -120,21 +144,27 @@ final class TaskPusher {
         if (items.size() == 1) {
             EncodedPush only = items.getFirst();
             if (only.dedupKey() == null && only.insertion() == Insertion.APPEND) {
-                return List.of(pushSingleAppend(conn, topicId, only, offsetMicros, batchId, held));
+                return List.of(pushSingleAppend(conn, topicId, only, offsetMicros, synchronousCommit));
             }
         }
 
         // Zero-allocation pure plain-append check before partitioning
         boolean allPlainAppend = true;
+        boolean allLean = true;
         for (int i = 0; i < items.size(); i++) {
             EncodedPush item = items.get(i);
             if (item.dedupKey() != null || item.insertion() != Insertion.APPEND) {
                 allPlainAppend = false;
                 break;
             }
+            if (allLean && !isLean(item)) {
+                allLean = false;
+            }
         }
         if (allPlainAppend) {
-            return pushSimpleBatch(conn, topicId, items, offsetMicros, batchId, held);
+            return allLean
+                ? pushLeanBatch(conn, topicId, items, offsetMicros, synchronousCommit)
+                : pushSimpleBatch(conn, topicId, items, offsetMicros, synchronousCommit);
         }
 
         // Partition into plain appends, dedup, coalesce, and replace pushes (preserving first-seen partition order)
@@ -179,11 +209,6 @@ final class TaskPusher {
             }
         }
 
-        // Pure plain-append batch fast path (avoids intermediate IndexedItem wrapper allocation overhead)
-        if (kindCount == 1 && kindOrder[0] == KIND_APPEND) {
-            return pushSimpleBatch(conn, topicId, items, offsetMicros, batchId, held);
-        }
-
         PushResult[] results = new PushResult[items.size()];
         for (int k = 0; k < kindCount; k++) {
             switch (kindOrder[k]) {
@@ -191,95 +216,122 @@ final class TaskPusher {
                     List<IndexedItem> part = java.util.Objects.requireNonNull(appends);
                     if (part.size() == 1) {
                         IndexedItem single = part.getFirst();
-                        results[single.originalIdx()] = pushSingleAppend(conn, topicId, single.item(), offsetMicros, batchId, held);
+                        results[single.originalIdx()] = pushSingleAppend(
+                            conn, topicId, single.item(), offsetMicros, synchronousCommit);
                     } else {
                         List<EncodedPush> raw = new ArrayList<>(part.size());
+                        boolean partLean = true;
                         for (IndexedItem ii : part) {
                             raw.add(ii.item());
+                            if (partLean && !isLean(ii.item())) {
+                                partLean = false;
+                            }
                         }
-                        List<PushResult> sub = pushSimpleBatch(conn, topicId, raw, offsetMicros, batchId, held);
+                        List<PushResult> sub = partLean
+                            ? pushLeanBatch(conn, topicId, raw, offsetMicros, synchronousCommit)
+                            : pushSimpleBatch(conn, topicId, raw, offsetMicros, synchronousCommit);
                         for (int j = 0; j < part.size(); j++) {
                             results[part.get(j).originalIdx()] = sub.get(j);
                         }
                     }
                 }
-                case KIND_DEDUP -> {
-                    if (batchId != null || held) {
-                        throw new IllegalArgumentException("Batch and held pushes do not support dedupKey");
-                    }
-                    pushDedupBatch(conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, results);
-                }
-                case KIND_COALESCE -> {
-                    if (batchId != null || held) {
-                        throw new IllegalArgumentException("Batch and held pushes do not support coalescable items");
-                    }
-                    pushCoalesceBatch(conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, results);
-                }
-                case KIND_REPLACE -> {
-                    if (batchId != null || held) {
-                        throw new IllegalArgumentException("Batch and held pushes do not support REPLACE items");
-                    }
-                    pushReplaceBatch(conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, results);
-                }
+                case KIND_DEDUP -> pushDedupBatch(
+                    conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, results);
+                case KIND_COALESCE -> pushCoalesceBatch(
+                    conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, synchronousCommit, results);
+                case KIND_REPLACE -> pushReplaceBatch(
+                    conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, synchronousCommit, results);
                 default -> throw new AssertionError("Unknown push partition kind: " + kindOrder[k]);
             }
         }
         return Arrays.asList(results);
     }
 
-    /** Scalar single-item append CTE (1 RTT, zero {@code conn.createArrayOf} calls). */
+    /** Scalar single-item append (1 RTT, zero {@code conn.createArrayOf} calls). */
     private static PushResult pushSingleAppend(
         Connection conn,
         short topicId,
         EncodedPush e,
         long offsetMicros,
-        @Nullable Long batchId,
-        boolean held
+        boolean synchronousCommit
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(SQL_PUSH_SINGLE_APPEND)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_SINGLE_APPEND, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setShort(2, topicId);
-            ps.setString(3, e.identifier());
-            ps.setString(4, e.contentType());
+            ps.setShort(3, topicId);
+            ps.setString(4, e.identifier());
+            ps.setString(5, e.contentType());
             if (e.payload() != null) {
-                ps.setBytes(5, e.payload());
+                ps.setBytes(6, e.payload());
             } else {
-                ps.setNull(5, Types.BINARY);
+                ps.setNull(6, Types.BINARY);
             }
-            ps.setString(6, e.headersJson());
-            ps.setString(7, e.systemMetaJson());
-            setNullableLong(ps, 8, e.parentId());
-            setNullableLong(ps, 9, e.rootId());
-            ps.setShort(10, e.priority());
-            setNullableTimestamp(ps, 11, e.runAt());
-            setNullableLong(ps, 12, e.delayMicros());
-            setNullableTimestamp(ps, 13, e.expiresAt());
-            setNullableLong(ps, 14, e.ttlMicros());
-            ps.setShort(15, topicId);
-            ps.setBoolean(16, held);
-            setNullableLong(ps, 17, batchId);
-            try (ResultSet rs = ps.executeQuery()) {
+            setNullableString(ps, 7, e.headersJson());
+            setNullableString(ps, 8, e.systemMetaJson());
+            setNullableLong(ps, 9, e.parentId());
+            setNullableLong(ps, 10, e.rootId());
+            ps.setShort(11, e.priority());
+            setNullableTimestamp(ps, 12, e.runAt());
+            setNullableLong(ps, 13, e.delayMicros());
+            setNullableTimestamp(ps, 14, e.expiresAt());
+            setNullableLong(ps, 15, e.ttlMicros());
+            try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 rs.next();
                 return new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED);
             }
         }
     }
 
-    /** Single round-trip CTE for plain appends (no extra SELECT now() or topic lookup RTT). */
-    private static List<PushResult> pushSimpleBatch(
+    /** Lean 3-array UNNEST append for immediate priority-0 items with no metadata/TTL/lineage. */
+    private static List<PushResult> pushLeanBatch(
         Connection conn,
         short topicId,
         List<EncodedPush> items,
         long offsetMicros,
-        @Nullable Long batchId,
-        boolean held
+        boolean synchronousCommit
     ) throws SQLException {
         int n = items.size();
         String[] identifiers = new String[n];
         String[] contentTypes = new String[n];
         byte[] @Nullable [] payloads = new byte[n][];
-        String[] headers = new String[n];
-        String[] systemMetas = new String[n];
+        for (int i = 0; i < n; i++) {
+            EncodedPush e = items.get(i);
+            identifiers[i] = e.identifier();
+            contentTypes[i] = e.contentType();
+            payloads[i] = e.payload();
+        }
+        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_LEAN_BATCH, synchronousCommit)) {
+            ps.setLong(1, offsetMicros);
+            ps.setShort(2, topicId);
+            ps.setShort(3, topicId);
+            ps.setArray(4, conn.createArrayOf("text", identifiers));
+            ps.setArray(5, conn.createArrayOf("text", contentTypes));
+            ps.setArray(6, conn.createArrayOf("bytea", payloads));
+
+            List<PushResult> results = new ArrayList<>(n);
+            try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
+                while (rs.next()) {
+                    results.add(new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED));
+                }
+            }
+            return results;
+        }
+    }
+
+    /** Single round-trip direct UNNEST for plain appends with metadata/delay/TTL/priority/lineage. */
+    private static List<PushResult> pushSimpleBatch(
+        Connection conn,
+        short topicId,
+        List<EncodedPush> items,
+        long offsetMicros,
+        boolean synchronousCommit
+    ) throws SQLException {
+        int n = items.size();
+        String[] identifiers = new String[n];
+        String[] contentTypes = new String[n];
+        byte[] @Nullable [] payloads = new byte[n][];
+        @Nullable String[] headers = new @Nullable String[n];
+        @Nullable String[] systemMetas = new @Nullable String[n];
         Short[] priorities = new Short[n];
         @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
         @Nullable Long[] delayMicros = new @Nullable Long[n];
@@ -304,29 +356,27 @@ final class TaskPusher {
             rootIds[i] = e.rootId();
         }
 
-        try (PreparedStatement ps = conn.prepareStatement(SQL_PUSH_SIMPLE_BATCH)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_SIMPLE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setShort(2, topicId);
-            ps.setArray(3, conn.createArrayOf("text", identifiers));
-            ps.setArray(4, conn.createArrayOf("text", contentTypes));
-            ps.setArray(5, conn.createArrayOf("bytea", payloads));
-            ps.setArray(6, conn.createArrayOf("text", headers));
-            ps.setArray(7, conn.createArrayOf("text", systemMetas));
-            ps.setArray(8, conn.createArrayOf("int2", priorities));
-            ps.setArray(9, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(10, conn.createArrayOf("bigint", delayMicros));
-            ps.setArray(11, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(12, conn.createArrayOf("bigint", ttlMicros));
-            ps.setArray(13, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(14, conn.createArrayOf("bigint", rootIds));
-            ps.setShort(15, topicId);
-            ps.setBoolean(16, held);
-            setNullableLong(ps, 17, batchId);
+            ps.setShort(3, topicId);
+            ps.setArray(4, conn.createArrayOf("text", identifiers));
+            ps.setArray(5, conn.createArrayOf("text", contentTypes));
+            ps.setArray(6, conn.createArrayOf("bytea", payloads));
+            ps.setArray(7, conn.createArrayOf("text", headers));
+            ps.setArray(8, conn.createArrayOf("text", systemMetas));
+            ps.setArray(9, conn.createArrayOf("int2", priorities));
+            ps.setArray(10, conn.createArrayOf("timestamptz", runAts));
+            ps.setArray(11, conn.createArrayOf("bigint", delayMicros));
+            ps.setArray(12, conn.createArrayOf("timestamptz", expiresAts));
+            ps.setArray(13, conn.createArrayOf("bigint", ttlMicros));
+            ps.setArray(14, conn.createArrayOf("bigint", parentIds));
+            ps.setArray(15, conn.createArrayOf("bigint", rootIds));
 
             List<PushResult> results = new ArrayList<>(n);
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
-                    results.add(new PushResult(rs.getLong(2), PushResult.Status.ENQUEUED));
+                    results.add(new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED));
                 }
             }
             return results;
@@ -339,6 +389,7 @@ final class TaskPusher {
         short topicId,
         List<IndexedItem> items,
         long offsetMicros,
+        boolean synchronousCommit,
         PushResult[] results
     ) throws SQLException {
         Map<String, DedupGroup> byKey = new LinkedHashMap<>();
@@ -358,8 +409,8 @@ final class TaskPusher {
         String[] dedupKeys = new String[n];
         String[] contentTypes = new String[n];
         byte[] @Nullable [] payloads = new byte[n][];
-        String[] headers = new String[n];
-        String[] systemMetas = new String[n];
+        @Nullable String[] headers = new @Nullable String[n];
+        @Nullable String[] systemMetas = new @Nullable String[n];
         Short[] priorities = new Short[n];
         @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
         @Nullable Long[] delayMicros = new @Nullable Long[n];
@@ -389,7 +440,7 @@ final class TaskPusher {
         boolean[] insertedFlags = new boolean[n];
         List<Integer> missingLookupIndices = null;
 
-        try (PreparedStatement ps = conn.prepareStatement(SQL_PUSH_DEDUP_BATCH)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_DEDUP_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setShort(2, topicId);
             ps.setArray(3, conn.createArrayOf("text", identifiers));
@@ -408,7 +459,7 @@ final class TaskPusher {
             ps.setShort(16, topicId);
             ps.setShort(17, topicId);
 
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
                     int idx = rs.getInt(1) - 1;
                     long taskId = rs.getLong(2);
@@ -470,6 +521,7 @@ final class TaskPusher {
         short topicId,
         List<IndexedItem> items,
         long offsetMicros,
+        boolean synchronousCommit,
         PushResult[] results
     ) throws SQLException {
         Map<String, CoalesceGroup> byIdent = new LinkedHashMap<>();
@@ -488,8 +540,8 @@ final class TaskPusher {
         String[] identifiers = new String[n];
         String[] contentTypes = new String[n];
         byte[] @Nullable [] payloads = new byte[n][];
-        String[] headers = new String[n];
-        String[] systemMetas = new String[n];
+        @Nullable String[] headers = new @Nullable String[n];
+        @Nullable String[] systemMetas = new @Nullable String[n];
         Short[] priorities = new Short[n];
         @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
         @Nullable Long[] delayMicros = new @Nullable Long[n];
@@ -515,7 +567,7 @@ final class TaskPusher {
             rootIds[i] = g.lastNonNullRootId;
         }
 
-        try (PreparedStatement ps = conn.prepareStatement(SQL_PUSH_COALESCE_BATCH)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_COALESCE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setShort(2, topicId);
             ps.setArray(3, conn.createArrayOf("text", identifiers));
@@ -532,7 +584,7 @@ final class TaskPusher {
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
             ps.setShort(15, topicId);
 
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
                     int idx = rs.getInt(1) - 1;
                     long taskId = rs.getLong(2);
@@ -556,6 +608,7 @@ final class TaskPusher {
         short topicId,
         List<IndexedItem> items,
         long offsetMicros,
+        boolean synchronousCommit,
         PushResult[] results
     ) throws SQLException {
         Map<String, ReplaceGroup> byIdent = new LinkedHashMap<>();
@@ -574,8 +627,8 @@ final class TaskPusher {
         String[] identifiers = new String[n];
         String[] contentTypes = new String[n];
         byte[] @Nullable [] payloads = new byte[n][];
-        String[] headers = new String[n];
-        String[] systemMetas = new String[n];
+        @Nullable String[] headers = new @Nullable String[n];
+        @Nullable String[] systemMetas = new @Nullable String[n];
         Short[] priorities = new Short[n];
         @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
         @Nullable Long[] delayMicros = new @Nullable Long[n];
@@ -600,7 +653,7 @@ final class TaskPusher {
             rootIds[i] = e.rootId();
         }
 
-        try (PreparedStatement ps = conn.prepareStatement(SQL_PUSH_REPLACE_BATCH)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_REPLACE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setShort(2, topicId);
             ps.setArray(3, conn.createArrayOf("text", identifiers));
@@ -618,7 +671,7 @@ final class TaskPusher {
             ps.setShort(15, topicId);
             ps.setShort(16, topicId);
 
-            try (ResultSet rs = ps.executeQuery()) {
+            try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
                     int idx = rs.getInt(1) - 1;
                     long taskId = rs.getLong(2);
@@ -653,6 +706,14 @@ final class TaskPusher {
             ps.setTimestamp(idx, Timestamp.from(value));
         } else {
             ps.setNull(idx, Types.TIMESTAMP_WITH_TIMEZONE);
+        }
+    }
+
+    private static void setNullableString(PreparedStatement ps, int idx, @Nullable String value) throws SQLException {
+        if (value != null) {
+            ps.setString(idx, value);
+        } else {
+            ps.setNull(idx, Types.VARCHAR);
         }
     }
 

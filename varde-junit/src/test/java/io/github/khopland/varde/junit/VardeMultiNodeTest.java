@@ -45,7 +45,6 @@ class VardeMultiNodeTest {
                 Varde node = Varde.builder(pools[i])
                     .nodeName(nodeName)
                     .migrateSchema(false)
-                    .managePartitions(false)
                     .heartbeatInterval(Duration.ofMillis(200))
                     .nodeLease(Duration.ofSeconds(3))
                     .topic(CLUSTER_SINGULAR, TopicOptions.builder()

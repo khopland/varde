@@ -105,7 +105,7 @@ class VardeSqlInvariantsTest {
                 EXPLAIN (COSTS OFF)
                 SELECT q.task_id
                 FROM varde.run_queue q
-                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL AND q.cancel_requested_at IS NULL
+                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
                 FOR UPDATE SKIP LOCKED

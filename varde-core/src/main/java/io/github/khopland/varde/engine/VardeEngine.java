@@ -1,7 +1,6 @@
 package io.github.khopland.varde.engine;
 
 import java.sql.Connection;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,8 +31,6 @@ import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContextRegistration;
-import io.github.khopland.varde.BatchDraft;
-import io.github.khopland.varde.BatchResult;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Retention;
@@ -79,7 +76,7 @@ public final class VardeEngine implements Varde {
     final DataSource heartbeatDataSource;
     final String nodeName;
     final boolean migrateSchema;
-    final boolean managePartitions;
+    final boolean defaultSynchronousCommit;
     final DataSource maintenanceDataSource;
     final Duration reindexInterval;
     final double reindexBloatThreshold;
@@ -116,7 +113,6 @@ public final class VardeEngine implements Varde {
     final Housekeeper housekeeper;
     final PushPath pushes;
     final EngineTx tx;
-    final BatchStore batchStore;
     final Map<String, TopicRegistration<?>> registrations = new ConcurrentHashMap<>();
     final ReentrantLock topicLifecycleLock = new ReentrantLock();
     final List<Consumer<TopicFamilySync.Notification>> familyListeners = new CopyOnWriteArrayList<>();
@@ -128,7 +124,6 @@ public final class VardeEngine implements Varde {
     final Map<Long, ActiveTaskHandle<?>> activeTasks = new ConcurrentHashMap<>();
     /** M-10: Tracks every task claimed by this node from claim/prefetch return until AFTER DB commit returns. */
     final Set<Long> claimedInFlight = ConcurrentHashMap.newKeySet();
-    final Map<Long, PostgresProtocol.ProgressUpdate> pendingProgress = new ConcurrentHashMap<>();
     final Map<Long, Integer> orphanCandidates = new ConcurrentHashMap<>();
 
     final AtomicBoolean started = new AtomicBoolean();
@@ -173,7 +168,7 @@ public final class VardeEngine implements Varde {
         DataSource heartbeatDataSource,
         String nodeName,
         boolean migrateSchema,
-        boolean managePartitions,
+        boolean defaultSynchronousCommit,
         DataSource maintenanceDataSource,
         Duration reindexInterval,
         double reindexBloatThreshold,
@@ -210,7 +205,7 @@ public final class VardeEngine implements Varde {
         this.heartbeatDataSource = SchemaJdbc.wrap(heartbeatDataSource, schema);
         this.nodeName = nodeName;
         this.migrateSchema = migrateSchema;
-        this.managePartitions = managePartitions;
+        this.defaultSynchronousCommit = defaultSynchronousCommit;
         this.maintenanceDataSource = SchemaJdbc.wrap(maintenanceDataSource, schema);
         this.reindexInterval = reindexInterval;
         this.reindexBloatThreshold = reindexBloatThreshold;
@@ -233,10 +228,17 @@ public final class VardeEngine implements Varde {
         this.batchContexts = batchContexts;
         this.codecs = codecs;
         this.protocol = new PostgresProtocol(clockOffsetSupplier);
-        this.batchStore = new BatchStore(new DbClock(clockOffsetSupplier));
         for (TopicRegistration<?> reg : initialRegistrations) {
             lifecycle.registerInMemory(reg);
         }
+    }
+
+    boolean synchronousCommitFor(String topicName) {
+        TopicRegistration<?> reg = registrations.get(topicName);
+        if (reg != null && reg.options() != null && reg.options().synchronousCommit() != null) {
+            return reg.options().synchronousCommit();
+        }
+        return defaultSynchronousCommit;
     }
 
     @SuppressWarnings("ReferenceEquality") // Retention.defaults() is a singleton sentinel for unset retention
@@ -556,37 +558,13 @@ public final class VardeEngine implements Varde {
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
         PushPath.PreparedPush<T> prepared = pushes.preparePush(drafts, null, null, null);
+        boolean syncCommit = synchronousCommitFor(prepared.topic().name());
         PushPath.PushOutcome outcome = pushes.isSingleStatementPush(prepared)
             // One statement is atomic on its own: skip the separate COMMIT round trip
-            ? tx.inAutoCommit(dataSource, conn -> pushes.executePush(conn, prepared, true))
-            : tx.inTransaction(dataSource, conn -> pushes.executePush(conn, prepared, true));
+            ? tx.inAutoCommit(dataSource, conn -> pushes.executePush(conn, prepared, true, syncCommit))
+            : tx.inTransaction(dataSource, syncCommit, conn -> pushes.executePush(conn, prepared, true));
         pushes.notifyAfterPush(outcome);
         return outcome.results();
-    }
-
-    @Override
-    public BatchResult pushBatch(BatchDraft batch) {
-        Objects.requireNonNull(batch, "batch");
-        BatchDraft intercepted = pushes.interceptBatch(batch, PushInterceptor.PushContext.producer());
-        Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
-        if (activeTx.isPresent()) {
-            TransactionBinding.ActiveTransaction tx = activeTx.get();
-            Optional<Connection> boundConn = tx.connection();
-            if (boundConn.isPresent()) {
-                List<PushPath.PushOutcome> outcomes = new ArrayList<>();
-                BatchResult result = pushes.pushBatchOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), intercepted, null, null, null, outcomes);
-                tx.afterCommit(() -> outcomes.forEach(pushes::announceCommitted));
-                return result;
-            }
-            throw new VardeException("Active transaction is not bound to Varde's DataSource");
-        }
-        List<PushPath.PushOutcome> outcomes = new ArrayList<>();
-        BatchResult result = tx.inTransaction(dataSource, conn -> {
-            outcomes.clear();
-            return pushes.pushBatchOnConnection(conn, intercepted, null, null, null, outcomes);
-        });
-        outcomes.forEach(pushes::announceCommitted);
-        return result;
     }
 
     @Override
@@ -631,44 +609,6 @@ public final class VardeEngine implements Varde {
                     pending.add(outcome);
                 }
                 return outcome.results();
-            }
-
-            @Override
-            public BatchResult pushBatch(BatchDraft batch) {
-                Objects.requireNonNull(batch, "batch");
-                BatchDraft intercepted = pushes.interceptBatch(batch, PushInterceptor.PushContext.producer());
-                List<PushPath.PushOutcome> outcomes = new ArrayList<>();
-                if (!PushPath.isAutoCommit(connection)) {
-                    BatchResult result = pushes.pushBatchOnConnection(connection, intercepted, null, null, null, outcomes);
-                    pending.addAll(outcomes);
-                    return result;
-                }
-                // Children must not become claimable before they are linked to the batch: one transaction
-                BatchResult result;
-                try {
-                    connection.setAutoCommit(false);
-                    try {
-                        result = pushes.pushBatchOnConnection(connection, intercepted, null, null, null, outcomes);
-                        connection.commit();
-                    } catch (Throwable t) {
-                        try {
-                            connection.rollback();
-                        } catch (SQLException rb) {
-                            t.addSuppressed(rb);
-                        }
-                        throw t;
-                    } finally {
-                        try {
-                            connection.setAutoCommit(true);
-                        } catch (SQLException ignored) {
-                            // Connection may be broken after rollback; do not mask original failure
-                        }
-                    }
-                } catch (SQLException e) {
-                    throw new VardeException("Failed to push batch", e);
-                }
-                outcomes.forEach(VardeEngine.this.pushes::announceCommitted);
-                return result;
             }
 
             @Override
@@ -751,11 +691,6 @@ public final class VardeEngine implements Varde {
         }
     }
 
-    /** Runs partition maintenance once (test and ops hook); returns partitions created or dropped. */
-    public int maintainPartitionsOnce() {
-        return housekeeper.maintainPartitionsOnce();
-    }
-
     /** Rebuilds bloated or invalid {@code run_queue} indexes now; returns the rebuilt index names. */
     public List<String> reindexOnce() {
         return housekeeper.reindexOnce();
@@ -765,8 +700,9 @@ public final class VardeEngine implements Varde {
         return housekeeper.indexStats();
     }
 
-    public int purgeShortRetentionOnce() {
-        return housekeeper.purgeShortRetentionOnce();
+    /** Deletes outcomes older than their topic and outcome retention. Returns the number deleted. */
+    public int purgeExpiredOutcomesOnce() {
+        return housekeeper.purgeExpiredOutcomesOnce();
     }
 
     /** Deletes dead letters older than their topic's dead-letter retention. Returns the number deleted. */
@@ -780,10 +716,6 @@ public final class VardeEngine implements Varde {
 
     public int pruneAttemptErrorsOnce() {
         return housekeeper.pruneAttemptErrorsOnce();
-    }
-
-    public int pruneFinishedBatchesOnce() {
-        return housekeeper.pruneFinishedBatchesOnce();
     }
 
     /** Current simulated DB clock offset (zero unless a test clock is attached). */
@@ -843,10 +775,6 @@ public final class VardeEngine implements Varde {
         Function<String, @Nullable Throwable> injector = testFailureInjector.get();
         return injector == null ? null : injector.apply(topicName);
     }
-
-    static final BatchDraft.Result[] BATCH_SLOTS = {
-        BatchDraft.Result.COMPLETED, BatchDraft.Result.EXHAUSTED, BatchDraft.Result.DISCARDED, BatchDraft.Result.CANCELLED
-    };
 
     @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
     static boolean isNoop(VardeObserver observer) {

@@ -8,7 +8,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -21,7 +20,6 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
 import io.github.khopland.varde.engine.PostgresProtocol.HousekeepResult;
-import io.github.khopland.varde.engine.PostgresProtocol.ProgressUpdate;
 import io.github.khopland.varde.engine.PostgresProtocol.TickResult;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -100,8 +98,8 @@ class BackgroundFusionTest {
             AtomicInteger rtts = new AtomicInteger();
             Connection counting = countingConnection(raw, rtts, null);
 
-            // No progress: 1 RTT
-            TickResult t1 = PROTOCOL.nodeTick(counting, nodeId, Duration.ofSeconds(30), List.of());
+            // 1 RTT
+            TickResult t1 = PROTOCOL.nodeTick(counting, nodeId, Duration.ofSeconds(30));
             assertThat(rtts.get()).isEqualTo(1);
             assertThat(t1.alive()).isTrue();
             assertThat(t1.cancelRequestedIds()).containsExactly(cancelledId);
@@ -109,33 +107,19 @@ class BackgroundFusionTest {
                 mine.stream().map(r -> r.taskId() + ":" + r.claimToken()).toList());
             assertThat(nodeExpiresAt(raw, nodeId)).isEqualTo(t1.serverNow().plusSeconds(30));
 
-            // With progress: still 1 RTT. A stale claim token and another node's task are fenced out.
-            ClaimedRow p0 = mine.get(0);
-            ClaimedRow p2 = mine.get(2);
-            ClaimedRow foreign = theirs.getFirst();
+            // Renewal extends lease in 1 RTT
             rtts.set(0);
-            TickResult t2 = PROTOCOL.nodeTick(counting, nodeId, Duration.ofSeconds(45), List.of(
-                new ProgressUpdate(p0.taskId(), p0.claimToken(), 42, "halfway"),
-                new ProgressUpdate(p2.taskId(), p2.claimToken() + 7, 99, "stale"),
-                new ProgressUpdate(foreign.taskId(), foreign.claimToken(), 77, "not mine")
-            ));
+            TickResult t2 = PROTOCOL.nodeTick(counting, nodeId, Duration.ofSeconds(45));
             assertThat(rtts.get()).isEqualTo(1);
             assertThat(t2.alive()).isTrue();
             assertThat(t2.activeTaskIds()).hasSize(3);
             assertThat(t2.cancelRequestedIds()).containsExactly(cancelledId);
             assertThat(nodeExpiresAt(raw, nodeId)).isEqualTo(t2.serverNow().plusSeconds(45));
 
-            // autoCommit: visible from another session right away
-            try (Connection other = ds.getConnection()) {
-                assertThat(progress(other, p0.taskId())).isEqualTo("42|halfway|" + t2.serverNow());
-                assertThat(progress(other, p2.taskId())).isEqualTo("null|null|null");
-                assertThat(progress(other, foreign.taskId())).isEqualTo("null|null|null");
-            }
-
             // A node with nothing active: alive with an empty set
             long idle = PROTOCOL.registerNode(raw, "tick-idle", Duration.ofSeconds(30));
             rtts.set(0);
-            TickResult t3 = PROTOCOL.nodeTick(counting, idle, Duration.ofSeconds(30), List.of());
+            TickResult t3 = PROTOCOL.nodeTick(counting, idle, Duration.ofSeconds(30));
             assertThat(rtts.get()).isEqualTo(1);
             assertThat(t3.alive()).isTrue();
             assertThat(t3.activeTaskIds()).isEmpty();
@@ -144,15 +128,15 @@ class BackgroundFusionTest {
     }
 
     @Test
-    void expiredOrStoppedNodeTickIsFencedFlushesNoProgressAndSeesNoActiveTasks() throws Exception {
+    void expiredOrStoppedNodeTickIsFencedAndSeesNoActiveTasks() throws Exception {
         try (Connection raw = ds.getConnection()) {
             raw.setAutoCommit(true);
             short topic = PROTOCOL.ensureTopic(raw, "tick-fenced", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long expired = PROTOCOL.registerNode(raw, "tick-expired", Duration.ofSeconds(30));
             long stopped = PROTOCOL.registerNode(raw, "tick-stopped", Duration.ofSeconds(30));
             push(raw, topic, "x", "y");
-            ClaimedRow ex = PROTOCOL.claim(raw, topic, expired, 1, 0).getFirst();
-            ClaimedRow st = PROTOCOL.claim(raw, topic, stopped, 1, 0).getFirst();
+            PROTOCOL.claim(raw, topic, expired, 1, 0);
+            PROTOCOL.claim(raw, topic, stopped, 1, 0);
             exec(raw, "UPDATE varde.run_queue SET cancel_requested_at = now() WHERE state = 1");
             exec(raw, "UPDATE varde.node SET expires_at = clock_timestamp() - interval '1 second' WHERE id = " + expired);
             exec(raw, "UPDATE varde.node SET stopped_at = clock_timestamp() WHERE id = " + stopped);
@@ -161,27 +145,20 @@ class BackgroundFusionTest {
 
             AtomicInteger rtts = new AtomicInteger();
             Connection counting = countingConnection(raw, rtts, null);
-            for (long[] c : new long[][] { { expired, ex.taskId(), ex.claimToken() }, { stopped, st.taskId(), st.claimToken() } }) {
+            for (long id : new long[] { expired, stopped }) {
                 rtts.set(0);
-                TickResult t = PROTOCOL.nodeTick(counting, c[0], Duration.ofSeconds(30),
-                    List.of(new ProgressUpdate(c[1], (int) c[2], 50, "late")));
+                TickResult t = PROTOCOL.nodeTick(counting, id, Duration.ofSeconds(30));
                 assertThat(rtts.get()).isEqualTo(1);
                 assertThat(t.alive()).isFalse();
                 assertThat(t.activeTaskIds()).isEmpty();
                 assertThat(t.activeClaims()).isEmpty();
                 assertThat(t.cancelRequestedIds()).isEmpty();
-                assertThat(progress(raw, c[1])).isEqualTo("null|null|null");
-
-                // Without progress too
-                rtts.set(0);
-                assertThat(PROTOCOL.nodeTick(counting, c[0], Duration.ofSeconds(30), List.of()).alive()).isFalse();
-                assertThat(rtts.get()).isEqualTo(1);
             }
             // Lease not extended
             assertThat(nodeExpiresAt(raw, expired)).isEqualTo(expiredBefore);
             assertThat(nodeExpiresAt(raw, stopped)).isEqualTo(stoppedBefore);
             // Missing node
-            assertThat(PROTOCOL.nodeTick(raw, 987_654_321L, Duration.ofSeconds(30), List.of()).alive()).isFalse();
+            assertThat(PROTOCOL.nodeTick(raw, 987_654_321L, Duration.ofSeconds(30)).alive()).isFalse();
         }
     }
 
@@ -283,8 +260,7 @@ class BackgroundFusionTest {
             List<ClaimedRow> deadRows = PROTOCOL.claim(raw, topic, dead, 3, 0);
             ClaimedRow liveRow = PROTOCOL.claim(raw, topic, live, 1, 0).getFirst();
             ClaimedRow crash = deadRows.get(2);
-            exec(raw, "UPDATE varde.run_queue SET lease_requeues = 10, progress = 10 WHERE task_id = " + crash.taskId());
-            exec(raw, "UPDATE varde.run_queue SET progress = 33, progress_message = 'm', progress_at = now() WHERE task_id = " + deadRows.get(0).taskId());
+            exec(raw, "UPDATE varde.run_queue SET lease_requeues = 10 WHERE task_id = " + crash.taskId());
             exec(raw, "UPDATE varde.node SET expires_at = clock_timestamp() - interval '1 second' WHERE id = " + dead);
 
             AtomicInteger rtts = new AtomicInteger();
@@ -295,8 +271,8 @@ class BackgroundFusionTest {
             assertThat(res.topicIds()).containsExactly(topic);
 
             for (ClaimedRow r : deadRows.subList(0, 2)) {
-                assertThat(scalar(raw, "SELECT state || '|' || coalesce(node_id::text, 'null') || '|' || lease_requeues || '|' || coalesce(progress::text, 'null') FROM varde.run_queue WHERE task_id = " + r.taskId()))
-                    .isEqualTo("0|null|1|null");
+                assertThat(scalar(raw, "SELECT state || '|' || coalesce(node_id::text, 'null') || '|' || lease_requeues FROM varde.run_queue WHERE task_id = " + r.taskId()))
+                    .isEqualTo("0|null|1");
             }
             assertThat(row(raw, crash.taskId())).isNull();
             assertThat(scalar(raw, "SELECT last_error FROM varde.dead_letter WHERE task_id = " + crash.taskId()))
@@ -418,13 +394,6 @@ class BackgroundFusionTest {
                 String tick = explain(conn, NodeLeaseStore.SQL_TICK, 0L, 30_000L, nodeId);
                 assertThat(tick).contains("run_queue_active_node_idx").doesNotContain("Seq Scan on run_queue");
 
-                String tickProgress = explain(conn, NodeLeaseStore.SQL_TICK_WITH_PROGRESS, 0L, 30_000L, nodeId,
-                    conn.createArrayOf("bigint", new Long[] { 1L, 2L }),
-                    conn.createArrayOf("int4", new Integer[] { 1, 1 }),
-                    conn.createArrayOf("int2", new Short[] { 1, 2 }),
-                    conn.createArrayOf("text", new String[] { "a", "b" }));
-                assertThat(tickProgress).contains("run_queue_active_node_idx").doesNotContain("Seq Scan on run_queue");
-
                 String housekeep = explain(conn, HousekeepingStore.SQL_HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500);
                 assertThat(housekeep)
                     .contains("run_queue_sched_idx")
@@ -529,19 +498,6 @@ class BackgroundFusionTest {
 
     private static String shardOf(Connection conn, String ident) throws SQLException {
         return scalar(conn, "SELECT (hashtext('" + ident + "') & 63)::text");
-    }
-
-    private static String progress(Connection conn, long taskId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT progress, progress_message, progress_at FROM varde.run_queue WHERE task_id = ?")) {
-            ps.setLong(1, taskId);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                Object p = rs.getObject(1);
-                Timestamp at = rs.getTimestamp(3);
-                return p + "|" + rs.getString(2) + "|" + (at != null ? at.toInstant() : null);
-            }
-        }
     }
 
     private static Short outcome(Connection conn, long taskId) throws SQLException {

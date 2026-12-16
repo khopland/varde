@@ -44,8 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
     classes = VardeBindingAutoConfigTest.TestApp.class,
     properties = {
         "varde.heartbeat-interval=250ms",
-        "varde.node-lease=2s",
-        "varde.manage-partitions=false"
+        "varde.node-lease=2s"
     }
 )
 @VardeTest

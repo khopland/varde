@@ -203,7 +203,6 @@ class ReviewRegressionTest {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             Varde engine = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .heartbeatInterval(Duration.ofMillis(100))
                 .nodeLease(Duration.ofSeconds(2))

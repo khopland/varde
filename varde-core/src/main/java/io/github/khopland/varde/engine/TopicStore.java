@@ -96,18 +96,17 @@ final class TopicStore {
             String updateSql = Sql.load("topic/ensure_topic_update");
             try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
                 ps.setShort(1, options.ordering().code());
-                ps.setBoolean(2, options.blockLaneOnDeadLetter());
-                ps.setLong(3, rp.initialDelay().toMillis());
-                ps.setDouble(4, rp.multiplier());
-                ps.setLong(5, rp.maxDelay().toMillis());
-                ps.setDouble(6, rp.jitter());
-                ps.setInt(7, rp.maxAttempts());
+                ps.setLong(2, rp.initialDelay().toMillis());
+                ps.setDouble(3, rp.multiplier());
+                ps.setLong(4, rp.maxDelay().toMillis());
+                ps.setDouble(5, rp.jitter());
+                ps.setInt(6, rp.maxAttempts());
                 if (budgetMs != null) {
-                    ps.setLong(8, budgetMs);
+                    ps.setLong(7, budgetMs);
                 } else {
-                    ps.setNull(8, Types.BIGINT);
+                    ps.setNull(7, Types.BIGINT);
                 }
-                int next = bindRetention(ps, 9, options.retention());
+                int next = bindRetention(ps, 8, options.retention());
                 ps.setInt(next, settingsVersion);
                 ps.setShort(next + 1, existing.id());
                 ps.executeUpdate();
@@ -203,15 +202,14 @@ final class TopicStore {
                 return new TopicRow(
                     id,
                     rs.getShort(2),
-                    rs.getBoolean(3),
-                    rs.getLong(4),
-                    rs.getDouble(5),
-                    rs.getLong(6),
-                    rs.getDouble(7),
-                    rs.getInt(8),
-                    rs.getObject(9, Long.class),
-                    rs.getObject(10, Integer.class),
-                    readRetention(rs, 11)
+                    rs.getLong(3),
+                    rs.getDouble(4),
+                    rs.getLong(5),
+                    rs.getDouble(6),
+                    rs.getInt(7),
+                    rs.getObject(8, Long.class),
+                    rs.getObject(9, Integer.class),
+                    readRetention(rs, 10)
                 );
             }
         }
@@ -221,15 +219,14 @@ final class TopicStore {
         return new TopicRow(
             id,
             rs.getShort(1),
-            rs.getBoolean(2),
-            rs.getLong(3),
-            rs.getDouble(4),
-            rs.getLong(5),
-            rs.getDouble(6),
-            rs.getInt(7),
-            rs.getObject(8, Long.class),
-            rs.getObject(9, Integer.class),
-            readRetention(rs, 10)
+            rs.getLong(2),
+            rs.getDouble(3),
+            rs.getLong(4),
+            rs.getDouble(5),
+            rs.getInt(6),
+            rs.getObject(7, Long.class),
+            rs.getObject(8, Integer.class),
+            readRetention(rs, 9)
         );
     }
 
@@ -245,18 +242,17 @@ final class TopicStore {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             ps.setShort(2, options.ordering().code());
-            ps.setBoolean(3, options.blockLaneOnDeadLetter());
-            ps.setLong(4, rp.initialDelay().toMillis());
-            ps.setDouble(5, rp.multiplier());
-            ps.setLong(6, rp.maxDelay().toMillis());
-            ps.setDouble(7, rp.jitter());
-            ps.setInt(8, rp.maxAttempts());
+            ps.setLong(3, rp.initialDelay().toMillis());
+            ps.setDouble(4, rp.multiplier());
+            ps.setLong(5, rp.maxDelay().toMillis());
+            ps.setDouble(6, rp.jitter());
+            ps.setInt(7, rp.maxAttempts());
             if (budgetMs != null) {
-                ps.setLong(9, budgetMs);
+                ps.setLong(8, budgetMs);
             } else {
-                ps.setNull(9, Types.BIGINT);
+                ps.setNull(8, Types.BIGINT);
             }
-            int next = bindRetention(ps, 10, options.retention());
+            int next = bindRetention(ps, 9, options.retention());
             ps.setInt(next, options.settingsVersion());
             ps.setTimestamp(next + 1, Timestamp.from(now));
             try (ResultSet rs = ps.executeQuery()) {
@@ -297,9 +293,6 @@ final class TopicStore {
         if (db.ordering() != opts.ordering().code()) {
             Ordering dbOrdering = Ordering.fromCode(db.ordering());
             diffs.add("ordering (local=" + opts.ordering() + ", db=" + dbOrdering + ")");
-        }
-        if (db.blockLaneOnDeadLetter() != opts.blockLaneOnDeadLetter()) {
-            diffs.add("block_lane_on_dead_letter (local=" + opts.blockLaneOnDeadLetter() + ", db=" + db.blockLaneOnDeadLetter() + ")");
         }
         if (db.retryInitialMs() != rp.initialDelay().toMillis()) {
             diffs.add("retry_initial_ms (local=" + rp.initialDelay().toMillis() + ", db=" + db.retryInitialMs() + ")");
@@ -371,7 +364,6 @@ final class TopicStore {
     private record TopicRow(
         short id,
         short ordering,
-        boolean blockLaneOnDeadLetter,
         long retryInitialMs,
         double retryMultiplier,
         long retryMaxMs,

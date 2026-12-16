@@ -58,7 +58,7 @@ final class HousekeepingStore {
      * <p>Parameters: 1 offset micros, 2 offset micros, 3 promote limit, 4 TTL limit, 5-6 SINGULAR shard-repair
      * per-topic and total limits, 7-8 FIFO shard-repair per-topic and total limits, 9 dead-node scan limit.
      */
-    static final String SQL_HOUSEKEEP = Sql.load("housekeeping/housekeep").formatted(BatchSql.track("expired", BatchSql.EXPIRED));
+    static final String SQL_HOUSEKEEP = Sql.load("housekeeping/housekeep");
     private static final HotPlan.Pinned HOUSEKEEP = HotPlan.pin(SQL_HOUSEKEEP);
 
     /**
@@ -72,7 +72,7 @@ final class HousekeepingStore {
      * <p>Parameters: 1 offset micros, 2 offset micros, 3 requeue ids, 4 requeue claims, 5 crash ids,
      * 6 crash claims.
      */
-    static final String SQL_REQUEUE_DEAD = Sql.load("housekeeping/requeue_dead").formatted(BatchSql.track("crashed", BatchSql.DEAD_LETTERED));
+    static final String SQL_REQUEUE_DEAD = Sql.load("housekeeping/requeue_dead");
 
     HousekeepResult promoteAndExpire(Connection conn, int limit) throws SQLException {
         long offsetMicros = clock.offsetMicros();
@@ -157,11 +157,10 @@ final class HousekeepingStore {
         + "cancelled_retention_days, expired_retention_days, discarded_retention_days)";
 
     /**
-     * Deletes outcomes (and their bodies) whose topic and outcome retention is shorter than the shared partition
-     * horizon (the longest outcome retention of any topic, which whole-partition drops honour). Pure DML so it
-     * also runs on DML-only deployments.
+     * Deletes outcomes whose age exceeds their topic and outcome retention. Pure DML on plain
+     * {@code varde.task_outcome}.
      */
-    int purgeShortRetention(Connection conn, int limit) throws SQLException {
+    int purgeExpiredOutcomes(Connection conn, int limit) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 3)");
              ResultSet rs = ps.executeQuery()) {
             rs.next();
@@ -171,19 +170,19 @@ final class HousekeepingStore {
         }
 
         Instant now = clock.txNow(conn);
-        List<ShortRetention> shortRetentions = new ArrayList<>();
-        String pairsSql = Sql.load("housekeeping/purge_short_retention_pairs").formatted(LONGEST_OUTCOME_RETENTION);
+        List<ShortRetention> retentions = new ArrayList<>();
+        String pairsSql = Sql.load("housekeeping/purge_short_retention_pairs");
         try (PreparedStatement ps = conn.prepareStatement(pairsSql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                shortRetentions.add(new ShortRetention(rs.getShort(1), rs.getShort(2), rs.getInt(3)));
+                retentions.add(new ShortRetention(rs.getShort(1), rs.getShort(2), rs.getInt(3)));
             }
         }
 
         int total = 0;
         String deleteOutcomesSql = Sql.load("housekeeping/purge_short_retention_delete_outcomes");
 
-        for (ShortRetention sr : shortRetentions) {
+        for (ShortRetention sr : retentions) {
             Instant cutoff = now.minus(java.time.Duration.ofDays(sr.retentionDays()));
             try (PreparedStatement ps = conn.prepareStatement(deleteOutcomesSql)) {
                 ps.setShort(1, sr.topicId());
@@ -200,8 +199,7 @@ final class HousekeepingStore {
 
     /**
      * Deletes up to {@code limit} dead letters per topic that died longer ago than the topic's dead-letter
-     * retention (topics without one keep theirs). No outcome row is written. On a {@code SINGULAR} topic with
-     * {@code blockLaneOnDeadLetter}, this unblocks the key.
+     * retention (topics without one keep theirs). No outcome row is written.
      */
     int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 4)");

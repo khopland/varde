@@ -47,7 +47,6 @@ record WorkflowDefinition<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, 
     TopicOptions topicOptions() {
         return TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
-            .blockLaneOnDeadLetter(false)
             .batchSize(1)
             .concurrency(options.concurrency())
             .batchDeadline(options.activationDeadline())

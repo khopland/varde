@@ -369,7 +369,6 @@ public final class VardeBenchmark {
                 Varde engine = Varde.builder(db.dataSource())
                     .nodeName("bench-" + name + "-" + n)
                     .migrateSchema(n == 0 && cfg.jdbcUrl() != null)
-                    .managePartitions(false)
                     .listenNotifications(true)
                     .maxDbInFlight(Math.max(16, concurrency * 2))
                     .heartbeatInterval(Duration.ofSeconds(2))
@@ -404,7 +403,6 @@ public final class VardeBenchmark {
                 Varde producer = Varde.builder(db.dataSource())
                     .nodeName("bench-producer")
                     .migrateSchema(cfg.jdbcUrl() != null)
-                    .managePartitions(false)
                     .listenNotifications(false)
                     .build();
                 producer.start();
@@ -490,7 +488,6 @@ public final class VardeBenchmark {
             Varde engine = Varde.builder(db.dataSource())
                 .nodeName("bench-" + name)
                 .migrateSchema(cfg.jdbcUrl() != null)
-                .managePartitions(false)
                 .listenNotifications(true)
                 .topic(topic, TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
@@ -582,7 +579,6 @@ public final class VardeBenchmark {
             Varde worker = Varde.builder(db.dataSource())
                 .nodeName("bench-worker-" + name)
                 .migrateSchema(cfg.jdbcUrl() != null)
-                .managePartitions(false)
                 .listenNotifications(listenNotifications)
                 .topic(topic, TopicOptions.builder()
                     .concurrency(2)
@@ -602,7 +598,6 @@ public final class VardeBenchmark {
             Varde producer = Varde.builder(db.dataSource())
                 .nodeName("bench-prod-" + name)
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(listenNotifications)
                 .build();
 

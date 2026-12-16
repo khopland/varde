@@ -64,31 +64,23 @@ class HotStatementPlanTest {
     static List<Hot> hotStatements() {
         return List.of(
             pinned("claim FIFO", TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT, "run_queue_fifo_ready_idx"),
-            pinned("claim FIFO lean", TaskClaimer.SQL_CLAIM_FIFO_WITH_CONTEXT_LEAN, "run_queue_fifo_ready_idx"),
             pinned("claim FIFO body", TaskClaimer.SQL_CLAIM_FIFO_BODY, "run_queue_fifo_ready_idx"),
             pinned("lock SINGULAR shards", TaskClaimer.SQL_LOCK_SHARDS_WITH_CONTEXT, "run_queue_shard_ready_idx"),
             pinned("lock SINGULAR shard range", TaskClaimer.SQL_LOCK_SHARDS_RANGE, "run_queue_shard_ready_idx"),
             pinned("acquire SINGULAR shards", TaskClaimer.SQL_ACQUIRE_SINGULAR_SHARDS, "run_queue_shard_ready_idx"),
-            pinned("claim SINGULAR owned lean", TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_NO_DL,
+            pinned("claim SINGULAR owned lean", TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
-            pinned("claim SINGULAR owned lean (block on dead letter)", TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL,
-                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
-            pinned("claim SINGULAR", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_NO_DL,
-                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
-            pinned("claim SINGULAR (block on dead letter)", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_WITH_DL,
+            pinned("claim SINGULAR", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
             pinned("complete and claim FIFO", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO, "run_queue_fifo_ready_idx"),
             pinned("complete and claim FIFO lean", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO_LEAN, "run_queue_fifo_ready_idx"),
-            pinned("complete and claim SINGULAR owned lean", TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_NO_DL,
-                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
-            pinned("complete and claim SINGULAR owned lean (block on dead letter)",
-                TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_WITH_DL,
+            pinned("complete and claim SINGULAR owned lean", TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
             pinned("complete and lock SINGULAR shards", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR,
                 "run_queue_shard_ready_idx"),
             pinned("complete and lock SINGULAR shards lean", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN,
                 "run_queue_shard_ready_idx"),
-            pinned("complete: finish active", TaskCompleter.SQL_FINISH_ACTIVE_SUCCEEDED),
+            pinned("complete: finish active", TaskCompleter.SQL_FINISH_ACTIVE),
             pinned("complete: finish active lean", TaskCompleter.SQL_FINISH_ACTIVE_LEAN),
             pinned("complete: filter", TaskCompleter.SQL_FILTER),
             pinned("fail: lock and load policy", TaskFailer.SQL_FAIL_LOCK_AND_LOAD_POLICY),
@@ -96,9 +88,9 @@ class HotStatementPlanTest {
             plain("fail: apply dead letters", TaskFailer.SQL_FAIL_APPLY_DEAD_LETTERS),
             plain("fail: apply mixed", TaskFailer.SQL_FAIL_APPLY_MIXED),
             pinned("heartbeat tick", NodeLeaseStore.SQL_TICK, "run_queue_active_node_idx"),
-            pinned("heartbeat tick with progress", NodeLeaseStore.SQL_TICK_WITH_PROGRESS, "run_queue_active_node_idx"),
             pinned("housekeep: promote and expire", HousekeepingStore.SQL_HOUSEKEEP, "run_queue_sched_idx", "run_queue_ttl_idx"),
             plain("push: single append", TaskPusher.SQL_PUSH_SINGLE_APPEND),
+            plain("push: lean batch append", TaskPusher.SQL_PUSH_LEAN_BATCH),
             plain("push: batch append", TaskPusher.SQL_PUSH_SIMPLE_BATCH),
             plain("push: dedup batch", TaskPusher.SQL_PUSH_DEDUP_BATCH),
             plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH)
@@ -173,7 +165,8 @@ class HotStatementPlanTest {
                 INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error)
                 SELECT task_id, 1, topic_id, now(), %d, 0, 'boom' FROM varde.run_queue WHERE state = 2
                 """.formatted(node));
-            st.execute("UPDATE varde.run_queue SET cancel_requested_at = now() WHERE task_id <= " + CANCEL_REQUESTED);
+            st.execute("UPDATE varde.run_queue SET cancel_requested_at = now() WHERE state = 1 AND task_id <= "
+                + (READY + SINGULAR_READY + CANCEL_REQUESTED));
             st.execute("SELECT setval('varde.task_id_seq', " + total + ")");
             conn.commit();
             conn.setAutoCommit(true);

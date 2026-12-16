@@ -230,7 +230,7 @@ public final class VardeCrypto {
      * <p>Tasks that cannot be opened (missing or tampered envelope, shredded subject, undecodable
      * payload) are decided here, exactly as {@link #decryptingHandler} decides them, and never reach
      * the handler. Every decision the handler returns has its error scrubbed and any filtered reason
-     * redacted; {@link Task#reportProgress} keeps the percentage but drops the message. If the handler
+     * redacted. If the handler
      * throws or returns {@code null}, every task it was given retries with a scrubbed error.
      */
     public <T> BatchHandler<byte[]> decryptingBatchHandler(TopicRef<T> logicalTopic, BatchHandler<T> handler) {
@@ -439,12 +439,6 @@ public final class VardeCrypto {
         @Override
         public @Nullable T payload() {
             return decrypted.payload();
-        }
-
-        /** Reports percentage only; free-form messages are omitted so PII cannot reach {@code run_queue.progress_message}. */
-        @Override
-        public void reportProgress(int percent, @Nullable String message) {
-            wire.reportProgress(percent, null);
         }
 
         /** Names the task only; the decrypted subject, identifier and payload stay out of logs. */

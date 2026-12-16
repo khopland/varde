@@ -6,15 +6,15 @@ A Postgres-native durable task queue for **Java 25 LTS**, **Postgres 17+**, **Sp
 
 ## Architecture
 
-- **Java + plain SQL state machine (zero PL/pgSQL functions):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live in small, readable Java classes (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `TaskFailer`, `NodeLeaseStore`, `TopicStore`, `HousekeepingStore`, `PartitionManager`, `AdminStore`, `AdminQueries`) executing plain SQL against Postgres. Each statement lives once, in [`engine/sql/<family>/*.sql`](varde-core/src/main/resources/io/github/khopland/varde/engine/sql), and `HotStatementPlanTest` checks the generic plan of the hot ones against a seeded million-row queue. The schema ([V001__varde_schema.sql](varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql)) is pure DDL—tables, indexes, constraints, a sequence, and `varde.task_view`, with zero stored procedures.
+- **Java + plain SQL state machine (zero PL/pgSQL functions):** All scheduling, retry backoff, fencing, deduplication, and coalescing rules live in small, readable Java classes (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `TaskFailer`, `NodeLeaseStore`, `TopicStore`, `HousekeepingStore`, `AdminStore`, `AdminQueries`) executing plain SQL against Postgres. Each statement lives once, in [`engine/sql/<family>/*.sql`](varde-core/src/main/resources/io/github/khopland/varde/engine/sql), and `HotStatementPlanTest` checks the generic plan of the hot ones against a seeded million-row queue. The schema ([V001__varde_schema.sql](varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql)) is pure DDL—tables, indexes, constraints, a sequence, and `varde.task_view`, with zero stored procedures.
 - **Inline payload storage + horizontal cold split:**
-  - `varde.run_queue`: hot scheduling rows with inline TOAST-compressed `bytea` payload/headers/metadata and minimal partial indexes (no extra table join on claim or push).
+  - `varde.run_queue`: lean hot scheduling rows with inline TOAST-compressed `bytea` payload/headers/metadata and minimal partial indexes (no extra table join on claim or push); multi-row pushes use single-statement `UNNEST` array inserts.
   - `varde.singular_shard`: 64-shard lease table enabling single-statement auto-commit `SINGULAR` claiming and fused `complete_and_claim`.
   - `varde.dead_letter`: cold dead-lettered tasks isolated from `run_queue` heap and autovacuum.
-  - `varde.task_outcome`: daily partitioned completion log carrying self-contained replayable payloads when retained (`Retention.defaults()` skips recording `SUCCEEDED` rows by default to avoid write amplification).
+  - `varde.task_outcome`: plain indexed completion log carrying self-contained replayable payloads when retained (`Retention.defaults()` skips recording `SUCCEEDED` rows by default to avoid write amplification), pruned by housekeeping.
 - **Lock-free `push()` + 64-way sharded `SINGULAR` claiming:** Application `@Transactional` pushes are plain `INSERT`s — zero `40P01` push deadlocks and zero stalled completions behind slow user transactions.
 - **Virtual threads + strict fencing:** Handlers run on Java 25 virtual threads holding no DB connection; every active-task mutation is fenced by `(task_id, claims)`; `task.onCommit(conn -> ...)` commits domain writes atomically with task completion.
-- **Runtime hygiene:** Dedicated 2-connection Hikari heartbeat pool, single post-commit debounced `NOTIFY` (with `originNodeId` self-echo filtering), event-driven `next_wake_at` housekeeping, and `manage-partitions=false` for DML-only DB roles.
+- **Runtime hygiene:** Dedicated 2-connection Hikari heartbeat pool, single post-commit debounced `NOTIFY` (with `originNodeId` self-echo filtering), event-driven `next_wake_at` housekeeping, and opt-in `synchronous_commit = off` (engine-wide or per-topic) for async-WAL throughput.
 
 ## Quick Start (Spring Boot 4)
 
@@ -100,34 +100,7 @@ builder.topic(ORDERS, options, task -> {
 });
 ```
 
-### Fan-in batches
-
-`varde.pushBatch(...)` (or `task.pushBatch(...)` from a handler) pushes a group of children and the callback to run
-once every child has finished. Children may span topics. Each child counts itself in `varde.batch` inside its own
-completion transaction. The statement that finishes the last child releases exactly one callback, so there is no
-polling and no double fire under retries, lost claims, or many nodes:
-
-```java
-BatchResult batch = varde.pushBatch(BatchDraft.builder()
-    .addAll(images.stream().map(i -> TaskDraft.of(RESIZE, i.id(), i)).toList())
-    .onCompleted(TaskDraft.of(PUBLISH, albumId, new Publish(albumId)))   // every child succeeded or was filtered
-    .onExhausted(TaskDraft.of(ALERT, albumId, new Alert(albumId)))       // a child dead-lettered or expired
-    .onFinished(TaskDraft.of(CLEANUP, albumId, null))                    // any result without its own callback
-    .build());
-```
-
-There are four results: `COMPLETED`, `EXHAUSTED` (a child dead-lettered or expired), `DISCARDED` (a dead-lettered
-child was discarded while the batch was open), and `CANCELLED`. If several apply, the first in that order wins. Each
-has its own callback slot (`onCompleted`, `onExhausted`, `onDiscarded`, `onCancelled`), with `onFinished` as the
-fallback. Callbacks are pushed with the batch and wait in the `HELD` queue state, so they are never lost; the ones
-not picked are deleted. A callback reads its batch with `BatchDraft.batchId(task)` and
-`varde.admin().batch(id)`, which return the counts for each outcome. Reviving a dead-lettered child before the
-batch finishes puts it back to pending. A finished batch never reopens. Children and callbacks must use
-`Insertion.APPEND` without a `dedupKey`, and callbacks take no delay or TTL. The completion that releases a callback
-does not send `NOTIFY`, so the callback starts within the callback topic's `listeningPollInterval` (2 s by default).
-`ext.tester().drainBatch(id)` runs a batch to the end in tests.
-
-Topic settings persisted in `varde.topic` (ordering, dead-letter lane blocking, retry policy, and retention)
+Topic settings persisted in `varde.topic` (ordering, retry policy, and retention)
 are guarded by `TopicOptions.Builder.settingsVersion(int)` (default `0`). Bump `settingsVersion` when changing stored
 settings: newer nodes upgrade the row, conflicting nodes at the same version fail startup fast, and older nodes
 restarting during a rolling deploy leave the row intact while reporting `DEGRADED` in `health()` with every differing
@@ -217,8 +190,6 @@ The wrappers decide tasks so that nothing written back to Postgres can carry per
 
 - Retry and dead-letter errors are replaced by a scrubbed `RedactedException`, and `Decision.filtered(reason)` is
   recorded with the reason `Redacted`, because filter reasons land in `task_outcome.last_error` too.
-- In a batch handler, `task.reportProgress(percent, message)` stores the percentage and drops the message. A
-  single-task handler that calls `task.wireTask().reportProgress(...)` writes its message as given.
 - A missing, malformed, or tampered envelope dead-letters. A `KeyProvider` failure (a database or KMS outage, or a
   misconfigured provider) retries with a scrubbed error, so tasks resume once the keys are reachable again.
 - `PayloadCodecs.builtIn()` is always appended after the codecs you pass, so `String`, `byte[]`, and `Void` topics
@@ -384,9 +355,8 @@ after a replay, so it pages with `ReplayResult.lastTaskId()` and should be bound
 because a key's tasks run in `(priority, task id)` order and changing that while tasks wait could let a later task
 overtake an earlier one.
 
-`discardDeadLetters` records outcome `DISCARDED` with the last error and payload copy and unblocks a `SINGULAR` key held by
-`blockLaneOnDeadLetter(true)` without re-running the poison task. A discarded task can be replayed while its
-`task_outcome` partition is still retained.
+`discardDeadLetters` records outcome `DISCARDED` with the last error and payload copy without re-running the poison
+task. A discarded task can be replayed while its `task_outcome` row is still retained.
 
 `deleteTopic` is strict and throws `VardeAdmin.TopicInUseException` without changing anything while the calling
 node registers the topic, the topic still has ready, scheduled or active tasks, or a `varde-recurring` schedule
@@ -422,7 +392,7 @@ These are deliberate choices, not omissions:
   at the longest outcome retention of any topic, and shorter retentions are deleted row by row.
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
-- **Ordering and insertion modes.** `FIFO` and 64-shard `SINGULAR` (with `blockLaneOnDeadLetter`) are the orderings in
+- **Ordering and insertion modes.** `FIFO` and 64-shard `SINGULAR` are the orderings in
   the core state machine, paired with `Insertion.APPEND`, `Insertion.COALESCE`, and `Insertion.REPLACE` (atomically
   supersedes waiting `READY`/`SCHEDULED` tasks for the same `(topic, identifier)` as `CANCELLED` and inserts the new
   task). There are no groups, lanes, or `suspendedUntil` (durable feed ingestion lives in `varde-feed` on top of
@@ -504,7 +474,7 @@ class OrderFlowTest {
 - **Embedded Postgres when nothing else is configured.** If the test has no `DataSource` bean, no
   `JdbcConnectionDetails` (for example a Testcontainers `@ServiceConnection`), and no `spring.datasource.url`, it gets
   an embedded database that lives as long as the cached context. Disable it with `@VardeTest(embeddedPostgres = false)`.
-- **Fast test defaults.** `varde.manage-partitions=false`, `varde.heartbeat-interval=200ms` and `varde.node-lease=2s`
+- **Fast test defaults.** `varde.heartbeat-interval=200ms` and `varde.node-lease=2s`
   take precedence over `application.yml`, but `@SpringBootTest(properties = ...)`, `@TestPropertySource`, system
   properties and environment variables still override them.
 - **Reset after each test.** `VardeTester.reset()` runs after every test method (turn it off with
@@ -558,7 +528,7 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.node-name` | hostname + PID | Identifier recorded in `varde.node` |
 | `varde.schema` | `varde` | Postgres schema holding Varde's tables; engines with different schemas share a database without seeing each other (see below) |
 | `varde.migrate-schema` | `true` | Apply built-in SQL schema on startup (`false` for Flyway/Liquibase; use `SchemaMigrator.FLYWAY_LOCATION` or `SchemaMigrator.LIQUIBASE_CHANGELOG`) |
-| `varde.manage-partitions` | `true` | Auto-create/detach daily partitions (`false` when DBA/`pg_partman` manages DDL) |
+| `varde.synchronous-commit` | `true` | Default Postgres `synchronous_commit` for Varde-owned transactions (`false` sets `SET LOCAL synchronous_commit = off` for higher async-WAL throughput; overridable per topic) |
 | `varde.listen-notifications` | `true` | Cross-node debounced `LISTEN/NOTIFY` wake-ups |
 | `varde.dedicated-heartbeat-pool` | `true` | Isolate heartbeats on a dedicated 2-connection Hikari pool |
 | `varde.heartbeat-interval` | `5s` | Node lease renewal & orphan reconciliation interval |
@@ -607,16 +577,10 @@ With `migrate-schema=true` Varde creates the schema on startup. To migrate it yo
 `SchemaMigrator.script(SqlSchema.of("orders_q"))` for the rendered DDL. The bundled Flyway scripts name `varde`
 directly, so applying them through Flyway as they are only works for the default schema.
 
-## Partitions & JDBC Settings
+## Retention & JDBC Settings
 
-`varde.task_outcome` is range-partitioned by UTC day. With `manage-partitions=true`, Varde
-keeps partitions for yesterday through today + 3 days: on startup, then every 6 hours from housekeeping. When all of
-them already exist this check is one read-only catalog query, with no lock and no DDL. The window ahead is short on
-purpose. Postgres plans every attached partition for statements that write or query `task_outcome`, so each empty
-future partition adds planning work. If housekeeping stops, the partitions
-already created last at least 72 hours past its last successful run, and `VardeHealth` turns `DEGRADED` as soon as a partition for today through today + 2 is missing.
-With `manage-partitions=false`, whatever creates partitions for you (a DBA job, `pg_partman`) must keep at least
-today through today + 2 covered.
+`varde.task_outcome` is a plain indexed table pruned by housekeeping according to each topic's `Retention` policy (no
+DDL or partition management is required, so DML-only DB roles work out of the box).
 
 Varde runs a small, fixed set of statements, so pgjdbc's server-side prepared statements suit it. Keep them on: leave
 `prepareThreshold` at its default of `5` (or anything above `0`) and leave `preparedStatementCacheQueries` at `256` or

@@ -2,7 +2,7 @@ WITH target AS (%s),
 del AS (
     DELETE FROM varde.run_queue q
     WHERE q.task_id IN (SELECT task_id FROM target) AND q.state IN (0, 2)
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins AS (
@@ -16,7 +16,6 @@ ins AS (
     JOIN varde.topic t ON t.id = d.topic_id
     WHERE t.cancelled_retention_days > 0
 ),
-%s,
 marked AS (
     UPDATE varde.run_queue q
     SET cancel_requested_at = COALESCE(q.cancel_requested_at, ?)

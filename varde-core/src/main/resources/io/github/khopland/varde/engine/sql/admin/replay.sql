@@ -18,7 +18,7 @@ rq AS (
            CASE WHEN COALESCE(t.ordering, 0) = 1 THEN (hashtext(s.identifier) & 63)::smallint END,
            s.identifier, NULL, false, 0, 0, ?,
            s.content_type, s.payload,
-           COALESCE(s.headers, '{}'::jsonb),
+           s.headers,
            COALESCE(s.system_meta, '{}'::jsonb) || jsonb_build_object('replayed_from', s.task_id),
            s.task_id, COALESCE(s.root_id, s.task_id)
     FROM src s

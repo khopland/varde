@@ -5,7 +5,6 @@ WITH ts AS (
 ctx AS (
     SELECT
         t.ordering,
-        t.block_lane_on_dead_letter,
         (t.succeeded_retention_days > 0) AS record_succeeded,
         (t.paused_at IS NULL AND EXISTS (
             SELECT 1 FROM varde.node n
@@ -38,7 +37,7 @@ locked AS MATERIALIZED (
 del AS (
     DELETE FROM varde.run_queue q
     WHERE q.ctid = ANY (ARRAY(SELECT l.tid FROM locked l))
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 del_stats AS (
@@ -55,7 +54,6 @@ ins_done AS (
     FROM del d
     WHERE (SELECT c.record_succeeded FROM ctx c)
 ),
-%s,
 locked_shards AS MATERIALIZED (
     SELECT g.o AS off, ss.ctid AS tid, ss.lane_shard
     FROM generate_series(
@@ -92,7 +90,6 @@ upd_shards AS (
 SELECT
     ds.done_count,
     c.ordering,
-    c.block_lane_on_dead_letter,
     c.can_claim,
     ts.tx_now,
     COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,

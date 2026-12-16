@@ -139,7 +139,6 @@ final class SweepScenario {
             Varde producer = Varde.builder(db.dataSource())
                 .nodeName("bench-sweep-producer")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .processingEnabled(false)
                 .build();
@@ -263,7 +262,6 @@ final class SweepScenario {
         return Varde.builder(db.dataSource())
             .nodeName(name)
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             // Long heartbeats keep the nodes' own bookkeeping out of the measurement
             .heartbeatInterval(Duration.ofSeconds(30))

@@ -5,15 +5,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-import io.github.khopland.varde.BatchDraft;
-import io.github.khopland.varde.BatchResult;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
@@ -27,7 +23,7 @@ import io.github.khopland.varde.extension.TopicExtension;
 
 import org.jspecify.annotations.Nullable;
 
-/** Push encoding, push interceptors, fan-in batches, handler-staged pushes, and the post-commit wake-up. */
+/** Push encoding, push interceptors, handler-staged pushes, and the post-commit wake-up. */
 final class PushPath {
 
     private final VardeEngine engine;
@@ -148,7 +144,7 @@ final class PushPath {
             }
         }
         PayloadCodec<T> codec = resolveCodec(topic.payloadType());
-        String systemMetaJson = HeadersJson.encode(
+        @Nullable String systemMetaJson = HeadersJson.encodeNullable(
             preCapturedSystemMeta != null ? preCapturedSystemMeta : engine.safeCaptureSystemMeta(topic.name())
         );
         boolean hasReady = false;
@@ -174,11 +170,11 @@ final class PushPath {
     }
 
     <T> PushOutcome executePush(Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId) {
-        return executePush(conn, prepared, allowCacheTopicId, null, false);
+        return executePush(conn, prepared, allowCacheTopicId, true);
     }
 
     <T> PushOutcome executePush(
-        Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId, @Nullable Long batchId, boolean held
+        Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId, boolean synchronousCommit
     ) {
         TopicRef<T> topic = prepared.topic();
         List<PostgresProtocol.EncodedPush> encoded = prepared.encoded();
@@ -187,7 +183,7 @@ final class PushPath {
             List<PushResult> results = new ArrayList<>(encoded.size());
             for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
                 int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
-                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), batchId, held));
+                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), synchronousCommit));
             }
 
             emitPushed(topic.name(), encoded, results);
@@ -205,7 +201,7 @@ final class PushPath {
         TaskDraft<T> draft,
         @Nullable Long parentId,
         @Nullable Long rootId,
-        String systemMetaJson
+        @Nullable String systemMetaJson
     ) {
         EngineSupport.validateNoNul(draft.identifier(), "identifier");
         Instant runAt = draft.runAt();
@@ -229,7 +225,7 @@ final class PushPath {
             draft.identifier(),
             codec.contentType(),
             bytes,
-            HeadersJson.encode(draft.headers()),
+            HeadersJson.encodeNullable(draft.headers()),
             systemMetaJson,
             draft.insertion(),
             draft.priority(),
@@ -247,174 +243,6 @@ final class PushPath {
     static long durationToMicros(Duration d) {
         long micros = d.getSeconds() * 1_000_000L + (d.getNano() / 1_000L);
         return (micros == 0L && d.isPositive()) ? 1L : micros;
-    }
-
-    /**
-     * Runs every child and distinct callback in {@code batch} through its topic's {@link PushInterceptor}s,
-     * preserving callback instance identity (so a shared {@code onFinished} callback is only intercepted
-     * and inserted once) and re-validating batch invariants via {@link BatchDraft.Builder}.
-     */
-    BatchDraft interceptBatch(BatchDraft batch, PushInterceptor.PushContext context) {
-        if (engine.extensions.isEmpty()) {
-            return batch;
-        }
-        BatchDraft.Builder rebuilt = BatchDraft.builder();
-        for (TaskDraft<?> child : batch.children()) {
-            rebuilt.add(interceptSingle(child, context));
-        }
-        IdentityHashMap<TaskDraft<?>, TaskDraft<?>> interceptedCallbacks = new IdentityHashMap<>();
-        TaskDraft<?> onCompleted = interceptCallback(batch.callback(BatchDraft.Result.COMPLETED), context, interceptedCallbacks);
-        TaskDraft<?> onExhausted = interceptCallback(batch.callback(BatchDraft.Result.EXHAUSTED), context, interceptedCallbacks);
-        TaskDraft<?> onDiscarded = interceptCallback(batch.callback(BatchDraft.Result.DISCARDED), context, interceptedCallbacks);
-        TaskDraft<?> onCancelled = interceptCallback(batch.callback(BatchDraft.Result.CANCELLED), context, interceptedCallbacks);
-        if (onCompleted != null) {
-            rebuilt.onCompleted(onCompleted);
-        }
-        if (onExhausted != null) {
-            rebuilt.onExhausted(onExhausted);
-        }
-        if (onDiscarded != null) {
-            rebuilt.onDiscarded(onDiscarded);
-        }
-        if (onCancelled != null) {
-            rebuilt.onCancelled(onCancelled);
-        }
-        return rebuilt.build();
-    }
-
-    private <T> TaskDraft<T> interceptSingle(TaskDraft<T> draft, PushInterceptor.PushContext context) {
-        return interceptPush(List.of(draft), context).getFirst();
-    }
-
-    private @Nullable TaskDraft<?> interceptCallback(
-        @Nullable TaskDraft<?> callback,
-        PushInterceptor.PushContext context,
-        IdentityHashMap<TaskDraft<?>, TaskDraft<?>> cache
-    ) {
-        if (callback == null) {
-            return null;
-        }
-        TaskDraft<?> existing = cache.get(callback);
-        if (existing != null) {
-            return existing;
-        }
-        TaskDraft<?> intercepted = interceptSingle(callback, context);
-        cache.put(callback, intercepted);
-        return intercepted;
-    }
-
-    /**
-     * Pushes a batch's children (grouped by topic, in one statement per topic and chunk) and its
-     * callbacks, then links and holds them in {@code varde.batch}. Must run inside a transaction:
-     * children would otherwise be claimable before they count. Children's push outcomes are added to
-     * {@code outcomes} for the post-commit wake-up; held callbacks are not, as they are not ready.
-     */
-    BatchResult pushBatchOnConnection(
-        Connection conn,
-        BatchDraft batch,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        @Nullable Map<String, Map<String, String>> metaByTopic,
-        List<PushOutcome> outcomes
-    ) {
-        try {
-            long batchId = engine.batchStore.nextId(conn);
-            List<TaskDraft<?>> children = batch.children();
-            PushResult[] results = new PushResult[children.size()];
-            Map<String, List<Integer>> byTopic = new LinkedHashMap<>();
-            for (int i = 0; i < children.size(); i++) {
-                byTopic.computeIfAbsent(children.get(i).topic().name(), _ -> new ArrayList<>()).add(i);
-            }
-            for (Map.Entry<String, List<Integer>> group : byTopic.entrySet()) {
-                List<TaskDraft<Object>> drafts = new ArrayList<>(group.getValue().size());
-                for (int idx : group.getValue()) {
-                    drafts.add(erase(children.get(idx)));
-                }
-                Map<String, String> meta = metaByTopic != null ? metaByTopic.get(group.getKey()) : null;
-                PushOutcome out = executePush(conn, preparePush(drafts, parentId, rootId, meta), false, batchId, false);
-                outcomes.add(out);
-                for (int k = 0; k < drafts.size(); k++) {
-                    results[group.getValue().get(k)] = out.results().get(k);
-                }
-            }
-            for (int i = 0; i < results.length; i++) {
-                if (results[i].status() != PushResult.Status.ENQUEUED) {
-                    throw new VardeException("Batch child " + children.get(i).identifier() + " was not enqueued: "
-                        + results[i].status());
-                }
-            }
-
-            if (children.isEmpty()) {
-                // Nothing to wait for: finished at once, and the completed callback is pushed ready
-                TaskDraft<?> cb = batch.callback(BatchDraft.Result.COMPLETED);
-                Long cbId = null;
-                if (cb != null) {
-                    PushOutcome out = pushBatchCallback(conn, cb, batchId, false, parentId, rootId, metaByTopic);
-                    outcomes.add(out);
-                    cbId = out.results().getFirst().taskId();
-                }
-                engine.batchStore.createEmpty(conn, batchId, cbId);
-                return new BatchResult(batchId, List.of());
-            }
-
-            IdentityHashMap<TaskDraft<?>, Long> idByDraft = new IdentityHashMap<>();
-            @Nullable Long[] slots = new @Nullable Long[VardeEngine.BATCH_SLOTS.length];
-            for (int s = 0; s < VardeEngine.BATCH_SLOTS.length; s++) {
-                TaskDraft<?> cb = batch.callback(VardeEngine.BATCH_SLOTS[s]);
-                if (cb == null) {
-                    continue;
-                }
-                Long id = idByDraft.get(cb);
-                if (id == null) {
-                    id = pushBatchCallback(conn, cb, batchId, true, parentId, rootId, metaByTopic).results().getFirst().taskId();
-                    idByDraft.put(cb, id);
-                }
-                slots[s] = id;
-            }
-            engine.batchStore.create(conn, batchId, children.size(), slots);
-            return new BatchResult(batchId, Arrays.asList(results));
-        } catch (SQLException e) {
-            throw new VardeException("Failed to push batch", e);
-        }
-    }
-
-    PushOutcome pushBatchCallback(
-        Connection conn,
-        TaskDraft<?> callback,
-        long batchId,
-        boolean held,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        @Nullable Map<String, Map<String, String>> metaByTopic
-    ) {
-        TaskDraft<Object> base = erase(callback);
-        TaskDraft<Object> stamped = TaskDraft.builder(base.topic(), base.identifier())
-            .payload(base.payload())
-            .priority(base.priority())
-            .headers(base.headers())
-            .header(BatchDraft.BATCH_ID_HEADER, Long.toString(batchId))
-            .build();
-        Map<String, String> meta = metaByTopic != null ? metaByTopic.get(base.topic().name()) : null;
-        return executePush(conn, preparePush(List.of(stamped), parentId, rootId, meta), false, null, held);
-    }
-
-    @SuppressWarnings("unchecked")
-    static TaskDraft<Object> erase(TaskDraft<?> draft) {
-        return (TaskDraft<Object>) draft;
-    }
-
-    void pushStagedBatches(
-        Connection conn,
-        List<? extends ActiveTaskHandle<?>> succeededHandles,
-        List<PushOutcome> committedPushes
-    ) {
-        for (ActiveTaskHandle<?> h : succeededHandles) {
-            for (StagedBatch staged : h.stagedBatches()) {
-                pushBatchOnConnection(
-                    conn, staged.batch(), staged.parentId(), staged.rootId(), staged.metaByTopic(), committedPushes
-                );
-            }
-        }
     }
 
     <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
@@ -535,7 +363,7 @@ final class PushPath {
         PayloadCodec<C> codec = resolveCodec(ref.payloadType());
         boolean hasReady = false;
         boolean hasScheduled = false;
-        String systemMetaJson = HeadersJson.encode(staged.systemMeta());
+        @Nullable String systemMetaJson = HeadersJson.encodeNullable(staged.systemMeta());
         for (TaskDraft<C> draft : staged.drafts()) {
             EncodedDraft ed = encodeDraft(
                 topicName, codec, draft, staged.parentId(), staged.rootId(), systemMetaJson
@@ -621,9 +449,4 @@ final class PushPath {
     }
 
     record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}
-
-    record StagedBatch(BatchDraft batch, long parentId, long rootId, Map<String, Map<String, String>> metaByTopic) {}
-
-    /** How much a handle had staged at a point in time, to roll back what a failed attempt staged. */
-    record StagedMark(int pushes, int batches) {}
 }

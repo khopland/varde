@@ -41,7 +41,6 @@ public final class PostgresProtocol {
     private final TaskCompleter completer;
     private final TaskFailer failer;
     private final HousekeepingStore housekeepingStore;
-    private final PartitionManager partitionManager;
     private final AdminStore adminStore;
     private final AdminQueries adminQueries;
 
@@ -54,7 +53,6 @@ public final class PostgresProtocol {
         this.completer = new TaskCompleter(clock, claimer);
         this.failer = new TaskFailer(clock);
         this.housekeepingStore = new HousekeepingStore(clock);
-        this.partitionManager = new PartitionManager(clock);
         this.adminStore = new AdminStore(clock);
         this.adminQueries = new AdminQueries(clock);
     }
@@ -92,9 +90,9 @@ public final class PostgresProtocol {
         return nodeLeaseStore.unregisterNode(conn, nodeId);
     }
 
-    public TickResult nodeTick(Connection conn, long nodeId, Duration lease, List<ProgressUpdate> progress)
+    public TickResult nodeTick(Connection conn, long nodeId, Duration lease)
             throws SQLException {
-        return nodeLeaseStore.nodeTick(conn, nodeId, lease, progress);
+        return nodeLeaseStore.nodeTick(conn, nodeId, lease);
     }
 
     public int requeueOrphans(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
@@ -104,13 +102,13 @@ public final class PostgresProtocol {
     // --- Push / Claim / Complete / Fail ---
 
     public List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
-        return pusher.pushBatch(conn, topicId, items);
+        return pusher.pushBatch(conn, topicId, items, true);
     }
 
     List<PushResult> pushBatch(
-        Connection conn, short topicId, List<EncodedPush> items, @Nullable Long batchId, boolean held
+        Connection conn, short topicId, List<EncodedPush> items, boolean synchronousCommit
     ) throws SQLException {
-        return pusher.pushBatch(conn, topicId, items, batchId, held);
+        return pusher.pushBatch(conn, topicId, items, synchronousCommit);
     }
 
     public List<ClaimedRow> claim(Connection conn, short topicId, long nodeId, int limit, int startShard)
@@ -131,9 +129,10 @@ public final class PostgresProtocol {
      * Single-statement FIFO claim for {@code autoCommit = true} connections; {@code null} means the topic
      * is SINGULAR (nothing changed) and the claim must be repeated via SINGULAR.
      */
-    @Nullable List<ClaimedRow> claimFifoSingleStatement(Connection conn, short topicId, long nodeId, int limit)
-            throws SQLException {
-        return claimer.claimFifoSingleStatement(conn, topicId, nodeId, limit);
+    @Nullable List<ClaimedRow> claimFifoSingleStatement(
+        Connection conn, short topicId, long nodeId, int limit, boolean synchronousCommit
+    ) throws SQLException {
+        return claimer.claimFifoSingleStatement(conn, topicId, nodeId, limit, synchronousCommit);
     }
 
     /**
@@ -141,9 +140,9 @@ public final class PostgresProtocol {
      * {@code varde.singular_shard}; {@code null} means fallback to transactional claim is needed.
      */
     @Nullable List<ClaimedRow> claimSingularSingleStatement(
-        Connection conn, short topicId, long nodeId, int limit, int startShard
+        Connection conn, short topicId, long nodeId, int limit, int startShard, boolean synchronousCommit
     ) throws SQLException {
-        return claimer.claimSingularSingleStatement(conn, topicId, nodeId, limit, startShard);
+        return claimer.claimSingularSingleStatement(conn, topicId, nodeId, limit, startShard, synchronousCommit);
     }
 
     /**
@@ -158,10 +157,11 @@ public final class PostgresProtocol {
         int[] doneClaims,
         short topicId,
         int claimLimit,
-        int startShard
+        int startShard,
+        boolean synchronousCommit
     ) throws SQLException {
         return completer.completeAndClaimSingularSingleStatement(
-            conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, startShard);
+            conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, startShard, synchronousCommit);
     }
 
     /**
@@ -177,7 +177,7 @@ public final class PostgresProtocol {
         short topicId,
         int claimLimit
     ) throws SQLException {
-        return completeAndClaimFifoSingleStatement(conn, nodeId, doneTaskIds, doneClaims, false, topicId, claimLimit);
+        return completeAndClaimFifoSingleStatement(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, true);
     }
 
     @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
@@ -185,20 +185,16 @@ public final class PostgresProtocol {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        boolean hasBatch,
         short topicId,
-        int claimLimit
+        int claimLimit,
+        boolean synchronousCommit
     ) throws SQLException {
         return completer.completeAndClaimFifoSingleStatement(
-            conn, nodeId, doneTaskIds, doneClaims, hasBatch, topicId, claimLimit);
+            conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, synchronousCommit);
     }
 
     public int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
-        return completer.completeBatch(conn, nodeId, taskIds, claims, false);
-    }
-
-    int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, boolean hasBatch) throws SQLException {
-        return completer.completeBatch(conn, nodeId, taskIds, claims, hasBatch);
+        return completer.completeBatch(conn, nodeId, taskIds, claims);
     }
 
     public int cancelActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
@@ -219,20 +215,7 @@ public final class PostgresProtocol {
         int claimLimit,
         int startShard
     ) throws SQLException {
-        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, false, topicId, claimLimit, startShard);
-    }
-
-    List<ClaimedRow> completeAndClaim(
-        Connection conn,
-        long nodeId,
-        long[] doneTaskIds,
-        int[] doneClaims,
-        boolean hasBatch,
-        short topicId,
-        int claimLimit,
-        int startShard
-    ) throws SQLException {
-        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, hasBatch, topicId, claimLimit, startShard);
+        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, startShard);
     }
 
     public int failBatch(
@@ -265,35 +248,14 @@ public final class PostgresProtocol {
         return failer.laterBatch(conn, nodeId, taskIds, claims, delayMicros);
     }
 
-    // --- Housekeeping & Partitions ---
+    // --- Housekeeping ---
 
     public HousekeepResult promoteAndExpire(Connection conn, int limit) throws SQLException {
         return housekeepingStore.promoteAndExpire(conn, limit);
     }
 
-    /**
-     * Daily partitions kept ahead of today (UTC). Every attached partition is planned (and, for generic plans,
-     * initialized) by statements that write or query {@code task_outcome}, so the horizon
-     * is kept short: housekeeping re-runs {@link #ensurePartitions(Connection)} every 6 hours, and if it stops, the
-     * partitions it already created last at least 72 hours past its last successful run. {@code VardeHealth} turns DEGRADED as soon as any partition for
-     * today through today + 2 is missing.
-     */
-    public static final int PARTITION_DAYS_AHEAD = 3;
-
-    /** Daily partitions kept behind today (UTC), for rows whose {@code created_at} is slightly in the past. */
-    public static final int PARTITION_DAYS_BACK = 1;
-
-    /** Ensures the default partition window; a single catalog query when every partition already exists. */
-    public int ensurePartitions(Connection conn) throws SQLException {
-        return partitionManager.ensurePartitions(conn, PARTITION_DAYS_BACK, PARTITION_DAYS_AHEAD);
-    }
-
-    public int ensurePartitions(Connection conn, Instant center, int daysBack, int daysAhead) throws SQLException {
-        return partitionManager.ensurePartitions(conn, center, daysBack, daysAhead);
-    }
-
-    public int purgeShortRetention(Connection conn, int limit) throws SQLException {
-        return housekeepingStore.purgeShortRetention(conn, limit);
+    public int purgeExpiredOutcomes(Connection conn, int limit) throws SQLException {
+        return housekeepingStore.purgeExpiredOutcomes(conn, limit);
     }
 
     public int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
@@ -310,19 +272,6 @@ public final class PostgresProtocol {
 
     public int pruneStoppedNodes(Connection conn, Duration retention, int limit) throws SQLException {
         return nodeLeaseStore.pruneStoppedNodes(conn, retention, limit);
-    }
-
-    public List<ExpiredPartition> findExpiredPartitions(Connection conn, int minRetentionDays) throws SQLException {
-        return partitionManager.findExpiredPartitions(conn, minRetentionDays);
-    }
-
-    public boolean detachAndDropPartitionConcurrently(Connection autoCommitConn, ExpiredPartition part)
-            throws SQLException {
-        return partitionManager.detachAndDropPartitionConcurrently(autoCommitConn, part);
-    }
-
-    List<String> findMissingUpcomingPartitions(Connection conn, int daysAhead) throws SQLException {
-        return partitionManager.findMissingUpcomingPartitions(conn, daysAhead);
     }
 
     // --- Time & Admin ---
@@ -557,8 +506,7 @@ public final class PostgresProtocol {
             HeadersJson.decode(rs.getString(8)),
             HeadersJson.decode(rs.getString(9)),
             parentId,
-            rootId,
-            rs.getBoolean(12)
+            rootId
         );
     }
 
@@ -583,8 +531,8 @@ public final class PostgresProtocol {
         String identifier,
         String contentType,
         byte @Nullable [] payload,
-        String headersJson,
-        String systemMetaJson,
+        @Nullable String headersJson,
+        @Nullable String systemMetaJson,
         Insertion insertion,
         short priority,
         @Nullable String dedupKey,
@@ -603,8 +551,8 @@ public final class PostgresProtocol {
             String identifier,
             String contentType,
             byte @Nullable [] payload,
-            String headersJson,
-            String systemMetaJson,
+            @Nullable String headersJson,
+            @Nullable String systemMetaJson,
             boolean coalescable,
             short priority,
             @Nullable String dedupKey,
@@ -635,11 +583,8 @@ public final class PostgresProtocol {
         Map<String, String> headers,
         Map<String, String> systemMeta,
         @Nullable Long parentId,
-        @Nullable Long rootId,
-        boolean inBatch
+        @Nullable Long rootId
     ) {}
-
-    public record ProgressUpdate(long taskId, int claimToken, int percent, @Nullable String message) {}
 
     @SuppressWarnings("ArrayRecordComponent")
     public record TickResult(
@@ -665,8 +610,6 @@ public final class PostgresProtocol {
 
     /** One replayed task: the original task id, the new task id, and its topic. */
     public record Replayed(long originalTaskId, long newTaskId, short topicId) {}
-
-    public record ExpiredPartition(String parentRel, String partitionRel, boolean detachPending) {}
 
     public record FailOutcome(long taskId, boolean dead, @Nullable Instant nextRun) {}
 

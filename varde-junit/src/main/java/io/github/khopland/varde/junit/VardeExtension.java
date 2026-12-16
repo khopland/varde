@@ -92,7 +92,6 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
 
         Varde.Builder builder = Varde.builder(ds)
             .migrateSchema(migrate)
-            .managePartitions(false)
             .clockOffsetSupplier(clock)
             .defaultRetention(Retention.allOutcomes(Duration.ofDays(7)))
             .heartbeatInterval(Duration.ofMillis(200))

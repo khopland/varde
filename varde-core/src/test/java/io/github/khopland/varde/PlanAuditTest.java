@@ -98,16 +98,12 @@ class PlanAuditTest {
                 conn, nodeId, new long[] { lastFifoId }, new int[] { lastFifoClaim }, fifoTopic, 5, 0);
             assertThat(next).isNotEmpty();
 
-            // Seed waiting-retry and cancel-requested rows so partial indexes have realistic non-empty stats too
+            // Seed waiting-retry rows so partial indexes have realistic non-empty stats too
             try (Statement st = conn.createStatement()) {
                 st.execute("""
                     UPDATE varde.run_queue SET state = 2, claims = 1, run_at = now() + interval '1 hour'
                     WHERE task_id IN (SELECT task_id FROM varde.run_queue WHERE topic_id = %d AND state = 0 LIMIT 5)
                     """.formatted(singularTopic));
-                st.execute("""
-                    UPDATE varde.run_queue SET cancel_requested_at = now()
-                    WHERE task_id IN (SELECT task_id FROM varde.run_queue WHERE topic_id = %d AND state = 0 LIMIT 5)
-                    """.formatted(fifoTopic));
                 st.execute("VACUUM ANALYZE varde.run_queue");
                 st.execute("SET plan_cache_mode = 'force_generic_plan'");
             }
@@ -115,26 +111,14 @@ class PlanAuditTest {
             String fifoPlan = explain(conn, """
                 SELECT q.task_id, q.payload
                 FROM varde.run_queue q
-                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL AND q.cancel_requested_at IS NULL
+                WHERE q.topic_id = ? AND q.state = 0 AND q.lane_shard IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 10
                 """, fifoTopic);
             assertThat(fifoPlan).contains("run_queue_fifo_ready_idx");
             assertThat(fifoPlan).doesNotContain("Seq Scan on run_queue");
 
-            // Cancel-on-claim drain must use run_queue_cancel_ready_idx
-            String cancelDrainPlan = explain(conn, """
-                SELECT q.task_id
-                FROM varde.run_queue q
-                WHERE q.topic_id = ? AND q.state = 0 AND q.cancel_requested_at IS NOT NULL
-                ORDER BY q.priority DESC, q.task_id ASC
-                LIMIT 10
-                FOR UPDATE SKIP LOCKED
-                """, fifoTopic);
-            assertThat(cancelDrainPlan).contains("run_queue_cancel_ready_idx");
-            assertThat(cancelDrainPlan).doesNotContain("Seq Scan on run_queue");
-
-            // SINGULAR per-shard probe: must seek run_queue_shard_ready_idx, never fifo_ready_idx or topic_state_id_idx
+            // SINGULAR per-shard probe: must seek run_queue_shard_ready_idx, never fifo_ready_idx
             String shardProbePlan = explain(conn, """
                 SELECT 1
                 FROM varde.run_queue q
@@ -144,7 +128,6 @@ class PlanAuditTest {
                 """, singularTopic, (short) 3);
             assertThat(shardProbePlan).contains("run_queue_shard_ready_idx");
             assertThat(shardProbePlan).doesNotContain("run_queue_fifo_ready_idx");
-            assertThat(shardProbePlan).doesNotContain("run_queue_topic_state_id_idx");
             assertThat(shardProbePlan).doesNotContain("Seq Scan on run_queue");
 
             // Batched SINGULAR candidate selection: must use shard_ready, active_ident, and lane_wait partial indexes
@@ -277,18 +260,10 @@ class PlanAuditTest {
             assertThat(laterPlan).containsAnyOf("run_queue_active_node_idx", "run_queue_pkey");
             assertThat(laterPlan).doesNotContain("Seq Scan on run_queue");
 
-            // Fused 1-RTT heartbeat: renew + (optional) progress flush + active/cancel read, gated on the renewal
+            // Fused 1-RTT heartbeat: renew + active/cancel read, gated on the renewal
             String tickPlan = explain(conn, FusedBackgroundSql.NODE_TICK, 0L, 30_000L, nodeId);
             assertThat(tickPlan).contains("run_queue_active_node_idx");
             assertThat(tickPlan).doesNotContain("Seq Scan on run_queue");
-
-            String tickProgressPlan = explain(conn, FusedBackgroundSql.NODE_TICK_WITH_PROGRESS, 0L, 30_000L, nodeId,
-                conn.createArrayOf("bigint", new Long[] { lastFifoId }),
-                conn.createArrayOf("int4", new Integer[] { lastFifoClaim }),
-                conn.createArrayOf("int2", new Short[] { 50 }),
-                conn.createArrayOf("text", new String[] { "half" }));
-            assertThat(tickProgressPlan).contains("run_queue_active_node_idx");
-            assertThat(tickProgressPlan).doesNotContain("Seq Scan on run_queue");
 
             // Fused housekeeping phase 1: every write is a Tid Scan; every probe seeks a partial index
             String housekeepPlan = explain(conn, FusedBackgroundSql.HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500);
@@ -313,8 +288,7 @@ class PlanAuditTest {
             // And the real statements run correctly on generic plans past the plan-cache threshold
             conn.setAutoCommit(true);
             for (int i = 0; i < 8; i++) {
-                PostgresProtocol.TickResult tick = PROTOCOL.nodeTick(conn, nodeId, Duration.ofSeconds(60), List.of(
-                    new PostgresProtocol.ProgressUpdate(next.getFirst().taskId(), next.getFirst().claimToken(), i, "p" + i)));
+                PostgresProtocol.TickResult tick = PROTOCOL.nodeTick(conn, nodeId, Duration.ofSeconds(60));
                 assertThat(tick.alive()).isTrue();
                 assertThat(tick.activeTaskIds()).contains(next.getFirst().taskId());
                 PostgresProtocol.HousekeepResult hk = PROTOCOL.promoteAndExpire(conn, 500);

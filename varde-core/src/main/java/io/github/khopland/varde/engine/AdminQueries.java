@@ -213,12 +213,11 @@ final class AdminQueries {
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 String name = rs.getString(1);
-                Timestamp pausedTs = rs.getTimestamp(4);
+                Timestamp pausedTs = rs.getTimestamp(3);
                 out.add(new VardeAdmin.TopicInfo(
                     name,
                     Ordering.fromCode(rs.getShort(2)),
-                    rs.getBoolean(3),
-                    TopicStore.readRetention(rs, 5),
+                    TopicStore.readRetention(rs, 4),
                     pausedTs != null ? pausedTs.toInstant() : null,
                     processingLocally.contains(name)
                 ));
@@ -259,10 +258,7 @@ final class AdminQueries {
             ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    short rawProg = rs.getShort(7);
-                    Integer progress = rs.wasNull() ? null : (int) rawProg;
-                    Timestamp progTs = rs.getTimestamp(9);
-                    Timestamp cancelTs = rs.getTimestamp(10);
+                    Timestamp cancelTs = rs.getTimestamp(7);
                     out.add(new VardeAdmin.ActiveTaskInfo(
                         rs.getLong(1),
                         topicName,
@@ -271,9 +267,6 @@ final class AdminQueries {
                         rs.getInt(4),
                         rs.getString(5),
                         rs.getTimestamp(6).toInstant(),
-                        progress,
-                        rs.getString(8),
-                        progTs != null ? progTs.toInstant() : null,
                         cancelTs != null ? cancelTs.toInstant() : null
                     ));
                 }
@@ -293,7 +286,7 @@ final class AdminQueries {
         String sql = state != null
             ? """
               SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures,
-                     q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
+                     q.created_at, q.run_at, q.expires_at, n.name, q.cancel_requested_at
               FROM varde.run_queue q
               LEFT JOIN varde.node n ON n.id = q.node_id
               WHERE q.topic_id = ? AND q.state = ? AND q.task_id > ?
@@ -302,15 +295,15 @@ final class AdminQueries {
               """
             : """
               SELECT q.task_id, q.identifier, q.state, q.priority, q.claims, q.failures,
-                     q.created_at, q.run_at, q.expires_at, n.name, q.progress, q.cancel_requested_at
+                     q.created_at, q.run_at, q.expires_at, n.name, q.cancel_requested_at
               FROM (
-                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, progress, cancel_requested_at
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at
                    FROM varde.run_queue WHERE topic_id = ? AND state = 0 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
                   UNION ALL
-                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, progress, cancel_requested_at
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at
                    FROM varde.run_queue WHERE topic_id = ? AND state = 1 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
                   UNION ALL
-                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, progress, cancel_requested_at
+                  (SELECT task_id, identifier, state, priority, claims, failures, created_at, run_at, expires_at, node_id, cancel_requested_at
                    FROM varde.run_queue WHERE topic_id = ? AND state = 2 AND task_id > ? ORDER BY task_id ASC LIMIT ?)
               ) q
               LEFT JOIN varde.node n ON n.id = q.node_id
@@ -339,9 +332,7 @@ final class AdminQueries {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Timestamp expiresTs = rs.getTimestamp(9);
-                    short rawProg = rs.getShort(11);
-                    Integer progress = rs.wasNull() ? null : (int) rawProg;
-                    Timestamp cancelTs = rs.getTimestamp(12);
+                    Timestamp cancelTs = rs.getTimestamp(11);
                     out.add(new VardeAdmin.QueuedTask(
                         rs.getLong(1),
                         topicName,
@@ -354,7 +345,6 @@ final class AdminQueries {
                         rs.getTimestamp(8).toInstant(),
                         expiresTs != null ? expiresTs.toInstant() : null,
                         rs.getString(10),
-                        progress,
                         cancelTs != null ? cancelTs.toInstant() : null
                     ));
                 }
@@ -483,7 +473,7 @@ final class AdminQueries {
             """ + inner + """
             )
             SELECT v.id, v.topic, v.identifier, v.state, v.claims, v.failures,
-                   v.parent_id, v.root_id, v.created_at, v.completed_at, v.last_error, v.progress, v.progress_message
+                   v.parent_id, v.root_id, v.created_at, v.completed_at, v.last_error
             FROM target t
             JOIN varde.task_view v ON v.id = t.task_id
             ORDER BY v.id ASC
@@ -515,7 +505,7 @@ final class AdminQueries {
         }
         String sql = """
             SELECT id, topic, identifier, state, claims, failures,
-                   parent_id, root_id, created_at, completed_at, last_error, progress, progress_message
+                   parent_id, root_id, created_at, completed_at, last_error
             FROM varde.task_view
             WHERE id = ? OR root_id = ?
             ORDER BY id ASC
@@ -563,8 +553,6 @@ final class AdminQueries {
         long rawRoot = rs.getLong(8);
         Long rootId = rs.wasNull() ? null : rawRoot;
         Timestamp completedTs = rs.getTimestamp(10);
-        short rawProg = rs.getShort(12);
-        Integer progress = rs.wasNull() ? null : (int) rawProg;
         return new VardeAdmin.TaskSummary(
             rs.getLong(1),
             rs.getString(2),
@@ -576,9 +564,7 @@ final class AdminQueries {
             rootId,
             rs.getTimestamp(9).toInstant(),
             completedTs != null ? completedTs.toInstant() : null,
-            rs.getString(11),
-            progress,
-            rs.getString(13)
+            rs.getString(11)
         );
     }
 }

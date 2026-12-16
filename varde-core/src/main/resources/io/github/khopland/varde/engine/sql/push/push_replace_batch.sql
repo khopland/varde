@@ -14,8 +14,8 @@ items AS MATERIALIZED (
         CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
         COALESCE(u.ctype, 'bin')                                                            AS content_type,
         u.payload                                                                           AS payload,
-        COALESCE(u.hdrs, '{}'::jsonb)                                                       AS headers,
-        COALESCE(u.smeta, '{}'::jsonb)                                                      AS system_meta,
+        u.hdrs                                                                              AS headers,
+        u.smeta                                                                             AS system_meta,
         u.parent_id                                                                         AS parent_id,
         u.root_id                                                                           AS root_id,
         COALESCE(u.prio, 0::smallint)                                                       AS priority,
@@ -52,7 +52,7 @@ superseded AS (
     DELETE FROM varde.run_queue q
     WHERE q.ctid = ANY (ARRAY(SELECT sl.tid FROM superseded_lock sl))
       AND q.state IN (0, 2)
-    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.batch_id,
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
 ins_superseded AS (
@@ -65,7 +65,6 @@ ins_superseded AS (
     FROM superseded s
     WHERE (SELECT record_cancelled FROM ctx)
 ),
-%s,
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,

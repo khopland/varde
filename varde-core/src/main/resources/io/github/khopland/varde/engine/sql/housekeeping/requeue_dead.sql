@@ -2,18 +2,42 @@ WITH clk AS MATERIALIZED (
     SELECT (now() + (?::bigint * interval '1 microsecond'))             AS tx_now,
            (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS clock_now
 ),
-requeued AS (
-    UPDATE varde.run_queue q
-    SET state            = 0,
-        node_id          = NULL,
-        lease_requeues   = q.lease_requeues + 1,
-        progress         = NULL,
-        progress_message = NULL,
-        progress_at      = NULL
+requeue_in AS MATERIALIZED (
+    SELECT u.id, u.claims
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
+),
+cancelled AS (
+    DELETE FROM varde.run_queue q
+    USING requeue_in u
     WHERE q.task_id = u.id
       AND q.claims  = u.claims
       AND q.state   = 1
+      AND q.cancel_requested_at IS NOT NULL
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+),
+ins_cancelled AS (
+    INSERT INTO varde.task_outcome (
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        content_type, payload, headers, system_meta, parent_id, root_id
+    )
+    SELECT d.task_id, d.created_at, (SELECT c.tx_now FROM clk c),
+           d.topic_id, d.identifier, 2, d.claims, d.failures,
+           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
+    FROM cancelled d
+    JOIN varde.topic t ON t.id = d.topic_id
+    WHERE t.cancelled_retention_days > 0
+),
+requeued AS (
+    UPDATE varde.run_queue q
+    SET state          = 0,
+        node_id        = NULL,
+        lease_requeues = (q.lease_requeues + 1)::smallint
+    FROM requeue_in u
+    WHERE q.task_id = u.id
+      AND q.claims  = u.claims
+      AND q.state   = 1
+      AND q.cancel_requested_at IS NULL
     RETURNING q.task_id, q.topic_id
 ),
 crashed AS (
@@ -28,17 +52,16 @@ crashed_dl AS (
     INSERT INTO varde.dead_letter (
         task_id, topic_id, identifier, claims, failures,
         created_at, dead_at, content_type, payload, headers, system_meta, last_error,
-        parent_id, root_id, batch_id
+        parent_id, root_id
     )
     SELECT
         d.task_id, d.topic_id, d.identifier, d.claims, d.failures,
         d.created_at, (SELECT c.tx_now FROM clk c), d.content_type, d.payload, d.headers, d.system_meta,
         'Exceeded maximum claim limit (suspected crash loop)',
-        d.parent_id, d.root_id, d.batch_id
+        d.parent_id, d.root_id
     FROM crashed d
     RETURNING topic_id
 ),
-%s,
 stopped AS (
     UPDATE varde.node n
     SET stopped_at = c.clock_now
@@ -53,6 +76,8 @@ stopped AS (
                 SELECT r.task_id FROM requeued r
                 UNION ALL
                 SELECT x.task_id FROM crashed x
+                UNION ALL
+                SELECT z.task_id FROM cancelled z
             ))
       )
 )
@@ -61,4 +86,5 @@ SELECT
     ARRAY(
         SELECT r.topic_id FROM requeued r
         UNION SELECT d.topic_id FROM crashed_dl d
+        UNION SELECT z.topic_id FROM cancelled z
     )                                    AS woken

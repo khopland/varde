@@ -362,7 +362,6 @@ function renderQueue() {
     tr.appendChild(tdText(String(t.failures), t.failures > 0 ? 'bad' : ''));
     tr.appendChild(tdText(t.runAt, 'mono'));
     tr.appendChild(tdText(t.node || '', 'mono'));
-    tr.appendChild(tdText(t.progress === null ? '' : t.progress + '%'));
     const buttons = [];
     if (t.state === 'SCHEDULED') {
       buttons.push(actionButton('Run now', () => postAction('/api/tasks/' + t.taskId + '/run-now', 'Run now')));

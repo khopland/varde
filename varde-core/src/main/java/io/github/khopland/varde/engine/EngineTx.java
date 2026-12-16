@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.CommitHook;
@@ -20,13 +21,17 @@ final class EngineTx {
     // Transaction helpers (C1 rollback on Throwable, H3 allow commits during drain)
     // -----------------------------------------------------------------------
     <R> R inTransactionRetrying(DataSource ds, boolean allowDuringDrain, SqlWork<R> work) {
+        return inTransactionRetrying(ds, allowDuringDrain, true, work);
+    }
+
+    <R> R inTransactionRetrying(DataSource ds, boolean allowDuringDrain, boolean synchronousCommit, SqlWork<R> work) {
         long backoffMs = 25L;
         for (int attempt = 1; ; attempt++) {
             if (engine.healthReporter.isFenced() || engine.closed.get() || (!allowDuringDrain && engine.draining.get())) {
                 throw new VardeException("Aborted DB retry because node is fenced or closing");
             }
             try {
-                return inTransaction(ds, work);
+                return inTransaction(ds, synchronousCommit, work);
             } catch (VardeException e) {
                 if (attempt >= 4 || !TransientSql.isTransient(e) || engine.healthReporter.isFenced() || engine.closed.get()
                     || (!allowDuringDrain && engine.draining.get())) {
@@ -69,25 +74,33 @@ final class EngineTx {
     }
 
     void inTransactionVoidRetrying(DataSource ds, boolean allowDuringDrain, SqlAction action) {
-        inTransactionRetrying(ds, allowDuringDrain, conn -> {
+        inTransactionVoidRetrying(ds, allowDuringDrain, true, action);
+    }
+
+    void inTransactionVoidRetrying(DataSource ds, boolean allowDuringDrain, boolean synchronousCommit, SqlAction action) {
+        inTransactionRetrying(ds, allowDuringDrain, synchronousCommit, conn -> {
             action.run(conn);
             return Boolean.TRUE;
         });
     }
 
     void inTransactionVoid(DataSource ds, SqlAction action) {
-        inTransaction(ds, conn -> {
+        inTransaction(ds, true, conn -> {
             action.run(conn);
             return Boolean.TRUE;
         });
     }
 
     <R> R inTransaction(DataSource ds, SqlWork<R> work) {
+        return inTransaction(ds, true, work);
+    }
+
+    <R> R inTransaction(DataSource ds, boolean synchronousCommit, SqlWork<R> work) {
         boolean acquired = false;
         try {
             engine.dbInFlight.acquire();
             acquired = true;
-            return inTransactionDirect(ds, work);
+            return inTransactionDirect(ds, synchronousCommit, work);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new VardeException("Interrupted waiting for DB slot", e);
@@ -142,16 +155,25 @@ final class EngineTx {
         }
     }
 
+    <R> R inTransactionDirect(DataSource ds, SqlWork<R> work) {
+        return inTransactionDirect(ds, true, work);
+    }
+
     /**
      * C1 fix: catches {@link Throwable} (not just {@link SQLException}) so any {@link RuntimeException}
      * from a {@link CommitHook}, decoder, or observer rolls back cleanly BEFORE restoring autoCommit.
      */
-    <R> R inTransactionDirect(DataSource ds, SqlWork<R> work) {
+    <R> R inTransactionDirect(DataSource ds, boolean synchronousCommit, SqlWork<R> work) {
         try (Connection conn = ds.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             boolean committed = false;
             try {
+                if (!synchronousCommit) {
+                    try (Statement st = conn.createStatement()) {
+                        st.execute("SET LOCAL synchronous_commit = off");
+                    }
+                }
                 R result = work.run(conn);
                 conn.commit();
                 committed = true;

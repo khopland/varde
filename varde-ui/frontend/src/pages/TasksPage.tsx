@@ -283,18 +283,6 @@ export function TasksPage() {
                         <p className="truncate font-mono text-[11px] text-red-600 dark:text-red-400">
                           {t.lastError}
                         </p>
-                      ) : t.progress != null ? (
-                        <div className="flex items-center gap-2">
-                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-primary"
-                              style={{ width: `${Math.min(100, Math.max(0, t.progress))}%` }}
-                            />
-                          </div>
-                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                            {t.progress}%
-                          </span>
-                        </div>
                       ) : (
                         <span className="text-muted-foreground">—</span>
                       )}

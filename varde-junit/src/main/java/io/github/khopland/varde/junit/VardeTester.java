@@ -232,50 +232,6 @@ public final class VardeTester {
         }
     }
 
-    /**
-     * Runs every topic processed by these engines until fan-in batch {@code batchId}
-     * ({@link io.github.khopland.varde.Varde#pushBatch}) has finished and its released callback has
-     * run. Returns the finished batch. Fails if the batch is unknown or does not finish in 30 s.
-     */
-    public VardeAdmin.BatchInfo drainBatch(long batchId) {
-        return drainBatch(batchId, DEFAULT_TIMEOUT);
-    }
-
-    /** Like {@link #drainBatch(long)} with a custom real-time timeout. */
-    public VardeAdmin.BatchInfo drainBatch(long batchId, Duration timeout) {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        VardeAdmin admin = engines.getFirst().admin();
-        while (true) {
-            VardeAdmin.BatchInfo info = admin.batch(batchId)
-                .orElseThrow(() -> new AssertionError("Unknown batch " + batchId));
-            if (info.isFinished() && !callbackQueued(admin, info)) {
-                return info;
-            }
-            if (System.nanoTime() > deadline) {
-                throw new AssertionError("Timed out draining batch " + batchId + ": " + info);
-            }
-            Set<String> topics = new java.util.LinkedHashSet<>();
-            for (VardeEngine engine : engines) {
-                topics.addAll(engine.processingTopicNames());
-            }
-            for (String topic : topics) {
-                long remaining = Math.max(1L, deadline - System.nanoTime());
-                drain(TopicRef.of(topic, Object.class), Duration.ofNanos(remaining));
-            }
-            sleepQuietly(5);
-        }
-    }
-
-    private static boolean callbackQueued(VardeAdmin admin, VardeAdmin.BatchInfo info) {
-        Long callback = info.callbackTaskId();
-        if (callback == null) {
-            return false;
-        }
-        return admin.find(callback)
-            .map(t -> t.completedAt() == null && !"dead_letter".equals(t.state()))
-            .orElse(false);
-    }
-
     /** Drains only {@code topic}, holding all other topics back in memory so downstream pushes remain queued. */
     public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic) {
         return drainOnly(topic, DEFAULT_TIMEOUT);

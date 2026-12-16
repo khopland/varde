@@ -31,7 +31,6 @@ import static org.assertj.core.api.Assertions.assertThat;
     properties = {
         "varde.heartbeat-interval=250ms",
         "varde.node-lease=2s",
-        "varde.manage-partitions=false",
         "varde.dedicated-heartbeat-pool=true",
         "varde.ui.enabled=true",
         "varde.ui.port=0",

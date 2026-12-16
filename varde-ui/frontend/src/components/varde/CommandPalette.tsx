@@ -109,7 +109,7 @@ export function CommandPalette() {
                 className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-accent"
               >
                 <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>DAGs &amp; batches</span>
+                <span>Task lineage</span>
               </Command.Item>
               {capabilities?.flows && (
                 <Command.Item

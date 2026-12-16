@@ -28,9 +28,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Verifies Phase 1 resilience properties:
  * - dedicated heartbeatDataSource prevents self-fencing under worker pool saturation
  * - expired node self-fences promptly
- * - long-running reportProgress() and cooperative cancel_requested_at delivery via nodeTick
+ * - long-running cooperative cancel_requested_at delivery via nodeTick
  * - retry clears stale cancel_requested_at
- * - DETACH PARTITION CONCURRENTLY drops expired partitions while protecting live run_queue bodies
+ * - plain task_outcome retention purging drops expired rows while protecting live run_queue bodies
  */
 class VardeResilienceAndLongRunningTest {
 
@@ -51,7 +51,6 @@ class VardeResilienceAndLongRunningTest {
         .heartbeatInterval(Duration.ofMillis(100))
         .nodeLease(Duration.ofSeconds(2))
         .topic(LONG_JOB, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
-            task.reportProgress(42, "halfway");
             jobStarted.countDown();
             long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
             while (System.nanoTime() < deadline && !task.isCancelRequested()) {
@@ -87,7 +86,6 @@ class VardeResilienceAndLongRunningTest {
             Varde engine = Varde.builder(saturatedWorkerPool)
                 .heartbeatDataSource(dedicatedHeartbeatPool)
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .heartbeatInterval(Duration.ofMillis(150))
                 .nodeLease(Duration.ofSeconds(1))
@@ -123,31 +121,9 @@ class VardeResilienceAndLongRunningTest {
     }
 
     @Test
-    void longRunningTaskFlushesProgressAndReceivesCooperativeCancel() throws Exception {
+    void longRunningTaskReceivesCooperativeCancel() throws Exception {
         PushResult res = ext.varde().push(TaskDraft.of(LONG_JOB, "job-1", "payload"));
         assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
-
-        // Wait for nodeTick to flush progress=42, 'halfway' to Postgres
-        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        int observedPct = -1;
-        String observedMsg = null;
-        while (System.nanoTime() < deadline && observedPct != 42) {
-            try (Connection conn = ext.dataSource().getConnection();
-                 PreparedStatement ps = conn.prepareStatement("SELECT progress, progress_message FROM varde.run_queue WHERE task_id = ?")) {
-                ps.setLong(1, res.taskId());
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        observedPct = rs.getInt(1);
-                        observedMsg = rs.getString(2);
-                    }
-                }
-            }
-            if (observedPct != 42) {
-                Thread.sleep(20);
-            }
-        }
-        assertThat(observedPct).isEqualTo(42);
-        assertThat(observedMsg).isEqualTo("halfway");
 
         // Request cancellation while running -> delivered on next nodeTick
         assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
@@ -172,25 +148,34 @@ class VardeResilienceAndLongRunningTest {
     }
 
     @Test
-    void concurrentPartitionDetachDropsExpiredOutcomePartitions() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            st.execute("CREATE TABLE varde.task_outcome_20200101 PARTITION OF varde.task_outcome "
-                + "FOR VALUES FROM ('2020-01-01 00:00:00+00') TO ('2020-01-02 00:00:00+00')");
+    void purgeExpiredOutcomesDeletesOldRowsFromPlainTable() throws Exception {
+        short topicId;
+        try (Connection conn = ext.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
+            ps.setString(1, LONG_JOB.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                topicId = rs.getShort(1);
+            }
+        }
+        try (Connection conn = ext.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 INSERT INTO varde.task_outcome (
+                     task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload
+                 ) VALUES (999999, '2020-01-01 00:00:00+00', '2020-01-01 00:01:00+00', ?, 'old', 2, 1, 0, 'text', '\\x61'::bytea)
+                 """)) {
+            ps.setShort(1, topicId);
+            ps.executeUpdate();
         }
 
         VardeEngine engine = (VardeEngine) ext.varde();
-        int dropped = engine.maintainPartitionsOnce();
-        assertThat(dropped).isEqualTo(1);
+        int purged = engine.purgeExpiredOutcomesOnce();
+        assertThat(purged).isGreaterThanOrEqualTo(1);
 
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            assertThat(tableExists(st, "varde.task_outcome_20200101")).isFalse();
-        }
-    }
-
-    private static boolean tableExists(Statement st, String regclass) throws Exception {
-        try (ResultSet rs = st.executeQuery("SELECT to_regclass('" + regclass + "') IS NOT NULL")) {
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM varde.task_outcome WHERE task_id = 999999")) {
             rs.next();
-            return rs.getBoolean(1);
+            assertThat(rs.getInt(1)).isZero();
         }
     }
 }

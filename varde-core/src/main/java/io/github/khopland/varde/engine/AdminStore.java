@@ -41,7 +41,7 @@ final class AdminStore {
         List<Object> params = new ArrayList<>();
         // An active task that already has a cancel request is not re-selected, so a bulk loop terminates
         String targetSql = target.queueSql(conn, "NOT (q.state = 1 AND q.cancel_requested_at IS NOT NULL)", List.of(), params);
-        String sql = Sql.load("admin/cancel_tasks").formatted(targetSql, BatchSql.track("del", BatchSql.CANCELLED));
+        String sql = Sql.load("admin/cancel_tasks").formatted(targetSql);
         params.add(ts);
         params.add(ts);
         return executeTopicEffect(conn, sql, params);
@@ -54,7 +54,7 @@ final class AdminStore {
      */
     int cancelPending(Connection conn, short topicId, String identifier) throws SQLException {
         Instant now = clock.txNow(conn);
-        String sql = Sql.load("admin/cancel_pending").formatted(BatchSql.track("del", BatchSql.CANCELLED));
+        String sql = Sql.load("admin/cancel_pending");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setShort(1, topicId);
             ps.setString(2, identifier);
@@ -78,7 +78,7 @@ final class AdminStore {
         Timestamp ts = Timestamp.from(clock.txNow(conn));
         List<Object> params = new ArrayList<>();
         String targetSql = target.deadLetterSql(conn, params);
-        String sql = Sql.load("admin/revive_dead_letters").formatted(targetSql, BatchSql.deadLetterMoved("del", true));
+        String sql = Sql.load("admin/revive_dead_letters").formatted(targetSql);
         params.add(ts);
         params.add(ts);
         return executeTopicEffect(conn, sql, params);
@@ -92,7 +92,7 @@ final class AdminStore {
         byte @Nullable [] payload
     ) throws SQLException {
         Instant now = clock.txNow(conn);
-        String deleteSql = Sql.load("admin/revive_edited_delete_dead").formatted(BatchSql.deadLetterMoved("del", true));
+        String deleteSql = Sql.load("admin/revive_edited_delete_dead");
         RevivedRow row;
         try (PreparedStatement ps = conn.prepareStatement(deleteSql)) {
             ps.setLong(1, taskId);
@@ -126,18 +126,25 @@ final class AdminStore {
             ps.setString(4, row.identifier());
             ps.setString(5, row.identifier());
             ps.setTimestamp(6, ts);
-            setNullableLong(ps, 7, row.batchId());
-            ps.setString(8, contentType);
+            ps.setString(7, contentType);
             if (payload != null) {
-                ps.setBytes(9, payload);
+                ps.setBytes(8, payload);
             } else {
-                ps.setNull(9, Types.BINARY);
+                ps.setNull(8, Types.BINARY);
             }
-            ps.setString(10, row.headersJson());
-            ps.setString(11, row.systemMetaJson());
-            ps.setLong(12, row.taskId());
-            setNullableLong(ps, 13, row.parentId());
-            setNullableLong(ps, 14, row.rootId());
+            if (row.headersJson() != null) {
+                ps.setString(9, row.headersJson());
+            } else {
+                ps.setNull(9, Types.VARCHAR);
+            }
+            if (row.systemMetaJson() != null) {
+                ps.setString(10, row.systemMetaJson());
+            } else {
+                ps.setNull(10, Types.VARCHAR);
+            }
+            ps.setLong(11, row.taskId());
+            setNullableLong(ps, 12, row.parentId());
+            setNullableLong(ps, 13, row.rootId());
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
@@ -152,7 +159,7 @@ final class AdminStore {
         Timestamp ts = Timestamp.from(clock.txNow(conn));
         List<Object> params = new ArrayList<>();
         String targetSql = target.deadLetterSql(conn, params);
-        String sql = Sql.load("admin/discard_dead_letters").formatted(targetSql, BatchSql.deadLetterMoved("del", false));
+        String sql = Sql.load("admin/discard_dead_letters").formatted(targetSql);
         params.add(ts);
         return executeTopicEffect(conn, sql, params);
     }
@@ -458,21 +465,16 @@ final class AdminStore {
         Long parentId = rs.wasNull() ? null : rawParent;
         long rawRoot = rs.getLong(9);
         Long rootId = rs.wasNull() ? null : rawRoot;
-        long rawBatch = rs.getLong(10);
-        Long batchId = rs.wasNull() ? null : rawBatch;
-        String headers = rs.getString(6);
-        String systemMeta = rs.getString(7);
         return new RevivedRow(
             rs.getLong(1),
             rs.getShort(2),
             rs.getString(3),
             rs.getString(4),
             rs.getBytes(5),
-            headers != null ? headers : "{}",
-            systemMeta != null ? systemMeta : "{}",
+            rs.getString(6),
+            rs.getString(7),
             parentId,
-            rootId,
-            batchId
+            rootId
         );
     }
 
@@ -491,10 +493,9 @@ final class AdminStore {
         String identifier,
         String contentType,
         byte @Nullable [] payload,
-        String headersJson,
-        String systemMetaJson,
+        @Nullable String headersJson,
+        @Nullable String systemMetaJson,
         @Nullable Long parentId,
-        @Nullable Long rootId,
-        @Nullable Long batchId
+        @Nullable Long rootId
     ) {}
 }

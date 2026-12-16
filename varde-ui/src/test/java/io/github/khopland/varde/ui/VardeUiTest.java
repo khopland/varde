@@ -434,23 +434,6 @@ class VardeUiTest {
                 .contains("\"priority\":0")
                 .contains("\"runAt\":\"");
 
-            // Batch detail returns batch summary and real children (and child task detail includes batchId)
-            var batchRes = ext.varde().pushBatch(io.github.khopland.varde.BatchDraft.builder()
-                .add(TaskDraft.builder(UI_TOPIC, "batch-child-1").payload("c1").delay(Duration.ofHours(1)).priority(7).build())
-                .add(TaskDraft.builder(UI_TOPIC, "batch-child-2").payload("c2").delay(Duration.ofHours(1)).build())
-                .build());
-            HttpResponse<String> batchDetail = get(client, base + "/api/batches/" + batchRes.batchId());
-            assertThat(batchDetail.statusCode()).isEqualTo(200);
-            assertThat(batchDetail.body())
-                .contains("\"batchId\":" + batchRes.batchId())
-                .contains("\"identifier\":\"batch-child-1\"")
-                .contains("\"identifier\":\"batch-child-2\"");
-            HttpResponse<String> childDetail = get(client, base + "/api/tasks/" + batchRes.children().getFirst().taskId());
-            assertThat(childDetail.statusCode()).isEqualTo(200);
-            assertThat(childDetail.body())
-                .contains("\"batchId\":" + batchRes.batchId())
-                .contains("\"priority\":7");
-
             // Task lineage returns at least the task itself
             HttpResponse<String> lineage = get(client, base + "/api/tasks/" + pushed.taskId() + "/lineage");
             assertThat(lineage.statusCode()).isEqualTo(200);
@@ -471,10 +454,9 @@ class VardeUiTest {
             assertThat(post(client, base + "/api/topics/" + encodedTopic + "/rate-limit/clear").statusCode())
                 .isEqualTo(200);
 
-            // Index stats, snapshots, batches, and optional module lists return 200 JSON arrays
+            // Index stats, snapshots, and optional module lists return 200 JSON arrays
             assertThat(get(client, base + "/api/index-stats").statusCode()).isEqualTo(200);
             assertThat(get(client, base + "/api/snapshots").statusCode()).isEqualTo(200);
-            assertThat(get(client, base + "/api/batches").statusCode()).isEqualTo(200);
             assertThat(get(client, base + "/api/flows").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/feeds").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/schedules").body()).isEqualTo("[]");

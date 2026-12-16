@@ -1,7 +1,5 @@
 import type {
   AttemptSummary,
-  BatchDetail,
-  BatchSummary,
   BulkAction,
   BulkPreview,
   Capabilities,
@@ -31,7 +29,6 @@ export const fixtureCapabilities: Capabilities = {
   flowAdmin: true,
   feeds: true,
   schedules: true,
-  batches: true,
   canMutate: true,
 };
 
@@ -51,11 +48,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: null,
     rootId: 1001,
     lastError: null,
-    progress: 100,
-    progressMessage: 'Order validated and fanned out',
     payload: JSON.stringify({ orderId: 'ORD-88412', customerId: 'cust_901', totalNok: 14950, items: 4 }),
     headers: JSON.stringify({ traceId: 'tr-991a7c', source: 'checkout-api' }),
-    batchId: null,
     checkpoints: { validated: 'true', fanoutCount: '3' },
   },
   {
@@ -73,11 +67,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: 1001,
     rootId: 1001,
     lastError: null,
-    progress: 100,
-    progressMessage: 'Captured via Vipps',
     payload: JSON.stringify({ orderId: 'ORD-88412', amountNok: 14950, provider: 'vipps' }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    batchId: 42,
     checkpoints: { authRef: 'vp_772189' },
   },
   {
@@ -95,11 +86,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: 1001,
     rootId: 1001,
     lastError: 'Temporary lock timeout on warehouse_oslo_02',
-    progress: 65,
-    progressMessage: 'Reserving SKU 3 of 4',
     payload: JSON.stringify({ orderId: 'ORD-88412', warehouse: 'oslo-02', skus: ['SKU-11', 'SKU-24', 'SKU-90', 'SKU-99'] }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    batchId: 42,
     checkpoints: { reserved: 'SKU-11,SKU-24' },
   },
   {
@@ -117,11 +105,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: 1001,
     rootId: 1001,
     lastError: 'HTTP 503 from carrier-gateway.bring.no (timeout after 5000ms)',
-    progress: 20,
-    progressMessage: 'Waiting for retry backoff',
     payload: JSON.stringify({ orderId: 'ORD-88412', postalCode: '0150', weightGrams: 2400 }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    batchId: 42,
     checkpoints: {},
   },
   {
@@ -139,11 +124,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: 1002,
     rootId: 1001,
     lastError: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
-    progress: null,
-    progressMessage: null,
     payload: JSON.stringify({ orderId: 'ORD-88390', orgNumber: '999888777', locale: 'nb-NO' }),
     headers: JSON.stringify({ traceId: 'tr-782b1d' }),
-    batchId: null,
     checkpoints: {},
   },
   {
@@ -161,11 +143,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: 1002,
     rootId: 1001,
     lastError: null,
-    progress: null,
-    progressMessage: null,
     payload: JSON.stringify({ template: 'payment-receipt', to: 'ops@example.org', orderId: 'ORD-88412' }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    batchId: null,
     checkpoints: {},
   },
   {
@@ -183,11 +162,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: null,
     rootId: 1007,
     lastError: 'Balance mismatch: expected 418920.00 NOK, actual 418915.50 NOK (delta -4.50)',
-    progress: 88,
-    progressMessage: 'Failed at settlement batch #91',
     payload: JSON.stringify({ date: '2026-04-20', currency: 'NOK', account: '1920-clearing' }),
     headers: JSON.stringify({ traceId: 'tr-510f0a' }),
-    batchId: null,
     checkpoints: { lastBatch: '90' },
   },
   {
@@ -205,11 +181,8 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: null,
     rootId: 1008,
     lastError: null,
-    progress: null,
-    progressMessage: null,
     payload: JSON.stringify({ template: 'daily-digest', to: 'team@example.org' }),
     headers: null,
-    batchId: null,
     checkpoints: {},
   },
 ];
@@ -256,33 +229,6 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
 const fixtureRateLimits: RateLimitEntry[] = [
   { topic: 'shipping.quote', ratePerSec: 25, burst: 50, tokens: 18.4, refilledAt: iso(-1) },
   { topic: 'notifications.email', ratePerSec: 100, burst: 250, tokens: 248.0, refilledAt: iso(-1) },
-];
-
-const fixtureBatches: BatchSummary[] = [
-  {
-    id: 42,
-    callbackTopic: 'orders.fulfill',
-    callbackPayload: JSON.stringify({ orderId: 'ORD-88412' }),
-    callbackTaskId: null,
-    total: 3,
-    completed: 1,
-    failed: 0,
-    state: 'OPEN',
-    createdAt: iso(-174),
-    completedAt: null,
-  },
-  {
-    id: 41,
-    callbackTopic: 'reports.compile',
-    callbackPayload: JSON.stringify({ month: '2026-03' }),
-    callbackTaskId: 998,
-    total: 12,
-    completed: 12,
-    failed: 0,
-    state: 'COMPLETED',
-    createdAt: iso(-3600),
-    completedAt: iso(-3520),
-  },
 ];
 
 const fixtureFlows: FlowRunDetail[] = [
@@ -584,16 +530,6 @@ export function getFixtureIndexStats(): IndexStats[] {
 
 export function getFixtureRateLimits(): RateLimitEntry[] {
   return fixtureRateLimits;
-}
-
-export function getFixtureBatches(): BatchSummary[] {
-  return fixtureBatches;
-}
-
-export function getFixtureBatchDetail(id: number): BatchDetail | null {
-  const batch = fixtureBatches.find((b) => b.id === id);
-  if (!batch) return null;
-  return { batch, children: fixtureTasksData.filter((t) => t.batchId === id) };
 }
 
 export function getFixtureFlowCounts(): FlowWorkflowCounts[] {

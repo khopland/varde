@@ -52,12 +52,11 @@ class CrossNodeAdminWakeUpTest {
         db = EmbeddedVardePostgres.createDatabase();
         worker = Varde.builder(db.dataSource())
             .migrateSchema(false)
-            .managePartitions(false)
             .defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
             .nodeName("worker")
             .heartbeatInterval(Duration.ofMillis(200))
             .nodeLease(Duration.ofSeconds(2))
-            .topic(BLOCKED, slowPoll().ordering(Ordering.SINGULAR).blockLaneOnDeadLetter(true).build(), task -> {
+            .topic(BLOCKED, slowPoll().ordering(Ordering.SINGULAR).build(), task -> {
                 if ("poison".equals(task.payload())) {
                     return Decision.deadLetter(new IllegalStateException("poison"));
                 }
@@ -85,7 +84,6 @@ class CrossNodeAdminWakeUpTest {
 
         adminNode = Varde.builder(db.dataSource())
             .migrateSchema(false)
-            .managePartitions(false)
             .nodeName("admin")
             .processingEnabled(false)
             .build();
@@ -114,18 +112,14 @@ class CrossNodeAdminWakeUpTest {
     }
 
     @Test
-    void discardOnAdminNodeUnblocksSingularLaneOnWorkerNode() {
+    void discardOnAdminNodeRecordsDiscardedOutcome() {
         PushResult poison = adminNode.push(TaskDraft.of(BLOCKED, "lane-1", "poison"));
         adminNode.push(TaskDraft.of(BLOCKED, "lane-1", "after-poison"));
         awaitTrue(() -> !worker.admin().deadLetters(BLOCKED, 5).isEmpty());
-        // The worker has gone back to its 30 s poll with after-poison blocked behind the dead letter
-        sleep(300);
-        assertThat(blockedHandled).isEmpty();
+        awaitTrue(() -> blockedHandled.contains("after-poison"));
 
         assertThat(adminNode.admin().discardDeadLetters(poison.taskId())).isEqualTo(1);
 
-        awaitTrue(() -> blockedHandled.contains("after-poison"));
-        // The handler records "after-poison" before its completion commits, so wait for the outcome row
         awaitTrue(() -> worker.admin().recentOutcomes(BLOCKED.name(), 10).stream()
             .anyMatch(t -> t.outcome() == VardeAdmin.Outcome.SUCCEEDED));
         assertThat(worker.admin().recentOutcomes(BLOCKED.name(), 10))
@@ -216,7 +210,6 @@ class CrossNodeAdminWakeUpTest {
         try (EmbeddedVardePostgres.TestDatabase localDb = EmbeddedVardePostgres.createDatabase()) {
             Varde localWorker = Varde.builder(localDb.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .nodeName("ttl-worker")
                 .topic(ttlSingular, TopicOptions.builder()
                     .concurrency(1)
@@ -235,7 +228,6 @@ class CrossNodeAdminWakeUpTest {
             localWorker.start();
             Varde localAdmin = Varde.builder(localDb.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .nodeName("ttl-admin")
                 .processingEnabled(false)
                 .build();
@@ -282,7 +274,6 @@ class CrossNodeAdminWakeUpTest {
         }
         Varde scheduler = Varde.builder(db.dataSource())
             .migrateSchema(false)
-            .managePartitions(false)
             .processingEnabled(false)
             .build();
         scheduler.start();

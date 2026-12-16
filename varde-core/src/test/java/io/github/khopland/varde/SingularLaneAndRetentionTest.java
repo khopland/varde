@@ -165,9 +165,8 @@ class SingularLaneAndRetentionTest {
     }
 
     @Test
-    void shortRetentionTopicIsPurgedRowByRowWhileLongerTopicsAreKept() throws SQLException {
+    void expiredOutcomesArePurgedByTopicRetentionWhileLongerTopicsAreKept() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            PROTOCOL.ensurePartitions(conn, PROTOCOL.dbNow(conn), 5, 2);
             short shortTopic = ensureTopic(conn, "retain-1d", Ordering.FIFO, 1);
             short longTopic = ensureTopic(conn, "retain-30d", Ordering.FIFO, 30);
 
@@ -175,7 +174,7 @@ class SingularLaneAndRetentionTest {
             long shortNew = insertFinished(conn, shortTopic, "1 hour", "1 hour");
             long longOld = insertFinished(conn, longTopic, "3 days", "3 days");
 
-            int purged = PROTOCOL.purgeShortRetention(conn, 1000);
+            int purged = PROTOCOL.purgeExpiredOutcomes(conn, 1000);
             assertThat(purged).isGreaterThanOrEqualTo(1);
             assertThat(outcomeExists(conn, shortOld)).isFalse();
             assertThat(outcomeExists(conn, shortNew)).isTrue();
@@ -184,21 +183,17 @@ class SingularLaneAndRetentionTest {
     }
 
     @Test
-    void outcomePartitionIsKeptInsideRetentionWindowAndDroppedOncePastHorizon() throws SQLException {
+    void outcomeRetentionMeasuresCompletedAtRatherThanCreatedAt() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            PROTOCOL.ensurePartitions(conn, PROTOCOL.dbNow(conn), 60, 2);
             short topic = ensureTopic(conn, "retain-replay", Ordering.FIFO, 7);
 
-            // Created 50 days ago, finished an hour ago: stored in today's outcome partition, stays replayable
-            long id = insertFinished(conn, topic, "50 days", "1 hour");
-            String todayOutcome = outcomePartitionDaysAgo(conn, 0);
-            String expiredOutcome = outcomePartitionDaysAgo(conn, 50);
+            // Created 50 days ago, finished an hour ago: completed_at is inside the 7-day window, stays replayable
+            long recent = insertFinished(conn, topic, "50 days", "1 hour");
+            long expired = insertFinished(conn, topic, "50 days", "10 days");
 
-            List<String> expired = PROTOCOL.findExpiredPartitions(conn, 1).stream()
-                .map(PostgresProtocol.ExpiredPartition::partitionRel)
-                .toList();
-            assertThat(expired).contains(expiredOutcome).doesNotContain(todayOutcome);
-            assertThat(outcomeExists(conn, id)).isTrue();
+            assertThat(PROTOCOL.purgeExpiredOutcomes(conn, 1000)).isGreaterThanOrEqualTo(1);
+            assertThat(outcomeExists(conn, recent)).isTrue();
+            assertThat(outcomeExists(conn, expired)).isFalse();
         }
     }
 
@@ -302,17 +297,6 @@ class SingularLaneAndRetentionTest {
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getBoolean(1);
-            }
-        }
-    }
-
-    private static String outcomePartitionDaysAgo(Connection conn, int days) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT 'task_outcome_' || to_char((now() AT TIME ZONE 'UTC')::date - ?, 'YYYYMMDD')")) {
-            ps.setInt(1, days);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getString(1);
             }
         }
     }

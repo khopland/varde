@@ -5,7 +5,6 @@ WITH ts AS (
 ctx AS (
     SELECT
         t.ordering,
-        t.block_lane_on_dead_letter,
         (t.succeeded_retention_days = 0) AS no_outcome,
         (t.paused_at IS NULL AND EXISTS (
             SELECT 1 FROM varde.node n
@@ -27,7 +26,7 @@ uniq AS (
     FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
 ),
 locked AS MATERIALIZED (
-    SELECT q.ctid AS tid, q.batch_id
+    SELECT q.ctid AS tid
     FROM uniq u
     JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
     WHERE q.node_id = ?
@@ -36,10 +35,7 @@ locked AS MATERIALIZED (
     FOR UPDATE OF q
 ),
 lean_check AS (
-    SELECT (
-        COALESCE((SELECT c.no_outcome FROM ctx c), false)
-        AND NOT EXISTS (SELECT 1 FROM locked l WHERE l.batch_id IS NOT NULL)
-    ) AS lean_ok
+    SELECT COALESCE((SELECT c.no_outcome FROM ctx c), false) AS lean_ok
 ),
 del AS (
     DELETE FROM varde.run_queue q
@@ -87,7 +83,6 @@ upd_shards AS (
 SELECT
     ds.done_count,
     c.ordering,
-    c.block_lane_on_dead_letter,
     c.can_claim,
     ts.tx_now,
     COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,

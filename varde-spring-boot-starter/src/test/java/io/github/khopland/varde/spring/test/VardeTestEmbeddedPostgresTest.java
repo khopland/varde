@@ -100,7 +100,6 @@ class VardeTestEmbeddedPostgresTest {
     void embeddedPostgresAndFastTestDefaultsAreApplied() {
         assertThat(context.containsBean("vardeTestDatabase")).isTrue();
         assertThat(context.getBean(EmbeddedVardePostgres.TestDatabase.class).dataSource()).isSameAs(dataSource);
-        assertThat(properties.isManagePartitions()).isFalse();
         assertThat(properties.getHeartbeatInterval()).isEqualTo(Duration.ofMillis(200));
         assertThat(properties.getNodeLease()).isEqualTo(Duration.ofSeconds(2));
         assertThat(tester.hasMovableClock()).isTrue();

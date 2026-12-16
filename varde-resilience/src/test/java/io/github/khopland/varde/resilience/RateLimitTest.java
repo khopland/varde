@@ -378,11 +378,11 @@ class RateLimitTest {
             awaitLiveNodes(1);
 
             // a push-only node does not register, so it does not take a share
-            try (Varde pushOnly = Varde.builder(ext.dataSource()).migrateSchema(false).managePartitions(false)
+            try (Varde pushOnly = Varde.builder(ext.dataSource()).migrateSchema(false)
                 .processingEnabled(false).build()) {
                 pushOnly.start();
                 Varde second = Varde.builder(ext.dataSource()).nodeName("second").migrateSchema(false)
-                    .managePartitions(false).topic(other, TopicOptions.builder().build(), _ -> Decision.success()).build();
+                    .topic(other, TopicOptions.builder().build(), _ -> Decision.success()).build();
                 second.start();
                 try {
                     awaitLiveNodes(2);

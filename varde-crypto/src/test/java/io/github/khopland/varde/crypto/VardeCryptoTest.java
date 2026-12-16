@@ -58,7 +58,6 @@ class VardeCryptoTest {
 
             Varde varde = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .heartbeatInterval(Duration.ofMillis(100))
                 .nodeLease(Duration.ofSeconds(2))
                 .topic(VardeCrypto.wireTopic(CUSTOMER_TOPIC), TopicOptions.builder()
@@ -137,7 +136,7 @@ class VardeCryptoTest {
                     int rows = 0;
                     while (System.nanoTime() < outcomeDeadline) {
                         rows = 0;
-                        try (ResultSet rs = st.executeQuery("SELECT identifier, encode(payload, 'escape'), headers::text FROM varde.task_outcome")) {
+                        try (ResultSet rs = st.executeQuery("SELECT identifier, encode(payload, 'escape'), COALESCE(headers::text, '{}') FROM varde.task_outcome")) {
                             while (rs.next()) {
                                 rows++;
                                 assertThat(rs.getString(1)).startsWith("tok:").doesNotContain("11223344556");
@@ -276,7 +275,6 @@ class VardeCryptoTest {
 
             Varde varde = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .managePartitions(false)
                 .defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
                 .heartbeatInterval(Duration.ofMillis(100))
                 .nodeLease(Duration.ofSeconds(2))
@@ -338,15 +336,14 @@ class VardeCryptoTest {
     }
 
     @Test
-    void scrubsFilteredReasonsProgressMessagesNullBatchResultsAndRetriesTransientKeyErrors() throws Exception {
+    void scrubsFilteredReasonsNullBatchResultsAndRetriesTransientKeyErrors() throws Exception {
         TopicRef<String> filteredTopic = TopicRef.of("customer-filtered", String.class);
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             PostgresKeyStore keyStore = new PostgresKeyStore(db.dataSource(), KeyWrapper.aesGcm(KEK_1), SUBJECT_HASH_KEY);
             PostgresKeyStore.migrate(db.dataSource());
             VardeCrypto crypto = new VardeCrypto(keyStore, PayloadCodecs.builtIn());
 
-            // 1) Decision.filtered reason is redacted so PII never reaches task_outcome.last_error,
-            //    and DecryptedView.reportProgress omits free-form messages.
+            // 1) Decision.filtered reason is redacted so PII never reaches task_outcome.last_error.
             var singleHandler = crypto.decryptingHandler(filteredTopic, task ->
                 Decision.filtered("Customer 11223344556 Jane Doe inactive"));
             TaskDraft<byte[]> draft = crypto.encryptDraft(filteredTopic, "subj-1", "11223344556", "hello", Map.of());
@@ -355,11 +352,9 @@ class VardeCryptoTest {
             assertThat(filteredDecision).isInstanceOfSatisfying(Decision.Filtered.class, f ->
                 assertThat(f.reason()).isEqualTo("Redacted"));
 
-            var batchProgressAndFilter = crypto.decryptingBatchHandler(filteredTopic, batch -> {
-                batch.getFirst().reportProgress(50, "Processing Jane Doe 11223344556");
-                return Map.of(batch.getFirst().id(), Decision.filtered("Skip 11223344556"));
-            });
-            Map<Long, Decision> batchOut = batchProgressAndFilter.handle(List.of(wire));
+            var batchFilter = crypto.decryptingBatchHandler(filteredTopic, batch ->
+                Map.of(batch.getFirst().id(), Decision.filtered("Skip 11223344556")));
+            Map<Long, Decision> batchOut = batchFilter.handle(List.of(wire));
             assertThat(batchOut.get(wire.id())).isInstanceOfSatisfying(Decision.Filtered.class, f ->
                 assertThat(f.reason()).isEqualTo("Redacted"));
 

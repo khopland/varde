@@ -314,22 +314,6 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, UiJson.nodes(varde.admin().nodes()));
             return true;
         }
-        if ("/api/batches".equals(path)) {
-            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.batches(UiQueries.listBatches(dataSource, limit)));
-            return true;
-        }
-        if (path.startsWith("/api/batches/") && path.indexOf('/', "/api/batches/".length()) < 0) {
-            long batchId = parseId(path.substring("/api/batches/".length()));
-            UiQueries.BatchSummaryRow batch = UiQueries.findBatch(dataSource, batchId);
-            if (batch == null) {
-                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
-                return true;
-            }
-            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 200);
-            UiHttp.sendJson(ex, 200, UiJson.batchDetail(batch, UiQueries.listBatchChildren(dataSource, batchId, limit)));
-            return true;
-        }
         if ("/api/flows/counts".equals(path)) {
             UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
             if (!caps.flow()) {

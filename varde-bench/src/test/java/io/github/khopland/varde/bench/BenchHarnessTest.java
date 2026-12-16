@@ -30,7 +30,7 @@ class BenchHarnessTest {
 
         JsonNode summary = BenchJson.read(out.resolve("summary.json"));
         assertThat(summary.get("scenario").asString()).isEqualTo("cost");
-        assertThat(summary.get("phases")).hasSize(5);
+        assertThat(summary.get("phases")).hasSize(4);
         for (JsonNode phase : summary.get("phases")) {
             assertThat(phase.get("executed").asLong()).as(phase.get("name").asString()).isEqualTo(phase.get("enqueued").asLong());
             assertThat(phase.get("drain").get("roundTrips").asLong()).isPositive();

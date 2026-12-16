@@ -6,7 +6,6 @@ WITH rq AS (
                WHEN 0 THEN 'ready'
                WHEN 1 THEN 'active'
                WHEN 2 THEN 'scheduled'
-               WHEN 3 THEN 'held'
                ELSE 'unknown'
            END AS state,
            q.claims,
@@ -15,9 +14,7 @@ WITH rq AS (
            q.root_id,
            q.created_at,
            NULL::timestamptz AS completed_at,
-           NULL::text AS last_error,
-           CASE WHEN q.state = 1 THEN q.progress END AS progress,
-           CASE WHEN q.state = 1 THEN q.progress_message END AS progress_message
+           NULL::text AS last_error
     FROM varde.run_queue q
     JOIN varde.topic tp ON tp.id = q.topic_id
     WHERE q.identifier = ?
@@ -35,9 +32,7 @@ dl AS (
            d.root_id,
            d.created_at,
            d.dead_at AS completed_at,
-           d.last_error,
-           NULL::smallint AS progress,
-           NULL::text AS progress_message
+           d.last_error
     FROM varde.topic tp
     CROSS JOIN LATERAL (
         SELECT dl.task_id, dl.identifier, dl.claims, dl.failures,
@@ -68,9 +63,7 @@ oc AS (
            o.root_id,
            o.created_at,
            o.completed_at,
-           o.last_error,
-           NULL::smallint AS progress,
-           NULL::text AS progress_message
+           o.last_error
     FROM varde.topic tp
     CROSS JOIN LATERAL (
         SELECT oc.task_id, oc.identifier, oc.outcome, oc.claims, oc.failures,

@@ -63,7 +63,6 @@ class VardeProductionConfigAndObservabilityTest {
             .withBean(DataSource.class, db::dataSource)
             .withPropertyValues(
                 "varde.migrate-schema=false",
-                "varde.manage-partitions=false",
                 "varde.heartbeat-interval=100ms",
                 "varde.node-lease=1s"
             );

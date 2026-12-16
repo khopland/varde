@@ -58,13 +58,13 @@ final class TaskFailer {
     static final String SQL_FAIL_APPLY_RETRIES = "WITH " + ERR_CTES + Sql.load("fail/fail_apply_retries");
 
     /** RTT 2 fast path for dead-letter-only fail batches. */
-    static final String SQL_FAIL_APPLY_DEAD_LETTERS = "WITH " + ERR_CTES + Sql.load("fail/fail_apply_dead_letters").formatted(BatchSql.track("del_dead", BatchSql.DEAD_LETTERED));
+    static final String SQL_FAIL_APPLY_DEAD_LETTERS = "WITH " + ERR_CTES + Sql.load("fail/fail_apply_dead_letters");
 
     /** RTT 2 fast path for cancel-honored-only fail batches. */
-    static final String SQL_FAIL_APPLY_CANCELS = Sql.load("fail/fail_apply_cancels").formatted(BatchSql.track("del_cancel", BatchSql.CANCELLED));
+    static final String SQL_FAIL_APPLY_CANCELS = Sql.load("fail/fail_apply_cancels");
 
     /** RTT 2 combined CTE for mixed fail batches (retries + dead letters + cancel-honored in 1 RTT). */
-    static final String SQL_FAIL_APPLY_MIXED = "WITH " + ERR_CTES + Sql.load("fail/fail_apply_mixed").formatted(BatchSql.track("del_cancel", BatchSql.CANCELLED, "del_dead", BatchSql.DEAD_LETTERED));
+    static final String SQL_FAIL_APPLY_MIXED = "WITH " + ERR_CTES + Sql.load("fail/fail_apply_mixed");
 
     /**
      * Fails a batch of active tasks (fenced by {@code task_id, claims, node_id, state = 1}) in 2 RTTs total
@@ -344,7 +344,10 @@ final class TaskFailer {
             ps.setArray(3, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setArray(4, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(delayMicros)));
             ps.setLong(5, nodeId);
-            return ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
         }
     }
 

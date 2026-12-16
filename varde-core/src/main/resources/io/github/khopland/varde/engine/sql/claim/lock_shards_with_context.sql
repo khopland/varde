@@ -5,7 +5,6 @@ WITH ts AS (
 ctx AS (
     SELECT
         t.ordering,
-        t.block_lane_on_dead_letter,
         (t.paused_at IS NULL AND EXISTS (
             SELECT 1 FROM varde.node n
             WHERE n.id = ?
@@ -54,7 +53,6 @@ upd_shards AS (
 )
 SELECT
     c.ordering,
-    c.block_lane_on_dead_letter,
     c.can_claim,
     ts.tx_now,
     COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,

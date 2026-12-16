@@ -247,8 +247,6 @@ final class EngineAdmin implements VardeAdmin {
             return 0;
         }
         PostgresProtocol.TopicEffect discarded = engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.discardDeadLetters(conn, taskIds));
-        // Discarding a dead letter may unblock a SINGULAR lane with blockLaneOnDeadLetter=true on any node
-        engine.announceTopics(discarded.topicIds());
         return discarded.affected();
     }
 
@@ -434,11 +432,6 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public Optional<TaskSummary> find(long taskId) {
         return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.protocol.findTask(conn, taskId));
-    }
-
-    @Override
-    public Optional<BatchInfo> batch(long batchId) {
-        return engine.tx.inAutoCommit(engine.dataSource, conn -> engine.batchStore.find(conn, batchId));
     }
 
     @Override

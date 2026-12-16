@@ -43,7 +43,6 @@ final class VardeTestContextCustomizerFactory implements ContextCustomizerFactor
             MapPropertySource defaults = new MapPropertySource(PROPERTY_SOURCE_NAME, Map.of(
                 EMBEDDED_POSTGRES_PROPERTY, Boolean.toString(embeddedPostgres),
                 PROCESSING_PROPERTY, processing.name(),
-                "varde.manage-partitions", "false",
                 "varde.heartbeat-interval", "200ms",
                 "varde.node-lease", "2s"
             ));

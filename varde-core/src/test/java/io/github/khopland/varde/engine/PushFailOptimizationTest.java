@@ -24,7 +24,6 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
@@ -490,7 +489,6 @@ class PushFailOptimizationTest {
         Varde engine = Varde.builder(countingDs)
             .nodeName("delay-rtt-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .processingEnabled(false)
             .producerTopic(topic, TopicOptions.defaults())
@@ -555,7 +553,6 @@ class PushFailOptimizationTest {
         Varde engine = Varde.builder(spyDs)
             .nodeName("staged-group-node")
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             .observer(observer)
             .topicBatch(parentTopic, TopicOptions.builder()

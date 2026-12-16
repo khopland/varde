@@ -25,7 +25,7 @@ import org.springframework.test.context.TestExecutionListeners;
  *   <li>provides an embedded Postgres {@code DataSource} when the test has none of its own
  *       (no {@code DataSource} bean, no {@code JdbcConnectionDetails} such as a Testcontainers
  *       {@code @ServiceConnection}, and no {@code spring.datasource.url});</li>
- *   <li>applies fast test defaults ({@code varde.manage-partitions=false}, 200 ms heartbeat,
+ *   <li>applies fast test defaults (200 ms heartbeat,
  *       2 s node lease), which {@code @SpringBootTest(properties = ...)} can still override;</li>
  *   <li>optionally holds all background processing ({@code processing = MANUAL}) so tasks only
  *       run when the test drains a topic;</li>

@@ -12,8 +12,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-import io.github.khopland.varde.BatchDraft;
-import io.github.khopland.varde.BatchResult;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
@@ -117,7 +115,6 @@ final class CostScenario {
             Varde producer = Varde.builder(db.dataSource())
                 .nodeName("bench-cost-producer")
                 .migrateSchema(false)
-                .managePartitions(false)
                 .listenNotifications(false)
                 .processingEnabled(false)
                 .build();
@@ -125,18 +122,16 @@ final class CostScenario {
             try {
                 byte[] payload = new byte[opt.payloadBytes()];
                 new Random(42L).nextBytes(payload);
-                int fifo = share(opt.tasks(), 40);
+                int fifo = share(opt.tasks(), 45);
                 int retry = share(opt.tasks(), 10);
-                int singular = share(opt.tasks(), 30);
+                int singular = share(opt.tasks(), 35);
                 int coalesce = share(opt.tasks(), 10);
-                int batch = Math.max(100, share(opt.tasks(), 10) / 100 * 100);
 
                 List<Phase> phases = new ArrayList<>();
                 phases.add(fifoPhase("fifo", db, probe, producer, opt, payload, fifo, false));
                 phases.add(fifoPhase("retry", db, probe, producer, opt, payload, retry, true));
                 phases.add(singularPhase(db, probe, producer, opt, payload, singular));
                 phases.add(coalescePhase(db, probe, producer, opt, payload, coalesce));
-                phases.add(batchPhase(db, probe, producer, opt, payload, batch));
 
                 return new Result("cost", opt, probe.walinspectAvailable(), probe.statementsAvailable(),
                     flatten(phases), List.copyOf(phases), List.copyOf(notes));
@@ -205,35 +200,6 @@ final class CostScenario {
             }), executed);
     }
 
-    private static Phase batchPhase(
-        VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int children
-    ) throws Exception {
-        TopicRef<byte[]> topic = TopicRef.of("cost-batch", byte[].class);
-        TopicRef<byte[]> done = TopicRef.of("cost-batch-done", byte[].class);
-        int batches = children / 100;
-        AtomicLong executed = new AtomicLong();
-        PushCall push = () -> {
-            long enqueued = 0;
-            for (int b = 0; b < batches; b++) {
-                BatchDraft.Builder builder = BatchDraft.builder();
-                for (int i = 0; i < 100; i++) {
-                    builder.add(TaskDraft.of(topic, "b-" + b + "-" + i, payload));
-                }
-                builder.onCompleted(TaskDraft.of(done, "b-" + b, payload));
-                BatchResult result = producer.pushBatch(builder.build());
-                enqueued += result.children().size() + 1;
-            }
-            return enqueued;
-        };
-        TaskHandler<byte[]> handler = task -> {
-            executed.incrementAndGet();
-            return Decision.success();
-        };
-        return measure("batch", db, probe, opt, (long) batches * 101, push,
-            b -> b.topic(topic, topicOptions(opt, Ordering.FIFO), handler)
-                .topic(done, topicOptions(opt, Ordering.FIFO), handler), executed);
-    }
-
     @FunctionalInterface
     private interface PushCall {
         /** Pushes the phase's drafts and returns how many became tasks. */
@@ -280,7 +246,6 @@ final class CostScenario {
         Varde.Builder builder = Varde.builder(db.dataSource())
             .nodeName("bench-cost-" + name)
             .migrateSchema(false)
-            .managePartitions(false)
             .listenNotifications(false)
             // Long heartbeats keep the node's own bookkeeping out of the measurement
             .heartbeatInterval(Duration.ofSeconds(30))

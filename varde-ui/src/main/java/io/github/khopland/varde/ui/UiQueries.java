@@ -19,7 +19,7 @@ import io.github.khopland.varde.VardeException;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Read/admin SQL queries for {@link VardeUiServer} covering core inspection extras (payloads, batches)
+ * Read/admin SQL queries for {@link VardeUiServer} covering core inspection extras (payloads)
  * and optional modules ({@code varde-flow}, {@code varde-feed}, {@code varde-recurring}) without requiring
  * compile-time dependencies on those modules.
  */
@@ -40,40 +40,9 @@ final class UiQueries {
         int payloadBytes,
         boolean payloadTruncated,
         String headersJson,
-        @Nullable Long batchId,
         @Nullable Integer priority,
         @Nullable Instant runAt,
         @Nullable String lockedBy
-    ) {}
-
-    record BatchSummaryRow(
-        long batchId,
-        Instant createdAt,
-        @Nullable Instant finishedAt,
-        @Nullable String result,
-        int total,
-        int pending,
-        int succeeded,
-        int filtered,
-        int cancelled,
-        int expired,
-        int discarded,
-        int deadLettered,
-        @Nullable Long onCompleted,
-        @Nullable Long onExhausted,
-        @Nullable Long onDiscarded,
-        @Nullable Long onCancelled
-    ) {}
-
-    record BatchChildRow(
-        long taskId,
-        String topic,
-        String identifier,
-        String state,
-        int failures,
-        Instant createdAt,
-        @Nullable Instant completedAt,
-        @Nullable String lastError
     ) {}
 
     record FlowRunRow(
@@ -236,7 +205,6 @@ final class UiQueries {
                        substring(o.payload FROM 1 FOR ?)
                    ) AS payload_slice,
                    COALESCE(q.headers, d.headers, o.headers)::text AS headers_json,
-                   COALESCE(q.batch_id, d.batch_id) AS batch_id,
                    q.priority AS priority,
                    q.run_at AS run_at,
                    n.name AS locked_by
@@ -273,13 +241,11 @@ final class UiQueries {
                 int totalBytes = rs.getInt(2);
                 byte[] slice = rs.getBytes(3);
                 String headersJson = rs.getString(4);
-                long rawBatchId = rs.getLong(5);
-                Long batchId = rs.wasNull() ? null : rawBatchId;
-                int rawPriority = rs.getInt(6);
+                int rawPriority = rs.getInt(5);
                 Integer priority = rs.wasNull() ? null : rawPriority;
-                Timestamp rawRunAt = rs.getTimestamp(7);
+                Timestamp rawRunAt = rs.getTimestamp(6);
                 Instant runAt = rawRunAt != null ? rawRunAt.toInstant() : null;
-                String lockedBy = rs.getString(8);
+                String lockedBy = rs.getString(7);
                 boolean truncated = totalBytes > MAX_PAYLOAD_PREVIEW_BYTES;
                 String text = decodeTextPreview(slice, contentType);
                 return new TaskPayload(
@@ -288,7 +254,6 @@ final class UiQueries {
                     totalBytes,
                     truncated,
                     headersJson != null ? headersJson : "{}",
-                    batchId,
                     priority,
                     runAt,
                     lockedBy
@@ -296,91 +261,6 @@ final class UiQueries {
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to load task payload", e);
-        }
-    }
-
-    static List<BatchSummaryRow> listBatches(DataSource ds, int limit) {
-        String sql = """
-            SELECT id, created_at, finished_at, result, total, pending, succeeded, filtered,
-                   cancelled, expired, discarded, dead_lettered,
-                   on_completed, on_exhausted, on_discarded, on_cancelled
-              FROM varde.batch
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?
-            """;
-        List<BatchSummaryRow> rows = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setInt(1, limit);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(readBatchRow(rs));
-                }
-            }
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list batches", e);
-        }
-    }
-
-    static @Nullable BatchSummaryRow findBatch(DataSource ds, long batchId) {
-        String sql = """
-            SELECT id, created_at, finished_at, result, total, pending, succeeded, filtered,
-                   cancelled, expired, discarded, dead_lettered,
-                   on_completed, on_exhausted, on_discarded, on_cancelled
-              FROM varde.batch
-             WHERE id = ?
-            """;
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setLong(1, batchId);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? readBatchRow(rs) : null;
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to find batch", e);
-        }
-    }
-
-    static List<BatchChildRow> listBatchChildren(DataSource ds, long batchId, int limit) {
-        String sql = """
-            SELECT v.id, v.topic, v.identifier, v.state, v.failures, v.created_at, v.completed_at, v.last_error
-              FROM varde.task_view v
-             WHERE v.id IN (
-                 SELECT task_id FROM varde.run_queue WHERE batch_id = ?
-                 UNION ALL
-                 SELECT task_id FROM varde.dead_letter WHERE batch_id = ?
-             )
-             ORDER BY v.id ASC
-             LIMIT ?
-            """;
-        List<BatchChildRow> rows = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setLong(1, batchId);
-            ps.setLong(2, batchId);
-            ps.setInt(3, limit);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    Timestamp comp = rs.getTimestamp(7);
-                    rows.add(new BatchChildRow(
-                        rs.getLong(1),
-                        rs.getString(2),
-                        rs.getString(3),
-                        rs.getString(4),
-                        rs.getInt(5),
-                        rs.getTimestamp(6).toInstant(),
-                        comp != null ? comp.toInstant() : null,
-                        rs.getString(8)
-                    ));
-                }
-            }
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list batch children", e);
         }
     }
 
@@ -885,30 +765,6 @@ final class UiQueries {
         }
     }
 
-    private static BatchSummaryRow readBatchRow(ResultSet rs) throws SQLException {
-        Timestamp fin = rs.getTimestamp(3);
-        short rawRes = rs.getShort(4);
-        String result = rs.wasNull() ? null : batchResultName(rawRes);
-        return new BatchSummaryRow(
-            rs.getLong(1),
-            rs.getTimestamp(2).toInstant(),
-            fin != null ? fin.toInstant() : null,
-            result,
-            rs.getInt(5),
-            rs.getInt(6),
-            rs.getInt(7),
-            rs.getInt(8),
-            rs.getInt(9),
-            rs.getInt(10),
-            rs.getInt(11),
-            rs.getInt(12),
-            nullableLong(rs, 13),
-            nullableLong(rs, 14),
-            nullableLong(rs, 15),
-            nullableLong(rs, 16)
-        );
-    }
-
     private static FlowRunRow readFlowRun(ResultSet rs) throws SQLException {
         Object parentObj = rs.getObject(8);
         Timestamp fin = rs.getTimestamp(13);
@@ -947,11 +803,6 @@ final class UiQueries {
         );
     }
 
-    private static @Nullable Long nullableLong(ResultSet rs, int index) throws SQLException {
-        long v = rs.getLong(index);
-        return rs.wasNull() ? null : v;
-    }
-
     private static @Nullable String decodeTextPreview(byte @Nullable [] bytes, @Nullable String contentType) {
         if (bytes == null) {
             return null;
@@ -970,16 +821,6 @@ final class UiQueries {
             }
         }
         return new String(bytes, StandardCharsets.UTF_8);
-    }
-
-    private static String batchResultName(short code) {
-        return switch (code) {
-            case 1 -> "COMPLETED";
-            case 2 -> "EXHAUSTED";
-            case 3 -> "DISCARDED";
-            case 4 -> "CANCELLED";
-            default -> "UNKNOWN_" + code;
-        };
     }
 
     static @Nullable Integer parseFlowStatusCode(@Nullable String status) {

@@ -5,11 +5,16 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
+import io.github.khopland.varde.KeyTopic;
+import io.github.khopland.varde.KeyTopicFamily;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.CursorSource;
@@ -53,9 +58,12 @@ public final class Feed<E> {
     private final FeedOptions options;
     private final @Nullable Predicate<E> filter;
     private final List<Routing<E>> routes;
+    private final List<FeedDispatcher<E>> dispatchers;
     private final List<TopicRef<?>> targets;
     private final List<PageWriter<E>> pageWriters;
     private final List<EntryWriter<E>> entryWriters;
+    private final List<Runnable> resetRunnables;
+    private final List<Consumer<String>> partitionResetHooks;
     private final TopicRef<String> topic;
 
     private Feed(
@@ -64,18 +72,24 @@ public final class Feed<E> {
         FeedOptions options,
         @Nullable Predicate<E> filter,
         List<Routing<E>> routes,
+        List<FeedDispatcher<E>> dispatchers,
         List<TopicRef<?>> targets,
         List<PageWriter<E>> pageWriters,
-        List<EntryWriter<E>> entryWriters
+        List<EntryWriter<E>> entryWriters,
+        List<Runnable> resetRunnables,
+        List<Consumer<String>> partitionResetHooks
     ) {
         this.name = name;
         this.source = source;
         this.options = options;
         this.filter = filter;
         this.routes = List.copyOf(routes);
+        this.dispatchers = List.copyOf(dispatchers);
         this.targets = List.copyOf(targets);
         this.pageWriters = List.copyOf(pageWriters);
         this.entryWriters = List.copyOf(entryWriters);
+        this.resetRunnables = List.copyOf(resetRunnables);
+        this.partitionResetHooks = List.copyOf(partitionResetHooks);
         this.topic = TopicRef.of("feed." + name, String.class);
     }
 
@@ -100,7 +114,9 @@ public final class Feed<E> {
             throw new IllegalArgumentException(
                 "Feed name must match [a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}, not '" + name + "'");
         }
-        return new Feed<>(name, source, FeedOptions.defaults(), null, List.of(), List.of(), List.of(), List.of());
+        return new Feed<>(
+            name, source, FeedOptions.defaults(), null,
+            List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
     }
 
     /**
@@ -112,7 +128,9 @@ public final class Feed<E> {
         Predicate<E> combined = this.filter == null
             ? predicate::test
             : entry -> this.filter.test(entry) && predicate.test(entry);
-        return new Feed<>(name, source, options, combined, routes, targets, pageWriters, entryWriters);
+        return new Feed<>(
+            name, source, options, combined, routes, dispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
     /**
@@ -145,6 +163,81 @@ public final class Feed<E> {
     }
 
     /**
+     * Routes each accepted entry to {@code topic}, using {@code idFn} as both task identifier and
+     * dedup key, and {@code payloadFn} as the task payload.
+     */
+    public <T> Feed<E> to(
+        Topic<T> topic,
+        Function<? super E, String> idFn,
+        Function<? super E, @Nullable T> payloadFn
+    ) {
+        Objects.requireNonNull(topic, "topic");
+        return to(topic.ref(), idFn, payloadFn);
+    }
+
+    /**
+     * Routes each accepted entry directly to {@code topic} as its own payload, using {@code idFn}
+     * as both task identifier and dedup key.
+     */
+    public Feed<E> to(Topic<E> topic, Function<? super E, String> idFn) {
+        Objects.requireNonNull(topic, "topic");
+        return to(topic.ref(), idFn);
+    }
+
+    /**
+     * Routes each accepted entry to a payload-less {@link KeyTopic}, using {@code idFn} as both
+     * task identifier and dedup key.
+     */
+    public Feed<E> to(KeyTopic topic, Function<? super E, String> idFn) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(idFn, "idFn");
+        return toDraft(topic.ref(), entry -> {
+            String id = Objects.requireNonNull(idFn.apply(entry), "entry identifier");
+            return TaskDraft.builder(topic.ref(), id).dedupKey(id).build();
+        });
+    }
+
+    /**
+     * Routes each accepted entry to a {@link TopicFamily} member selected by {@code keyFn}, using
+     * {@code idFn} as both task identifier and dedup key.
+     */
+    public <K, T> Feed<E> to(
+        TopicFamily<K, T> family,
+        Function<? super E, K> keyFn,
+        Function<? super E, String> idFn,
+        Function<? super E, @Nullable T> payloadFn
+    ) {
+        Objects.requireNonNull(family, "family");
+        Objects.requireNonNull(keyFn, "keyFn");
+        Objects.requireNonNull(idFn, "idFn");
+        Objects.requireNonNull(payloadFn, "payloadFn");
+        return dispatch((entry, sink) -> {
+            K key = Objects.requireNonNull(keyFn.apply(entry), "family key");
+            String id = Objects.requireNonNull(idFn.apply(entry), "entry identifier");
+            sink.draft(family.at(key), id, payloadFn.apply(entry)).dedupKey(id).push();
+        });
+    }
+
+    /**
+     * Routes each accepted entry to a {@link KeyTopicFamily} member selected by {@code keyFn},
+     * using {@code idFn} as both task identifier and dedup key.
+     */
+    public <K> Feed<E> to(
+        KeyTopicFamily<K> family,
+        Function<? super E, K> keyFn,
+        Function<? super E, String> idFn
+    ) {
+        Objects.requireNonNull(family, "family");
+        Objects.requireNonNull(keyFn, "keyFn");
+        Objects.requireNonNull(idFn, "idFn");
+        return dispatch((entry, sink) -> {
+            K key = Objects.requireNonNull(keyFn.apply(entry), "family key");
+            String id = Objects.requireNonNull(idFn.apply(entry), "entry identifier");
+            sink.draft(family.at(key), id).dedupKey(id).push();
+        });
+    }
+
+    /**
      * Routes each accepted entry to zero or one custom {@link TaskDraft} targeting {@code topic}
      * (escape hatch for custom headers, priority, delay, or dedup keys). Return {@code null} to skip.
      */
@@ -165,7 +258,21 @@ public final class Feed<E> {
         });
         List<TopicRef<?>> nextTargets = new ArrayList<>(targets);
         nextTargets.add(topic);
-        return new Feed<>(name, source, options, filter, nextRoutes, nextTargets, pageWriters, entryWriters);
+        return new Feed<>(
+            name, source, options, filter, nextRoutes, dispatchers, nextTargets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
+    }
+
+    /** Routes each accepted entry to zero or one custom {@link TaskDraft} targeting {@code topic}. */
+    public <T> Feed<E> toDraft(Topic<T> topic, Function<? super E, @Nullable TaskDraft<T>> mapper) {
+        Objects.requireNonNull(topic, "topic");
+        return toDraft(topic.ref(), mapper);
+    }
+
+    /** Routes each accepted entry to zero or one custom {@link TaskDraft} targeting {@code topic}. */
+    public Feed<E> toDraft(KeyTopic topic, Function<? super E, @Nullable TaskDraft<Void>> mapper) {
+        Objects.requireNonNull(topic, "topic");
+        return toDraft(topic.ref(), mapper);
     }
 
     /** Adds a dynamic router returning zero or more {@link TaskDraft}s per accepted entry. */
@@ -173,7 +280,49 @@ public final class Feed<E> {
         Objects.requireNonNull(routing, "routing");
         List<Routing<E>> nextRoutes = new ArrayList<>(routes);
         nextRoutes.add(routing);
-        return new Feed<>(name, source, options, filter, nextRoutes, targets, pageWriters, entryWriters);
+        return new Feed<>(
+            name, source, options, filter, nextRoutes, dispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
+    }
+
+    /**
+     * Adds a fluent dispatcher receiving each accepted entry and a {@link FeedSink} supporting
+     * {@link Topic}, {@link KeyTopic}, {@link TopicFamily#at(Object)}, and
+     * {@link KeyTopicFamily#at(Object)} pushes, replacements, coalescing, and delayed drafts.
+     */
+    public Feed<E> dispatch(FeedDispatcher<E> dispatcher) {
+        Objects.requireNonNull(dispatcher, "dispatcher");
+        List<FeedDispatcher<E>> nextDispatchers = new ArrayList<>(dispatchers);
+        nextDispatchers.add(dispatcher);
+        return new Feed<>(
+            name, source, options, filter, routes, nextDispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
+    }
+
+    /**
+     * Registers a callback invoked when this feed is reset via
+     * {@link FeedHandle#resetAndRestart()} or {@link VardeFeeds#resetAndRestart(String)}.
+     */
+    public Feed<E> onReset(Runnable action) {
+        Objects.requireNonNull(action, "action");
+        List<Runnable> nextReset = new ArrayList<>(resetRunnables);
+        nextReset.add(action);
+        return new Feed<>(
+            name, source, options, filter, routes, dispatchers, targets,
+            pageWriters, entryWriters, nextReset, partitionResetHooks);
+    }
+
+    /**
+     * Registers a per-partition callback invoked for each partition reset via
+     * {@link FeedHandle#resetAndRestart()} or {@link FeedHandle#resetAndRestart(String)}.
+     */
+    public Feed<E> onReset(Consumer<String> partitionAction) {
+        Objects.requireNonNull(partitionAction, "partitionAction");
+        List<Consumer<String>> nextHooks = new ArrayList<>(partitionResetHooks);
+        nextHooks.add(partitionAction);
+        return new Feed<>(
+            name, source, options, filter, routes, dispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, nextHooks);
     }
 
     /**
@@ -184,7 +333,9 @@ public final class Feed<E> {
         Objects.requireNonNull(writer, "writer");
         List<EntryWriter<E>> nextWriters = new ArrayList<>(entryWriters);
         nextWriters.add(writer);
-        return new Feed<>(name, source, options, filter, routes, targets, pageWriters, nextWriters);
+        return new Feed<>(
+            name, source, options, filter, routes, dispatchers, targets,
+            pageWriters, nextWriters, resetRunnables, partitionResetHooks);
     }
 
     /**
@@ -195,7 +346,9 @@ public final class Feed<E> {
         Objects.requireNonNull(writer, "writer");
         List<PageWriter<E>> nextWriters = new ArrayList<>(pageWriters);
         nextWriters.add(writer);
-        return new Feed<>(name, source, options, filter, routes, targets, nextWriters, entryWriters);
+        return new Feed<>(
+            name, source, options, filter, routes, dispatchers, targets,
+            nextWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
     public Feed<E> options(FeedOptions options) {
@@ -203,7 +356,9 @@ public final class Feed<E> {
         if (options.poisonPolicy() == PoisonPolicy.DEAD_LETTER && !acknowledged()) {
             throw new IllegalStateException("Feed '" + name + "' reads a cursor source, which can't dead-letter an entry");
         }
-        return new Feed<>(name, source, options, filter, routes, targets, pageWriters, entryWriters);
+        return new Feed<>(
+            name, source, options, filter, routes, dispatchers, targets,
+            pageWriters, entryWriters, resetRunnables, partitionResetHooks);
     }
 
     public Feed<E> pageSize(int pageSize) {
@@ -273,7 +428,7 @@ public final class Feed<E> {
     }
 
     boolean hasSink() {
-        return !routes.isEmpty() || !pageWriters.isEmpty() || !entryWriters.isEmpty();
+        return !routes.isEmpty() || !dispatchers.isEmpty() || !pageWriters.isEmpty() || !entryWriters.isEmpty();
     }
 
     boolean hasWriters() {
@@ -281,7 +436,20 @@ public final class Feed<E> {
     }
 
     boolean hasRoutes() {
-        return !routes.isEmpty();
+        return !routes.isEmpty() || !dispatchers.isEmpty();
+    }
+
+    void runResetHooks(List<String> resetPartitions) {
+        for (Runnable r : resetRunnables) {
+            r.run();
+        }
+        if (!partitionResetHooks.isEmpty()) {
+            for (String partition : resetPartitions) {
+                for (Consumer<String> hook : partitionResetHooks) {
+                    hook.accept(partition);
+                }
+            }
+        }
     }
 
     List<E> applyFilter(List<E> entries) {
@@ -297,14 +465,20 @@ public final class Feed<E> {
         return kept;
     }
 
-    List<TaskDraft<?>> routeEntries(List<E> entries) throws Exception {
-        if (routes.isEmpty() || entries.isEmpty()) {
+    List<TaskDraft<?>> routeEntries(String partition, List<E> entries) throws Exception {
+        if ((routes.isEmpty() && dispatchers.isEmpty()) || entries.isEmpty()) {
             return List.of();
         }
-        List<TaskDraft<?>> drafts = new ArrayList<>(entries.size() * routes.size());
+        List<TaskDraft<?>> drafts = new ArrayList<>(entries.size() * Math.max(1, routes.size() + dispatchers.size()));
+        FeedSink sink = dispatchers.isEmpty() ? null : new FeedSink(partition, drafts);
         for (E entry : entries) {
             for (Routing<E> r : routes) {
                 drafts.addAll(r.route(entry));
+            }
+            if (sink != null) {
+                for (FeedDispatcher<E> d : dispatchers) {
+                    d.dispatch(entry, sink);
+                }
             }
         }
         return drafts;

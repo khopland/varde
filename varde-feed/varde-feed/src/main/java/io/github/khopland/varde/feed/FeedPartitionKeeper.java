@@ -28,7 +28,7 @@ final class FeedPartitionKeeper {
     private static final int QUEUED_PAGE = 500;
     private static final Logger log = LoggerFactory.getLogger(FeedPartitionKeeper.class);
 
-    private final Collection<Feed<?>> feeds;
+    private final Supplier<Collection<Feed<?>>> feedsSupplier;
     private final Duration keeperInterval;
     private final BooleanSupplier running;
     private final Supplier<Varde> vardeSupplier;
@@ -40,14 +40,14 @@ final class FeedPartitionKeeper {
     private volatile @Nullable Thread keeperThread;
 
     FeedPartitionKeeper(
-        Collection<Feed<?>> feeds,
+        Supplier<Collection<Feed<?>>> feedsSupplier,
         Duration keeperInterval,
         BooleanSupplier running,
         Supplier<Varde> vardeSupplier,
         Supplier<FeedStore> storeSupplier,
         Supplier<InstantSource> clockSupplier
     ) {
-        this.feeds = feeds;
+        this.feedsSupplier = feedsSupplier;
         this.keeperInterval = keeperInterval;
         this.running = running;
         this.vardeSupplier = vardeSupplier;
@@ -83,7 +83,7 @@ final class FeedPartitionKeeper {
         FeedStore store = storeSupplier.get();
         Instant now = clockSupplier.get().instant();
         @Nullable RuntimeException failure = null;
-        for (Feed<?> feed : feeds) {
+        for (Feed<?> feed : feedsSupplier.get()) {
             try {
                 seedFeedPartitions(feed, engine, store, now, false);
             } catch (RuntimeException e) {
@@ -109,7 +109,7 @@ final class FeedPartitionKeeper {
         Varde engine = vardeSupplier.get();
         FeedStore store = storeSupplier.get();
         Instant now = clockSupplier.get().instant();
-        for (Feed<?> feed : feeds) {
+        for (Feed<?> feed : feedsSupplier.get()) {
             try {
                 seedFeedPartitions(feed, engine, store, now, onlyMissing);
             } catch (RuntimeException e) {
@@ -118,24 +118,50 @@ final class FeedPartitionKeeper {
         }
     }
 
-    void seedFeedPartitions(Feed<?> feed, Varde engine, FeedStore store, Instant now, boolean onlyMissing) {
-        List<String> partitions = FeedCursors.readPartitions(feed);
+    void seedFeedPartitionsQuietly(Feed<?> feed, boolean onlyMissing) {
+        Varde engine = vardeSupplier.get();
+        FeedStore store = storeSupplier.get();
+        Instant now = clockSupplier.get().instant();
+        try {
+            seedFeedPartitions(feed, engine, store, now, onlyMissing);
+        } catch (RuntimeException e) {
+            log.warn("Failed to seed partitions of feed '{}'; the keeper retries in {}", feed.name(), keeperInterval, e);
+        }
+    }
+
+    void seedPartitions(Feed<?> feed, Collection<String> partitions, Varde engine, FeedStore store, Instant now, boolean onlyMissing) {
         Set<String> queued = onlyMissing ? queuedIdentifiers(engine, feed) : Set.of();
         for (String partition : partitions) {
-            Feed.checkPartition(partition);
-            if (feed.acknowledged()) {
-                store.ensurePartition(feed.name(), partition, null, now);
-            } else {
-                Optional<FeedStore.PartitionRow> existing = store.findPartition(feed.name(), partition);
-                if (existing.isEmpty()) {
-                    String initial = FeedCursors.encodeBeginning(feed, partition);
-                    store.ensurePartition(feed.name(), partition, initial, now);
-                }
+            seedSinglePartition(feed, partition, engine, store, now, queued);
+        }
+    }
+
+    void seedFeedPartitions(Feed<?> feed, Varde engine, FeedStore store, Instant now, boolean onlyMissing) {
+        List<String> partitions = FeedCursors.readPartitions(feed);
+        seedPartitions(feed, partitions, engine, store, now, onlyMissing);
+    }
+
+    private void seedSinglePartition(
+        Feed<?> feed,
+        String partition,
+        Varde engine,
+        FeedStore store,
+        Instant now,
+        Set<String> queued
+    ) {
+        Feed.checkPartition(partition);
+        if (feed.acknowledged()) {
+            store.ensurePartition(feed.name(), partition, null, now);
+        } else {
+            Optional<FeedStore.PartitionRow> existing = store.findPartition(feed.name(), partition);
+            if (existing.isEmpty()) {
+                String initial = FeedCursors.encodeBeginning(feed, partition);
+                store.ensurePartition(feed.name(), partition, initial, now);
             }
-            FeedStore.PartitionRow row = store.findPartition(feed.name(), partition).orElse(null);
-            if (row != null && !row.paused() && !queued.contains(partition)) {
-                engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
-            }
+        }
+        FeedStore.PartitionRow row = store.findPartition(feed.name(), partition).orElse(null);
+        if (row != null && !row.paused() && !queued.contains(partition)) {
+            engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
         }
     }
 

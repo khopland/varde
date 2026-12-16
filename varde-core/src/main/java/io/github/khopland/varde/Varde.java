@@ -2,6 +2,7 @@ package io.github.khopland.varde;
 
 import java.sql.Connection;
 import java.time.Duration;
+import java.time.Year;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -135,6 +136,36 @@ public interface Varde extends AutoCloseable {
     /** Returns a lightweight executable handle for a payload-less key-only topic with default {@link TopicOptions}. */
     default KeyTopic keyTopic(String name, TopicOptions options) {
         return new KeyTopic(this, TopicRef.of(name, Void.class), options);
+    }
+
+    /** Returns a handle for a dynamic family of typed topics keyed by {@code keyType}. */
+    default <K, T> TopicFamily<K, T> topicFamily(String familyName, Class<K> keyType, Class<T> payloadType) {
+        return topicFamily(familyName, keyType, TypeRef.of(payloadType));
+    }
+
+    /** Returns a handle for a dynamic family of typed topics keyed by {@code keyType}. */
+    default <K, T> TopicFamily<K, T> topicFamily(String familyName, Class<K> keyType, TypeRef<T> payloadType) {
+        return new TopicFamily<>(this, familyName, keyType, payloadType);
+    }
+
+    /** Returns a handle for a dynamic family of payload-less key topics keyed by {@code keyType}. */
+    default <K> KeyTopicFamily<K> keyTopicFamily(String familyName, Class<K> keyType) {
+        return new KeyTopicFamily<>(this, familyName, keyType);
+    }
+
+    /** Convenience shortcut for a {@link Year}-keyed typed topic family named {@code <familyName>-<year>}. */
+    default <T> TopicFamily<Year, T> yearlyTopic(String familyName, Class<T> payloadType) {
+        return topicFamily(familyName, Year.class, payloadType);
+    }
+
+    /** Convenience shortcut for a {@link Year}-keyed typed topic family named {@code <familyName>-<year>}. */
+    default <T> TopicFamily<Year, T> yearlyTopic(String familyName, TypeRef<T> payloadType) {
+        return topicFamily(familyName, Year.class, payloadType);
+    }
+
+    /** Convenience shortcut for a {@link Year}-keyed payload-less topic family named {@code <familyName>-<year>}. */
+    default KeyTopicFamily<Year> yearlyKeyTopic(String familyName) {
+        return keyTopicFamily(familyName, Year.class);
     }
 
     /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */

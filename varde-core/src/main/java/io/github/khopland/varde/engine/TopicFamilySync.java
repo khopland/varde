@@ -61,6 +61,27 @@ public final class TopicFamilySync {
     }
 
     /**
+     * Inserts {@code (familyName, keyValue)} as active in {@code varde.topic_family_key} only if no
+     * row exists yet. Existing rows (including explicitly deactivated keys) are left unchanged.
+     *
+     * @return {@code true} if a new active row was inserted
+     */
+    public static boolean seedActive(Connection conn, String familyName, String keyValue) throws SQLException {
+        validatePart("familyName", familyName);
+        validatePart("keyValue", keyValue);
+        String sql = """
+            INSERT INTO varde.topic_family_key (family_name, key_value, active, updated_at)
+            VALUES (?, ?, true, now())
+            ON CONFLICT (family_name, key_value) DO NOTHING
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, familyName);
+            ps.setString(2, keyValue);
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    /**
      * Upserts {@code (familyName, keyValue)} as active in {@code varde.topic_family_key}.
      *
      * @return {@code true} if the key was newly inserted or transitioned from inactive to active

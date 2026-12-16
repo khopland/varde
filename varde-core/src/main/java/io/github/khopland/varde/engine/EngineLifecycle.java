@@ -172,11 +172,13 @@ final class EngineLifecycle {
     }
 
     void start() {
+        boolean transitioned = false;
         engine.topicLifecycleLock.lock();
         try {
             if (!engine.started.compareAndSet(false, true)) {
                 return;
             }
+            transitioned = true;
             engine.draining.set(false);
             engine.closed.set(false);
             engine.fenced.set(false);
@@ -289,10 +291,14 @@ final class EngineLifecycle {
                 }
                 // L7: Reset started flag if startup fails so caller can retry or inspect cleanly
                 engine.started.set(false);
+                transitioned = false;
                 throw t;
             }
         } finally {
             engine.topicLifecycleLock.unlock();
+        }
+        if (transitioned) {
+            engine.onEngineStarted();
         }
     }
 

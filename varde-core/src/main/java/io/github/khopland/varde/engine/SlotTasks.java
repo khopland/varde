@@ -202,6 +202,7 @@ final class SlotTasks<T> {
                 batch.decisions[i] = Decision.deadLetter(t);
             }
         }
+        TopicWorker.dropPayloads(rows);
         batch.deadlineGuard = worker.armDeadline(deadline, batch.handles);
         return batch;
     }
@@ -362,6 +363,8 @@ final class SlotTasks<T> {
             } finally {
                 lock.unlock();
             }
+            // Before settling, which lets go of the decisions
+            boolean mayHaveReadied = mayHaveReadied(items);
             try {
                 settle(items, 0);
             } catch (Throwable t) {
@@ -388,7 +391,7 @@ final class SlotTasks<T> {
                 }
                 if (fatal) {
                     worker.wakeAll();
-                } else if (mayHaveReadied(items)) {
+                } else if (mayHaveReadied) {
                     worker.wake();
                 }
                 worker.inFlight.addAndGet(-items.size());
@@ -410,6 +413,31 @@ final class SlotTasks<T> {
             }
         }
         return false;
+    }
+
+    /**
+     * Drops what a split batch holds for tasks about to be settled. The batch lives until its last straggler
+     * finishes, which may take hours, and must not keep the payloads and results of the others alive that long.
+     */
+    private void forget(List<Item<T>> items) {
+        lock.lock();
+        try {
+            for (Item<T> item : items) {
+                Batch<T> batch = item.batch();
+                if (!batch.split) {
+                    continue;
+                }
+                int i = item.index();
+                batch.handles[i] = null;
+                batch.threads[i] = null;
+                batch.decisions[i] = EngineSupport.MISSING_DECISION;
+                if (!batch.runs.isEmpty()) {
+                    batch.runs.remove(batch.rows.get(i).taskId());
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** Commits finished tasks, and claims up to {@code claimLimit} tasks with them when possible. */
@@ -438,6 +466,7 @@ final class SlotTasks<T> {
                     runs.put(row.taskId(), run);
                 }
             }
+            forget(items);
             if (!worker.claimGates.isEmpty()) {
                 worker.notifyGatesBatchFinished(n);
             }

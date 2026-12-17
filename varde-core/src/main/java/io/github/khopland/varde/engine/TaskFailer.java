@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 import io.github.khopland.varde.engine.PostgresProtocol.FailOutcome;
@@ -155,7 +156,7 @@ final class TaskFailer {
             // If cancel was requested while running and handler failed (not explicit dead-letter), honor cancellation
             if (q.cancelRequested() && item.kind() != 2) {
                 cancels.add(new CancelApply(q.taskId(), item.error()));
-                outcomes.add(new FailOutcome(q.taskId(), false, null));
+                outcomes.add(new FailOutcome(q.taskId(), false, true, null));
                 continue;
             }
 
@@ -174,13 +175,13 @@ final class TaskFailer {
             errs.add(new ErrApply(q.taskId(), item.claimToken(), q.topicId(), item.kind(), item.error()));
             if (isDead) {
                 deads.add(new DeadApply(q.taskId(), newFailures, item.error()));
-                outcomes.add(new FailOutcome(q.taskId(), true, null));
+                outcomes.add(new FailOutcome(q.taskId(), true, false, null));
             } else {
                 long delayMs = computeBackoffMs(item.kind(), item.retryInMs(), newFailures, policy);
                 Instant nextRun = now.plusMillis(delayMs);
                 short nextState = delayMs == 0 ? (short) 0 : (short) 2;
                 retries.add(new RetryApply(q.taskId(), nextState, newFailures, firstFailedAt, nextRun));
-                outcomes.add(new FailOutcome(q.taskId(), false, nextRun));
+                outcomes.add(new FailOutcome(q.taskId(), false, false, nextRun));
             }
         }
 
@@ -330,12 +331,12 @@ final class TaskFailer {
     /**
      * Reschedules owned active tasks ({@code Decision.later}) in one statement, computing each
      * {@code run_at} server-side as {@code now() + clock offset + delayMicros[i]} so no separate
-     * {@code SELECT now()} round trip is needed.
+     * {@code SELECT now()} round trip is needed. Tasks with a pending cancel request are cancelled instead.
      */
-    int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros)
+    Moved laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros)
             throws SQLException {
         if (taskIds.length == 0) {
-            return 0;
+            return Moved.NONE;
         }
         String sql = Sql.load("fail/later_batch");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -345,8 +346,7 @@ final class TaskFailer {
             ps.setArray(4, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(delayMicros)));
             ps.setLong(5, nodeId);
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
+                return Moved.read(rs);
             }
         }
     }
@@ -355,10 +355,10 @@ final class TaskFailer {
      * Parks owned active tasks ({@code Decision.suspend}) in state {@code 3} with an optional reason.
      * Tasks with a pending cancel request are cancelled directly into {@code task_outcome}.
      */
-    int suspendBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
+    Moved suspendBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
             throws SQLException {
         if (taskIds.length == 0) {
-            return 0;
+            return Moved.NONE;
         }
         String sql = Sql.load("fail/suspend_batch");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -367,7 +367,26 @@ final class TaskFailer {
             ps.setArray(3, conn.createArrayOf("int4", PostgresProtocol.boxInts(claims)));
             ps.setArray(4, conn.createArrayOf("text", reasons));
             ps.setLong(5, nodeId);
-            return ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                return Moved.read(rs);
+            }
+        }
+    }
+
+    /**
+     * Which of the given tasks were still owned: the ids moved as decided ({@code applied}) and the ids
+     * cancelled instead because a cancel request was pending. A task in neither set was fenced.
+     */
+    record Moved(Set<Long> applied, Set<Long> cancelled) {
+        static final Moved NONE = new Moved(Set.of(), Set.of());
+
+        int count() {
+            return applied.size() + cancelled.size();
+        }
+
+        private static Moved read(ResultSet rs) throws SQLException {
+            rs.next();
+            return new Moved(PostgresProtocol.readIdSet(rs, 1), PostgresProtocol.readIdSet(rs, 2));
         }
     }
 

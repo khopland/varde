@@ -124,6 +124,7 @@ final class HousekeepingStore {
         }
 
         int requeued = 0;
+        int reclaimed = 0;
         if (!deadIds.isEmpty() || !crashIds.isEmpty()) {
             try (PreparedStatement ps = conn.prepareStatement(SQL_REQUEUE_DEAD)) {
                 ps.setLong(1, offsetMicros);
@@ -136,11 +137,12 @@ final class HousekeepingStore {
                     rs.next();
                     requeued = rs.getInt(1);
                     addTopics(rs.getArray(2), wokenTopics);
+                    reclaimed = rs.getInt(3);
                 }
             }
         }
 
-        return new HousekeepResult(promoted, expiredTtl, requeued, nextWakeAt, serverNow, wokenTopics);
+        return new HousekeepResult(promoted, expiredTtl, requeued, reclaimed, nextWakeAt, serverNow, wokenTopics);
     }
 
     private static void addTopics(@Nullable Array topics, Set<Short> out) throws SQLException {
@@ -157,8 +159,8 @@ final class HousekeepingStore {
         + "cancelled_retention_days, expired_retention_days, discarded_retention_days)";
 
     /**
-     * Deletes outcomes whose age exceeds their topic and outcome retention. Pure DML on plain
-     * {@code varde.task_outcome}.
+     * Deletes up to {@code limit} outcomes, over all topics and outcomes together, whose age exceeds their
+     * topic and outcome retention. Returns the number deleted; {@code limit} means there may be more.
      */
     int purgeExpiredOutcomes(Connection conn, int limit) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 3)");
@@ -183,12 +185,15 @@ final class HousekeepingStore {
         String deleteOutcomesSql = Sql.load("housekeeping/purge_short_retention_delete_outcomes");
 
         for (ShortRetention sr : retentions) {
+            if (total >= limit) {
+                break;
+            }
             Instant cutoff = now.minus(java.time.Duration.ofDays(sr.retentionDays()));
             try (PreparedStatement ps = conn.prepareStatement(deleteOutcomesSql)) {
                 ps.setShort(1, sr.topicId());
                 ps.setShort(2, sr.outcome());
                 ps.setTimestamp(3, Timestamp.from(cutoff));
-                ps.setInt(4, limit);
+                ps.setInt(4, limit - total);
                 total += ps.executeUpdate();
             }
         }
@@ -198,8 +203,8 @@ final class HousekeepingStore {
     private record ShortRetention(short topicId, short outcome, int retentionDays) {}
 
     /**
-     * Deletes up to {@code limit} dead letters per topic that died longer ago than the topic's dead-letter
-     * retention (topics without one keep theirs). No outcome row is written.
+     * Deletes up to {@code limit} dead letters, over all topics together, that died longer ago than their
+     * topic's dead-letter retention (topics without one keep theirs). No outcome row is written.
      */
     int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 4)");
@@ -221,10 +226,13 @@ final class HousekeepingStore {
         String sql = Sql.load("housekeeping/purge_expired_dead_letters");
         int total = 0;
         for (ShortRetention topic : topics) {
+            if (total >= limit) {
+                break;
+            }
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setShort(1, topic.topicId());
                 ps.setTimestamp(2, Timestamp.from(now.minus(java.time.Duration.ofDays(topic.retentionDays()))));
-                ps.setInt(3, limit);
+                ps.setInt(3, limit - total);
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     total += rs.getInt(1);
@@ -237,8 +245,16 @@ final class HousekeepingStore {
     /**
      * Deletes up to {@code limit} attempt-error rows of finished tasks (no longer queued or dead-lettered)
      * older than their topic's longest outcome retention. Rows of queued or dead-lettered tasks are kept whatever their age.
+     * One node prunes at a time: others find the advisory lock taken and delete nothing.
      */
     int pruneAttemptErrors(Connection conn, int limit) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 5)");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            if (!rs.getBoolean(1)) {
+                return 0;
+            }
+        }
         String sql = Sql.load("housekeeping/prune_attempt_errors").formatted(LONGEST_OUTCOME_RETENTION);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, Timestamp.from(clock.txNow(conn)));

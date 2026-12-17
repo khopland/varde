@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,9 +31,7 @@ final class EngineHealth {
         if (lastOk == 0L) {
             return false;
         }
-        long marginNanos = Math.max(engine.heartbeatInterval.toNanos(), engine.nodeLease.toNanos() / 4);
-        long maxSilentNanos = Math.max(engine.heartbeatInterval.toNanos(), engine.nodeLease.toNanos() - marginNanos);
-        if (System.nanoTime() - lastOk > maxSilentNanos) {
+        if (System.nanoTime() - lastOk > maxSilentNanos(engine.heartbeatInterval, engine.nodeLease)) {
             if (engine.fenced.compareAndSet(false, true)) {
                 engine.lastHeartbeatOk.set(false);
                 VardeEngine.log.error("Varde node {} locally self-fenced: heartbeat silent longer than lease safety margin", engine.nodeId.get());
@@ -41,6 +40,22 @@ final class EngineHealth {
             return true;
         }
         return false;
+    }
+
+    /**
+     * How long the heartbeat may stay silent before this node fences itself: the lease minus a safety margin
+     * of one heartbeat interval or a quarter of the lease, whichever is longer.
+     *
+     * <p>The margin never takes more than half of what the lease has beyond one interval. At the shortest
+     * allowed lease (two intervals) the silence limit is therefore one and a half intervals: late enough that
+     * an ordinary tick, delayed by jitter and its own round trip, is never mistaken for a lost lease, and still
+     * half an interval before the lease runs out in Postgres.
+     */
+    static long maxSilentNanos(Duration heartbeatInterval, Duration nodeLease) {
+        long interval = heartbeatInterval.toNanos();
+        long lease = nodeLease.toNanos();
+        long margin = Math.min(Math.max(interval, lease / 4), Math.max(0L, (lease - interval) / 2));
+        return lease - margin;
     }
 
     VardeHealth health() {
@@ -61,7 +76,8 @@ final class EngineHealth {
                 return new VardeHealth(VardeHealth.Status.DEGRADED, id, true, false, hbOk, hbAt,
                     List.of("dbInFlight saturated"), extDiag);
             }
-            return engine.tx.inTransactionDirect(engine.dataSource, conn -> {
+            // One read-only statement: no BEGIN/COMMIT round trips
+            return engine.tx.inAutoCommitDirect(engine.dataSource, conn -> {
                 List<String> drifts = engine.protocol.findTopicConfigDrifts(conn, List.copyOf(engine.registrations.values()));
                 VardeHealth.Status status = drifts.isEmpty()
                     ? VardeHealth.Status.UP

@@ -97,4 +97,9 @@ SELECT
         SELECT r.topic_id FROM requeued r
         UNION SELECT d.topic_id FROM crashed_dl d
         UNION SELECT z.topic_id FROM cancelled z
-    )                                    AS woken
+    )                                    AS woken,
+    (
+        (SELECT count(*) FROM requeued)
+        + (SELECT count(*) FROM crashed)
+        + (SELECT count(*) FROM cancelled)
+    )::int                               AS reclaimed

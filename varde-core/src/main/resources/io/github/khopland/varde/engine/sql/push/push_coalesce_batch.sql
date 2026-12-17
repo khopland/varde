@@ -1,6 +1,9 @@
 WITH ctx AS (
+    -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-           COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
+           (t.ordering = 1) AS is_singular
+    FROM varde.topic t
+    WHERE t.id = ?
 ),
 items AS MATERIALIZED (
     SELECT

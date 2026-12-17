@@ -5,9 +5,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
@@ -163,8 +165,8 @@ final class DecisionCommitter<T> {
             int prefetchedCount = 0;
             try {
                 CommitResult result = prefetchLimit > 0
-                    ? completeAndClaim(rows, prefetchLimit)
-                    : commitInTransaction(rows, rows, List.of(), false, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0);
+                    ? completeAndClaimOrComplete(rows, prefetchLimit)
+                    : completeOnly(rows);
                 prefetchedCount = result.next().rows().size();
                 return result;
             } finally {
@@ -292,6 +294,34 @@ final class DecisionCommitter<T> {
         return hooks != null ? hooks : List.of();
     }
 
+    /** Commits an all-succeeded batch without hooks or staged pushes, claiming nothing. Allowed while draining. */
+    private CommitResult completeOnly(List<PostgresProtocol.ClaimedRow> rows) {
+        return commitInTransaction(
+            rows, rows, List.of(), false, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0);
+    }
+
+    /**
+     * {@link #completeAndClaim}, or only the completion when shutdown starts before it got through. Claiming is
+     * refused while the engine drains, also between two attempts after a transient error, but the tasks have
+     * already run: a graceful shutdown must record that, or they run again elsewhere.
+     */
+    private CommitResult completeAndClaimOrComplete(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
+        try {
+            return completeAndClaim(rows, claimLimit);
+        } catch (VardeException e) {
+            boolean drainingOnly = worker.isStopping()
+                && !engine.healthReporter.isFenced()
+                && !engine.closed.get()
+                && !EngineSupport.isFencedSqlError(e);
+            if (!drainingOnly) {
+                throw e;
+            }
+            VardeEngine.log.debug("Draining topic {}: completing {} task(s) without claiming more ({})",
+                worker.topicName, rows.size(), e.getMessage());
+            return completeOnly(rows);
+        }
+    }
+
     /** E1: all-succeeded batch with no hooks or staged pushes -> complete_and_claim in one round trip. */
     private CommitResult completeAndClaim(List<PostgresProtocol.ClaimedRow> succeeded, int claimLimit) {
         long[] ids = new long[succeeded.size()];
@@ -309,9 +339,9 @@ final class DecisionCommitter<T> {
                         conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, worker.synchronousCommit)));
                 if (next.isEmpty()) {
                     // Completed, but the topic is SINGULAR: the worker loop claims next
-                    return CommitResult.committed(NextBatch.NONE, Map.of());
+                    return CommitResult.committed(NextBatch.NONE, Outcomes.NONE);
                 }
-                return prefetched(next.get(), Map.of());
+                return prefetched(next.get(), Outcomes.NONE);
             }
             int nextShard = worker.shardCursor.getAndIncrement() & 63;
             if (!engine.protocol.recordSucceededHint(worker.topicId)) {
@@ -323,14 +353,14 @@ final class DecisionCommitter<T> {
                     // Empty means those 4 shards ran dry (or pause); return NextBatch.NONE so
                     // the worker sweeps remaining/other shards before idling rather than marking drained.
                     return claimed.isEmpty()
-                        ? CommitResult.committed(NextBatch.NONE, Map.of())
-                        : prefetched(claimed, Map.of());
+                        ? CommitResult.committed(NextBatch.NONE, Outcomes.NONE)
+                        : prefetched(claimed, Outcomes.NONE);
                 }
             }
             List<PostgresProtocol.ClaimedRow> prefetchedRows = engine.tx.inTransactionRetrying(
                 engine.dataSource, false, worker.synchronousCommit, conn ->
                     engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard));
-            return prefetched(prefetchedRows, Map.of());
+            return prefetched(prefetchedRows, Outcomes.NONE);
         } catch (VardeException e) {
             if (EngineSupport.isFencedSqlError(e)) {
                 VardeEngine.log.warn("Completion fenced on topic {} — complete_and_claim made no changes", worker.topicName);
@@ -339,10 +369,10 @@ final class DecisionCommitter<T> {
         }
     }
 
-    private CommitResult prefetched(List<PostgresProtocol.ClaimedRow> rows, Map<Long, PostgresProtocol.FailOutcome> failOutcomes) {
+    private CommitResult prefetched(List<PostgresProtocol.ClaimedRow> rows, Outcomes outcomes) {
         worker.trackClaimed(rows);
         worker.prefetchedClaims.addAndGet(rows.size());
-        return CommitResult.committed(new NextBatch(rows, rows.isEmpty()), failOutcomes);
+        return CommitResult.committed(new NextBatch(rows, rows.isEmpty()), outcomes);
     }
 
     /**
@@ -373,13 +403,13 @@ final class DecisionCommitter<T> {
 
         // General atomic completion transaction (allowed during graceful drain H3!)
         List<PushPath.PushOutcome> committedPushes = new ArrayList<>();
-        Map<Long, PostgresProtocol.FailOutcome> failOutcomes = new HashMap<>();
+        Outcomes outcomes = new Outcomes();
         boolean txCommitted = false;
         AtomicReference<List<PostgresProtocol.ClaimedRow>> prefetchHolder = new AtomicReference<>(List.of());
         try {
             engine.tx.inTransactionVoidRetrying(engine.dataSource, true, worker.synchronousCommit, conn -> {
                 committedPushes.clear();
-                failOutcomes.clear();
+                outcomes.clear();
                 prefetchHolder.set(List.of());
                 for (int i = 0; i < succeededHandles.size(); i++) {
                     succeededHandles.get(i).truncateStaged(baseStagedCounts[i]);
@@ -405,7 +435,7 @@ final class DecisionCommitter<T> {
                             throw new SQLException("Fenced completion on topic " + worker.topicName, PostgresProtocol.SQLSTATE_FENCED);
                         }
                     } else {
-                        int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims);
+                        int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), worker.topicId, ids, claims);
                         if (completed < succeeded.size()) {
                             throw new SQLException("Fenced completion on topic " + worker.topicName, PostgresProtocol.SQLSTATE_FENCED);
                         }
@@ -429,7 +459,7 @@ final class DecisionCommitter<T> {
                         ids[i] = cancelled.get(i).taskId();
                         claims[i] = cancelled.get(i).claimToken();
                     }
-                    engine.protocol.cancelActiveBatch(conn, engine.nodeId.get(), ids, claims);
+                    outcomes.markFenced(ids, engine.protocol.cancelActiveBatchDetailed(conn, engine.nodeId.get(), ids, claims));
                 }
 
                 if (!filtered.isEmpty()) {
@@ -443,7 +473,7 @@ final class DecisionCommitter<T> {
                         claims[i] = f.claimToken();
                         reasons[i] = f.reason();
                     }
-                    engine.protocol.filterBatch(conn, engine.nodeId.get(), ids, claims, reasons);
+                    outcomes.markFenced(ids, engine.protocol.filterBatchDetailed(conn, engine.nodeId.get(), ids, claims, reasons));
                 }
 
                 if (!failed.isEmpty()) {
@@ -463,7 +493,7 @@ final class DecisionCommitter<T> {
                     }
                     for (PostgresProtocol.FailOutcome fo
                             : engine.protocol.failBatchDetailed(conn, engine.nodeId.get(), ids, claims, kinds, errs, retryMs)) {
-                        failOutcomes.put(fo.taskId(), fo);
+                        outcomes.failed.put(fo.taskId(), fo);
                     }
                 }
 
@@ -479,7 +509,7 @@ final class DecisionCommitter<T> {
                         delayMicros[i] = PushPath.durationToMicros(l.delay());
                     }
                     // run_at = DB now + delay, computed in the UPDATE itself (no SELECT now() round trip)
-                    engine.protocol.laterBatch(conn, engine.nodeId.get(), ids, claims, delayMicros);
+                    outcomes.markMoved(ids, engine.protocol.laterBatchDetailed(conn, engine.nodeId.get(), ids, claims, delayMicros));
                 }
 
                 if (!suspended.isEmpty()) {
@@ -493,7 +523,7 @@ final class DecisionCommitter<T> {
                         claims[i] = s.claimToken();
                         reasons[i] = s.reason();
                     }
-                    engine.protocol.suspendBatch(conn, engine.nodeId.get(), ids, claims, reasons);
+                    outcomes.markMoved(ids, engine.protocol.suspendBatchDetailed(conn, engine.nodeId.get(), ids, claims, reasons));
                 }
 
                 BiPredicate<String, List<Long>> lose = engine.testLoseCommit.get();
@@ -525,13 +555,28 @@ final class DecisionCommitter<T> {
             engine.pushes.announceCommitted(pushed);
         }
 
-        if (!failed.isEmpty() || !later.isEmpty()) {
-            engine.wakeHousekeeper();
+        Housekeeper.NextDue nextDue = nextDue(outcomes, later);
+        if (nextDue != null) {
+            engine.wakeHousekeeperFor(nextDue);
         }
         if (prefetchLimit > 0) {
-            return prefetched(prefetchHolder.get(), failOutcomes);
+            return prefetched(prefetchHolder.get(), outcomes);
         }
-        return CommitResult.committed(NextBatch.NONE, failOutcomes);
+        return CommitResult.committed(NextBatch.NONE, outcomes);
+    }
+
+    /** When the first task this commit sent back to the queue is due; null when it sent none. */
+    private static Housekeeper.@Nullable NextDue nextDue(Outcomes outcomes, List<LaterItem> later) {
+        Housekeeper.NextDue due = null;
+        for (PostgresProtocol.FailOutcome fo : outcomes.failed.values()) {
+            if (fo.nextRun() != null) {
+                due = Housekeeper.NextDue.earliest(due, Housekeeper.NextDue.at(fo.nextRun()));
+            }
+        }
+        for (LaterItem l : later) {
+            due = Housekeeper.NextDue.earliest(due, Housekeeper.NextDue.after(PushPath.durationToMicros(l.delay())));
+        }
+        return due;
     }
 
     void emitOutcomes(
@@ -558,7 +603,17 @@ final class DecisionCommitter<T> {
             }
             Decision d = decisions[i] != null ? decisions[i] : EngineSupport.MISSING_DECISION;
             Duration handler = durationNanos != null ? Duration.ofNanos(durationNanos[i]) : Duration.ZERO;
-            PostgresProtocol.FailOutcome fo = result.failOutcomes().get(row.taskId());
+            Outcomes outcomes = result.outcomes();
+            if (outcomes.fenced.contains(row.taskId())) {
+                engine.emit(lost(run, handler, commitDuration, d));
+                continue;
+            }
+            PostgresProtocol.FailOutcome fo = outcomes.failed.get(row.taskId());
+            if (outcomes.cancelHonored.contains(row.taskId()) || (fo != null && fo.cancelled())) {
+                // A cancel request was pending, so the task ended here instead of going back to the queue
+                engine.emit(new TaskEvent.Cancelled(run, handler, commitDuration));
+                continue;
+            }
             TaskEvent event = switch (d) {
                 case Decision.Success s -> new TaskEvent.Completed(run, handler, commitDuration, s.detail());
                 case Decision.Cancelled _ -> new TaskEvent.Cancelled(run, handler, commitDuration);
@@ -634,15 +689,55 @@ final class DecisionCommitter<T> {
     record FilteredItem(long taskId, int claimToken, String reason) {}
 
     /**
-     * Result of one completion transaction: the prefetched next batch, whether the transaction was
-     * rolled back (test crash simulation), and the per-task outcome of every failure it recorded
-     * (a failed row missing from the map was fenced).
+     * Where Postgres did something else than the handler decided. {@code failed} holds the outcome of every
+     * failure it recorded (a failed row missing from the map was fenced), {@code fenced} the cancelled,
+     * filtered, postponed and suspended tasks that were no longer this node's, and {@code cancelHonored} the
+     * postponed and suspended tasks that a pending cancel request ended.
      */
-    record CommitResult(NextBatch next, boolean rolledBack, Map<Long, PostgresProtocol.FailOutcome> failOutcomes) {
-        static final CommitResult ROLLED_BACK = new CommitResult(NextBatch.NONE, true, Map.of());
+    static final class Outcomes {
+        static final Outcomes NONE = new Outcomes();
 
-        static CommitResult committed(NextBatch next, Map<Long, PostgresProtocol.FailOutcome> failOutcomes) {
-            return new CommitResult(next, false, failOutcomes);
+        final Map<Long, PostgresProtocol.FailOutcome> failed = new HashMap<>();
+        final Set<Long> fenced = new HashSet<>();
+        final Set<Long> cancelHonored = new HashSet<>();
+
+        void clear() {
+            failed.clear();
+            fenced.clear();
+            cancelHonored.clear();
+        }
+
+        void markFenced(long[] taskIds, Set<Long> matched) {
+            if (matched.size() < taskIds.length) {
+                for (long id : taskIds) {
+                    if (!matched.contains(id)) {
+                        fenced.add(id);
+                    }
+                }
+            }
+        }
+
+        void markMoved(long[] taskIds, TaskFailer.Moved moved) {
+            cancelHonored.addAll(moved.cancelled());
+            if (moved.count() < taskIds.length) {
+                for (long id : taskIds) {
+                    if (!moved.applied().contains(id) && !moved.cancelled().contains(id)) {
+                        fenced.add(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Result of one completion transaction: the prefetched next batch, whether the transaction was
+     * rolled back (test crash simulation), and what Postgres decided per task.
+     */
+    record CommitResult(NextBatch next, boolean rolledBack, Outcomes outcomes) {
+        static final CommitResult ROLLED_BACK = new CommitResult(NextBatch.NONE, true, Outcomes.NONE);
+
+        static CommitResult committed(NextBatch next, Outcomes outcomes) {
+            return new CommitResult(next, false, outcomes);
         }
     }
 

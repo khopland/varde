@@ -7,6 +7,6 @@ WITH doomed AS (
     ORDER BY o.completed_at ASC
     LIMIT ?
 )
+-- An array, not a join: joined, a generic plan may read the whole table to find the doomed rows again
 DELETE FROM varde.task_outcome o
-USING doomed d
-WHERE o.task_id = d.task_id
+WHERE o.task_id = ANY (ARRAY(SELECT d.task_id FROM doomed d))

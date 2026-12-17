@@ -28,8 +28,9 @@ import org.jspecify.annotations.Nullable;
  *   <li>Multi-item plain appends run in a single {@code unnest} {@code INSERT} (1 RTT).</li>
  *   <li>{@code dedupKey} pushes pre-deduplicate in-batch keys and run in a single {@code ON CONFLICT DO NOTHING} CTE (1 RTT).</li>
  *   <li>{@code COALESCE} pushes pre-collapse in-batch identifiers and run in a single {@code ON CONFLICT DO UPDATE} CTE (1 RTT).</li>
- *   <li>Mixed batches partition into plain/dedup/coalesce groups without downgrading to per-item loops,
- *       preserving original draft index order in the returned {@link PushResult} list.</li>
+ *   <li>Mixed batches partition into plain/dedup/coalesce/replace groups without downgrading to per-item loops,
+ *       preserving original draft index order in the returned {@link PushResult} list. Where one identifier
+ *       appears with different kinds, the batch is cut so those drafts take effect in the order given.</li>
  * </ul>
  */
 final class TaskPusher {
@@ -168,7 +169,46 @@ final class TaskPusher {
                 : pushSimpleBatch(conn, topicId, items, offsetMicros, synchronousCommit);
         }
 
-        // Partition into plain appends, dedup, coalesce, and replace pushes (preserving first-seen partition order)
+        PushResult[] results = new PushResult[items.size()];
+        int from = 0;
+        while (from < items.size()) {
+            int to = segmentEnd(items, from);
+            pushSegment(conn, topicId, items, from, to, offsetMicros, synchronousCommit, results);
+            from = to;
+        }
+        return Arrays.asList(results);
+    }
+
+    /**
+     * End (exclusive) of the longest run from {@code from} in which no identifier appears with two push kinds.
+     * Such a run may be written one statement per kind: the kinds touch different identifiers, so their order
+     * does not matter. Where an identifier changes kind, the drafts before and after must not trade places: a
+     * {@code REPLACE} supersedes the appends pushed before it, never the ones pushed after it.
+     */
+    private static int segmentEnd(List<EncodedPush> items, int from) {
+        Map<String, Integer> kindByIdentifier = new HashMap<>();
+        for (int i = from; i < items.size(); i++) {
+            EncodedPush item = items.get(i);
+            int kind = kindOf(item);
+            Integer earlier = kindByIdentifier.putIfAbsent(item.identifier(), kind);
+            if (earlier != null && earlier != kind) {
+                return i;
+            }
+        }
+        return items.size();
+    }
+
+    /** Writes {@code items[from, to)} with one statement per push kind, kinds in first-seen order. */
+    private static void pushSegment(
+        Connection conn,
+        short topicId,
+        List<EncodedPush> items,
+        int from,
+        int to,
+        long offsetMicros,
+        boolean synchronousCommit,
+        PushResult[] results
+    ) throws SQLException {
         List<IndexedItem> appends = null;
         List<IndexedItem> dedups = null;
         List<IndexedItem> coalesces = null;
@@ -176,7 +216,7 @@ final class TaskPusher {
         int[] kindOrder = new int[4];
         int kindCount = 0;
 
-        for (int i = 0; i < items.size(); i++) {
+        for (int i = from; i < to; i++) {
             EncodedPush item = items.get(i);
             switch (kindOf(item)) {
                 case KIND_DEDUP -> {
@@ -210,42 +250,64 @@ final class TaskPusher {
             }
         }
 
-        PushResult[] results = new PushResult[items.size()];
         for (int k = 0; k < kindCount; k++) {
-            switch (kindOrder[k]) {
-                case KIND_APPEND -> {
-                    List<IndexedItem> part = java.util.Objects.requireNonNull(appends);
-                    if (part.size() == 1) {
-                        IndexedItem single = part.getFirst();
-                        results[single.originalIdx()] = pushSingleAppend(
-                            conn, topicId, single.item(), offsetMicros, synchronousCommit);
-                    } else {
-                        List<EncodedPush> raw = new ArrayList<>(part.size());
-                        boolean partLean = true;
-                        for (IndexedItem ii : part) {
-                            raw.add(ii.item());
-                            if (partLean && !isLean(ii.item())) {
-                                partLean = false;
-                            }
-                        }
-                        List<PushResult> sub = partLean
-                            ? pushLeanBatch(conn, topicId, raw, offsetMicros, synchronousCommit)
-                            : pushSimpleBatch(conn, topicId, raw, offsetMicros, synchronousCommit);
-                        for (int j = 0; j < part.size(); j++) {
-                            results[part.get(j).originalIdx()] = sub.get(j);
-                        }
-                    }
+            try {
+                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces,
+                    offsetMicros, synchronousCommit, results);
+            } catch (MissingTopicException e) {
+                if (from > 0 || k > 0) {
+                    // Earlier statements already wrote to the topic: only a rollback can undo them
+                    throw new SQLException("Topic " + topicId + " was deleted while pushing to it", e);
                 }
-                case KIND_DEDUP -> pushDedupBatch(
-                    conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, results);
-                case KIND_COALESCE -> pushCoalesceBatch(
-                    conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, synchronousCommit, results);
-                case KIND_REPLACE -> pushReplaceBatch(
-                    conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, synchronousCommit, results);
-                default -> throw new AssertionError("Unknown push partition kind: " + kindOrder[k]);
+                throw e;
             }
         }
-        return Arrays.asList(results);
+    }
+
+    private static void pushKind(
+        Connection conn,
+        short topicId,
+        int kind,
+        @Nullable List<IndexedItem> appends,
+        @Nullable List<IndexedItem> dedups,
+        @Nullable List<IndexedItem> coalesces,
+        @Nullable List<IndexedItem> replaces,
+        long offsetMicros,
+        boolean synchronousCommit,
+        PushResult[] results
+    ) throws SQLException {
+        switch (kind) {
+            case KIND_APPEND -> {
+                List<IndexedItem> part = java.util.Objects.requireNonNull(appends);
+                if (part.size() == 1) {
+                    IndexedItem single = part.getFirst();
+                    results[single.originalIdx()] = pushSingleAppend(
+                        conn, topicId, single.item(), offsetMicros, synchronousCommit);
+                } else {
+                    List<EncodedPush> raw = new ArrayList<>(part.size());
+                    boolean partLean = true;
+                    for (IndexedItem ii : part) {
+                        raw.add(ii.item());
+                        if (partLean && !isLean(ii.item())) {
+                            partLean = false;
+                        }
+                    }
+                    List<PushResult> sub = partLean
+                        ? pushLeanBatch(conn, topicId, raw, offsetMicros, synchronousCommit)
+                        : pushSimpleBatch(conn, topicId, raw, offsetMicros, synchronousCommit);
+                    for (int j = 0; j < part.size(); j++) {
+                        results[part.get(j).originalIdx()] = sub.get(j);
+                    }
+                }
+            }
+            case KIND_DEDUP -> pushDedupBatch(
+                conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, results);
+            case KIND_COALESCE -> pushCoalesceBatch(
+                conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, synchronousCommit, results);
+            case KIND_REPLACE -> pushReplaceBatch(
+                conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, synchronousCommit, results);
+            default -> throw new AssertionError("Unknown push partition kind: " + kind);
+        }
     }
 
     /** Scalar single-item append (1 RTT, zero {@code conn.createArrayOf} calls). */
@@ -279,7 +341,9 @@ final class TaskPusher {
             ps.setBoolean(16, e.suspended());
             setNullableString(ps, 17, e.suspendReason());
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
-                rs.next();
+                if (!rs.next()) {
+                    throw new MissingTopicException(topicId);
+                }
                 return new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED);
             }
         }
@@ -317,6 +381,7 @@ final class TaskPusher {
                     results.add(new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED));
                 }
             }
+            requireTopic(topicId, !results.isEmpty());
             return results;
         }
     }
@@ -388,6 +453,7 @@ final class TaskPusher {
                     results.add(new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED));
                 }
             }
+            requireTopic(topicId, !results.isEmpty());
             return results;
         }
     }
@@ -452,6 +518,7 @@ final class TaskPusher {
         long[] resolvedIds = new long[n];
         boolean[] insertedFlags = new boolean[n];
         List<Integer> missingLookupIndices = null;
+        boolean any = false;
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_DEDUP_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
@@ -479,6 +546,7 @@ final class TaskPusher {
                     int idx = rs.getInt(1) - 1;
                     long taskId = rs.getLong(2);
                     boolean inserted = rs.getBoolean(3);
+                    any = true;
                     resolvedIds[idx] = taskId;
                     insertedFlags[idx] = inserted;
                     if (!inserted && taskId == 0L) {
@@ -490,6 +558,8 @@ final class TaskPusher {
                 }
             }
         }
+
+        requireTopic(topicId, any);
 
         // Rare concurrent race fallback: a peer tx committed the same dedupKey after our statement snapshot started.
         // Re-read those specific keys in a fresh READ COMMITTED snapshot.
@@ -599,11 +669,13 @@ final class TaskPusher {
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
             ps.setShort(15, topicId);
 
+            boolean any = false;
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
                     int idx = rs.getInt(1) - 1;
                     long taskId = rs.getLong(2);
                     boolean inserted = rs.getBoolean(3);
+                    any = true;
                     CoalesceGroup g = groups.get(idx);
                     results[g.firstOriginalIdx] = new PushResult(
                         taskId,
@@ -614,6 +686,7 @@ final class TaskPusher {
                     }
                 }
             }
+            requireTopic(topicId, any);
         }
     }
 
@@ -692,10 +765,12 @@ final class TaskPusher {
             ps.setShort(17, topicId);
             ps.setShort(18, topicId);
 
+            boolean any = false;
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
                     int idx = rs.getInt(1) - 1;
                     long taskId = rs.getLong(2);
+                    any = true;
                     ReplaceGroup g = groups.get(idx);
                     PushResult res = new PushResult(taskId, PushResult.Status.ENQUEUED);
                     for (int origIdx : g.allIndices) {
@@ -703,6 +778,26 @@ final class TaskPusher {
                     }
                 }
             }
+            requireTopic(topicId, any);
+        }
+    }
+
+    /** Every push statement returns a row per input row, or none at all when {@code varde.topic} has no such id. */
+    private static void requireTopic(short topicId, boolean wroteAny) throws MissingTopicException {
+        if (!wroteAny) {
+            throw new MissingTopicException(topicId);
+        }
+    }
+
+    /**
+     * The push wrote nothing because its topic id no longer exists: the topic was deleted, possibly by another
+     * node, since the id was looked up. The caller resolves the topic name again and repeats the push.
+     */
+    static final class MissingTopicException extends SQLException {
+        private static final long serialVersionUID = 1L;
+
+        MissingTopicException(short topicId) {
+            super("Topic " + topicId + " does not exist");
         }
     }
 

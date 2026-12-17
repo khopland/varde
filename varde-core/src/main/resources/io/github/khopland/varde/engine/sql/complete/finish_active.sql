@@ -33,4 +33,8 @@ ins_outcomes AS (
                ELSE 1
            END) > 0
 )
-SELECT count(*)::int FROM del
+SELECT count(*)::int                                AS done_count,
+       array_agg(d.task_id)                          AS done_ids,
+       bool_or(t.succeeded_retention_days > 0)       AS record_succeeded
+FROM del d
+LEFT JOIN varde.topic t ON t.id = d.topic_id

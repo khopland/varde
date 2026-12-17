@@ -17,7 +17,8 @@ import org.jspecify.annotations.Nullable;
  *       than the rest of its batch is committed on its own and does not keep the worker from claiming more,
  *       unless the topic uses a {@link BatchContext}, which always spans the whole batch.</li>
  *   <li>{@code batchDeadline}: how long a handler execution may run before its virtual thread is interrupted
- *       and failed, unless extended with {@link Task#extendDeadline(Duration)}.</li>
+ *       and failed, unless extended with {@link Task#extendDeadline(Duration)}. A deadline over two seconds may
+ *       be noticed up to a quarter of a second late.</li>
  *   <li>{@code pollInterval} / {@code listeningPollInterval}: how long an idle worker waits before polling
  *       again. While this node's {@code LISTEN} connection is up, pushes, completions, admin actions and
  *       housekeeping on any node wake workers directly, so an idle worker only polls every

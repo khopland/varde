@@ -1,9 +1,10 @@
 WITH ctx AS (
+    -- No row when the topic is gone: the statement then changes nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-           COALESCE(t.ordering = 1, false) AS is_singular,
-           COALESCE(t.cancelled_retention_days > 0, false) AS record_cancelled
-    FROM (SELECT 1) _
-    LEFT JOIN varde.topic t ON t.id = ?
+           (t.ordering = 1) AS is_singular,
+           (t.cancelled_retention_days > 0) AS record_cancelled
+    FROM varde.topic t
+    WHERE t.id = ?
 ),
 items AS MATERIALIZED (
     SELECT

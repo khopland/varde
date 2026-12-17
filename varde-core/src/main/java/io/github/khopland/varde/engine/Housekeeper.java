@@ -6,7 +6,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+
+import org.jspecify.annotations.Nullable;
 
 /** Heartbeat and self-fencing, orphan reconciliation, the event-driven housekeeper loop, and periodic maintenance (reindex, retention and pruning). */
 final class Housekeeper {
@@ -77,6 +80,20 @@ final class Housekeeper {
         }
     }
 
+    /** Interrupts the handlers of active tasks whose deadline has passed. */
+    void sweepDeadlines() {
+        try {
+            for (ActiveTaskHandle<?> handle : engine.activeTasks.values()) {
+                if (handle.batchDeadline.pass()) {
+                    handle.interruptForDeadline();
+                }
+            }
+        } catch (RuntimeException e) {
+            // An exception would end the periodic sweep
+            VardeEngine.log.warn("Deadline sweep failed: {}", e.getMessage());
+        }
+    }
+
     void reconcileOrphans(long myNodeId, long[] dbActiveIds, int[] dbActiveClaims) {
         if (dbActiveIds.length == 0) {
             engine.orphanCandidates.clear();
@@ -133,8 +150,70 @@ final class Housekeeper {
     // -----------------------------------------------------------------------
     // Event-driven housekeeper (sleeps until next_wake_at)
     // -----------------------------------------------------------------------
+    /**
+     * When the sleeping loop will run its next pass, on the database clock and on this JVM's monotonic clock;
+     * null while a pass is running or has failed.
+     */
+    private record PlannedWake(Instant serverTime, long nanoTime) {}
+
+    private volatile @Nullable PlannedWake plannedWake;
+
+    /**
+     * When the earliest of some newly scheduled tasks is due: at a point in database time, a delay after a
+     * {@link System#nanoTime()} reading, or both when the tasks mix the two. Kept apart so that neither is
+     * ever converted through a wall clock that may disagree with the database's.
+     */
+    record NextDue(@Nullable Instant runAt, @Nullable Long nanoTime) {
+
+        static NextDue at(Instant runAt) {
+            return new NextDue(runAt, null);
+        }
+
+        static NextDue after(long delayMicros) {
+            return new NextDue(null, System.nanoTime() + TimeUnit.MICROSECONDS.toNanos(delayMicros));
+        }
+
+        static @Nullable NextDue earliest(@Nullable NextDue a, @Nullable NextDue b) {
+            if (a == null || b == null) {
+                return a != null ? a : b;
+            }
+            Instant runAt = a.runAt;
+            if (runAt == null || (b.runAt != null && b.runAt.isBefore(runAt))) {
+                runAt = b.runAt;
+            }
+            Long nanoTime = a.nanoTime;
+            if (nanoTime == null || (b.nanoTime != null && b.nanoTime - nanoTime < 0)) {
+                nanoTime = b.nanoTime;
+            }
+            return new NextDue(runAt, nanoTime);
+        }
+    }
+
+    /** True when the loop already plans a pass no later than {@code due}, so waking it would find nothing to do. */
+    boolean isCoveredByPlan(NextDue due) {
+        PlannedWake plan = plannedWake;
+        if (plan == null) {
+            return false;
+        }
+        Instant runAt = due.runAt();
+        Long nanoTime = due.nanoTime();
+        return (runAt == null || !runAt.isBefore(plan.serverTime()))
+            && (nanoTime == null || nanoTime - plan.nanoTime() >= 0);
+    }
+
+    /**
+     * A little extra sleep, different on every node, so nodes waiting for the same due time do not all run
+     * the same pass at once. At most 5% and 100 ms when something may be due; up to 3 s on the idle poll.
+     */
+    static long jitterMillis(long sleepMs) {
+        long bound = sleepMs >= 30_000L ? 3_000L : Math.min(100L, sleepMs / 20);
+        return ThreadLocalRandom.current().nextLong(bound + 1);
+    }
+
     void housekeepLoop() {
         while (!engine.draining.get() && !engine.closed.get() && !engine.healthReporter.isFenced()) {
+            // Until this pass has planned the next one, every wake-up counts: the pass may not see what caused it.
+            plannedWake = null;
             // Read the wake epoch BEFORE housekeeping so a delayed push or retry racing with this pass is not missed.
             long seen = engine.housekeepEpoch.get();
             long sleepMs = 30_000L;
@@ -155,13 +234,16 @@ final class Housekeeper {
                 } finally {
                     engine.housekeepExecLock.unlock();
                 }
-                if (res.promoted() >= 500 || res.expiredTtl() >= 500 || res.requeued() >= 500) {
+                if (res.promoted() >= 500 || res.expiredTtl() >= 500 || res.reclaimed() >= 500) {
                     continue;
                 }
                 if (res.nextWakeAt() != null) {
                     long delta = Duration.between(res.serverNow(), res.nextWakeAt()).toMillis();
                     sleepMs = Math.clamp(delta, 50L, 30_000L);
                 }
+                sleepMs += jitterMillis(sleepMs);
+                plannedWake = new PlannedWake(
+                    res.serverNow().plusMillis(sleepMs), System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(sleepMs));
             } catch (RuntimeException e) {
                 if (!engine.draining.get() && !engine.closed.get()) {
                     VardeEngine.log.warn("Housekeeper cycle failed: {}", e.getMessage());

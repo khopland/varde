@@ -31,4 +31,4 @@ ins_outcomes AS (
     JOIN varde.topic t ON t.id = d.topic_id
     WHERE t.filtered_retention_days > 0
 )
-SELECT count(*)::int FROM del
+SELECT ARRAY(SELECT d.task_id FROM del d) AS done_ids

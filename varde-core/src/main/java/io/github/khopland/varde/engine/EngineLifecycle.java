@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -44,7 +46,13 @@ import org.jspecify.annotations.Nullable;
 /** Start-up (topology freeze, schema, node registration, schedulers, extensions, workers) and graceful shutdown. */
 final class EngineLifecycle {
 
+    /** How long a forced shutdown waits for interrupted workers before it unregisters the node. */
+    static final Duration FORCED_STOP_GRACE = Duration.ofSeconds(2);
+
     private final VardeEngine engine;
+    /** Open while a {@link #close()} is running; replaced under {@code topicLifecycleLock}. */
+    private volatile CountDownLatch closeFinished = new CountDownLatch(0);
+    private volatile @Nullable Thread closingThread;
 
     EngineLifecycle(VardeEngine engine) {
         this.engine = engine;
@@ -83,14 +91,16 @@ final class EngineLifecycle {
                 List<InternalTopic<?>> startupRegs = List.copyOf(engine.registrations.values());
                 // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
                 long regStartNanos = System.nanoTime();
+                Map<String, Short> startupTopicIds = new HashMap<>();
                 long id = engine.tx.inTransaction(engine.dataSource, conn -> {
                     for (InternalTopic<?> reg : startupRegs) {
-                        short tid = persistTopic(conn, reg);
-                        engine.topicIds.put(reg.name(), tid);
+                        startupTopicIds.put(reg.name(), persistTopic(conn, reg));
                     }
                     return engine.processingEnabled ? engine.protocol.registerNode(conn, engine.nodeName, engine.nodeLease) : 0L;
                 });
                 engine.nodeId.set(id);
+                // Only now: ids read or created by a transaction that rolled back must never be cached
+                engine.topicIds.putAll(startupTopicIds);
                 engine.lastHeartbeatOk.set(true);
                 engine.lastHeartbeatAt.set(Instant.now());
                 engine.lastHeartbeatSuccessNanos.set(engine.processingEnabled ? regStartNanos : 0L);
@@ -111,7 +121,10 @@ final class EngineLifecycle {
                 this.engine.wakeUpBus.start();
 
                 if (engine.processingEnabled) {
-                    this.engine.deadlineScheduler = singleThreadScheduler("varde-deadline-" + id, true);
+                    ScheduledExecutorService deadlines = singleThreadScheduler("varde-deadline-" + id, true);
+                    this.engine.deadlineScheduler = deadlines;
+                    var _ = deadlines.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines,
+                        DeadlineGuard.SWEEP_INTERVAL_MILLIS, DeadlineGuard.SWEEP_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
                     this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
                 }
 
@@ -129,7 +142,8 @@ final class EngineLifecycle {
                     Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
 
                 long hbMs = engine.heartbeatInterval.toMillis();
-                var _ = engine.heartbeatScheduler.scheduleWithFixedDelay(engine.housekeeper::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
+                // Fixed rate: the lease is renewed every interval, not every interval plus the tick's own duration
+                var _ = engine.heartbeatScheduler.scheduleAtFixedRate(engine.housekeeper::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
 
                 // Retention purges, node/error pruning, and optional index maintenance
                 var _ = engine.maintenanceScheduler.scheduleWithFixedDelay(engine.housekeeper::runMaintenance, 1, 6, TimeUnit.HOURS);
@@ -143,8 +157,14 @@ final class EngineLifecycle {
                     }
                 }
             } catch (Throwable t) {
+                // Nothing may claim or commit for this attempt any more. start() resets the flag when retried.
+                engine.draining.set(true);
+                for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
+                    worker.workerDraining.set(true);
+                }
                 if (engine.workerExecutor != null) {
                     engine.workerExecutor.shutdownNow();
+                    awaitForcedStop(engine.workerExecutor);
                     engine.workerExecutor = null;
                 }
                 if (engine.heartbeatScheduler != null) {
@@ -172,6 +192,15 @@ final class EngineLifecycle {
                     engine.notifyScheduler.shutdownNow();
                     engine.notifyScheduler = null;
                 }
+                RuntimeException unregisterFailure = unregisterNode();
+                if (unregisterFailure != null) {
+                    t.addSuppressed(unregisterFailure);
+                }
+                engine.nodeId.set(-1L);
+                engine.lastHeartbeatOk.set(false);
+                engine.lastHeartbeatSuccessNanos.set(0L);
+                engine.workersByTopicId.clear();
+                engine.topicIds.clear();
                 engine.registrations.clear();
                 engine.enabledWorkerTopics.clear();
                 engine.activeWorkerTopicOptions.clear();
@@ -490,15 +519,45 @@ final class EngineLifecycle {
         return current;
     }
 
+    /**
+     * Drains and shuts down once. A concurrent caller waits until that shutdown has finished, so whoever calls
+     * {@code close()} may tear down the {@code DataSource} when it returns. The wait ends early when the caller
+     * is interrupted, which is also how a handler that closes its own engine gets out of a forced shutdown.
+     */
     void close() {
+        CountDownLatch finished;
+        boolean first;
         engine.topicLifecycleLock.lock();
         try {
-            if (!engine.draining.compareAndSet(false, true)) {
-                return;
+            first = engine.draining.compareAndSet(false, true);
+            if (first) {
+                closeFinished = new CountDownLatch(1);
+                closingThread = Thread.currentThread();
             }
+            finished = closeFinished;
         } finally {
             engine.topicLifecycleLock.unlock();
         }
+        if (!first) {
+            // An extension's onClose() may call close() on the thread that is closing: never wait for oneself
+            if (!Thread.currentThread().equals(closingThread)) {
+                try {
+                    finished.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return;
+        }
+        try {
+            shutdown();
+        } finally {
+            closingThread = null;
+            finished.countDown();
+        }
+    }
+
+    private void shutdown() {
         // H3: Phase 1 of graceful shutdown — stop claiming new tasks, keep heartbeats & commits alive while draining!
         engine.wakeAllTopicsForGate();
         engine.wakeHousekeeper();
@@ -509,11 +568,13 @@ final class EngineLifecycle {
                 if (!engine.workerExecutor.awaitTermination(engine.shutdownDrainTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
                     engine.forceShutdown.set(true);
                     engine.workerExecutor.shutdownNow();
+                    awaitForcedStop(engine.workerExecutor);
                 }
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
                 engine.forceShutdown.set(true);
                 engine.workerExecutor.shutdownNow();
+                awaitForcedStop(engine.workerExecutor);
+                Thread.currentThread().interrupt();
             }
         }
 
@@ -541,13 +602,45 @@ final class EngineLifecycle {
             engine.housekeeperThread.interrupt();
         }
 
-        long id = engine.nodeId.get();
-        if (id > 0 && !engine.fenced.get()) {
-            try {
-                engine.tx.inTransactionDirect(engine.heartbeatDataSource, conn -> engine.protocol.unregisterNode(conn, id));
-            } catch (RuntimeException e) {
-                VardeEngine.log.debug("Failed to unregister node {} on shutdown: {}", id, e.getMessage());
+        RuntimeException unregisterFailure = unregisterNode();
+        if (unregisterFailure != null) {
+            VardeEngine.log.debug("Failed to unregister node {} on shutdown: {}", engine.nodeId.get(), unregisterFailure.getMessage());
+        }
+    }
+
+    /** Gives interrupted workers a moment to commit what their handlers decided, or to hand their tasks back. */
+    private static void awaitForcedStop(ExecutorService executor) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (!executor.awaitTermination(FORCED_STOP_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
+                VardeEngine.log.warn("Some handlers ignored the interrupt of a forced shutdown; their tasks are requeued");
             }
+        } catch (InterruptedException e) {
+            interrupted = true;
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Marks this node stopped and returns its claimed tasks to the queue. Waits for a heartbeat tick that is
+     * still running, so the tick never finds its own node stopped and reports a healthy shutdown as fencing.
+     * Returns the failure, if any: the lease then simply runs out.
+     */
+    private @Nullable RuntimeException unregisterNode() {
+        long id = engine.nodeId.get();
+        if (id <= 0 || engine.fenced.get()) {
+            return null;
+        }
+        engine.heartbeatLock.lock();
+        try {
+            engine.tx.inTransactionDirect(engine.heartbeatDataSource, conn -> engine.protocol.unregisterNode(conn, id));
+            return null;
+        } catch (RuntimeException e) {
+            return e;
+        } finally {
+            engine.heartbeatLock.unlock();
         }
     }
 

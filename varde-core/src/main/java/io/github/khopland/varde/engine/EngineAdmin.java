@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TopicSpec;
@@ -168,7 +169,7 @@ final class EngineAdmin implements VardeAdmin {
         String systemMetaJson = HeadersJson.encode(engine.safeCaptureSystemMeta(topic));
         List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(tasks.size());
         boolean hasReady = false;
-        boolean hasScheduled = false;
+        Housekeeper.NextDue nextDue = null;
         for (ManualTask task : tasks) {
             Objects.requireNonNull(task, "task");
             EngineSupport.validateNoNul(task.identifier(), "identifier");
@@ -179,10 +180,17 @@ final class EngineAdmin implements VardeAdmin {
                         + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
             }
             boolean suspended = task.suspended();
-            boolean ready = !suspended && task.runAt() == null;
-            boolean scheduled = !suspended && !ready;
-            hasReady |= ready;
-            hasScheduled |= scheduled;
+            if (suspended && task.insertion() == Insertion.COALESCE) {
+                throw new IllegalArgumentException(
+                    "A suspended task cannot be pushed with COALESCE (identifier '" + task.identifier() + "')");
+            }
+            if (!suspended) {
+                if (task.runAt() == null) {
+                    hasReady = true;
+                } else {
+                    nextDue = Housekeeper.NextDue.earliest(nextDue, Housekeeper.NextDue.at(task.runAt()));
+                }
+            }
             encoded.add(new PostgresProtocol.EncodedPush(
                 task.identifier(),
                 task.contentType(),
@@ -202,25 +210,16 @@ final class EngineAdmin implements VardeAdmin {
                 suspended && task.suspendReason() != null ? EngineSupport.formatReason(task.suspendReason()) : null
             ));
         }
-        record RawPushResult(short topicId, List<Long> taskIds) {}
-        RawPushResult pushed = engine.tx.inTransaction(engine.dataSource, conn -> {
-            short topicId = engine.pushes.resolveOrCreateTopicId(conn, topic, false);
-            List<PushResult> results = new ArrayList<>(encoded.size());
-            for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
-                int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
-                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to)));
-            }
-            List<Long> ids = results.stream().map(PushResult::taskId).toList();
-            return new RawPushResult(topicId, ids);
-        });
+        PushPath.EncodedPushResult pushed = engine.tx.inTransaction(engine.dataSource,
+            conn -> engine.pushes.pushEncoded(conn, topic, encoded, true));
         engine.topicIds.putIfAbsent(topic, pushed.topicId());
         if (hasReady) {
             engine.announceTopic(pushed.topicId());
         }
-        if (hasScheduled) {
-            engine.wakeHousekeeper();
+        if (nextDue != null) {
+            engine.wakeHousekeeperFor(nextDue);
         }
-        return pushed.taskIds();
+        return pushed.results().stream().map(PushResult::taskId).toList();
     }
 
     @Override

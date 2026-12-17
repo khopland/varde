@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
 
@@ -41,6 +42,11 @@ public abstract class ForwardingTask<T> implements Task<T> {
     @Override
     public String idempotencyKey() {
         return delegate().idempotencyKey();
+    }
+
+    @Override
+    public <C> Optional<C> findContext(Class<C> type) {
+        return delegate().findContext(type);
     }
 
     @Override

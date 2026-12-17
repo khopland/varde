@@ -30,12 +30,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>Each statement is planned with {@code EXPLAIN (GENERIC_PLAN, FORMAT JSON)}, the plan a pooled prepared
  * statement settles on after its fifth execution. The test fails if any plan sequentially scans a populated
- * table ({@code run_queue}, a {@code task_body} partition, {@code task_attempt_error}), or stops using the index
+ * table ({@code run_queue}, {@code task_attempt_error}, {@code task_outcome}), or stops using the index
  * the statement was written for. Statements the engine pins with {@link HotPlan} are planned with its settings and
  * also fail on a bitmap scan of {@code run_queue}.
  *
  * <p>The seed is 1M ready FIFO rows (half with dedup keys), 250k ready SINGULAR rows over 10k keys, 10k active and
- * 20k waiting-retry rows, with bodies over two daily partitions. {@code -Dvarde.planSeedReady=N} resizes it.
+ * 20k waiting-retry rows, plus 100k outcomes. {@code -Dvarde.planSeedReady=N} resizes it.
  */
 class HotStatementPlanTest {
 
@@ -45,6 +45,7 @@ class HotStatementPlanTest {
     private static final int WAITING = 20_000;
     private static final int DEDUP_KEYS = READY / 2;
     private static final int CANCEL_REQUESTED = 1_000;
+    private static final int OUTCOMES = 100_000;
 
     /** Tables holding at least 1000 rows after the seed. A seq scan on an empty partition costs nothing. */
     private static final TreeSet<String> POPULATED = new TreeSet<>();
@@ -93,7 +94,11 @@ class HotStatementPlanTest {
             plain("push: lean batch append", TaskPusher.SQL_PUSH_LEAN_BATCH),
             plain("push: batch append", TaskPusher.SQL_PUSH_SIMPLE_BATCH),
             plain("push: dedup batch", TaskPusher.SQL_PUSH_DEDUP_BATCH),
-            plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH)
+            plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH),
+            plain("push: replace batch", TaskPusher.SQL_PUSH_REPLACE_BATCH, "run_queue_waiting_ident_idx"),
+            plain("cancel pending", Sql.load("admin/cancel_pending"), "run_queue_waiting_ident_idx"),
+            plain("purge outcomes", Sql.load("housekeeping/purge_short_retention_delete_outcomes"),
+                "task_outcome_topic_outcome_idx")
         );
     }
 
@@ -165,6 +170,14 @@ class HotStatementPlanTest {
                 INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error)
                 SELECT task_id, 1, topic_id, now(), %d, 0, 'boom' FROM varde.run_queue WHERE state = 2
                 """.formatted(node));
+            // Finished tasks: almost all succeeded, one in a thousand cancelled
+            st.execute("""
+                INSERT INTO varde.task_outcome
+                    (task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type)
+                SELECT nextval('varde.task_id_seq'), now() - g * interval '1 second', now() - g * interval '1 second', %d,
+                       'k-' || (g %% 10000), CASE WHEN g %% 1000 = 0 THEN 2 ELSE 1 END, 1, 0, 'bin'
+                FROM generate_series(1, %d) g
+                """.formatted(fifo, OUTCOMES));
             st.execute("UPDATE varde.run_queue SET cancel_requested_at = now() WHERE state = 1 AND task_id <= "
                 + (READY + SINGULAR_READY + CANCEL_REQUESTED));
             st.execute("SELECT setval('varde.task_id_seq', " + total + ")");
@@ -172,6 +185,7 @@ class HotStatementPlanTest {
             conn.setAutoCommit(true);
             st.execute("VACUUM ANALYZE varde.run_queue");
             st.execute("ANALYZE varde.task_attempt_error");
+            st.execute("VACUUM ANALYZE varde.task_outcome");
             st.execute("ANALYZE varde.singular_shard");
             try (ResultSet rs = st.executeQuery("""
                 SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -182,7 +196,7 @@ class HotStatementPlanTest {
                 }
             }
         }
-        assertThat(POPULATED).contains("run_queue", "task_attempt_error");
+        assertThat(POPULATED).contains("run_queue", "task_attempt_error", "task_outcome");
     }
 
     @AfterAll

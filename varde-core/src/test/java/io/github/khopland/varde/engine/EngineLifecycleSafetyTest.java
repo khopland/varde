@@ -159,7 +159,8 @@ class EngineLifecycleSafetyTest {
         ref.set(varde);
         varde.start();
 
-        await(() -> closer.get() != null);
+        // Published before it is started, and a thread that has not started cannot be joined
+        await(() -> closer.get() != null && closer.get().getState() != Thread.State.NEW);
         closer.get().join(Duration.ofSeconds(20));
         assertThat(closer.get().isAlive()).isFalse();
 
@@ -198,7 +199,8 @@ class EngineLifecycleSafetyTest {
         ref.set(varde);
         varde.start();
 
-        await(() -> closer.get() != null);
+        // Published before it is started, and a thread that has not started cannot be joined
+        await(() -> closer.get() != null && closer.get().getState() != Thread.State.NEW);
         closer.get().join(Duration.ofSeconds(20));
         assertThat(closer.get().isAlive()).isFalse();
 

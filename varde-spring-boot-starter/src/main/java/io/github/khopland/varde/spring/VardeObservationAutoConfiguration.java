@@ -17,7 +17,7 @@ import org.springframework.context.annotation.Bean;
     before = VardeAutoConfiguration.class,
     afterName = "org.springframework.boot.micrometer.observation.autoconfigure.ObservationAutoConfiguration"
 )
-@ConditionalOnClass(ObservationRegistry.class)
+@ConditionalOnClass({ObservationRegistry.class, ObservationVardeObserver.class})
 @ConditionalOnBean(ObservationRegistry.class)
 @ConditionalOnProperty(prefix = "varde", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class VardeObservationAutoConfiguration {

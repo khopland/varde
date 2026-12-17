@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.util.Locale;
 import java.util.function.Consumer;
+import javax.sql.DataSource;
 
 import io.github.khopland.varde.flow.KeyUniqueness;
 import io.github.khopland.varde.flow.VardeFlows;
@@ -11,6 +12,7 @@ import io.github.khopland.varde.flow.WorkflowOptions;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,9 +24,13 @@ import org.springframework.context.annotation.Bean;
  * {@link WorkflowHandler} beans after singleton creation (avoiding circular DI) and wiring
  * workflow lifecycle and YAML overrides onto {@code Varde.Builder}.
  */
-@AutoConfiguration(before = VardeAutoConfiguration.class)
+@AutoConfiguration(
+    before = VardeAutoConfiguration.class,
+    afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration"
+)
 @ConditionalOnClass(VardeFlows.class)
-@ConditionalOnProperty(prefix = "varde.flow", name = "enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(name = {"varde.enabled", "varde.flow.enabled"}, havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(VardeProperties.class)
 public class VardeFlowAutoConfiguration {
 
@@ -85,7 +91,7 @@ public class VardeFlowAutoConfiguration {
             }
         }
         if (override.getRetry().hasAnyOverride()) {
-            b.retryPolicy(override.getRetry().applyTo(WorkflowOptions.defaults().retryPolicy()));
+            b.retryPolicy(override.getRetry().applyTo(b.retryPolicy()));
         }
     }
 }

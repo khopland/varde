@@ -189,7 +189,7 @@ public final class Topic<T> {
      * @throws IllegalStateException if called outside an active {@link TopicScope}
      */
     public void sameKey(@Nullable T payload) {
-        Task<?> current = TopicScope.requireCurrent();
+        Task<?> current = TopicScope.requireCurrentFor(varde);
         current.push(TaskDraft.ofInternal(name, payloadType, current.identifier(), payload));
     }
 
@@ -220,7 +220,7 @@ public final class Topic<T> {
     }
 
     private @Nullable PushResult dispatch(TaskDraft<T> draft) {
-        Task<?> current = TopicScope.current();
+        Task<?> current = TopicScope.currentFor(varde);
         if (current != null) {
             current.push(draft);
             return null;
@@ -229,7 +229,7 @@ public final class Topic<T> {
     }
 
     private @Nullable List<PushResult> dispatchAll(List<TaskDraft<T>> drafts) {
-        Task<?> current = TopicScope.current();
+        Task<?> current = TopicScope.currentFor(varde);
         if (current != null) {
             if (!drafts.isEmpty()) {
                 current.pushAll(drafts);
@@ -562,6 +562,16 @@ public final class Topic<T> {
             return this;
         }
 
+        public ConnectionDraftBuilder<T> suspended() {
+            delegate.suspended();
+            return this;
+        }
+
+        public ConnectionDraftBuilder<T> suspended(@Nullable String reason) {
+            delegate.suspended(reason);
+            return this;
+        }
+
         public TaskDraft<T> build() {
             return delegate.build();
         }
@@ -741,6 +751,16 @@ public final class Topic<T> {
 
         public TaskDraftBuilder<T> insertion(Insertion insertion) {
             delegate.insertion(insertion);
+            return this;
+        }
+
+        public TaskDraftBuilder<T> suspended() {
+            delegate.suspended();
+            return this;
+        }
+
+        public TaskDraftBuilder<T> suspended(@Nullable String reason) {
+            delegate.suspended(reason);
             return this;
         }
 

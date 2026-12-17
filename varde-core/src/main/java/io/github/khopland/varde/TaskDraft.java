@@ -258,6 +258,10 @@ public final class TaskDraft<T> {
 
         public Builder<T> headers(Map<String, String> headers) {
             Objects.requireNonNull(headers, "headers");
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                Objects.requireNonNull(entry.getKey(), "header key");
+                Objects.requireNonNull(entry.getValue(), "header value");
+            }
             this.headers.putAll(headers);
             return this;
         }

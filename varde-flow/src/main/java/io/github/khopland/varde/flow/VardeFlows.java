@@ -655,7 +655,12 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 Connection conn = tx.connection().orElseThrow(
                     () -> new VardeException("Active transaction is not bound to Varde's DataSource"));
                 Varde.Pusher pusher = varde.on(conn);
-                R result = work.run(rt, conn, pusher);
+                R result;
+                try {
+                    result = work.run(rt, conn, pusher);
+                } finally {
+                    tx.release(conn);
+                }
                 tx.afterCommit(pusher::afterCommit);
                 return result;
             }

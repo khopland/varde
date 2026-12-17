@@ -5,13 +5,15 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Thread-scoped binding of the currently executing {@link Task}, backed by Java 25
- * {@link ScopedValue}.
+ * Thread-scoped binding of the currently executing {@link Task} (and its owning {@link Varde}
+ * engine when executed by Varde), backed by Java 25 {@link ScopedValue}.
  *
  * <p>The Varde engine binds this scope automatically around every {@link TaskHandler} invocation
- * and every {@link CommitHook} execution. When bound, calls to {@link Topic} push methods
- * automatically stage downstream tasks on the current task so they
+ * and every {@link CommitHook} execution. When bound, calls to {@link Topic} push methods on the
+ * same {@link Varde} instance automatically stage downstream tasks on the current task so they
  * commit atomically with the current task and record {@code parentId}/{@code rootId} lineage.
+ * Pushes through a {@link Topic} belonging to a different {@link Varde} instance execute directly
+ * against that instance instead of silently staging onto the current task.
  *
  * <p>Custom {@link BatchHandler} implementations that iterate over tasks individually may bind
  * this scope explicitly with {@link #run(Task, ScopedAction)} or {@link #call(Task, ScopedValue.CallableOp)}.
@@ -21,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 public final class TopicScope {
 
     private static final ScopedValue<Task<?>> CURRENT = ScopedValue.newInstance();
+    private static final ScopedValue<Varde> CURRENT_OWNER = ScopedValue.newInstance();
 
     private TopicScope() {}
 
@@ -44,6 +47,42 @@ public final class TopicScope {
         return CURRENT.isBound() ? CURRENT.get() : null;
     }
 
+    /** Returns the {@link Varde} instance that owns the current scope, or {@code null} if unbound. */
+    public static @Nullable Varde currentOwner() {
+        return CURRENT_OWNER.isBound() ? CURRENT_OWNER.get() : null;
+    }
+
+    /**
+     * Returns the currently bound task if it is unbound to an owner or belongs to {@code owner};
+     * returns {@code null} if called outside a task scope or if the bound scope belongs to a
+     * different {@link Varde} instance.
+     */
+    @SuppressWarnings("ReferenceEquality") // Intentional engine-instance identity check
+    static @Nullable Task<?> currentFor(Varde owner) {
+        Objects.requireNonNull(owner, "owner");
+        if (!CURRENT.isBound()) {
+            return null;
+        }
+        if (CURRENT_OWNER.isBound() && CURRENT_OWNER.get() != owner) {
+            return null;
+        }
+        return CURRENT.get();
+    }
+
+    /**
+     * Returns the currently bound task for {@code owner}, or throws {@link IllegalStateException}
+     * if outside a task scope or if the active scope belongs to a different {@link Varde} instance.
+     */
+    @SuppressWarnings("ReferenceEquality") // Intentional engine-instance identity check
+    static Task<?> requireCurrentFor(Varde owner) {
+        Objects.requireNonNull(owner, "owner");
+        Task<?> task = requireCurrent();
+        if (CURRENT_OWNER.isBound() && CURRENT_OWNER.get() != owner) {
+            throw new IllegalStateException("Active TopicScope belongs to a different Varde instance");
+        }
+        return task;
+    }
+
     /**
      * Returns the currently bound task, or throws {@link IllegalStateException} if called outside
      * a task scope.
@@ -62,11 +101,37 @@ public final class TopicScope {
         return ScopedValue.where(CURRENT, task).call(op);
     }
 
+    /** Runs {@code op} with {@code task} and its owning {@code owner} bound in {@link TopicScope}. */
+    public static <R, X extends Throwable> R call(Varde owner, Task<?> task, ScopedValue.CallableOp<R, X> op) throws X {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(op, "op");
+        return ScopedValue.where(CURRENT_OWNER, owner).where(CURRENT, task).call(op);
+    }
+
+    /** Runs {@code op} with {@code owner} bound as the owning {@link Varde} (e.g. for batch handlers). */
+    public static <R, X extends Throwable> R callWithOwner(Varde owner, ScopedValue.CallableOp<R, X> op) throws X {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(op, "op");
+        return ScopedValue.where(CURRENT_OWNER, owner).call(op);
+    }
+
     /** Runs {@code action} with {@code task} bound as the current {@link TopicScope} task. */
     public static <X extends Throwable> void run(Task<?> task, ScopedAction<X> action) throws X {
         Objects.requireNonNull(task, "task");
         Objects.requireNonNull(action, "action");
         ScopedValue.where(CURRENT, task).call(() -> {
+            action.run();
+            return null;
+        });
+    }
+
+    /** Runs {@code action} with {@code task} and its owning {@code owner} bound in {@link TopicScope}. */
+    public static <X extends Throwable> void run(Varde owner, Task<?> task, ScopedAction<X> action) throws X {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(action, "action");
+        ScopedValue.where(CURRENT_OWNER, owner).where(CURRENT, task).call(() -> {
             action.run();
             return null;
         });

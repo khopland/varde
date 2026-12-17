@@ -17,6 +17,7 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -89,11 +90,44 @@ final class EngineAdmin implements VardeAdmin {
         });
     }
 
+    /** Runs an explicit-id mutation scoped to {@code topic}; an unknown topic or ids from other topics affect nothing. */
+    PostgresProtocol.TopicEffect byTopicIds(String topic, long[] taskIds, TargetWork work) {
+        Objects.requireNonNull(topic, "topic");
+        if (topic.isBlank()) {
+            throw new IllegalArgumentException("topic must not be blank");
+        }
+        Objects.requireNonNull(taskIds, "taskIds");
+        if (taskIds.length == 0) {
+            return new PostgresProtocol.TopicEffect(0, Set.of());
+        }
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            Short tid = engine.protocol.findTopicId(conn, topic);
+            if (tid == null) {
+                return new PostgresProtocol.TopicEffect(0, Set.of());
+            }
+            return work.apply(conn, AdminTarget.idsForTopic(tid, taskIds));
+        });
+    }
+
+    @Override
+    public int reviveDeadLetters(String topic, long... taskIds) {
+        PostgresProtocol.TopicEffect revived = byTopicIds(topic, taskIds, engine.protocol::reviveDeadLetters);
+        engine.announceTopics(revived.topicIds());
+        return revived.affected();
+    }
+
     @Override
     public int reviveDeadLetters(Selector selector) {
         PostgresProtocol.TopicEffect revived = bulk(selector, AdminTarget.Kind.DEAD_LETTER, engine.protocol::reviveDeadLetters);
         engine.announceTopics(revived.topicIds());
         return revived.affected();
+    }
+
+    @Override
+    public int discardDeadLetters(String topic, long... taskIds) {
+        PostgresProtocol.TopicEffect discarded = byTopicIds(topic, taskIds, engine.protocol::discardDeadLetters);
+        engine.announceTopics(discarded.topicIds());
+        return discarded.affected();
     }
 
     @Override
@@ -105,10 +139,24 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
+    public int runNow(String topic, long... taskIds) {
+        PostgresProtocol.TopicEffect promoted = byTopicIds(topic, taskIds, engine.protocol::runNow);
+        engine.announceTopics(promoted.topicIds());
+        return promoted.affected();
+    }
+
+    @Override
     public int runNow(Selector selector) {
         PostgresProtocol.TopicEffect promoted = bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::runNow);
         engine.announceTopics(promoted.topicIds());
         return promoted.affected();
+    }
+
+    @Override
+    public int cancel(String topic, long... taskIds) {
+        PostgresProtocol.TopicEffect cancelled = byTopicIds(topic, taskIds, engine.protocol::cancelTasks);
+        engine.announceTopics(cancelled.topicIds());
+        return cancelled.affected();
     }
 
     @Override
@@ -125,6 +173,14 @@ final class EngineAdmin implements VardeAdmin {
         }
         PostgresProtocol.TopicEffect suspended = engine.tx.inTransaction(engine.dataSource,
             conn -> engine.protocol.suspendTasks(conn, AdminTarget.ids(taskIds), reason));
+        engine.announceTopics(suspended.topicIds());
+        return suspended.affected();
+    }
+
+    @Override
+    public int suspend(String topic, @Nullable String reason, long... taskIds) {
+        PostgresProtocol.TopicEffect suspended = byTopicIds(topic, taskIds,
+            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason));
         engine.announceTopics(suspended.topicIds());
         return suspended.affected();
     }
@@ -149,6 +205,13 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
+    public int resumeSuspended(String topic, long... taskIds) {
+        PostgresProtocol.TopicEffect resumed = byTopicIds(topic, taskIds, engine.protocol::resumeSuspended);
+        engine.announceTopics(resumed.topicIds());
+        return resumed.affected();
+    }
+
+    @Override
     public int resumeSuspended(Selector selector) {
         PostgresProtocol.TopicEffect resumed =
             bulk(selector, AdminTarget.Kind.QUEUE, true, engine.protocol::resumeSuspended);
@@ -166,60 +229,68 @@ final class EngineAdmin implements VardeAdmin {
         if (tasks.isEmpty()) {
             return List.of();
         }
-        String systemMetaJson = HeadersJson.encode(engine.safeCaptureSystemMeta(topic));
-        List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(tasks.size());
-        boolean hasReady = false;
-        Housekeeper.NextDue nextDue = null;
-        for (ManualTask task : tasks) {
-            Objects.requireNonNull(task, "task");
-            EngineSupport.validateNoNul(task.identifier(), "identifier");
-            byte[] payload = task.payload();
-            if (engine.maxPayloadBytes > 0 && payload != null && payload.length > engine.maxPayloadBytes) {
-                throw new IllegalArgumentException(
-                    "Encoded payload for topic '" + topic + "' is " + payload.length
-                        + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
-            }
-            boolean suspended = task.suspended();
-            if (suspended && task.insertion() == Insertion.COALESCE) {
-                throw new IllegalArgumentException(
-                    "A suspended task cannot be pushed with COALESCE (identifier '" + task.identifier() + "')");
-            }
-            if (!suspended) {
-                if (task.runAt() == null) {
-                    hasReady = true;
-                } else {
-                    nextDue = Housekeeper.NextDue.earliest(nextDue, Housekeeper.NextDue.at(task.runAt()));
+        VardeObserver.PushScope pushScope = engine.safeOpenPushScope(topic);
+        try {
+            String systemMetaJson = HeadersJson.encode(pushScope.systemMeta());
+            List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(tasks.size());
+            boolean hasReady = false;
+            Housekeeper.NextDue nextDue = null;
+            for (ManualTask task : tasks) {
+                Objects.requireNonNull(task, "task");
+                EngineSupport.validateNoNul(task.identifier(), "identifier");
+                byte[] payload = task.payload();
+                if (engine.maxPayloadBytes > 0 && payload != null && payload.length > engine.maxPayloadBytes) {
+                    throw new IllegalArgumentException(
+                        "Encoded payload for topic '" + topic + "' is " + payload.length
+                            + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
                 }
+                boolean suspended = task.suspended();
+                if (suspended && task.insertion() == Insertion.COALESCE) {
+                    throw new IllegalArgumentException(
+                        "A suspended task cannot be pushed with COALESCE (identifier '" + task.identifier() + "')");
+                }
+                if (!suspended) {
+                    if (task.runAt() == null) {
+                        hasReady = true;
+                    } else {
+                        nextDue = Housekeeper.NextDue.earliest(nextDue, Housekeeper.NextDue.at(task.runAt()));
+                    }
+                }
+                encoded.add(new PostgresProtocol.EncodedPush(
+                    task.identifier(),
+                    task.contentType(),
+                    payload,
+                    HeadersJson.encode(task.headers()),
+                    systemMetaJson,
+                    task.insertion(),
+                    (short) 0,
+                    null,
+                    task.runAt(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    suspended,
+                    suspended && task.suspendReason() != null ? EngineSupport.formatReason(task.suspendReason()) : null
+                ));
             }
-            encoded.add(new PostgresProtocol.EncodedPush(
-                task.identifier(),
-                task.contentType(),
-                payload,
-                HeadersJson.encode(task.headers()),
-                systemMetaJson,
-                task.insertion(),
-                (short) 0,
-                null,
-                task.runAt(),
-                null,
-                null,
-                null,
-                null,
-                null,
-                suspended,
-                suspended && task.suspendReason() != null ? EngineSupport.formatReason(task.suspendReason()) : null
-            ));
+            PushPath.EncodedPushResult pushed = engine.tx.inTransaction(engine.dataSource,
+                conn -> engine.pushes.pushEncoded(conn, topic, encoded, true));
+            engine.topicIds.putIfAbsent(topic, pushed.topicId());
+            if (hasReady) {
+                engine.announceTopic(pushed.topicId());
+            }
+            if (nextDue != null) {
+                engine.wakeHousekeeperFor(nextDue);
+            }
+            return pushed.results().stream().map(PushResult::taskId).toList();
+        } catch (Throwable t) {
+            engine.safeScopeError(pushScope, t);
+            throw t;
+        } finally {
+            engine.safeCloseScope(pushScope);
         }
-        PushPath.EncodedPushResult pushed = engine.tx.inTransaction(engine.dataSource,
-            conn -> engine.pushes.pushEncoded(conn, topic, encoded, true));
-        engine.topicIds.putIfAbsent(topic, pushed.topicId());
-        if (hasReady) {
-            engine.announceTopic(pushed.topicId());
-        }
-        if (nextDue != null) {
-            engine.wakeHousekeeperFor(nextDue);
-        }
-        return pushed.results().stream().map(PushResult::taskId).toList();
     }
 
     @Override

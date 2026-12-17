@@ -81,8 +81,12 @@ public final class EmbeddedVardePostgres {
                     } catch (SQLException e) {
                         throw new IllegalStateException("Failed to create template DB", e);
                     }
-                    try (HikariDataSource ds = s.newPool(name, 4)) {
+                    HikariDataSource ds = s.newPool(name, 4);
+                    try {
                         SchemaMigrator.migrate(ds);
+                    } finally {
+                        OPEN_POOLS.remove(ds);
+                        ds.close();
                     }
                     templateDb = name;
                     tpl = name;
@@ -151,6 +155,7 @@ public final class EmbeddedVardePostgres {
         private final Server server;
         private final String name;
         private final HikariDataSource dataSource;
+        private final Set<HikariDataSource> extraPools = ConcurrentHashMap.newKeySet();
 
         private TestDatabase(Server server, String name) {
             this.server = server;
@@ -168,11 +173,22 @@ public final class EmbeddedVardePostgres {
         }
 
         public HikariDataSource newPool(int maxPoolSize) {
-            return server.newPool(name, maxPoolSize);
+            HikariDataSource pool = server.newPool(name, maxPoolSize);
+            extraPools.add(pool);
+            return pool;
         }
 
         @Override
         public void close() {
+            for (HikariDataSource pool : extraPools) {
+                OPEN_POOLS.remove(pool);
+                try {
+                    pool.close();
+                } catch (RuntimeException ignored) {
+                    // Best effort cleanup
+                }
+            }
+            extraPools.clear();
             OPEN_POOLS.remove(dataSource);
             dataSource.close();
             try (Connection conn = server.adminConnection(); Statement stmt = conn.createStatement()) {

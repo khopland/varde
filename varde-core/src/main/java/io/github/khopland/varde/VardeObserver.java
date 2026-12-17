@@ -24,6 +24,18 @@ public interface VardeObserver {
     }
 
     /**
+     * Opens a scoped push context around a push operation, capturing engine-level context (e.g. W3C
+     * {@code traceparent} or MDC headers) into {@link PushScope#systemMeta()} before SQL runs and
+     * keeping any producer observation open until the push completes or fails via
+     * {@link Scope#onError(Throwable)}.
+     *
+     * <p>The default implementation delegates to {@link #captureSystemMeta(String)} with a no-op close.
+     */
+    default PushScope openPushScope(String topic) {
+        return PushScope.of(captureSystemMeta(topic));
+    }
+
+    /**
      * Opens a scoped execution context (e.g. trace span / MDC) on the virtual thread running a task.
      */
     default Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
@@ -112,6 +124,34 @@ public interface VardeObserver {
     }
 
     /**
+     * Scoped push context returned by {@link #openPushScope(String)}: carries {@code system_meta}
+     * captured at push start and stays open across the push's SQL/transaction lifecycle.
+     */
+    interface PushScope extends Scope {
+        PushScope NOOP = Map::of;
+
+        /** Engine-level metadata captured for {@code run_queue.system_meta}. */
+        Map<String, String> systemMeta();
+
+        /**
+         * Releases any thread-local scope while leaving the underlying producer observation open
+         * until {@link #close()} (used when a push joins an outer transaction or stages onto a task).
+         */
+        default void detachScope() {}
+
+        @Override
+        default void close() {}
+
+        static PushScope of(Map<String, String> systemMeta) {
+            if (systemMeta.isEmpty()) {
+                return NOOP;
+            }
+            Map<String, String> copy = Map.copyOf(systemMeta);
+            return () -> copy;
+        }
+    }
+
+    /**
      * Returns an observer that captures the given SLF4J MDC keys at push time into
      * {@code system_meta} (never mutating user {@link Task#headers()}) and restores them on the
      * virtual thread running each task.
@@ -142,6 +182,87 @@ public interface VardeObserver {
                     }
                 }
                 return merged != null ? merged : Map.of();
+            }
+
+            @Override
+            public PushScope openPushScope(String topic) {
+                PushScope[] scopes = new PushScope[copy.size()];
+                Map<String, String> merged = null;
+                int opened = 0;
+                try {
+                    for (int i = 0; i < copy.size(); i++) {
+                        PushScope s = copy.get(i).openPushScope(topic);
+                        scopes[i] = s;
+                        opened++;
+                        Map<String, String> m = s.systemMeta();
+                        if (!m.isEmpty()) {
+                            if (merged == null) {
+                                merged = new LinkedHashMap<>();
+                            }
+                            merged.putAll(m);
+                        }
+                    }
+                } catch (Throwable t) {
+                    for (int j = opened - 1; j >= 0; j--) {
+                        try {
+                            scopes[j].close();
+                        } catch (Throwable suppressed) {
+                            t.addSuppressed(suppressed);
+                        }
+                    }
+                    throw t;
+                }
+                Map<String, String> meta = merged != null ? Map.copyOf(merged) : Map.of();
+                return new PushScope() {
+                    @Override
+                    public Map<String, String> systemMeta() {
+                        return meta;
+                    }
+
+                    @Override
+                    public void detachScope() {
+                        for (int i = scopes.length - 1; i >= 0; i--) {
+                            try {
+                                scopes[i].detachScope();
+                            } catch (RuntimeException ignored) {
+                                // Best-effort detach
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onError(Throwable error) {
+                        for (int i = scopes.length - 1; i >= 0; i--) {
+                            try {
+                                scopes[i].onError(error);
+                            } catch (RuntimeException ignored) {
+                                // Best-effort error tagging
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void close() {
+                        Throwable first = null;
+                        for (int i = scopes.length - 1; i >= 0; i--) {
+                            try {
+                                scopes[i].close();
+                            } catch (Throwable t) {
+                                if (first == null) {
+                                    first = t;
+                                } else {
+                                    first.addSuppressed(t);
+                                }
+                            }
+                        }
+                        if (first instanceof RuntimeException re) {
+                            throw re;
+                        }
+                        if (first instanceof Error err) {
+                            throw err;
+                        }
+                    }
+                };
             }
 
             @Override

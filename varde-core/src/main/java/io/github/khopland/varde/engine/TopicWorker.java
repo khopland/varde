@@ -606,13 +606,15 @@ final class TopicWorker<T> {
     DecisionCommitter.NextBatch executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
         Error fatal = null;
         @Nullable BatchContext[] activeContexts = null;
+        ActiveTaskHandle<T> @Nullable [] handleArr = null;
         try {
             int n = rows.size();
             Map<Long, TaskEvent.Run> runs = emitClaimed(rows);
             BatchDeadline batchDeadline = new BatchDeadline(options.batchDeadline(), InstantSource.system());
             boolean interruptOnCancel = singleHandler != null || n == 1;
             @SuppressWarnings("unchecked")
-            ActiveTaskHandle<T>[] handleArr = (ActiveTaskHandle<T>[]) new ActiveTaskHandle<?>[n];
+            ActiveTaskHandle<T>[] createdHandles = (ActiveTaskHandle<T>[]) new ActiveTaskHandle<?>[n];
+            handleArr = createdHandles;
             Decision[] decisions = new Decision[n];
             long[] durationNanos = engine.eventsEnabled ? new long[n] : null;
             int runnableCount = 0;
@@ -787,8 +789,9 @@ final class TopicWorker<T> {
                         VardeObserver.Scope scope = engine.safeOpenBatchScope(topicName, handles);
                         try (scope) {
                             Map<Long, Decision> returned;
+                            List<Task<T>> batchTasks = publicTasks;
                             try {
-                                returned = batchHandler.handle(publicTasks);
+                                returned = TopicScope.callWithOwner(engine, () -> batchHandler.handle(batchTasks));
                             } catch (Throwable t) {
                                 safeScopeError(scope, t);
                                 throw t;
@@ -963,6 +966,17 @@ final class TopicWorker<T> {
             }
             return next;
         } finally {
+            if (handleArr != null) {
+                VardeException uncommitted = null;
+                for (ActiveTaskHandle<T> h : handleArr) {
+                    if (h != null && !h.stagedPushes().isEmpty()) {
+                        if (uncommitted == null) {
+                            uncommitted = new VardeException("Staged push was not committed");
+                        }
+                        h.closeStagedPushes(uncommitted);
+                    }
+                }
+            }
             try {
                 closeContexts(activeContexts, fatal);
             } finally {
@@ -1057,7 +1071,7 @@ final class TopicWorker<T> {
         try (scope) {
             Decision d;
             try {
-                d = TopicScope.call(handle, () ->
+                d = TopicScope.call(engine, handle, () ->
                     Objects.requireNonNull(handler.handle(handle), "handler returned null Decision"));
             } catch (Throwable t) {
                 safeScopeError(scope, t);

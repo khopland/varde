@@ -14,6 +14,10 @@
   <name>Varde Micrometer</name>
   <description>Micrometer metrics, Observation tracing and queue-depth gauges for Varde, without Spring.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.micrometer</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

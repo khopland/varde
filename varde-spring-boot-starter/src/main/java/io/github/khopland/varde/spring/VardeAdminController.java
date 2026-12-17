@@ -3,6 +3,7 @@ package io.github.khopland.varde.spring;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -88,13 +89,20 @@ public class VardeAdminController {
     @PostMapping("/topics/{topic}/tasks")
     public Map<String, List<Long>> pushRaw(
         @PathVariable String topic,
-        @RequestBody List<ManualTaskRequest> body
+        @RequestBody @Nullable List<@Nullable ManualTaskRequest> body
     ) {
         if (body == null || body.isEmpty()) {
             throw new IllegalArgumentException("At least one task is required");
         }
-        List<VardeAdmin.ManualTask> tasks = body.stream()
-            .map(req -> new VardeAdmin.ManualTask(
+        List<VardeAdmin.ManualTask> tasks = new ArrayList<>(body.size());
+        for (ManualTaskRequest req : body) {
+            if (req == null) {
+                throw new IllegalArgumentException("Task entries must not be null");
+            }
+            if (req.identifier() == null || req.identifier().isBlank()) {
+                throw new IllegalArgumentException("identifier is required and must not be blank");
+            }
+            tasks.add(new VardeAdmin.ManualTask(
                 req.identifier(),
                 req.contentType() != null ? req.contentType() : "json",
                 req.payload() != null ? req.payload().getBytes(StandardCharsets.UTF_8) : null,
@@ -103,8 +111,8 @@ public class VardeAdminController {
                 req.runAt(),
                 Boolean.TRUE.equals(req.suspended()),
                 req.suspendReason()
-            ))
-            .toList();
+            ));
+        }
         return Map.of("taskIds", admin.pushRaw(topic, tasks));
     }
 
@@ -130,7 +138,7 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int revived = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.reviveDeadLetters(toLongArray(body.taskIds()))
+            ? admin.reviveDeadLetters(topic, toLongArray(body.taskIds()))
             : admin.reviveDeadLetters(toSelector(topic, body));
         return Map.of("revived", revived);
     }
@@ -141,7 +149,7 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int discarded = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.discardDeadLetters(toLongArray(body.taskIds()))
+            ? admin.discardDeadLetters(topic, toLongArray(body.taskIds()))
             : admin.discardDeadLetters(toSelector(topic, body));
         return Map.of("discarded", discarded);
     }
@@ -153,7 +161,7 @@ public class VardeAdminController {
     ) {
         String reason = body != null ? body.reason() : null;
         int suspended = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.suspend(reason, toLongArray(body.taskIds()))
+            ? admin.suspend(topic, reason, toLongArray(body.taskIds()))
             : admin.suspend(toSelector(topic, body), reason);
         return Map.of("suspended", suspended);
     }
@@ -164,7 +172,7 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int resumed = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.resumeSuspended(toLongArray(body.taskIds()))
+            ? admin.resumeSuspended(topic, toLongArray(body.taskIds()))
             : admin.resumeSuspended(toSelector(topic, body));
         return Map.of("resumed", resumed);
     }
@@ -175,7 +183,7 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int cancelled = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.cancel(toLongArray(body.taskIds()))
+            ? admin.cancel(topic, toLongArray(body.taskIds()))
             : admin.cancel(toSelector(topic, body));
         return Map.of("cancelled", cancelled);
     }
@@ -186,7 +194,7 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int promoted = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.runNow(toLongArray(body.taskIds()))
+            ? admin.runNow(topic, toLongArray(body.taskIds()))
             : admin.runNow(toSelector(topic, body));
         return Map.of("promoted", promoted);
     }
@@ -194,9 +202,11 @@ public class VardeAdminController {
     @PostMapping("/topics/{topic}/reschedule")
     public Map<String, Integer> reschedule(
         @PathVariable String topic,
-        @RequestBody RescheduleRequest body
+        @RequestBody @Nullable RescheduleRequest body
     ) {
-        Objects.requireNonNull(body.runAt(), "runAt");
+        if (body == null || body.runAt() == null) {
+            throw new IllegalArgumentException("runAt is required");
+        }
         VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
             .identifier(body.identifier())
             .limit(body.limit() != null ? body.limit() : 100);
@@ -303,10 +313,14 @@ public class VardeAdminController {
         return ResponseEntity.badRequest().body(Map.of("error", message));
     }
 
-    private static long[] toLongArray(List<Long> ids) {
+    private static long[] toLongArray(List<@Nullable Long> ids) {
         long[] out = new long[ids.size()];
         for (int i = 0; i < ids.size(); i++) {
-            out[i] = ids.get(i);
+            Long id = ids.get(i);
+            if (id == null) {
+                throw new IllegalArgumentException("taskIds must not contain null entries");
+            }
+            out[i] = id;
         }
         return out;
     }
@@ -428,7 +442,7 @@ public class VardeAdminController {
     public record PauseRequest(@Nullable String reason, @Nullable String pausedBy) {}
 
     public record ManualTaskRequest(
-        String identifier,
+        @Nullable String identifier,
         @Nullable String contentType,
         @Nullable String payload,
         @Nullable Map<String, String> headers,
@@ -439,7 +453,7 @@ public class VardeAdminController {
     ) {}
 
     public record SuspendRequest(
-        @Nullable List<Long> taskIds,
+        @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
@@ -449,7 +463,7 @@ public class VardeAdminController {
     ) {}
 
     public record BulkActionRequest(
-        @Nullable List<Long> taskIds,
+        @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
         @Nullable String errorContains,
         @Nullable Integer limit,
@@ -458,7 +472,7 @@ public class VardeAdminController {
         @Nullable Instant createdBefore
     ) {
         public BulkActionRequest(
-            @Nullable List<Long> taskIds,
+            @Nullable List<@Nullable Long> taskIds,
             @Nullable String identifier,
             @Nullable String errorContains,
             @Nullable Integer limit
@@ -468,13 +482,13 @@ public class VardeAdminController {
     }
 
     public record RescheduleRequest(
-        Instant runAt,
+        @Nullable Instant runAt,
         @Nullable String identifier,
         @Nullable Integer limit,
         @Nullable Map<String, String> headers
     ) {
         public RescheduleRequest(
-            Instant runAt,
+            @Nullable Instant runAt,
             @Nullable String identifier,
             @Nullable Integer limit
         ) {

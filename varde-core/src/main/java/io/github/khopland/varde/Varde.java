@@ -280,7 +280,11 @@ public interface Varde extends AutoCloseable {
         }
 
         public Builder nodeName(String nodeName) {
-            this.nodeName = Objects.requireNonNull(nodeName, "nodeName");
+            Objects.requireNonNull(nodeName, "nodeName");
+            if (nodeName.isBlank()) {
+                throw new IllegalArgumentException("nodeName must not be blank");
+            }
+            this.nodeName = nodeName;
             return this;
         }
 
@@ -468,7 +472,11 @@ public interface Varde extends AutoCloseable {
         }
 
         public Builder shutdownDrainTimeout(Duration shutdownDrainTimeout) {
-            this.shutdownDrainTimeout = Objects.requireNonNull(shutdownDrainTimeout, "shutdownDrainTimeout");
+            Objects.requireNonNull(shutdownDrainTimeout, "shutdownDrainTimeout");
+            if (shutdownDrainTimeout.isNegative()) {
+                throw new IllegalArgumentException("shutdownDrainTimeout must be >= 0");
+            }
+            this.shutdownDrainTimeout = shutdownDrainTimeout;
             return this;
         }
 

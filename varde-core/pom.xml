@@ -14,6 +14,10 @@
   <name>Varde Core</name>
   <description>Postgres-native task queue API, SQL state machine, and virtual-thread worker engine.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.core</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>org.jspecify</groupId>
@@ -26,7 +30,6 @@
     <dependency>
       <groupId>org.checkerframework</groupId>
       <artifactId>checker-qual</artifactId>
-      <version>3.52.0</version>
       <scope>provided</scope>
     </dependency>
     <dependency>

@@ -56,6 +56,14 @@ public interface VardeAdmin {
     int reviveDeadLetters(long... taskIds);
 
     /**
+     * Moves dead letters belonging to {@code topic} back to the ready queue; task ids belonging to
+     * other topics are ignored.
+     */
+    default int reviveDeadLetters(String topic, long... taskIds) {
+        throw new UnsupportedOperationException("Topic-scoped reviveDeadLetters is not supported by this VardeAdmin implementation");
+    }
+
+    /**
      * Revives up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
      * like {@link #reviveDeadLetters(long...)}. Revived tasks leave the dead-letter table, so call this in a loop
      * until it returns {@code 0}. Accepts {@link Selector#identifier() identifier}, created, dead and
@@ -79,6 +87,13 @@ public interface VardeAdmin {
     int discardDeadLetters(long... taskIds);
 
     /**
+     * Discards dead letters belonging to {@code topic}; task ids belonging to other topics are ignored.
+     */
+    default int discardDeadLetters(String topic, long... taskIds) {
+        throw new UnsupportedOperationException("Topic-scoped discardDeadLetters is not supported by this VardeAdmin implementation");
+    }
+
+    /**
      * Discards up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
      * like {@link #discardDeadLetters(long...)}. Loop until it returns {@code 0}. Accepts the same filters as
      * {@link #reviveDeadLetters(Selector)}.
@@ -87,6 +102,14 @@ public interface VardeAdmin {
 
     /** Promotes scheduled or retrying tasks immediately to ready state and wakes workers on every node. */
     int runNow(long... taskIds);
+
+    /**
+     * Promotes scheduled or retrying tasks belonging to {@code topic} immediately to ready state;
+     * task ids belonging to other topics are ignored.
+     */
+    default int runNow(String topic, long... taskIds) {
+        throw new UnsupportedOperationException("Topic-scoped runNow is not supported by this VardeAdmin implementation");
+    }
 
     /**
      * Promotes up to {@link Selector#limit()} scheduled tasks matching {@code selector}, exactly like
@@ -99,6 +122,13 @@ public interface VardeAdmin {
      * cancel request (see {@link Task#isCancelRequested()}) and finish when their handler returns.
      */
     int cancel(long... taskIds);
+
+    /**
+     * Cancels tasks belonging to {@code topic}; task ids belonging to other topics are ignored.
+     */
+    default int cancel(String topic, long... taskIds) {
+        throw new UnsupportedOperationException("Topic-scoped cancel is not supported by this VardeAdmin implementation");
+    }
 
     /**
      * Cancels up to {@link Selector#limit()} tasks matching {@code selector}, exactly like {@link #cancel(long...)}.
@@ -182,6 +212,14 @@ public interface VardeAdmin {
         throw new UnsupportedOperationException("suspend is not supported by this VardeAdmin implementation");
     }
 
+    /**
+     * Suspends ready or scheduled tasks belonging to {@code topic}; task ids belonging to other
+     * topics are ignored.
+     */
+    default int suspend(String topic, @Nullable String reason, long... taskIds) {
+        throw new UnsupportedOperationException("Topic-scoped suspend is not supported by this VardeAdmin implementation");
+    }
+
     /** Suspends up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}. */
     default int suspend(Selector selector, @Nullable String reason) {
         throw new UnsupportedOperationException("suspend is not supported by this VardeAdmin implementation");
@@ -190,6 +228,14 @@ public interface VardeAdmin {
     /** Moves suspended tasks back to ready state and wakes workers on every node. */
     default int resumeSuspended(long... taskIds) {
         throw new UnsupportedOperationException("resumeSuspended is not supported by this VardeAdmin implementation");
+    }
+
+    /**
+     * Moves suspended tasks belonging to {@code topic} back to ready state; task ids belonging to
+     * other topics are ignored.
+     */
+    default int resumeSuspended(String topic, long... taskIds) {
+        throw new UnsupportedOperationException("Topic-scoped resumeSuspended is not supported by this VardeAdmin implementation");
     }
 
     /** Releases up to {@link Selector#limit()} suspended tasks matching {@code selector} back to ready. */
@@ -574,9 +620,7 @@ public interface VardeAdmin {
             this.identifier = identifier;
             this.contentType = contentType == null || contentType.isBlank() ? "bin" : contentType;
             this.payload = payload;
-            this.headers = headers == null || headers.isEmpty()
-                ? Map.of()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+            this.headers = copyHeaders(headers);
             this.insertion = insertion == null ? Insertion.APPEND : insertion;
             this.runAt = runAt;
             this.suspended = suspended;
@@ -680,23 +724,31 @@ public interface VardeAdmin {
         }
 
         public Selector {
-            java.util.Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank()) {
+                throw new IllegalArgumentException("topic must not be blank");
+            }
             if (limit < 1 || limit > MAX_LIMIT) {
                 throw new IllegalArgumentException("limit must be between 1 and " + MAX_LIMIT + ": " + limit);
             }
             if (errorContains != null && errorContains.isEmpty()) {
                 throw new IllegalArgumentException("errorContains must not be empty");
             }
+            if (afterTaskId < 0) {
+                throw new IllegalArgumentException("afterTaskId must be >= 0: " + afterTaskId);
+            }
             if (beforeTaskId < 0) {
                 throw new IllegalArgumentException("beforeTaskId must be >= 0: " + beforeTaskId);
             }
-            headers = headers == null || headers.isEmpty()
-                ? Map.of()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+            headers = copyHeaders(headers);
         }
 
         public static Builder builder(String topic) {
-            return new Builder(java.util.Objects.requireNonNull(topic, "topic"));
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank()) {
+                throw new IllegalArgumentException("topic must not be blank");
+            }
+            return new Builder(topic);
         }
 
         public static Builder builder(Class<? extends TopicSpec<?>> topic) {
@@ -806,6 +858,11 @@ public interface VardeAdmin {
             /** Matches tasks whose JSON headers contain every entry in {@code headers}. */
             public Builder headers(Map<String, String> headers) {
                 Objects.requireNonNull(headers, "headers");
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    if (entry.getKey() == null || entry.getValue() == null) {
+                        throw new IllegalArgumentException("header keys and values must not be null");
+                    }
+                }
                 this.headers.putAll(headers);
                 return this;
             }
@@ -1106,5 +1163,19 @@ public interface VardeAdmin {
                 default -> throw new IllegalArgumentException("Unknown outcome code: " + code);
             };
         }
+    }
+
+    private static Map<String, String> copyHeaders(@Nullable Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> copy = new LinkedHashMap<>(headers.size());
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                throw new IllegalArgumentException("header keys and values must not be null");
+            }
+            copy.put(entry.getKey(), entry.getValue());
+        }
+        return Collections.unmodifiableMap(copy);
     }
 }

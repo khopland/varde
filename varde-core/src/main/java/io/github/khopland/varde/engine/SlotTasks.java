@@ -15,6 +15,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
 
@@ -444,9 +445,11 @@ final class SlotTasks<T> {
     private DecisionCommitter.NextBatch settle(List<Item<T>> items, int claimLimit) {
         int n = items.size();
         List<PostgresProtocol.ClaimedRow> rows = new ArrayList<>(n);
+        @Nullable ActiveTaskHandle<T>[] handles = null;
         try {
             @SuppressWarnings("unchecked")
-            @Nullable ActiveTaskHandle<T>[] handles = (@Nullable ActiveTaskHandle<T>[]) new ActiveTaskHandle<?>[n];
+            @Nullable ActiveTaskHandle<T>[] created = (@Nullable ActiveTaskHandle<T>[]) new ActiveTaskHandle<?>[n];
+            handles = created;
             Decision[] decisions = new Decision[n];
             long[] durationNanos = engine.eventsEnabled ? new long[n] : null;
             Map<Long, TaskEvent.Run> runs = engine.eventsEnabled ? HashMap.newHashMap(n) : Map.of();
@@ -477,6 +480,17 @@ final class SlotTasks<T> {
             return worker.committer.commitDecisionsWithFallback(
                 rows, handles, decisions, claimLimit, runs, durationNanos, null);
         } finally {
+            if (handles != null) {
+                VardeException uncommitted = null;
+                for (ActiveTaskHandle<T> h : handles) {
+                    if (h != null && !h.stagedPushes().isEmpty()) {
+                        if (uncommitted == null) {
+                            uncommitted = new VardeException("Staged push was not committed");
+                        }
+                        h.closeStagedPushes(uncommitted);
+                    }
+                }
+            }
             // Tracked until the commit returns, so orphan reconciliation never races a slow commit
             worker.untrackClaimed(rows);
         }

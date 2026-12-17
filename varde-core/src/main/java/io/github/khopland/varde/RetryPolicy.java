@@ -75,14 +75,14 @@ public final class RetryPolicy {
         if (initialDelay.isNegative()) {
             throw new IllegalArgumentException("initialDelay must be >= 0");
         }
-        if (multiplier < 1.0) {
-            throw new IllegalArgumentException("multiplier must be >= 1.0");
+        if (!Double.isFinite(multiplier) || multiplier < 1.0) {
+            throw new IllegalArgumentException("multiplier must be finite and >= 1.0");
         }
         if (maxDelay.compareTo(initialDelay) < 0) {
             throw new IllegalArgumentException("maxDelay must be >= initialDelay");
         }
-        if (jitter < 0.0 || jitter > 1.0) {
-            throw new IllegalArgumentException("jitter must be in [0.0, 1.0]");
+        if (!Double.isFinite(jitter) || jitter < 0.0 || jitter > 1.0) {
+            throw new IllegalArgumentException("jitter must be finite and in [0.0, 1.0]");
         }
         if (maxAttempts < 1) {
             throw new IllegalArgumentException("maxAttempts must be >= 1");

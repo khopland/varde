@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import java.util.Locale;
+import javax.sql.DataSource;
 
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedOptions;
@@ -10,6 +11,7 @@ import io.github.khopland.varde.feed.VardeFeeds;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -21,9 +23,13 @@ import org.springframework.context.annotation.Bean;
  * {@link FeedHandler} beans after singleton creation (avoiding circular DI) and wiring feed
  * lifecycle and YAML overrides onto {@code Varde.Builder}.
  */
-@AutoConfiguration(before = VardeAutoConfiguration.class)
+@AutoConfiguration(
+    before = VardeAutoConfiguration.class,
+    afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration"
+)
 @ConditionalOnClass(VardeFeeds.class)
-@ConditionalOnProperty(prefix = "varde.feed", name = "enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(name = {"varde.enabled", "varde.feed.enabled"}, havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(VardeProperties.class)
 public class VardeFeedAutoConfiguration {
 

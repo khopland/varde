@@ -13,6 +13,7 @@ import io.github.khopland.varde.crypto.PostgresKeyStore;
 import io.github.khopland.varde.crypto.VardeCrypto;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionMessage;
@@ -49,7 +50,7 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
     afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration"
 )
 @ConditionalOnClass(VardeCrypto.class)
-@ConditionalOnProperty(prefix = "varde.crypto", name = "enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(name = {"varde.enabled", "varde.crypto.enabled"}, havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties({VardeProperties.class, VardeCryptoProperties.class})
 public class VardeCryptoAutoConfiguration {
 
@@ -87,11 +88,14 @@ public class VardeCryptoAutoConfiguration {
     @ConditionalOnMissingBean(KeyProvider.class)
     @ConditionalOnBean({KeyWrapper.class, DataSource.class})
     public PostgresKeyStore vardeKeyStore(
-        DataSource dataSource,
+        BeanFactory beanFactory,
+        @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+        ObjectProvider<DataSource> defaultDataSource,
         KeyWrapper keyWrapper,
         VardeCryptoProperties crypto,
         VardeProperties varde
     ) {
+        DataSource dataSource = VardeDataSources.resolve(beanFactory, varde, qualifiedDataSource, defaultDataSource);
         String encoded = crypto.getSubjectHashKey();
         if (encoded == null || encoded.isBlank()) {
             throw new IllegalStateException("varde.crypto.subject-hash-key is required to store subject keys in Postgres "

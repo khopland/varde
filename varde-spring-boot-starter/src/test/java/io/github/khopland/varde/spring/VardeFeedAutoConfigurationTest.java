@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+import javax.sql.DataSource;
+
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.Feed;
@@ -19,6 +21,7 @@ import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -30,6 +33,7 @@ class VardeFeedAutoConfigurationTest {
             VardeFeedHealthAutoConfiguration.class,
             VardeFeedMetricsAutoConfiguration.class
         ))
+        .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
         .withBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new)
         .withUserConfiguration(FeedConfig.class);
 

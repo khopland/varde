@@ -67,7 +67,7 @@ class BatchObserverSpringTest {
             assertThat(MDC.get(MicrometerVardeObserver.MDC_TASK_ID)).isNull();
             try (VardeObserver.Scope _ = observer.openExecutionScope(tasks.getFirst(), Map.of())) {
                 assertThat(MDC.get(MicrometerVardeObserver.MDC_TASK_ID)).isEqualTo(Long.toString(tasks.getFirst().id()));
-                assertThat(MDC.get(MicrometerVardeObserver.MDC_BATCH_SIZE)).isNull();
+                assertThat(MDC.get(MicrometerVardeObserver.MDC_BATCH_SIZE)).isEqualTo("2");
             }
             assertThat(MDC.get(MicrometerVardeObserver.MDC_BATCH_SIZE)).isEqualTo("2");
         }

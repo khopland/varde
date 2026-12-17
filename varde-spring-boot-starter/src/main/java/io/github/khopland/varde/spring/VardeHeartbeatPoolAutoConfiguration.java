@@ -29,7 +29,7 @@ import org.springframework.context.annotation.Bean;
 })
 @ConditionalOnClass(HikariDataSource.class)
 @ConditionalOnBean(DataSource.class)
-@ConditionalOnProperty(prefix = "varde", name = "dedicated-heartbeat-pool", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(prefix = "varde", name = {"enabled", "dedicated-heartbeat-pool"}, havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(VardeProperties.class)
 public class VardeHeartbeatPoolAutoConfiguration {
 

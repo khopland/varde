@@ -11,6 +11,7 @@ import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
 
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -35,11 +36,14 @@ public class VardeRecurringAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public VardeScheduler vardeScheduler(
-        DataSource dataSource,
+        BeanFactory beanFactory,
+        @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+        ObjectProvider<DataSource> defaultDataSource,
         Varde varde,
         VardeProperties properties,
         ObjectProvider<PayloadCodecs> codecProviders
     ) {
+        DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         List<PayloadCodecs> all = codecProviders.orderedStream().toList();
         return new VardeScheduler(
             dataSource,

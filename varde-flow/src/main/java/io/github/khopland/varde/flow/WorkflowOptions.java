@@ -117,6 +117,10 @@ public record WorkflowOptions(
             return this;
         }
 
+        public RetryPolicy retryPolicy() {
+            return retryPolicy;
+        }
+
         public Builder retryPolicy(RetryPolicy retryPolicy) {
             this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
             return this;

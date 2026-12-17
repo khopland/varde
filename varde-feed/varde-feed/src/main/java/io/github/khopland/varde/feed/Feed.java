@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
@@ -32,6 +33,8 @@ public final class Feed<E> {
     public static final int DEFAULT_CONCURRENCY = FeedOptions.DEFAULT_CONCURRENCY;
 
     static final String TOPIC_PREFIX = "feed.";
+    private static final String NO_STAGING = "in a FeedHandler, whose entries commit before the poll task does: "
+        + "write on ctx.connection()";
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}");
     private static final Set<Class<?>> FEED_SPI_BASES = Set.of(FeedHandler.class);
 
@@ -70,10 +73,14 @@ public final class Feed<E> {
             FeedHandler.class,
             FEED_SPI_BASES
         );
+        return checkName(name, handlerClass.getName());
+    }
+
+    static String checkName(String name, Object from) {
         if (!NAME_PATTERN.matcher(name).matches()) {
             throw new IllegalArgumentException(
                 "Feed name must match [a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}, not '" + name
-                    + "' (from " + handlerClass.getName() + ")");
+                    + "' (from " + from + ")");
         }
         return name;
     }
@@ -221,7 +228,28 @@ public final class Feed<E> {
         if (entries.isEmpty()) {
             return;
         }
-        handler.onPage(entries, ctx);
+        TopicScope.callWithoutStaging(NO_STAGING, () -> {
+            handler.onPage(entries, ctx);
+            return null;
+        });
+    }
+
+    /** True for the feed of a {@link FeedSink}, which sends events instead of handling entries. */
+    boolean isRelay() {
+        return handler instanceof RelayHandler<?>;
+    }
+
+    /** Where a new partition starts: at the latest cursor rather than the beginning. */
+    boolean startsAtLatest() {
+        return direction.startsBackward() || (handler instanceof RelayHandler<?> relay && relay.startsAtLatest());
+    }
+
+    /** Sends a relay's events. Runs before the transaction that moves the cursor; does nothing for other feeds. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void sendIfRelay(List<E> entries) throws Exception {
+        if (!entries.isEmpty() && handler instanceof RelayHandler relay) {
+            relay.send(entries);
+        }
     }
 
     void runResetHooks(List<String> resetPartitions) {

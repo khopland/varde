@@ -83,6 +83,7 @@ final class FeedReplayRunner {
         List<E> accepted = feed.applyFilter(inBounds);
 
         final long expectedVersion = row.version();
+        feed.sendIfRelay(accepted);
         Varde engine = vardeSupplier.get();
         DataSource ds = dataSourceSupplier.get();
         try (Connection conn = ds.getConnection()) {

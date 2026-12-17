@@ -53,7 +53,7 @@ final class FeedCursors {
     }
 
     static <E> String encodeInitial(Feed<E> feed, String partition) {
-        return feed.direction().startsBackward()
+        return feed.startsAtLatest()
             ? encodeLatest(feed, partition)
             : encodeBeginning(feed, partition);
     }

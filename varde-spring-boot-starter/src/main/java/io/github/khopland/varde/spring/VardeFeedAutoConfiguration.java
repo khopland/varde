@@ -5,6 +5,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedOptions;
+import io.github.khopland.varde.feed.FeedPublication;
 import io.github.khopland.varde.feed.PoisonPolicy;
 import io.github.khopland.varde.feed.VardeFeeds;
 
@@ -17,11 +18,13 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 
 /**
  * Auto-configures {@link VardeFeeds} when {@code varde-feed} is on the classpath, registering all
- * {@link FeedHandler} beans after singleton creation (avoiding circular DI) and wiring feed
- * lifecycle and YAML overrides onto {@code Varde.Builder}.
+ * {@link FeedHandler} and {@link FeedPublication} beans after singleton creation (avoiding circular DI) and wiring feed
+ * lifecycle and YAML overrides onto {@code Varde.Builder}. Each {@code PublishedFeed} interface in the
+ * application's packages becomes a bean that appends to it.
  */
 @AutoConfiguration(
     before = VardeAutoConfiguration.class,
@@ -31,6 +34,7 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnBean(DataSource.class)
 @ConditionalOnProperty(name = {"varde.enabled", "varde.feed.enabled"}, havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(VardeProperties.class)
+@Import(PublishedFeedRegistrar.class)
 public class VardeFeedAutoConfiguration {
 
     @Bean
@@ -51,9 +55,13 @@ public class VardeFeedAutoConfiguration {
     @Bean
     public SmartInitializingSingleton vardeFeedHandlerRegistrar(
         VardeFeeds feeds,
-        ObjectProvider<FeedHandler<?>> feedHandlers
+        ObjectProvider<FeedHandler<?>> feedHandlers,
+        ObjectProvider<FeedPublication<?>> publications
     ) {
-        return () -> feedHandlers.orderedStream().forEach(feeds::register);
+        return () -> {
+            feedHandlers.orderedStream().forEach(feeds::register);
+            publications.orderedStream().forEach(feeds::register);
+        };
     }
 
     @Bean

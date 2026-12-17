@@ -34,6 +34,7 @@ final class FeedPartitionKeeper {
     private final Supplier<Varde> vardeSupplier;
     private final Supplier<FeedStore> storeSupplier;
     private final Supplier<InstantSource> clockSupplier;
+    private final Runnable housekeeping;
 
     private final ReentrantLock wakeLock = new ReentrantLock();
     private final Condition wakeCond = wakeLock.newCondition();
@@ -45,7 +46,8 @@ final class FeedPartitionKeeper {
         BooleanSupplier running,
         Supplier<Varde> vardeSupplier,
         Supplier<FeedStore> storeSupplier,
-        Supplier<InstantSource> clockSupplier
+        Supplier<InstantSource> clockSupplier,
+        Runnable housekeeping
     ) {
         this.feedsSupplier = feedsSupplier;
         this.keeperInterval = keeperInterval;
@@ -53,6 +55,7 @@ final class FeedPartitionKeeper {
         this.vardeSupplier = vardeSupplier;
         this.storeSupplier = storeSupplier;
         this.clockSupplier = clockSupplier;
+        this.housekeeping = housekeeping;
     }
 
     void start() {
@@ -183,6 +186,7 @@ final class FeedPartitionKeeper {
             }
             try {
                 seedAllQuietly(true);
+                housekeeping.run();
             } catch (RuntimeException e) {
                 log.warn("Feed partition keeper failed; will retry next interval", e);
             }

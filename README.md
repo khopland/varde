@@ -74,7 +74,9 @@ leaves queued tasks on the old one. Put `@VardeName` on anything you run in prod
 `varde.start()`, which freezes the set of topics, feeds and workflows; registering later throws.
 
 `concurrency` caps how many handlers of a topic run at once on a node. `batchSize` caps how many tasks one claim
-takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `BatchTopicHandler`, `concurrency` is the
+takes; a claimed batch runs in parallel and never exceeds `concurrency`. Tasks that finish together are committed
+together, and a slow task does not hold back the rest of its batch or the next claim (except on topics with a
+[`BatchContext`](#batch-contexts), which spans the whole batch). For a `BatchTopicHandler`, `concurrency` is the
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 

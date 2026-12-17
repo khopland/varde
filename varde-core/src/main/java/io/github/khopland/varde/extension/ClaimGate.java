@@ -40,14 +40,17 @@ public interface ClaimGate {
     default void afterClaim(int allowed, int claimed) {}
 
     /**
-     * Invoked in reverse gate order once every task in a claimed batch has finished executing
-     * (including tasks whose payload failed to decode before reaching a handler), right before
-     * decisions are committed and the next batch may be prefetched.
+     * Invoked in reverse gate order when claimed tasks have finished executing (including tasks whose
+     * payload failed to decode before reaching a handler), right before their decisions are committed
+     * and the next batch may be prefetched.
+     *
+     * <p>Usually called once per claimed batch. When some tasks of a batch run longer than the others, it
+     * is called for each group that is committed; the counts add up to the number of claimed tasks.
      *
      * <p>Resource-bounding extensions can release any remaining claim-scoped permits here without
      * leaking them on decode failures.
      *
-     * @param claimed the number of rows that were claimed in the finished batch ({@code >= 1})
+     * @param claimed the number of claimed tasks that finished ({@code >= 1})
      */
     default void onBatchFinished(int claimed) {}
 

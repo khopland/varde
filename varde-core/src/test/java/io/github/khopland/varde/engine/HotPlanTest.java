@@ -21,7 +21,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class HotPlanTest {
 
-    private static final String SHOW = "SELECT current_setting('plan_cache_mode'), current_setting('enable_bitmapscan')";
+    private static final String SHOW = """
+        SELECT current_setting('plan_cache_mode'), current_setting('enable_bitmapscan'), current_setting('jit')""";
 
     private static EmbeddedPostgres pg;
 
@@ -47,20 +48,20 @@ class HotPlanTest {
     void settingsApplyToThePinnedStatementOnly() throws Exception {
         try (Connection conn = connect(5); Statement st = conn.createStatement()) {
             conn.setAutoCommit(true);
-            assertThat(pinnedSettings(conn)).isEqualTo("force_generic_plan/off");
-            assertThat(sessionSettings(conn)).isEqualTo("auto/on");
+            assertThat(pinnedSettings(conn)).isEqualTo("force_generic_plan/off/off");
+            assertThat(sessionSettings(conn)).isEqualTo("auto/on/on");
 
             // In a transaction, what runs after the pinned statement (commit hooks) sees the caller's settings,
             // including ones the caller changed for its session or transaction.
             st.execute("SET plan_cache_mode = force_custom_plan");
             conn.setAutoCommit(false);
             st.execute("SET LOCAL enable_bitmapscan = off");
-            assertThat(pinnedSettings(conn)).isEqualTo("force_generic_plan/off");
-            assertThat(sessionSettings(conn)).isEqualTo("force_custom_plan/off");
-            assertThat(pinnedSettings(conn)).isEqualTo("force_generic_plan/off");
-            assertThat(sessionSettings(conn)).isEqualTo("force_custom_plan/off");
+            assertThat(pinnedSettings(conn)).isEqualTo("force_generic_plan/off/off");
+            assertThat(sessionSettings(conn)).isEqualTo("force_custom_plan/off/on");
+            assertThat(pinnedSettings(conn)).isEqualTo("force_generic_plan/off/off");
+            assertThat(sessionSettings(conn)).isEqualTo("force_custom_plan/off/on");
             conn.commit();
-            assertThat(sessionSettings(conn)).isEqualTo("force_custom_plan/on");
+            assertThat(sessionSettings(conn)).isEqualTo("force_custom_plan/on/on");
             conn.rollback();
         }
     }
@@ -74,7 +75,7 @@ class HotPlanTest {
                 assertThatThrownBy(() -> HotPlan.executeQuery(ps)).isInstanceOf(SQLException.class);
             }
             st.execute("ROLLBACK TO SAVEPOINT before_pinned");
-            assertThat(sessionSettings(conn)).isEqualTo("auto/on");
+            assertThat(sessionSettings(conn)).isEqualTo("auto/on/on");
             conn.rollback();
         }
     }
@@ -125,14 +126,14 @@ class HotPlanTest {
         try (PreparedStatement ps = HotPlan.prepare(conn, HotPlan.pin(SHOW));
              ResultSet rs = HotPlan.executeQuery(ps)) {
             rs.next();
-            return rs.getString(1) + "/" + rs.getString(2);
+            return rs.getString(1) + "/" + rs.getString(2) + "/" + rs.getString(3);
         }
     }
 
     private static String sessionSettings(Connection conn) throws SQLException {
         try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(SHOW)) {
             rs.next();
-            return rs.getString(1) + "/" + rs.getString(2);
+            return rs.getString(1) + "/" + rs.getString(2) + "/" + rs.getString(3);
         }
     }
 }

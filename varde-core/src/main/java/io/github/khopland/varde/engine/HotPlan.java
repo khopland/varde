@@ -9,7 +9,7 @@ import java.util.stream.Collectors;
 
 /**
  * Pins a hot queue statement to the plan shape {@code HotStatementPlanTest} audits: its generic plan, with no
- * bitmap scans.
+ * bitmap scans, run without JIT compilation.
  *
  * <p>{@code run_queue} churns: every claim leaves a dead entry in the ready index and every completion leaves one in
  * the active index until vacuum. A plain index scan steps over those entries once and marks them dead, so later
@@ -25,6 +25,10 @@ import java.util.stream.Collectors;
  *       scan walks every entry left since the last vacuum. At 1,800 tasks/s that reached 100M entries read per
  *       5 s and stalled claims for a minute at a time, until the next vacuum.</li>
  * </ul>
+ *
+ * <p>JIT is off because Postgres decides on it by estimated cost. The generic plan cannot see the {@code LIMIT}, so
+ * with a backlog on one {@code SINGULAR} key it looks expensive, and every execution spent 20-35 ms compiling a
+ * statement that then ran in under a millisecond.
  *
  * <p>The settings travel in the same pipeline as the statement, so pinning costs no round trip. They are made with
  * {@code set_config(..., true)}, local to the transaction, so they never reach a pooled connection:
@@ -42,7 +46,8 @@ import java.util.stream.Collectors;
 final class HotPlan {
 
     /** The planner settings each pinned statement runs with. */
-    static final Map<String, String> SETTINGS = Map.of("plan_cache_mode", "force_generic_plan", "enable_bitmapscan", "off");
+    static final Map<String, String> SETTINGS = Map.of(
+        "plan_cache_mode", "force_generic_plan", "enable_bitmapscan", "off", "jit", "off");
 
     /** Sets {@link #SETTINGS}; enough in autocommit, where the transaction ends with the pinned statement. */
     private static final String SET = "SELECT " + each(e -> "set_config('" + e.getKey() + "', '" + e.getValue() + "', true)")

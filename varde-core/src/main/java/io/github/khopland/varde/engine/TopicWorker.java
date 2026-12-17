@@ -48,7 +48,7 @@ import org.jspecify.annotations.Nullable;
 final class TopicWorker<T> {
 
     private final VardeEngine engine;
-    private final DecisionCommitter<T> committer;
+    final DecisionCommitter<T> committer;
     final short topicId;
     final String topicName;
     final TopicOptions options;
@@ -333,10 +333,20 @@ final class TopicWorker<T> {
     void workerLoop(int slot, int claimLimit) {
         Thread.currentThread().setName("varde-" + topicName + "-" + slot);
         List<PostgresProtocol.ClaimedRow> prefetched = List.of();
+        // A BatchContext spans its whole claimed batch, so topics that use one are never split
+        SlotTasks<T> slotTasks = singleHandler != null && batchContexts.length == 0 && claimLimit > 1
+            ? new SlotTasks<>(this, engine, singleHandler, claimLimit)
+            : null;
         try {
             while (!isStopping()) {
                 boolean inClaimWindow = false;
                 try {
+                    if (slotTasks != null) {
+                        slotTasks.throwIfFatal();
+                    }
+                    // Stragglers of earlier batches still occupy part of the slot
+                    int room = slotTasks != null ? slotTasks.room() : claimLimit;
+                    boolean claimedAllReady = false;
                     // Read the wake epochs BEFORE claiming: a push or gate wake arriving while
                     // claiming or evaluating gates must still cut the following wait short.
                     long wakeSeen = wakeEpoch.get();
@@ -359,10 +369,11 @@ final class TopicWorker<T> {
                         rows = prefetched;
                         prefetched = List.of();
                     } else if (claimGates.isEmpty()) {
-                        rows = claimBatch(claimLimit);
+                        rows = claimBatch(room);
                         trackClaimed(rows);
+                        claimedAllReady = rows.size() < room && engine.protocol.isFifoHint(topicId);
                     } else {
-                        GateGrant grant = acquireGates(claimLimit);
+                        GateGrant grant = acquireGates(room);
                         Duration deferDelay = grant.deferDelay();
                         if (deferDelay != null) {
                             inClaimWindow = leaveClaimWindow();
@@ -396,7 +407,7 @@ final class TopicWorker<T> {
                     }
 
                     // A full batch hints that more work may be waiting; wake one idle sibling to cascade.
-                    if (rows.size() >= claimLimit) {
+                    if (rows.size() >= room) {
                         wakeOneIdleIfAvailable();
                     }
 
@@ -408,7 +419,7 @@ final class TopicWorker<T> {
                     long preCommitWake = wakeEpoch.get();
                     DecisionCommitter.NextBatch next;
                     try {
-                        next = executeAndFinish(rows, claimLimit);
+                        next = slotTasks != null ? slotTasks.execute(rows) : executeAndFinish(rows, claimLimit);
                     } finally {
                         inFlight.decrementAndGet();
                     }
@@ -416,6 +427,9 @@ final class TopicWorker<T> {
                     if (next.drained() && !isStopping()) {
                         // E1 already claimed and found the queue empty: idle instead of claiming again
                         awaitIdle(preCommitWake, idlePollMillis());
+                    } else if (claimedAllReady && slotTasks != null && slotTasks.allStillRunning() && !isStopping()) {
+                        // The claim took everything ready and nothing has been committed since
+                        awaitIdle(wakeSeen, idlePollMillis());
                     }
                 } catch (Throwable t) {
                     if (inClaimWindow) {
@@ -435,6 +449,9 @@ final class TopicWorker<T> {
             slotDeferredUntil.set(slot, null);
             if (!prefetched.isEmpty()) {
                 releasePrefetchedOnDrain(prefetched);
+            }
+            if (slotTasks != null) {
+                slotTasks.awaitStragglers();
             }
             slotsExited.countDown();
         }

@@ -757,7 +757,8 @@ combines their bundles. `--max-load=<n>` refuses to start when the host's load a
 `scripts/bench-ab.sh` checks a core change for regressions in database cost. It builds `varde-core` at a base ref and
 from your working tree, runs the `cost` scenario with the same harness on one Postgres, alternating A B / B A, and
 prints a comparison table. A metric counts as worse only when it moves by more than both its threshold and twice the
-spread between runs of the same side:
+spread between runs of the same side. If a breaking API change keeps the harness from compiling against the base, the
+base runs its own harness and the table says so:
 
 ```bash
 scripts/bench-ab.sh origin/main                   # main vs your working tree (starts a postgres:17 container)

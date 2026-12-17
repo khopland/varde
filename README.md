@@ -388,10 +388,33 @@ is at least once; `FeedEvent.id()` (the `varde-event-id` header in Kafka) stays 
 new sink starts with the oldest event kept, or with `StartAt.LATEST` at the next one. For another system, implement
 `FeedSink`; it is one method, `send(List<FeedEvent<E>>)`.
 
-**Served documents.** `serve(path, format)` serves the newest events, with links to older ones and `ETag` support. The
-Spring Boot starter adds the endpoints to a servlet web application. They are public unless your security configuration
-says otherwise. Without Spring, call `feeds.serve(path, address, ifNoneMatch)` from your web framework and write out the
-response it returns. For another format, implement `FeedFormat`.
+**Served documents.** `serve(path, format)` describes a document with the newest events, links to older ones and `ETag`
+support. It opens no endpoint, because only your application knows who may read the feed. With Spring MVC you expose it
+with `PublishedFeedEndpoints`, either from a controller, behind whatever guards your controllers:
+
+```java
+@GetMapping("/feeds/orders.atom")
+@PreAuthorize("hasAuthority('orders:read')")
+ResponseEntity<byte[]> orders(RequestEntity<?> request) {
+    return PublishedFeedEndpoints.respond(feeds, "/feeds/orders.atom", request); // feeds is the VardeFeeds bean
+}
+```
+
+or as routes for every served document at once, with a filter for your own checks if your security configuration doesn't
+cover their paths:
+
+```java
+@Bean
+RouterFunction<ServerResponse> feedRoutes(VardeFeeds feeds) {
+    return PublishedFeedEndpoints.routes(feeds).filter((request, next) -> access.mayRead(request)
+        ? next.handle(request)
+        : ServerResponse.status(HttpStatus.FORBIDDEN).build());
+}
+```
+
+The links are absolute and made from the request, so behind a proxy set `server.forward-headers-strategy`. With another
+web framework, call `feeds.serve(path, address, ifNoneMatch)` and write out the response it returns. For another format,
+implement `FeedFormat`.
 
 **Order and retention.** Events get their position when they are committed, so every sink and document sees the same
 order, and an event from a slow transaction comes late rather than being missed. Events are deleted when the retention

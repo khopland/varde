@@ -116,8 +116,8 @@ schema; the release's section says what changed and what to do about it.
   `feeds.publisher(OrderEvents.class)`. The event commits with the task or transaction it is appended in (`on(conn)` in
   a workflow's `transact`, `from(task)` in a batch handler). A `FeedPublication` says where the events go: pushed to a
   `FeedSink` (`KafkaSink` in `varde-feed-kafka`) with its own position and retries, or served through a `FeedFormat`
-  (`AtomFormat` and `JsonFeedFormat` in `varde-feed-web`). The starter registers `FeedPublication` beans and adds the
-  endpoints.
+  (`AtomFormat` and `JsonFeedFormat` in `varde-feed-web`). The starter registers `FeedPublication` beans. It opens
+  no endpoints: expose the documents behind your own access checks with `PublishedFeedEndpoints`.
 - `varde-ui`: a new React dashboard with task lineage, workflow and feed views.
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived

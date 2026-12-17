@@ -136,10 +136,12 @@ public final class FeedPublication<E> {
         }
 
         /**
-         * Serves the newest events as a document that links to older ones.
+         * Offers the newest events as a document that links to older ones. This opens no endpoint: the
+         * application exposes the document, with its own access checks, through {@link VardeFeeds#serve} or,
+         * with the Spring Boot starter, {@code PublishedFeedEndpoints}.
          *
-         * @param path path in the application, such as {@code /feeds/orders.atom}. Anyone the
-         *             application lets request it can read the feed.
+         * @param path what the document is found by, and where the application is expected to expose it,
+         *             such as {@code /feeds/orders.atom}
          */
         public Builder<E> serve(String path, FeedFormat<E> format) {
             Objects.requireNonNull(path, "path");

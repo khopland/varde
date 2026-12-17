@@ -227,8 +227,9 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     /**
-     * Answers a request for a served document. The Spring Boot starter calls this for you; with another
-     * HTTP server, call it for {@code GET} and {@code HEAD} and send what it returns.
+     * Answers a request for a served document. Call it from your web framework for {@code GET} and
+     * {@code HEAD}, after checking that the caller may read the feed, and send what it returns. The Spring
+     * Boot starter has {@code PublishedFeedEndpoints} for that.
      *
      * @param path        path in the application, as given to {@link FeedPublication.Builder#serve}
      * @param address     the full address requested, with its query: the document's links are made from it

@@ -35,6 +35,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private final Object threadLock = new Object();
     private @Nullable Thread runningThread;
     private boolean interruptThreadOnCancel;
+    private boolean interruptedForDeadline;
     private volatile @Nullable List<CommitHook> hooks;
     private volatile @Nullable List<PushPath.StagedPush<?>> staged;
     private volatile @Nullable Map<Class<?>, Object> batchContexts;
@@ -48,7 +49,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
         boolean interruptOnCancel
     ) {
         this.engine = engine;
-        this.row = row;
+        // The decoded payload is what the handler needs; the encoded bytes would double it for the whole run
+        this.row = row.withoutPayload();
         this.topicName = topicName;
         this.payload = payload;
         this.batchDeadline = batchDeadline;
@@ -59,7 +61,10 @@ final class ActiveTaskHandle<T> implements Task<T> {
         synchronized (threadLock) {
             runningThread = thread;
             interruptThreadOnCancel = interruptOnCancel;
-            if ((cancelRequested.get() && interruptOnCancel) || batchDeadline.isPassed()) {
+            if (batchDeadline.isPassed()) {
+                interruptedForDeadline = true;
+                thread.interrupt();
+            } else if (cancelRequested.get() && interruptOnCancel) {
                 thread.interrupt();
             }
         }
@@ -70,6 +75,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
             runningThread = thread;
             interruptThreadOnCancel = false;
             if (batchDeadline.isPassed()) {
+                interruptedForDeadline = true;
                 thread.interrupt();
             }
         }
@@ -107,10 +113,15 @@ final class ActiveTaskHandle<T> implements Task<T> {
         }
     }
 
+    /**
+     * Interrupts the thread working on this task because its deadline has passed, once: the deadline sweep
+     * comes by again, and a handler that is cleaning up after the first interrupt must not get another.
+     */
     void interruptForDeadline() {
         synchronized (threadLock) {
             Thread t = runningThread;
-            if (t != null) {
+            if (t != null && !interruptedForDeadline) {
+                interruptedForDeadline = true;
                 t.interrupt();
             }
         }

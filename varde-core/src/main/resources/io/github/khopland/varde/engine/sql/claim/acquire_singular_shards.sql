@@ -40,12 +40,22 @@ candidates AS (
       AND (
           ss.node_id IS NULL
           OR ss.lease_until <= ts.wall_now
+          -- Steal only for a key that can run now. Ready tasks behind a running one of the same key cannot,
+          -- so taking their shard would win nothing and only fence the node that is working on it.
           OR (?::boolean AND ss.node_id <> ? AND EXISTS (
               SELECT 1 FROM varde.run_queue q
               WHERE q.topic_id = ss.topic_id
                 AND q.lane_shard = ss.lane_shard
                 AND q.state = 0
                 AND q.lane_shard IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM varde.run_queue a
+                    WHERE a.topic_id = q.topic_id
+                      AND a.lane_shard = q.lane_shard
+                      AND a.state = 1
+                      AND a.lane_shard IS NOT NULL
+                      AND a.identifier = q.identifier
+                )
               LIMIT 1
           ))
       )

@@ -97,6 +97,104 @@ class SingularLeaseAndMovedRowTest {
     }
 
     @Test
+    void readyTaskBehindARunningOneOfItsKeyIsNoReasonToStealItsShard() throws Exception {
+        try (Connection conn = ds.getConnection()) {
+            short topic = topic(conn, "lease-steal", Ordering.SINGULAR, 0);
+            long owner = node(conn, "lease-steal");
+            claimer.acquireSingularShards(conn, topic, owner, true, 0);
+            push(conn, topic, "hot", "running", false);
+            assertThat(protocol.claim(conn, topic, owner, 1, 0)).hasSize(1);
+            push(conn, topic, "hot", "behind", false);
+            long shard = queryLong(conn, "SELECT hashtext('hot') & 63");
+
+            long thief = protocol.registerNode(conn, "lease-steal-thief", Duration.ofSeconds(60));
+            TaskClaimer thiefClaimer = new TaskClaimer(clock);
+            long epoch = epochOf(conn, topic, (short) shard);
+            for (int i = 0; i < 3; i++) {
+                assertThat(thiefClaimer.acquireSingularShards(conn, topic, thief, true, i)).isZero();
+            }
+            assertThat(epochOf(conn, topic, (short) shard)).as("the owner is not fenced").isEqualTo(epoch);
+
+            // Another key of the same shard can run now, so its shard is worth taking
+            String runnable = null;
+            for (int i = 0; runnable == null; i++) {
+                if (queryLong(conn, "SELECT hashtext('other-" + i + "') & 63") == shard) {
+                    runnable = "other-" + i;
+                }
+            }
+            push(conn, topic, runnable, "runnable", false);
+            assertThat(thiefClaimer.acquireSingularShards(conn, topic, thief, true, 0)).isEqualTo(1L << shard);
+        }
+    }
+
+    @Test
+    void slotsKeepClaimingWithGoodLeasesWhileAnotherRenewsThem() throws Exception {
+        try (Connection conn = ds.getConnection()) {
+            short topic = topic(conn, "lease-lock", Ordering.SINGULAR, 0);
+            long node = node(conn, "lease-lock");
+            claimer.acquireSingularShards(conn, topic, node, true, 0);
+            TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
+            // A statement was lost while a renewal ran, which makes the next renewal due at once
+            Short[] shards = new Short[64];
+            Long[] epochs = new Long[64];
+            for (short s = 0; s < 64; s++) {
+                shards[s] = s;
+                epochs[s] = epochOf(conn, topic, s);
+            }
+            leases.releaseShards(leases.tryCheckoutShards(1), 0L);
+            leases.updateOwned(shards, epochs, clock.offsetMicros());
+            assertThat(leases.needsRenew(clock.offsetMicros())).isTrue();
+            long owned = leases.snapshotOwned();
+            assertThat(Long.bitCount(owned)).isEqualTo(63);
+
+            AtomicInteger executions = new AtomicInteger();
+            JdbcProbe probe = new JdbcProbe();
+            probe.before = _ -> executions.incrementAndGet();
+            Connection probed = probe.wrap(conn);
+            leases.renewLock.lock();
+            try {
+                CompletableFuture<Void> other = ensureLeasesAsync(probed, topic, node, leases);
+                other.get(10, TimeUnit.SECONDS);
+                assertThat(executions).as("left to the slot that is renewing").hasValue(0);
+                assertThat(leases.snapshotOwned()).isEqualTo(owned);
+            } finally {
+                leases.renewLock.unlock();
+            }
+            ensureLeasesAsync(probed, topic, node, leases).get(10, TimeUnit.SECONDS);
+            assertThat(leases.snapshotOwned()).as("nobody is renewing: this slot does").isEqualTo(ALL_SHARDS);
+
+            // With nothing to claim with, there is nothing better to do than wait for the acquisition
+            leases.releaseShards(leases.tryCheckoutAllFree(0L), 0L);
+            CompletableFuture<Void> waiting;
+            leases.renewLock.lock();
+            try {
+                waiting = ensureLeasesAsync(probed, topic, node, leases);
+                Thread.sleep(100);
+                assertThat(waiting).isNotDone();
+            } finally {
+                leases.renewLock.unlock();
+            }
+            waiting.get(10, TimeUnit.SECONDS);
+            assertThat(leases.snapshotOwned()).isEqualTo(ALL_SHARDS);
+        }
+    }
+
+    private CompletableFuture<Void> ensureLeasesAsync(
+        Connection conn, short topic, long node, TaskClaimer.ShardLeases leases
+    ) {
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        Thread.ofPlatform().daemon(true).start(() -> {
+            try {
+                claimer.ensureLeases(conn, topic, node, 0, leases);
+                done.complete(null);
+            } catch (Throwable t) {
+                done.completeExceptionally(t);
+            }
+        });
+        return done;
+    }
+
+    @Test
     void reacquiringAnEvictedLeaseFencesTheStatementThatMayStillRun() throws Exception {
         try (Connection conn = ds.getConnection()) {
             short topic = topic(conn, "lease-evict", Ordering.SINGULAR, 0);

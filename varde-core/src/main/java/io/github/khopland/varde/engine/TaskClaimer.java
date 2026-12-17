@@ -346,6 +346,7 @@ final class TaskClaimer {
         private long ownedMask;
         private long busyMask;
         private long renewAtNanos;
+        private long leasedAtNanos;
         private long lastOffsetMicros;
         private int cursor;
 
@@ -355,6 +356,17 @@ final class TaskClaimer {
 
         synchronized boolean needsRenew(long offsetMicros) {
             return ownedMask == 0L || offsetMicros != lastOffsetMicros || System.nanoTime() - renewAtNanos >= 0L;
+        }
+
+        /**
+         * True while the leases of the last acquisition still run long enough to go on claiming with them, so a
+         * renewal may be left to whoever is already renewing. Never true right after a clock move, which may
+         * have expired them.
+         */
+        synchronized boolean comfortablyLeased(long offsetMicros) {
+            return ownedMask != 0L
+                && offsetMicros == lastOffsetMicros
+                && System.nanoTime() - leasedAtNanos < 2 * SHARD_RENEW_INTERVAL_NANOS;
         }
 
         /** The trusted epoch per shard, {@code -1} for shards this node does not trust. */
@@ -383,7 +395,9 @@ final class TaskClaimer {
             }
             this.ownedMask = newOwned;
             this.lastOffsetMicros = offsetMicros;
-            this.renewAtNanos = System.nanoTime() + (evictedMeanwhile ? 0L : SHARD_RENEW_INTERVAL_NANOS);
+            long now = System.nanoTime();
+            this.leasedAtNanos = now;
+            this.renewAtNanos = now + (evictedMeanwhile ? 0L : SHARD_RENEW_INTERVAL_NANOS);
             return newOwned;
         }
 
@@ -678,13 +692,22 @@ final class TaskClaimer {
         }
     }
 
+    /**
+     * Acquires or renews this node's shard leases when due. One thread renews: while the leases are still good,
+     * the others go on claiming with them rather than wait here, each holding a pooled connection. They wait
+     * only when there is nothing to claim with until the acquisition is done.
+     */
     void ensureLeases(Connection conn, short topicId, long nodeId, int startShard, ShardLeases l)
             throws SQLException {
         long offsetMicros = clock.offsetMicros();
         if (!l.needsRenew(offsetMicros)) {
             return;
         }
-        l.renewLock.lock();
+        if (!l.comfortablyLeased(offsetMicros)) {
+            l.renewLock.lock();
+        } else if (!l.renewLock.tryLock()) {
+            return;
+        }
         try {
             offsetMicros = clock.offsetMicros();
             if (l.needsRenew(offsetMicros)) {

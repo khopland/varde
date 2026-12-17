@@ -1,6 +1,9 @@
 WITH ctx AS (
+    -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-           COALESCE((SELECT ordering = 1 FROM varde.topic WHERE id = ?), false) AS is_singular
+           (t.ordering = 1) AS is_singular
+    FROM varde.topic t
+    WHERE t.id = ?
 )
 INSERT INTO varde.run_queue (
     task_id, created_at, run_at, topic_id, state, priority, lane_shard,

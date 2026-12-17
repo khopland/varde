@@ -8,8 +8,16 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.jspecify.annotations.Nullable;
 
-/** Interrupts a batch's handles when its deadline passes. */
+/**
+ * Interrupts a batch's handles when its deadline passes, with a timer of its own. Only batches with a deadline of
+ * at most {@link #DIRECT_TIMER_MAX_NANOS} get one; see {@link TopicWorker#armDeadline}.
+ */
 final class DeadlineGuard implements AutoCloseable {
+    /** Longest deadline that is timed exactly; a longer one may be noticed up to one sweep interval late. */
+    static final long DIRECT_TIMER_MAX_NANOS = TimeUnit.SECONDS.toNanos(2);
+    /** How often the engine looks for active tasks whose deadline has passed. */
+    static final long SWEEP_INTERVAL_MILLIS = 250L;
+
     static final DeadlineGuard NOOP = new DeadlineGuard();
 
     private final @Nullable ScheduledExecutorService scheduler;

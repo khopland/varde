@@ -29,6 +29,33 @@ final class TaskCompleter {
     }
 
     int completeBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
+        Integer lean = completeBatchLean(conn, nodeId, taskIds, claims);
+        return lean != null ? lean : finishActiveBatch(conn, nodeId, taskIds, claims, (short) 1).count();
+    }
+
+    /**
+     * Completes tasks of one topic. When the topic is known to record succeeded outcomes, the lean statement
+     * (which would only find that out and change nothing) is skipped, saving its round trip. The hint never
+     * decides what is written: both statements read the retention themselves and correct it.
+     */
+    int completeBatch(Connection conn, long nodeId, short topicId, long[] taskIds, int[] claims) throws SQLException {
+        if (!claimer.recordSucceededHint(topicId)) {
+            Integer lean = completeBatchLean(conn, nodeId, taskIds, claims);
+            if (lean != null) {
+                return lean;
+            }
+        }
+        FinishedTasks finished = finishActiveBatch(conn, nodeId, taskIds, claims, (short) 1);
+        Boolean recordSucceeded = finished.recordSucceeded();
+        if (recordSucceeded != null) {
+            claimer.recordSucceededHint(topicId, recordSucceeded);
+        }
+        return finished.count();
+    }
+
+    /** Completes without writing outcomes; null (and nothing changed) when some topic records succeeded ones. */
+    private static @Nullable Integer completeBatchLean(Connection conn, long nodeId, long[] taskIds, int[] claims)
+            throws SQLException {
         if (taskIds.length == 0) {
             return 0;
         }
@@ -43,12 +70,16 @@ final class TaskCompleter {
                 }
             }
         }
-        return finishActiveBatch(conn, nodeId, taskIds, claims, (short) 1);
+        return null;
     }
 
-    int cancelActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
-        return finishActiveBatch(conn, nodeId, taskIds, claims, (short) 2);
+    /** Finishes owned active tasks as cancelled; returns the ids it matched (the others were fenced). */
+    Set<Long> cancelActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
+        return finishActiveBatch(conn, nodeId, taskIds, claims, (short) 2).ids();
     }
+
+    /** {@code recordSucceeded} is whether the tasks' topics keep succeeded outcomes; null when none matched. */
+    private record FinishedTasks(int count, Set<Long> ids, @Nullable Boolean recordSucceeded) {}
 
     static final String SQL_FINISH_ACTIVE = Sql.load("complete/finish_active");
 
@@ -57,10 +88,11 @@ final class TaskCompleter {
     private static final HotPlan.Pinned FINISH_ACTIVE_LEAN = HotPlan.pin(SQL_FINISH_ACTIVE_LEAN);
     private static final HotPlan.Pinned FINISH_ACTIVE = HotPlan.pin(SQL_FINISH_ACTIVE);
 
-    private int finishActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, short outcomeCode)
-            throws SQLException {
+    private FinishedTasks finishActiveBatch(
+        Connection conn, long nodeId, long[] taskIds, int[] claims, short outcomeCode
+    ) throws SQLException {
         if (taskIds.length == 0) {
-            return 0;
+            return new FinishedTasks(0, Set.of(), null);
         }
         try (PreparedStatement ps = HotPlan.prepare(conn, FINISH_ACTIVE)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
@@ -71,7 +103,8 @@ final class TaskCompleter {
             ps.setShort(6, outcomeCode);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 rs.next();
-                return rs.getInt(1);
+                return new FinishedTasks(
+                    rs.getInt(1), PostgresProtocol.readIdSet(rs, 2), rs.getObject(3, Boolean.class));
             }
         }
     }
@@ -101,10 +134,11 @@ final class TaskCompleter {
     static final String SQL_FILTER = Sql.load("complete/filter");
     private static final HotPlan.Pinned FILTER = HotPlan.pin(SQL_FILTER);
 
-    int filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
+    /** Finishes owned active tasks as filtered; returns the ids it matched (the others were fenced). */
+    Set<Long> filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
             throws SQLException {
         if (taskIds.length == 0) {
-            return 0;
+            return Set.of();
         }
         try (PreparedStatement ps = HotPlan.prepare(conn, FILTER)) {
             ps.setArray(1, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(taskIds)));
@@ -114,7 +148,7 @@ final class TaskCompleter {
             ps.setLong(5, clock.offsetMicros());
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 rs.next();
-                return rs.getInt(1);
+                return PostgresProtocol.readIdSet(rs, 1);
             }
         }
     }
@@ -267,7 +301,7 @@ final class TaskCompleter {
             return claimer.claim(conn, topicId, nodeId, claimLimit, startShard);
         }
         if (claimLimit <= 0) {
-            int done = completeBatch(conn, nodeId, doneTaskIds, doneClaims);
+            int done = completeBatch(conn, nodeId, topicId, doneTaskIds, doneClaims);
             if (done < expected) {
                 throw fencedException(expected, done);
             }

@@ -327,6 +327,10 @@ final class TopicWorker<T> {
                 prefetched.size(), topicName, e.getMessage());
         } finally {
             untrackClaimed(prefetched);
+            if (!claimGates.isEmpty()) {
+                // The gates granted permits for these rows when they were claimed, and no batch will run them
+                notifyGatesBatchFinished(prefetched.size());
+            }
         }
     }
 
@@ -583,6 +587,14 @@ final class TopicWorker<T> {
         }
     }
 
+    /**
+     * Lets go of the encoded payloads of a claimed batch once they are decoded: the rows themselves are kept
+     * until their decisions are committed. {@code rows} is the list a claim returned, which is always mutable.
+     */
+    static void dropPayloads(List<PostgresProtocol.ClaimedRow> rows) {
+        rows.replaceAll(PostgresProtocol.ClaimedRow::withoutPayload);
+    }
+
     private void safeScopeError(VardeObserver.Scope scope, Throwable error) {
         try {
             scope.onError(error);
@@ -631,6 +643,7 @@ final class TopicWorker<T> {
                     decisions[i] = Decision.deadLetter(t);
                 }
             }
+            dropPayloads(rows);
 
             if (runnableCount > 0) {
                 DeadlineGuard deadlineGuard = armDeadline(batchDeadline, handleArr);
@@ -1008,7 +1021,15 @@ final class TopicWorker<T> {
         return decision;
     }
 
+    /**
+     * Gives a short deadline its own timer. Longer ones are left to the engine's periodic
+     * {@link Housekeeper#sweepDeadlines sweep} over the active tasks, so a batch that finishes long before its
+     * deadline, as almost all do, never touches the timer queue every worker would share.
+     */
     DeadlineGuard armDeadline(BatchDeadline deadline, @Nullable ActiveTaskHandle<T>[] handles) {
+        if (deadline.remainingNanos() > DeadlineGuard.DIRECT_TIMER_MAX_NANOS) {
+            return DeadlineGuard.NOOP;
+        }
         ScheduledExecutorService sched = engine.deadlineScheduler;
         if (sched == null || sched.isShutdown()) {
             return DeadlineGuard.NOOP;

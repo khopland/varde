@@ -14,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import io.github.khopland.varde.BatchContext;
+import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
@@ -61,6 +63,9 @@ class VardeCryptoTest {
 
     @VardeName("customer-task-handler")
     interface CustomerTaskHandlerTopic extends EncryptedTopicSpec<CustomerPayload> {}
+
+    @VardeName("customer-context")
+    interface ContextTopic extends EncryptedTopicSpec<String> {}
 
     private static final byte[] KEK_1 = "kek-1-0123456789abcdef0123456789".getBytes(StandardCharsets.UTF_8);
     private static final byte[] KEK_2 = "kek-2-fedcba9876543210fedcba9876".getBytes(StandardCharsets.UTF_8);
@@ -622,6 +627,42 @@ class VardeCryptoTest {
                     .doesNotContain("Grace Hopper");
             } finally {
                 varde.close();
+            }
+        }
+    }
+
+    /** Collects what the handlers of one batch hand it, as a {@code BatchSender} does. */
+    static final class Collector implements BatchContext {
+        final List<String> collected = new CopyOnWriteArrayList<>();
+    }
+
+    @Test
+    void handlersOfEncryptedTopicsReachTheirBatchContext() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            PostgresKeyStore keyStore = new PostgresKeyStore(db.dataSource(), KeyWrapper.aesGcm(KEK_1), SUBJECT_HASH_KEY);
+            PostgresKeyStore.migrate(db.dataSource());
+            VardeCrypto crypto = new VardeCrypto(keyStore, PayloadCodecs.builtIn());
+            Collector collector = new Collector();
+
+            try (Varde varde = Varde.builder(db.dataSource())
+                .migrateSchema(false)
+                .batchContext(BatchContextRegistration.of(Collector.class, (topic, tasks) -> collector))
+                .internalTopic(crypto.wrapTaskHandler(
+                    ContextTopic.class,
+                    TopicOptions.builder().retryPolicy(RetryPolicy.none()).pollInterval(Duration.ofMillis(20)).build(),
+                    task -> {
+                        task.context(Collector.class).collected.add(Objects.requireNonNull(task.payload()));
+                        return Decision.success();
+                    }))
+                .build()) {
+                varde.start();
+                crypto.push(varde, ContextTopic.class, "subj-ada", "12345678901", "secret", Map.of());
+
+                long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (System.nanoTime() < deadline && collector.collected.isEmpty()) {
+                    Thread.sleep(20);
+                }
+                assertThat(collector.collected).containsExactly("secret");
             }
         }
     }

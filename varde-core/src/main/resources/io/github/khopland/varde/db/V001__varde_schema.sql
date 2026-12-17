@@ -62,10 +62,16 @@ CREATE TABLE IF NOT EXISTS varde.node (
     heartbeat_at  timestamptz NOT NULL,
     expires_at    timestamptz NOT NULL,
     stopped_at    timestamptz
+) WITH (
+    fillfactor = 50,
+    autovacuum_vacuum_scale_factor = 0.0,
+    autovacuum_vacuum_threshold = 50
 );
 
-CREATE INDEX IF NOT EXISTS node_live_expires_idx
-    ON varde.node (expires_at)
+-- Live nodes. No index may contain heartbeat_at or expires_at: every heartbeat changes them, and an update
+-- that touches no indexed column stays on its heap page (HOT) and writes no index entry.
+CREATE INDEX IF NOT EXISTS node_live_idx
+    ON varde.node (id)
     WHERE stopped_at IS NULL;
 
 -- ---------------------------------------------------------------------------
@@ -82,7 +88,11 @@ CREATE TABLE IF NOT EXISTS varde.singular_shard (
     lease_until timestamptz NOT NULL DEFAULT '-infinity',
     epoch       bigint      NOT NULL DEFAULT 0,
     PRIMARY KEY (topic_id, lane_shard)
-) WITH (fillfactor = 50);
+) WITH (
+    fillfactor = 50,
+    autovacuum_vacuum_scale_factor = 0.0,
+    autovacuum_vacuum_threshold = 50
+);
 
 -- ---------------------------------------------------------------------------
 -- Shared monotonic task ID sequence
@@ -95,6 +105,8 @@ CREATE SEQUENCE IF NOT EXISTS varde.task_id_seq AS bigint;
 -- UPDATE prefix/suffix WAL deltas), then nullable metadata and variable-length payload at the end.
 -- Empty headers/system_meta are stored as NULL (0 bytes in heap & WAL).
 -- state: 0=ready, 1=active, 2=scheduled, 3=suspended
+-- Every task leaves dead tuples behind, so vacuum and analyze run after 1% of the table has changed instead of
+-- the default 20% and 10%: a backlog of millions would otherwise hide millions of dead index entries.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS varde.run_queue (
     task_id              bigint PRIMARY KEY,
@@ -124,7 +136,13 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     CONSTRAINT run_queue_state_chk CHECK (state IN (0, 1, 2, 3)),
     CONSTRAINT run_queue_shard_chk CHECK (lane_shard IS NULL OR (lane_shard >= 0 AND lane_shard < 64)),
     CONSTRAINT run_queue_cancel_active_chk CHECK (cancel_requested_at IS NULL OR state = 1)
-) WITH (fillfactor = 70);
+) WITH (
+    fillfactor = 70,
+    autovacuum_vacuum_scale_factor = 0.01,
+    autovacuum_vacuum_threshold = 50,
+    autovacuum_analyze_scale_factor = 0.01,
+    autovacuum_vacuum_cost_delay = 2
+);
 
 -- Ready queues (FIFO has lane_shard IS NULL; 64-way sharded SINGULAR has lane_shard IS NOT NULL)
 CREATE INDEX IF NOT EXISTS run_queue_fifo_ready_idx
@@ -133,7 +151,13 @@ CREATE INDEX IF NOT EXISTS run_queue_fifo_ready_idx
 
 CREATE INDEX IF NOT EXISTS run_queue_shard_ready_idx
     ON varde.run_queue (topic_id, lane_shard, priority DESC, task_id ASC)
+    INCLUDE (identifier) -- skips the tasks of running keys without visiting the heap
     WHERE state = 0 AND lane_shard IS NOT NULL;
+
+-- Waiting tasks of one key: Insertion.REPLACE and cancelPending
+CREATE INDEX IF NOT EXISTS run_queue_waiting_ident_idx
+    ON varde.run_queue (topic_id, identifier)
+    WHERE state IN (0, 2);
 
 -- SINGULAR lane-wait index (M2: preserves order across retries). A task that was claimed and
 -- is now waiting to run again (retry backoff, uncounted retry, or Decision.later) still holds
@@ -255,6 +279,10 @@ CREATE TABLE IF NOT EXISTS varde.task_outcome (
 
 CREATE INDEX IF NOT EXISTS task_outcome_topic_idx
     ON varde.task_outcome (topic_id, completed_at DESC, task_id DESC);
+
+-- Retention differs per outcome: purging expired cancelled tasks must not read the succeeded ones kept longer
+CREATE INDEX IF NOT EXISTS task_outcome_topic_outcome_idx
+    ON varde.task_outcome (topic_id, outcome, completed_at DESC, task_id DESC);
 
 -- ---------------------------------------------------------------------------
 -- Cluster-wide leases for maintenance that must run on one node at a time and cannot run inside a

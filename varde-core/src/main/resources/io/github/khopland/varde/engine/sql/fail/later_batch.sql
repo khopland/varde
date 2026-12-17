@@ -38,6 +38,7 @@ requeued AS (
     FROM ctx, locked l
     WHERE q.task_id = l.task_id
       AND NOT l.cancelled
-    RETURNING 1
+    RETURNING q.task_id
 )
-SELECT ((SELECT count(*)::int FROM del_cancel) + (SELECT count(*)::int FROM requeued)) AS affected
+SELECT ARRAY(SELECT r.task_id FROM requeued r)   AS applied_ids,
+       ARRAY(SELECT d.task_id FROM del_cancel d) AS cancelled_ids

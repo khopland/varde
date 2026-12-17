@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -201,6 +202,11 @@ public final class PostgresProtocol {
         return completer.completeBatch(conn, nodeId, taskIds, claims);
     }
 
+    /** {@link #completeBatch(Connection, long, long[], int[])} for tasks of one topic: usually one round trip. */
+    int completeBatch(Connection conn, long nodeId, short topicId, long[] taskIds, int[] claims) throws SQLException {
+        return completer.completeBatch(conn, nodeId, topicId, taskIds, claims);
+    }
+
     int completeBatchWithDetail(
         Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] details
     ) throws SQLException {
@@ -208,11 +214,24 @@ public final class PostgresProtocol {
     }
 
     public int cancelActiveBatch(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
+        return completer.cancelActiveBatch(conn, nodeId, taskIds, claims).size();
+    }
+
+    /** {@link #cancelActiveBatch} returning the ids it finished; an id missing from the result was fenced. */
+    Set<Long> cancelActiveBatchDetailed(Connection conn, long nodeId, long[] taskIds, int[] claims)
+            throws SQLException {
         return completer.cancelActiveBatch(conn, nodeId, taskIds, claims);
     }
 
     public int filterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
             throws SQLException {
+        return completer.filterBatch(conn, nodeId, taskIds, claims, reasons).size();
+    }
+
+    /** {@link #filterBatch} returning the ids it finished; an id missing from the result was fenced. */
+    Set<Long> filterBatchDetailed(
+        Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons
+    ) throws SQLException {
         return completer.filterBatch(conn, nodeId, taskIds, claims, reasons);
     }
 
@@ -255,12 +274,26 @@ public final class PostgresProtocol {
     /** Reschedules owned active tasks to run {@code delayMicros[i]} after the database's current time. */
     public int laterBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros)
             throws SQLException {
+        return failer.laterBatch(conn, nodeId, taskIds, claims, delayMicros).count();
+    }
+
+    /** {@link #laterBatch} returning which tasks were rescheduled and which were cancelled instead. */
+    TaskFailer.Moved laterBatchDetailed(
+        Connection conn, long nodeId, long[] taskIds, int[] claims, long[] delayMicros
+    ) throws SQLException {
         return failer.laterBatch(conn, nodeId, taskIds, claims, delayMicros);
     }
 
     /** Suspends owned active tasks in state {@code 3} with optional reasons. */
     public int suspendBatch(Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons)
             throws SQLException {
+        return failer.suspendBatch(conn, nodeId, taskIds, claims, reasons).count();
+    }
+
+    /** {@link #suspendBatch} returning which tasks were parked and which were cancelled instead. */
+    TaskFailer.Moved suspendBatchDetailed(
+        Connection conn, long nodeId, long[] taskIds, int[] claims, @Nullable String[] reasons
+    ) throws SQLException {
         return failer.suspendBatch(conn, nodeId, taskIds, claims, reasons);
     }
 
@@ -565,6 +598,15 @@ public final class PostgresProtocol {
         );
     }
 
+    /** Reads a {@code bigint[]} column as a set; empty when the column is null. */
+    static Set<Long> readIdSet(ResultSet rs, int column) throws SQLException {
+        Set<Long> ids = new HashSet<>();
+        for (Long id : TaskClaimer.readLongArray(rs, column)) {
+            ids.add(id);
+        }
+        return ids;
+    }
+
     static Long[] boxLongs(long[] values) {
         Long[] out = new Long[values.length];
         for (int i = 0; i < values.length; i++) {
@@ -661,7 +703,14 @@ public final class PostgresProtocol {
         Map<String, String> systemMeta,
         @Nullable Long parentId,
         @Nullable Long rootId
-    ) {}
+    ) {
+        /** This row without its encoded payload, for holding on to after the payload has been decoded. */
+        ClaimedRow withoutPayload() {
+            return payload == null ? this : new ClaimedRow(
+                taskId, createdAt, identifier, claimToken, failures, contentType, null,
+                headers, systemMeta, parentId, rootId);
+        }
+    }
 
     @SuppressWarnings("ArrayRecordComponent")
     public record TickResult(
@@ -672,10 +721,16 @@ public final class PostgresProtocol {
         int[] activeClaims
     ) {}
 
+    /**
+     * Outcome of one housekeeping pass. {@code requeued} counts the tasks of dead nodes returned to the queue;
+     * {@code reclaimed} counts every task taken off a dead node, including the ones dead-lettered as a
+     * suspected crash loop or cancelled, so a full batch of those also asks for another pass.
+     */
     public record HousekeepResult(
         int promoted,
         int expiredTtl,
         int requeued,
+        int reclaimed,
         @Nullable Instant nextWakeAt,
         Instant serverNow,
         Set<Short> topicIds
@@ -688,7 +743,11 @@ public final class PostgresProtocol {
     /** One replayed task: the original task id, the new task id, and its topic. */
     public record Replayed(long originalTaskId, long newTaskId, short topicId) {}
 
-    public record FailOutcome(long taskId, boolean dead, @Nullable Instant nextRun) {}
+    /**
+     * What became of one failed task: dead-lettered, cancelled (a cancel request was pending, so it is not
+     * retried), or queued to run again at {@code nextRun}.
+     */
+    public record FailOutcome(long taskId, boolean dead, boolean cancelled, @Nullable Instant nextRun) {}
 
     record NextScheduled(Instant nextRunAt, Instant dbNow) {}
 }

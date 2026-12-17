@@ -283,7 +283,23 @@ public final class TaskDraft<T> {
             return this;
         }
 
+        /**
+         * Builds the draft.
+         *
+         * @throws IllegalArgumentException if the draft combines options that contradict each other:
+         *     {@code dedupKey} with {@code COALESCE} or {@code REPLACE} (each is its own answer to "what if such a
+         *     task is already waiting?"), or {@code suspended} with {@code COALESCE} (later pushes could not merge
+         *     into a suspended task)
+         */
         public TaskDraft<T> build() {
+            if (dedupKey != null && insertion != Insertion.APPEND) {
+                throw new IllegalArgumentException("dedupKey cannot be combined with " + insertion
+                    + " (topic '" + topicName + "', identifier '" + identifier + "')");
+            }
+            if (suspended && insertion == Insertion.COALESCE) {
+                throw new IllegalArgumentException("A suspended task cannot be pushed with COALESCE"
+                    + " (topic '" + topicName + "', identifier '" + identifier + "')");
+            }
             return new TaskDraft<>(this);
         }
     }

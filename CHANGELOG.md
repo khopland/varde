@@ -29,6 +29,9 @@ schema; the release's section says what changed and what to do about it.
   not compile.
 - **Breaking:** the `io.github.khopland.varde.steps` package is gone, with its `Pipeline` builder, `TaskKey`, `BatchKey`,
   `Steps` and modes. Use `PipelineHandler<T>` (see Added), where each step returns the value the next one gets.
+- **Breaking:** `TaskDraft.Builder.build()` refuses options that contradict each other: `dedupKey` with `COALESCE` or
+  `REPLACE`, and `suspended` with `COALESCE`. The second option used to be dropped silently. `VardeAdmin.pushRaw`
+  refuses a suspended `COALESCE` too.
 - **Breaking:** removed fan-in batches (`BatchDraft`, `pushBatch`, `VardeAdmin.batch`, `QueueState.HELD`),
   `NodeTaskLimit`, `Task.reportProgress`, `TopicOptions.blockLaneOnDeadLetter` and `Varde.Builder.managePartitions`. Use
   a `varde-flow` workflow for work that has to wait for many parts.
@@ -36,6 +39,11 @@ schema; the release's section says what changed and what to do about it.
   `Varde.Builder.defaultRetention(...)` or `TopicOptions.retention(...)` to keep them for history and replay.
 - `varde-core`: `task_outcome` is a plain table pruned by housekeeping instead of daily partitions, so the engine runs
   with a database role that has no DDL rights.
+- `varde-core`: less work per task and per node. Scheduling a task no longer wakes the housekeeper when its next pass
+  comes early enough anyway, and nodes no longer wake for the same due time all at once. Handler deadlines over 2
+  seconds share one check every 250 ms instead of a timer per batch, so they may fire that much late. A running task
+  no longer keeps its encoded payload next to the decoded one. Each retention purge transaction deletes at most one
+  batch in total, not one per topic and outcome, and one node at a time prunes old attempt errors.
 - `varde-spring-boot-starter`: handler beans are discovered and registered after every singleton exists, so a handler
   may inject `Varde` and the services that push to it. `varde.defaults.*`, `varde.feed.defaults.*`,
   `varde.feed.feeds.<name>.*`, `varde.flow.defaults.*` and `varde.flow.workflows.<name>.*` configure options, applied
@@ -117,9 +125,35 @@ schema; the release's section says what changed and what to do about it.
   Liquibase report a changed checksum. On such a database the engine fails, for example with
   `column "paused_reason" of relation "topic" does not exist` or `column ss.epoch does not exist`. Drain the queue,
   drop Varde's schema and let this version create it again.
+- New indexes: `run_queue_waiting_ident_idx`, so `REPLACE` pushes and `cancelPending` no longer scan the queue, and
+  `task_outcome_topic_outcome_idx` for the retention purge. `run_queue_shard_ready_idx` now includes the identifier.
+  `node_live_expires_idx` became `node_live_idx (id)`, so heartbeats are HOT updates. `run_queue`, `node` and
+  `singular_shard` have their own autovacuum settings. An identifier that is too long for a Postgres index entry (about
+  2,700 bytes) can now be refused on `FIFO` topics as it already was on `SINGULAR` ones.
 
 ### Fixed
 
+- `varde-core`: a healthy node with the shortest allowed `nodeLease`, twice the heartbeat interval, fenced itself on its
+  first heartbeats. It now tolerates one and a half intervals of silence, and heartbeats run at a fixed rate.
+- `varde-core`: a task that had finished when `close()` began could be abandoned and run again on another node, because
+  completing it was combined with a claim that is refused while draining. It is now completed on its own.
+- `varde-core`: tasks pushed to a topic that another node had deleted, or whose creation had rolled back, were stored
+  under an id no worker reads. The push now notices and creates the topic again.
+- `varde-core`: `pushAll` with several kinds of drafts for one identifier could apply them out of order, so a `REPLACE`
+  cancelled an append that came after it.
+- `varde-core`: a `dedupKey` with a NUL character is refused with an `IllegalArgumentException`, like an identifier,
+  instead of failing in Postgres.
+- `varde-core`: shutdown. `ClaimGate` permits of tasks that were claimed but released unrun are returned. Every caller of
+  `close()` waits until the engine has shut down, not only the first. A forced shutdown gives interrupted handlers two
+  seconds to commit. A failed `start()` unregisters its node and can be retried cleanly.
+- `varde-core`, `varde-crypto`: `ForwardingTask` hid the batch contexts of the task it wraps, so `task.context(...)` and
+  `BatchSender` did not work in handlers of encrypted topics.
+- `varde-core`: a task cancelled while its handler decided to retry, wait or suspend was reported as `Retried`, `Later`
+  or `Suspended`; it is now `Cancelled`. Decisions on tasks the node no longer owned are reported as `LostClaim`.
+- `varde-core`: nodes no longer take a `SINGULAR` shard from each other when its only ready tasks wait behind a running
+  task of the same key, and worker slots no longer queue up with a connection each while one of them renews the leases.
+- `varde-core`: after a node died, the housekeeper could pause for up to 30 seconds between batches when many of its
+  tasks were dead-lettered or cancelled rather than requeued.
 - `varde-core`: a slow task no longer blocks its topic on the node. A worker used to wait for every task it had
   claimed before committing any of them or claiming more, so with the default options one slow task left the other
   three `concurrency` places idle. The finished tasks are now committed and the free places refilled after 10 ms.

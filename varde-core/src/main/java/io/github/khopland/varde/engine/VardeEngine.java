@@ -523,8 +523,7 @@ public final class VardeEngine implements Varde {
             TransactionBinding.ActiveTransaction tx = activeTx.get();
             Optional<Connection> boundConn = tx.connection();
             if (boundConn.isPresent()) {
-                // H7: Do not cache newly created topic IDs while inside a caller tx that may roll back
-                PushPath.PushOutcome outcome = pushes.pushOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), drafts, false);
+                PushPath.PushOutcome outcome = pushes.pushOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), drafts);
                 tx.afterCommit(() -> pushes.announceCommitted(outcome));
                 return outcome.results();
             }
@@ -535,9 +534,9 @@ public final class VardeEngine implements Varde {
         boolean syncCommit = synchronousCommitFor(prepared.topicName());
         PushPath.PushOutcome outcome = pushes.isSingleStatementPush(prepared)
             // One statement is atomic on its own: skip the separate COMMIT round trip
-            ? tx.inAutoCommit(dataSource, conn -> pushes.executePush(conn, prepared, true, syncCommit))
-            : tx.inTransaction(dataSource, syncCommit, conn -> pushes.executePush(conn, prepared, true));
-        pushes.notifyAfterPush(outcome);
+            ? tx.inAutoCommit(dataSource, conn -> pushes.executePush(conn, prepared, syncCommit))
+            : tx.inTransaction(dataSource, syncCommit, conn -> pushes.executePush(conn, prepared));
+        pushes.announceCommitted(outcome);
         return outcome.results();
     }
 
@@ -575,7 +574,7 @@ public final class VardeEngine implements Varde {
                     return List.of();
                 }
                 PushPath.PushOutcome outcome = pushes.pushOnConnection(
-                    connection, pushes.interceptPush(drafts, PushInterceptor.PushContext.producer()), false);
+                    connection, pushes.interceptPush(drafts, PushInterceptor.PushContext.producer()));
                 if (PushPath.isAutoCommit(connection)) {
                     // Already committed: wake workers now, exactly like a push outside any transaction
                     pushes.announceCommitted(outcome);
@@ -639,6 +638,16 @@ public final class VardeEngine implements Varde {
     void announceTopics(Collection<Short> topicIdsToWake) {
         for (short topicId : topicIdsToWake) {
             announceTopic(topicId);
+        }
+    }
+
+    /**
+     * Wakes the housekeeper for newly scheduled tasks, unless it already plans a pass by the time the first of
+     * them is due. Wakes it unconditionally when {@code due} is null (unknown).
+     */
+    void wakeHousekeeperFor(Housekeeper.@Nullable NextDue due) {
+        if (due == null || !housekeeper.isCoveredByPlan(due)) {
+            wakeHousekeeper();
         }
     }
 

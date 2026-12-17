@@ -29,11 +29,16 @@ ins_cancel AS (
     FROM del_cancel d
     JOIN varde.topic t ON t.id = d.topic_id
     WHERE t.cancelled_retention_days > 0
+),
+parked AS (
+    UPDATE varde.run_queue q
+    SET state          = 3::smallint,
+        node_id        = NULL,
+        suspend_reason = l.reason
+    FROM locked l
+    WHERE q.task_id = l.task_id
+      AND NOT l.cancelled
+    RETURNING q.task_id
 )
-UPDATE varde.run_queue q
-SET state          = 3::smallint,
-    node_id        = NULL,
-    suspend_reason = l.reason
-FROM locked l
-WHERE q.task_id = l.task_id
-  AND NOT l.cancelled
+SELECT ARRAY(SELECT p.task_id FROM parked p)     AS applied_ids,
+       ARRAY(SELECT d.task_id FROM del_cancel d) AS cancelled_ids

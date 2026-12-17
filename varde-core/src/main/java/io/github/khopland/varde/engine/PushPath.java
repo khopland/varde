@@ -33,15 +33,23 @@ final class PushPath {
 
     int cancelPendingOnConnection(Connection conn, String topicName, String identifier) {
         try {
-            // Read-only lookup: a topic that was never pushed to has nothing to cancel
-            Short topicId = engine.topicIds.get(topicName);
-            if (topicId == null) {
-                topicId = engine.protocol.findTopicId(conn, topicName);
-                if (topicId == null) {
-                    return 0;
+            // No wake-up needed: removing never-claimed tasks never makes other work claimable
+            Short cached = engine.topicIds.get(topicName);
+            if (cached != null) {
+                int cancelled = engine.protocol.cancelPending(conn, cached, identifier);
+                if (cancelled > 0) {
+                    return cancelled;
                 }
             }
-            // No wake-up needed: removing never-claimed tasks never makes other work claimable
+            // Read-only lookup: a topic that was never pushed to has nothing to cancel
+            Short topicId = engine.protocol.findTopicId(conn, topicName);
+            if (cached != null && !cached.equals(topicId)) {
+                // Another node deleted the topic (and perhaps recreated it) since the id was cached
+                engine.topicIds.remove(topicName, cached);
+            }
+            if (topicId == null || topicId.equals(cached)) {
+                return 0;
+            }
             return engine.protocol.cancelPending(conn, topicId, identifier);
         } catch (SQLException e) {
             throw new VardeException("Failed to cancel pending tasks on topic " + topicName, e);
@@ -104,6 +112,7 @@ final class PushPath {
         return out != null ? out : drafts;
     }
 
+    /** Caches the topic id and wakes workers. Call only once the push has committed. */
     void announceCommitted(PushOutcome outcome) {
         engine.topicIds.putIfAbsent(outcome.topicName(), outcome.topicId());
         notifyAfterPush(outcome);
@@ -121,8 +130,8 @@ final class PushPath {
     // -----------------------------------------------------------------------
     // Push encoding & post-commit wake-up
     // -----------------------------------------------------------------------
-    <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts, boolean allowCacheTopicId) {
-        return executePush(conn, preparePush(drafts, null, null, null), allowCacheTopicId);
+    <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts) {
+        return executePush(conn, preparePush(drafts, null, null, null));
     }
 
     /**
@@ -148,15 +157,15 @@ final class PushPath {
             preCapturedSystemMeta != null ? preCapturedSystemMeta : engine.safeCaptureSystemMeta(topicName)
         );
         boolean hasReady = false;
-        boolean hasScheduled = false;
+        Housekeeper.NextDue nextDue = null;
         List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(drafts.size());
         for (TaskDraft<T> draft : drafts) {
             EncodedDraft ed = encodeDraft(topicName, codec, draft, parentId, rootId, systemMetaJson);
             hasReady |= ed.ready();
-            hasScheduled |= ed.scheduled();
+            nextDue = Housekeeper.NextDue.earliest(nextDue, ed.due());
             encoded.add(ed.encoded());
         }
-        return new PreparedPush<>(topicName, drafts, encoded, hasReady, hasScheduled);
+        return new PreparedPush<>(topicName, drafts, encoded, hasReady, nextDue);
     }
 
     /**
@@ -169,30 +178,68 @@ final class PushPath {
             && TaskPusher.isSingleStatement(prepared.encoded());
     }
 
-    <T> PushOutcome executePush(Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId) {
-        return executePush(conn, prepared, allowCacheTopicId, true);
+    <T> PushOutcome executePush(Connection conn, PreparedPush<T> prepared) {
+        return executePush(conn, prepared, true);
     }
 
-    <T> PushOutcome executePush(
-        Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId, boolean synchronousCommit
-    ) {
+    /**
+     * Runs the push's statements on {@code conn}. Never caches the topic id: the surrounding transaction may
+     * still roll back, and with it a topic row this push created. {@link #announceCommitted} caches it.
+     */
+    <T> PushOutcome executePush(Connection conn, PreparedPush<T> prepared, boolean synchronousCommit) {
         String topicName = prepared.topicName();
         List<PostgresProtocol.EncodedPush> encoded = prepared.encoded();
         try {
-            short topicId = resolveOrCreateTopicId(conn, topicName, allowCacheTopicId);
-            List<PushResult> results = new ArrayList<>(encoded.size());
-            for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
-                int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
-                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), synchronousCommit));
-            }
-
-            emitPushed(topicName, encoded, results);
+            EncodedPushResult pushed = pushEncoded(conn, topicName, encoded, synchronousCommit);
+            emitPushed(topicName, encoded, pushed.results());
             return new PushOutcome(
-                topicName, topicId, List.copyOf(prepared.drafts()), results, prepared.hasReady(), prepared.hasScheduled()
+                topicName, pushed.topicId(), List.copyOf(prepared.drafts()), pushed.results(),
+                prepared.hasReady(), prepared.nextDue()
             );
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topicName, e);
         }
+    }
+
+    /**
+     * Resolves the topic (creating it if needed) and pushes {@code encoded} in chunks. When the first statement
+     * finds that the topic id no longer exists, because the topic was deleted since the id was cached (possibly
+     * by another node), the cached id is dropped, the name resolved again and the push repeated once. Nothing
+     * has been written at that point, so the repeat is safe in any transaction, and in none.
+     */
+    EncodedPushResult pushEncoded(
+        Connection conn, String topicName, List<PostgresProtocol.EncodedPush> encoded, boolean synchronousCommit
+    ) throws SQLException {
+        Short cached = engine.topicIds.get(topicName);
+        // M1: Non-destructive create-if-missing; never overwrites a registered JVM's topic settings
+        short topicId = cached != null ? cached : engine.protocol.getOrCreateTopic(conn, topicName);
+        try {
+            return pushChunks(conn, topicId, encoded, synchronousCommit);
+        } catch (TaskPusher.MissingTopicException e) {
+            engine.topicIds.remove(topicName, topicId);
+            VardeEngine.log.debug("Topic {} no longer has id {}; resolving it again", topicName, topicId);
+            short current = engine.protocol.getOrCreateTopic(conn, topicName);
+            return pushChunks(conn, current, encoded, synchronousCommit);
+        }
+    }
+
+    private EncodedPushResult pushChunks(
+        Connection conn, short topicId, List<PostgresProtocol.EncodedPush> encoded, boolean synchronousCommit
+    ) throws SQLException {
+        List<PushResult> results = new ArrayList<>(encoded.size());
+        for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
+            int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
+            try {
+                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), synchronousCommit));
+            } catch (TaskPusher.MissingTopicException e) {
+                if (from > 0) {
+                    // Earlier chunks already wrote to the topic: only a rollback can undo them
+                    throw new SQLException("Topic " + topicId + " was deleted while pushing to it", e);
+                }
+                throw e;
+            }
+        }
+        return new EncodedPushResult(topicId, results);
     }
 
     <T> EncodedDraft encodeDraft(
@@ -204,6 +251,9 @@ final class PushPath {
         @Nullable String systemMetaJson
     ) {
         EngineSupport.validateNoNul(draft.identifier(), "identifier");
+        if (draft.dedupKey() != null) {
+            EngineSupport.validateNoNul(draft.dedupKey(), "dedupKey");
+        }
         Instant runAt = draft.runAt();
         Long delayMicros = null;
         if (draft.delay() != null && !draft.delay().isZero()) {
@@ -215,7 +265,9 @@ final class PushPath {
         }
         boolean suspended = draft.suspended();
         boolean ready = !suspended && runAt == null && delayMicros == null;
-        boolean scheduled = !suspended && !ready;
+        Housekeeper.NextDue due = suspended || ready
+            ? null
+            : runAt != null ? Housekeeper.NextDue.at(runAt) : Housekeeper.NextDue.after(Objects.requireNonNull(delayMicros));
         byte[] bytes = draft.payload() != null ? codec.encode(draft.payload()) : null;
         if (engine.maxPayloadBytes > 0 && bytes != null && bytes.length > engine.maxPayloadBytes) {
             throw new IllegalArgumentException(
@@ -243,7 +295,7 @@ final class PushPath {
             suspended,
             suspendReason
         );
-        return new EncodedDraft(encoded, ready, scheduled);
+        return new EncodedDraft(encoded, ready, due);
     }
 
     static long durationToMicros(Duration d) {
@@ -252,9 +304,7 @@ final class PushPath {
     }
 
     <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
-        return executePush(
-            conn, preparePush(staged.drafts(), staged.parentId(), staged.rootId(), staged.systemMeta()), false
-        );
+        return executePush(conn, preparePush(staged.drafts(), staged.parentId(), staged.rootId(), staged.systemMeta()));
     }
 
     /**
@@ -301,7 +351,6 @@ final class PushPath {
         List<PushOutcome> committedPushes
     ) {
         try {
-            short topicId = resolveOrCreateTopicId(conn, topicName, false);
             int totalDrafts = 0;
             for (StagedPush<?> staged : group) {
                 totalDrafts += staged.drafts().size();
@@ -310,31 +359,26 @@ final class PushPath {
             List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(totalDrafts);
             List<TaskDraft<?>> allDrafts = new ArrayList<>(totalDrafts);
             boolean hasReady = false;
-            boolean hasScheduled = false;
+            Housekeeper.NextDue nextDue = null;
 
             for (StagedPush<?> staged : group) {
-                boolean[] flags = encodeStagedEntry(topicName, staged, encoded);
-                hasReady |= flags[0];
-                hasScheduled |= flags[1];
+                StagedWork work = encodeStagedEntry(topicName, staged, encoded);
+                hasReady |= work.ready();
+                nextDue = Housekeeper.NextDue.earliest(nextDue, work.nextDue());
                 allDrafts.addAll(staged.drafts());
             }
 
-            List<PushResult> results = new ArrayList<>(encoded.size());
-            for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
-                int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
-                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to)));
-            }
-
-            emitPushed(topicName, encoded, results);
+            EncodedPushResult pushed = pushEncoded(conn, topicName, encoded, true);
+            emitPushed(topicName, encoded, pushed.results());
             committedPushes.add(new PushOutcome(
-                topicName, topicId, List.copyOf(allDrafts), results, hasReady, hasScheduled
+                topicName, pushed.topicId(), List.copyOf(allDrafts), pushed.results(), hasReady, nextDue
             ));
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topicName, e);
         }
     }
 
-    <C> boolean[] encodeStagedEntry(
+    <C> StagedWork encodeStagedEntry(
         String topicName,
         StagedPush<C> staged,
         List<PostgresProtocol.EncodedPush> out
@@ -342,17 +386,17 @@ final class PushPath {
         TypeRef<C> payloadType = staged.drafts().getFirst().payloadType();
         PayloadCodec<C> codec = resolveCodec(payloadType);
         boolean hasReady = false;
-        boolean hasScheduled = false;
+        Housekeeper.NextDue nextDue = null;
         @Nullable String systemMetaJson = HeadersJson.encodeNullable(staged.systemMeta());
         for (TaskDraft<C> draft : staged.drafts()) {
             EncodedDraft ed = encodeDraft(
                 topicName, codec, draft, staged.parentId(), staged.rootId(), systemMetaJson
             );
             hasReady |= ed.ready();
-            hasScheduled |= ed.scheduled();
+            nextDue = Housekeeper.NextDue.earliest(nextDue, ed.due());
             out.add(ed.encoded());
         }
-        return new boolean[] { hasReady, hasScheduled };
+        return new StagedWork(hasReady, nextDue);
     }
 
     /** Reports one {@link TaskEvent.Pushed} per result; {@code encoded} and {@code results} are index-aligned. */
@@ -378,22 +422,9 @@ final class PushPath {
         } else if (outcome.hasReady()) {
             engine.wakeTopic(outcome.topicId());
         }
-        if (outcome.hasScheduled()) {
-            engine.wakeHousekeeper();
+        if (outcome.nextDue() != null) {
+            engine.wakeHousekeeperFor(outcome.nextDue());
         }
-    }
-
-    short resolveOrCreateTopicId(Connection conn, String topicName, boolean allowCache) throws SQLException {
-        Short cached = engine.topicIds.get(topicName);
-        if (cached != null) {
-            return cached;
-        }
-        // M1: Non-destructive create-if-missing; never overwrites a registered JVM's topic settings
-        short id = engine.protocol.getOrCreateTopic(conn, topicName);
-        if (allowCache) {
-            engine.topicIds.put(topicName, id);
-        }
-        return id;
     }
 
     @SuppressWarnings("unchecked")
@@ -410,10 +441,16 @@ final class PushPath {
         List<TaskDraft<T>> drafts,
         List<PostgresProtocol.EncodedPush> encoded,
         boolean hasReady,
-        boolean hasScheduled
+        Housekeeper.@Nullable NextDue nextDue
     ) {}
 
-    record EncodedDraft(PostgresProtocol.EncodedPush encoded, boolean ready, boolean scheduled) {}
+    /** One encoded draft: ready at once, due later ({@code due}), or neither (suspended). */
+    record EncodedDraft(PostgresProtocol.EncodedPush encoded, boolean ready, Housekeeper.@Nullable NextDue due) {}
+
+    record StagedWork(boolean ready, Housekeeper.@Nullable NextDue nextDue) {}
+
+    /** The topic id the tasks were written under, which may differ from the cached one, and their results. */
+    record EncodedPushResult(short topicId, List<PushResult> results) {}
 
     record PushOutcome(
         String topicName,
@@ -421,7 +458,7 @@ final class PushPath {
         List<? extends TaskDraft<?>> drafts,
         List<PushResult> results,
         boolean hasReady,
-        boolean hasScheduled
+        Housekeeper.@Nullable NextDue nextDue
     ) {}
 
     record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}

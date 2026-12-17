@@ -9,7 +9,7 @@ import java.util.stream.Collectors;
 
 /**
  * Pins a hot queue statement to the plan shape {@code HotStatementPlanTest} audits: its generic plan, with no
- * bitmap scans.
+ * bitmap scans, run without JIT compilation.
  *
  * <p>{@code run_queue} churns: every claim leaves a dead entry in the ready index and every completion leaves one in
  * the active index until vacuum. A plain index scan steps over those entries once and marks them dead, so later
@@ -25,6 +25,13 @@ import java.util.stream.Collectors;
  *       scan walks every entry left since the last vacuum. At 1,800 tasks/s that reached 100M entries read per
  *       5 s and stalled claims for a minute at a time, until the next vacuum.</li>
  * </ul>
+ *
+ * <p>JIT is off because Postgres turns it on by estimated cost, not by how long a statement takes, and compiles again
+ * on every execution. When nearly all ready tasks share one {@code SINGULAR} key, the statistics hold a single
+ * identifier, so the planner expects the check for keys that are already running to rule out every row. It then
+ * prices a claim as a read of the shard's whole backlog, although the claim stops after a few rows. With 100k such
+ * tasks that estimate was four times the default {@code jit_above_cost}, and each claim spent 20-35 ms compiling for
+ * well under a millisecond of work. Pinned statements touch few rows, so they have nothing to gain from JIT.
  *
  * <p>The settings travel in the same pipeline as the statement, so pinning costs no round trip. They are made with
  * {@code set_config(..., true)}, local to the transaction, so they never reach a pooled connection:
@@ -42,7 +49,8 @@ import java.util.stream.Collectors;
 final class HotPlan {
 
     /** The planner settings each pinned statement runs with. */
-    static final Map<String, String> SETTINGS = Map.of("plan_cache_mode", "force_generic_plan", "enable_bitmapscan", "off");
+    static final Map<String, String> SETTINGS = Map.of(
+        "plan_cache_mode", "force_generic_plan", "enable_bitmapscan", "off", "jit", "off");
 
     /** Sets {@link #SETTINGS}; enough in autocommit, where the transaction ends with the pinned statement. */
     private static final String SET = "SELECT " + each(e -> "set_config('" + e.getKey() + "', '" + e.getValue() + "', true)")

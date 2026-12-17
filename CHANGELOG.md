@@ -120,6 +120,15 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- `varde-core`: a slow task no longer blocks its topic on the node. A worker used to wait for every task it had
+  claimed before committing any of them or claiming more, so with the default options one slow task left the other
+  three `concurrency` places idle. The finished tasks are now committed and the free places refilled after 10 ms.
+  `BatchTopicHandler` topics, pipelines and topics with a `BatchContext` still commit whole batches.
+  `ClaimGate.onBatchFinished` may be called more than once per claimed batch; its counts still add up.
+- `varde-core`: a large backlog made up almost entirely of one `SINGULAR` key no longer drops to about 10 tasks/s.
+  Postgres overestimated the cost of a claim past `jit_above_cost` and JIT-compiled it on every execution. Claim,
+  complete, fail, heartbeat and housekeeping statements now run with `jit = off`, set the same way as the other
+  planner settings below.
 - `varde-core`: two tasks of one `SINGULAR` key could run at the same time when a single-statement claim waited
   for a concurrent claim on the same node. Shard leases now carry an `epoch` that fences the waiting claim.
 - `varde-core`: claims, completions and housekeeping no longer skip a row that another transaction updated

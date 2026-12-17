@@ -12,8 +12,10 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@code concurrency}: for a {@link TaskHandler}, the most tasks this node runs at once for the
  *       topic; for a {@link BatchHandler}, the most batches.</li>
  *   <li>{@code batchSize}: the most tasks one claim fetches. A {@link TaskHandler} topic runs each claimed
- *       batch in parallel (one virtual thread per task) and commits it in one transaction, so a claim never
- *       fetches more than {@code concurrency} tasks.</li>
+ *       batch in parallel (one virtual thread per task), so a claim never fetches more than
+ *       {@code concurrency} tasks. Tasks that finish together are committed together. A task that runs longer
+ *       than the rest of its batch is committed on its own and does not keep the worker from claiming more,
+ *       unless the topic uses a {@link BatchContext}, which always spans the whole batch.</li>
  *   <li>{@code batchDeadline}: how long a handler execution may run before its virtual thread is interrupted
  *       and failed, unless extended with {@link Task#extendDeadline(Duration)}.</li>
  *   <li>{@code pollInterval} / {@code listeningPollInterval}: how long an idle worker waits before polling

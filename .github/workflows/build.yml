@@ -27,7 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          # Full history for the diff against the base. Quoted, because a bare 0 is falsy and would select 1.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - name: Check Maven cache
         id: check-cache
         uses: actions/cache/restore@v6

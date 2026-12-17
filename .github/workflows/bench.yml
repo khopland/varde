@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'Scenario preset (see README: matrix, cost, smoke, sustained, soak-1h, backlog)'
+        description: 'Scenario preset (see docs/benchmarks.md: matrix, cost, smoke, sustained, soak-1h, backlog)'
         type: choice
         options: [smoke, cost, matrix, sustained, soak-1h, backlog]
         default: smoke

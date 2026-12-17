@@ -38,8 +38,7 @@ import org.jspecify.annotations.Nullable;
  *   <li>Replaces plaintext PII {@code identifier} with a per-subject deterministic HMAC-SHA256 token
  *       whose subkey is destroyed on {@link KeyProvider#shred(String)}.</li>
  *   <li>Scrubs decode and handler throwables so PII never leaks into {@code dead_letter.last_error},
- *       redacts {@link Decision#filtered(String) filtered} reasons before they reach
- *       {@code task_outcome.last_error}, and drops free-form progress messages in batch handlers.</li>
+ *       and redacts filter reasons, suspend reasons and success details before they are stored.</li>
  *   <li>Dead-letters tasks whose envelope is missing, malformed or fails authentication, but retries
  *       (with a scrubbed error) when the {@link KeyProvider} itself fails, e.g. a database or KMS outage.</li>
  *   <li>Wraps single-task handlers ({@link #decryptingHandler}) and batch handlers

@@ -1,7 +1,7 @@
 # Shards.tla
 
 A TLA+ model of Varde's `SINGULAR` claim protocol under `READ COMMITTED`, one SQL statement per step, as
-implemented in `varde-core/.../engine/` (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `HousekeepingStore`, and
+implemented in `varde-core/.../engine/` (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `TaskFailer`, `HousekeepingStore`, and
 `AdminStore`). The single-threaded random test (`SqlStateMachineRandomTest`) checks the state machine's logic; this
 model checks the races between transactions that it cannot reach.
 
@@ -50,8 +50,8 @@ Each counterexample is replayed against Postgres in `TlaCounterexampleReplayTest
   checked in the `owned` CTE (`ss.epoch = u.epoch`) fences stale snapshots under `EvalPlanQual`.
 
 - **Priority vs. a waiting retry** (`waitingRetryOrdersByPriorityAndTaskId`). Previously, the candidate query
-  (originally `_singular_candidates` in SQL, now `TaskClaimer.findSingularCandidates`) compared only `task_id` in the
-  waiting-retry check, which held a higher-priority task behind a lower-priority waiting retry while letting an earlier
-  lower-priority task run ahead of it (and then ran the higher-priority task ahead of the retry anyway once due).
-  `TaskClaimer.findSingularCandidates` now compares `(priority DESC, task_id ASC)` consistently across ready tasks and
+  compared only `task_id` in the waiting-retry check, which held a higher-priority task behind a lower-priority
+  waiting retry while letting an earlier lower-priority task run ahead of it (and then ran the higher-priority task
+  ahead of the retry anyway once due).
+  The claim now compares `(priority DESC, task_id ASC)` consistently across ready tasks and
   waiting retries, and `run_queue_lane_wait_idx` indexes `(topic_id, identifier, priority DESC, task_id ASC)`.

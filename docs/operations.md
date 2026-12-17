@@ -1,0 +1,117 @@
+# Operations
+
+## `VardeAdmin`
+
+`varde.admin()` does everything an operator needs. Actions that make work runnable wake workers on every node, even when
+you call them from a service that doesn't process the topic.
+
+| Need | Methods |
+|---|---|
+| Look at a topic | `stats`, `queuedTasks`, `activeTasks`, `suspendedTasks`, `deadLetters` |
+| Look back | `recentOutcomes`, `outcomes`, `outcomeCounts`, `resolveTaskId` |
+| Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors) |
+| Try a bulk action first | `count`, `preview` |
+| Run work | `runNow`, `reviveDeadLetters`, `reviveWithPayload`, `replay` (a finished task), `resumeSuspended`, `pushRaw` |
+| Hold work | `suspend`, `pause` and `resume` (a whole topic, on every node) |
+| Move work | `reschedule`, `reprioritize` (`FIFO` topics only) |
+| Remove work | `cancel`, `discardDeadLetters`, `deleteTopic` |
+| Limit work | `setRateLimit`, `clearRateLimit`, `rateLimits` |
+| Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `indexStats` |
+
+`cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
+`setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-and-circuit-breakers-varde-resilience) built with
+`syncFromDatabase()`.
+
+### Bulk actions
+
+Pass task ids, or a `Selector`: one topic, optional filters (identifier, state, time ranges, error text, headers,
+outcome) and a `limit` of at most 10,000. One call is one statement. It skips rows that others have locked and returns how
+many it changed, so loop until it returns 0:
+
+```java
+// A bad deploy dead-lettered 50k tasks with the same error
+Selector failed = Selector.builder(OrdersHandler.class).errorContains("NoSuchMethodError").limit(1_000).build();
+while (admin.reviveDeadLetters(failed) > 0) { }
+
+// A downstream outage: push the topic's queued tasks out by 30 minutes (compute the time once)
+Instant runAt = Instant.now().plus(Duration.ofMinutes(30));
+Selector queued = Selector.builder(OrdersHandler.class).limit(1_000).build();
+while (admin.reschedule(queued, runAt) > 0) { }
+```
+
+`replay` is the exception: outcomes stay after a replay, so page with `ReplayResult.lastTaskId()` and bound the selector
+with `completedBetween`. A filter that makes no sense for an action is refused.
+
+### Deleting a topic
+
+`deleteTopic` removes the topic, its dead letters and its outcomes. It throws `TopicInUseException` while this node
+registers the topic, while tasks are queued, or while a schedule targets it. Postgres does not know which topics other
+nodes use, so redeploy every node without the topic first: one that still has it cached keeps pushing to the deleted id.
+Topic ids are never reused, and at most 32,767 topics can ever be created.
+
+## Dashboard (`varde-ui`)
+
+With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows topics, tasks and
+their lineage, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel and run tasks, pause topics,
+feeds and schedules, set rate limits and delete retired topics.
+
+It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on anything but loopback without one.
+`Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
+
+Without Spring, build a `VardeUiServer` with your own `authorizer`. Actions on workflow runs need its builder's
+`.flows(flows)`. The starter doesn't set that, so in Spring define the `VardeUiServer` bean yourself if you want them.
+
+## HTTP endpoints
+
+With the Spring starter:
+
+- `/actuator/varde` is an Actuator endpoint with an overview and simple topic actions. Expose it like any other.
+- `varde.admin.enabled=true` mounts `/varde/admin` (and `/varde/admin/feeds`) in your own Spring MVC application. It has
+  no security of its own, so cover the path with yours.
+
+## Health
+
+`varde.health()` and the Actuator health indicator report:
+
+- **`UP`**: running, with a valid lease.
+- **`DEGRADED`**: working, but its topic settings differ from the stored ones or its database operations are saturated.
+  Actuator shows `UP` with a `degraded` detail.
+- **`DOWN`**: not running, the last heartbeat failed, or the node is fenced because it couldn't renew its lease.
+
+## Metrics and tracing (`varde-micrometer`)
+
+With Spring, add `varde-micrometer` next to the starter and Micrometer, and these are registered for you. Without Spring:
+
+```java
+Varde varde = Varde.builder(ds).observer(new MicrometerVardeObserver(registry)).build();
+new VardeQueueMetrics(varde, Duration.ofSeconds(10)).bindTo(registry);
+```
+
+| Meter | Watch it for |
+|---|---|
+| `varde.queue.oldest.ready.seconds` | Backlog: how long the oldest ready task has waited |
+| `varde.queue.oldest.failing.seconds`, `varde.queue.failing` | Tasks that keep failing |
+| `varde.queue.tasks` | Queue depth |
+| `varde.queue.wait`, `varde.task.duration` | Time from push to start, and handler time |
+| `varde.tasks.pushed`, `varde.tasks.claimed`, `varde.tasks.handled` | Throughput and outcomes |
+| `varde.heartbeat.duration` | Heartbeats, tagged `alive=false` when one failed |
+| `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
+| `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
+| `varde.flow.runs.attention` | Workflow runs that are stuck |
+
+`ObservationVardeObserver` carries a trace from the push to the handler.
+
+## Looking with SQL
+
+`varde.task_view` has one row per task, wherever it is stored:
+
+```sql
+SELECT id, identifier, state, failures, last_error
+FROM varde.task_view
+WHERE topic = 'orders' AND state IN ('dead_letter', 'scheduled')
+ORDER BY id DESC
+LIMIT 50;
+```
+
+`state` is `ready`, `active`, `scheduled`, `suspended`, `dead_letter`, `succeeded`, `cancelled`, `expired`, `discarded` or
+`filtered`. For tasks that finished as succeeded, `last_error` holds the text from `Decision.success(detail)`.

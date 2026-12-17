@@ -1,0 +1,104 @@
+# Testing (`varde-junit`)
+
+Add `varde-junit` in `test` scope. Tests run against a real embedded Postgres 17, so they need no Docker. Each test
+database is cloned from a migrated template in milliseconds.
+
+## JUnit
+
+`VardeExtension` starts an engine on a fresh database for every test method:
+
+```java
+@RegisterExtension
+final VardeExtension ext = VardeExtension.create().configure(b -> b.handler(new OrdersHandler()));
+
+@Test
+void fulfils() {
+    ext.varde().push(OrdersHandler.class, "order-42", order);
+    ext.tester().drain(OrdersHandler.class);
+    ext.tester().assertSucceeded(OrdersHandler.class, "order-42");
+}
+```
+
+`VardeExtension.withDataSource(...)` uses a database of your own. Tests keep succeeded outcomes for 7 days, unlike
+production, so `assertSucceeded` works unless the topic sets its own [retention](tasks.md#retention).
+
+## Spring Boot
+
+Put `@VardeTest` next to `@SpringBootTest`. It needs no other configuration:
+
+```java
+@SpringBootTest
+@VardeTest
+class OrderFlowTest {
+
+    @Autowired OrderService orders;
+    @Autowired VardeTester varde;
+
+    @Test
+    void committedOrderIsFulfilled() {
+        orders.placeOrder("ord-42");
+        varde.assertPushed(OrderFulfillmentHandler.class, 1);
+        varde.drain(OrderFulfillmentHandler.class); // runs until nothing is left to run
+    }
+
+    @Test
+    void hourlyDigestFires() {
+        varde.advanceClock(Duration.ofHours(1)); // also fires recurring schedules that came due
+        varde.drain(OrderDigestHandler.class);
+    }
+}
+```
+
+- **Embedded Postgres** is used when the test has no `DataSource`, `@ServiceConnection` or `spring.datasource.url`. Turn
+  it off with `embeddedPostgres = false`.
+- **Faster defaults** apply (`varde.heartbeat-interval=200ms`, `varde.node-lease=2s`). They override `application.yml`,
+  and test properties override them.
+- **Reset after each test** clears tasks, dead letters, outcomes, captured pushes and the clock, and resumes paused
+  topics, so tests share one Spring context. It does not touch your own tables. Turn it off with
+  `resetAfterEach = false`.
+
+[`QuickstartTest`](../examples/quickstart/src/test/java/com/example/quickstart/QuickstartTest.java) shows the whole setup.
+
+## `VardeTester`
+
+| Method | What it does |
+|---|---|
+| `drain` | Runs a topic until nothing is left, skipping delays and backoffs in simulated time |
+| `drainOnly`, `claimOnly` | Let only one topic run, to check one hop at a time |
+| `step` | Runs one batch of a topic's ready tasks |
+| `failNext` | Makes a topic's next tasks fail |
+| `deliverTwice` | Crashes each task just before its first commit and delivers it again, to check idempotency |
+| `assertPushed`, `assertNothingPushed`, `pushed` | Check what was pushed |
+| `assertSucceeded`, `assertDeadLettered`, `assertFiltered`, `assertSuspended`, `assertNoDeadLetters` | Check how tasks ended |
+| `advanceClock` | Moves the database clock, without fencing the node |
+
+## Manual processing
+
+By default workers claim tasks in the background, as in production. A check like "this downstream task is still queued"
+then races them: it passes on a fast laptop and fails in CI. With manual processing, tasks only run while you drain:
+
+```java
+VardeExtension.create().manualProcessing().configure(...);
+
+@VardeTest(processing = VardeTest.Processing.MANUAL)
+```
+
+```java
+varde.push(OrdersHandler.class, "o-1", order);
+assertThat(admin.stats(OrdersHandler.class).ready()).isEqualTo(1);    // nothing can have claimed it
+tester.drain(OrdersHandler.class);                                    // runs this topic only
+assertThat(admin.stats(ShipmentsHandler.class).ready()).isEqualTo(1); // the follow-up is still queued
+```
+
+Keep the default for tests of background behaviour itself, such as wake-ups between nodes, and wait for an outcome there
+rather than sleeping. Recurring schedules also fire on real time, so give them intervals of minutes and use
+`advanceClock`.
+
+## Without a database
+
+- `TestTask.of(identifier, payload)` is a `Task` for calling a handler directly. It records staged pushes and commit
+  hooks.
+- `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
+- `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
+
+Workflows have [`FlowTester`](workflows.md#testing), and custom feed sources have test kits in `varde-feed-test`.

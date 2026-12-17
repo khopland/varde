@@ -1,0 +1,172 @@
+# Tasks
+
+A **topic** is a named queue. A **task** is one row in it, with an identifier (your business key), a payload and
+optional headers. A **handler** runs a topic's tasks and returns a **decision**.
+
+## Handlers
+
+Implement one of these, as a Spring bean or through `Varde.Builder.handler(...)`:
+
+| Interface | Use it for |
+|---|---|
+| `TopicHandler<T>` | One task at a time |
+| `KeyTopicHandler` | Tasks with an identifier and no payload |
+| `BatchTopicHandler<T>` | A whole claimed batch at once |
+| `PipelineHandler<T>` | Several typed steps, some of them once per batch; see [pipelines](pipelines.md) |
+
+They are all `@FunctionalInterface`s: `configure(...)` is optional.
+
+**Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
+`OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic
+and leaves queued tasks on the old one. Put `@VardeName("...")` on anything you run in production.
+
+**Producer and consumer in different services.** Declare a shared `interface OrdersTopic extends
+TopicSpec<OrderPlaced> {}` and let the handler implement `OrdersTopic, TopicHandler<OrderPlaced>`. The producer registers
+it with `builder.producerTopic(OrdersTopic.class)`, which never overwrites the consumer's settings.
+
+**Registration** ends at `varde.start()`; registering later throws.
+
+## Pushing
+
+```java
+varde.push(OrdersHandler.class, "order-42", order);      // always a new task
+varde.coalesce(StatsHandler.class, "customer-7", stats); // merge into one that is waiting and never ran
+varde.replace(PricesHandler.class, "sku-1", price);      // cancel waiting ones, then add this
+
+varde.topic(OrdersHandler.class).draft("order-42", order)
+    .delay(Duration.ofMinutes(10))
+    .ttl(Duration.ofHours(1))
+    .header("source", "web")
+    .push();
+```
+
+A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
+or running) and `suspended(reason)`. `pushAll` sends many in one transaction.
+
+With the Spring starter, a push joins the active `@Transactional`. Elsewhere, use `varde.on(connection)` and call
+`afterCommit()` on it once you have committed. Without that call, workers find the tasks on their next poll.
+
+**Withdrawing work.** `varde.cancelPending(topic, identifier)` cancels every ready or scheduled task for the identifier
+that was never claimed, in your transaction, and returns how many. Tasks that ran before, including those waiting to
+retry, are left alone.
+
+## Follow-up tasks
+
+Pushing from inside a handler stages the task and inserts it in the transaction that completes the current one, only if
+that one succeeds. A retry, dead letter or lost claim leaves no orphans.
+
+```java
+@Override
+public Decision handle(Task<OrderPlaced> task) {
+    task.onCommit(conn -> markOrderPaid(conn, task.payload().orderId()));
+    varde.push(ShipmentsHandler.class, task.identifier(), new Ship(task.payload().orderId()));
+    return Decision.success();
+}
+```
+
+`task.push(...)` does the same explicitly, and `Decision.next(ShipmentsHandler.class, payload)` pushes with the same
+identifier and succeeds. Children carry `parentId` and `rootId`, which `VardeAdmin.lineage` follows.
+
+## Decisions
+
+| Decision | Effect |
+|---|---|
+| `success()`, `success(detail)` | Done; `detail` is stored if succeeded outcomes are kept |
+| `filtered(reason)` | Done without doing the work; commit hooks don't run |
+| `retry(cause)`, `retryAfter(delay, cause)` | Try again with backoff, or after `delay`. Throwing does the same as `retry` |
+| `retryUncounted(cause)` | Try again without using up an attempt |
+| `later(delay)` | Not now; run again after `delay` |
+| `deadLetter(cause)` | Give up at once |
+| `suspend(reason)` | Park until an operator resumes it |
+| `cancelled()` | Finish as cancelled |
+
+`RetryPolicy.standard()` makes 5 attempts, starting at 1 second and doubling up to 5 minutes with 20% jitter. Change it
+with `attempts(n)`, `giveUpAfter(duration)`, `forever()`, `withBackoff(...)`, `deadLetterAt(ValidationException.class)`
+and `notCounting(ConnectException.class)`.
+
+Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same across retries.
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `ordering` | `FIFO` | `SINGULAR` runs one task per identifier at a time, in order |
+| `concurrency` | 4 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
+| `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
+| `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
+| `retryPolicy` | `standard()` | See above |
+| `retention` | see below | How long finished tasks are kept |
+| `pollInterval` | 250 ms | Polling while the node's `LISTEN` connection is down |
+| `listeningPollInterval` | 2 s | Safety-net polling while it is up |
+| `synchronousCommit` | engine's | `false` trades the flush on commit for throughput |
+| `startPaused` | `false` | Create the topic paused |
+| `settingsVersion` | 0 | See below |
+
+Tasks claimed together run in parallel, and a slow one does not hold back the others or the next claim. Topics with a
+[`BatchContext`](pipelines.md#batch-contexts) are the exception: there, the whole batch commits together.
+
+**Ordering details.** In a `SINGULAR` topic a task waiting to retry keeps its place in line, a dead letter leaves the
+line, and a delayed task that never ran does not block others. Push order is task id order: if two open transactions push
+for one key, the later push can commit and run first. The [`Ordering`](../varde-core/src/main/java/io/github/khopland/varde/Ordering.java)
+Javadoc has the full contract.
+
+**Changing stored settings.** Ordering, retry policy and retention are stored in `varde.topic`. Bump `settingsVersion`
+when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
+and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup.
+
+## Retention
+
+By default succeeded tasks leave no row, which keeps the common path cheap. Filtered, cancelled, expired and discarded
+tasks are kept for 7 days with their payload, so they can be replayed. Dead letters stay until someone revives or discards
+them. Change this per topic, or for every topic with `Varde.Builder.defaultRetention(...)`, in whole days:
+
+```java
+options.retention(Retention.defaults()
+    .withSucceeded(Duration.ofDays(14))
+    .withDeadLetters(Duration.ofDays(90)));
+```
+
+## Recurring schedules (`varde-recurring`)
+
+Declare schedules as beans. They live in `varde.schedule`, and one node fires each of them:
+
+```java
+@Bean
+RecurringSchedule<String> nightlyDigest() {
+    return RecurringSchedule.cron("nightly-digest", DigestHandler.class, "digest", "send",
+        "0 3 * * *", ZoneId.of("Europe/Oslo"));
+}
+```
+
+`RecurringSchedule.fixedRate(...)` takes a `Duration` instead. Cron expressions have five fields. A time skipped by a
+daylight-saving change fires once after the change, and a repeated time fires once. Schedules coalesce: if the previous
+task is still waiting, the new one merges into it. Without Spring, create a `VardeScheduler`.
+
+## Rate limits and circuit breakers (`varde-resilience`)
+
+Both work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
+`Varde.Builder.extension(...)`.
+
+```java
+RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EmailsHandler.class).build();
+
+CircuitBreaker.builder().topics(PaymentsHandler.class)
+    .failureThreshold(5)
+    .openDuration(Duration.ofSeconds(30))
+    .failureWhen(e -> e instanceof IOException)
+    .build();
+```
+
+A `RateLimit` is per node, so N nodes run up to N times the rate. Options:
+
+- `.acrossNodes()` makes it a limit for the cluster: each node takes `1/N` of it, counting live nodes every 5 seconds.
+  Every node that processes tasks counts, even if it does not process these topics.
+- `.shared()` puts several topics on one bucket.
+- `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.setRateLimit`.
+- `limit.update(...)` changes the rate on the node you call it on.
+
+A `CircuitBreaker` stops claiming after consecutive failures, then lets one task through to probe. Each node opens its
+own, and `health().extensionDiagnostics()` shows the state.
+
+To write your own, implement `TopicExtension` (claim gates and interceptors) and test it with `ExtensionHarness` from
+`varde-junit`.

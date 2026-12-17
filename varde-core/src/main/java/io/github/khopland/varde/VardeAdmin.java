@@ -284,8 +284,8 @@ public interface VardeAdmin {
      *
      * <p>The topic row and its dead letters are deleted in one transaction, so the topic disappears from
      * {@link #topics()}, {@link #queueSnapshots()} and {@code varde.task_view} atomically. Outcomes are then deleted
-     * in bounded batches, one transaction per batch. If that cleanup is interrupted, the remaining rows are
-     * unreachable and age out with their daily partitions. Topic ids are never reused.
+     * in bounded batches, one transaction per batch. If that cleanup is interrupted, the remaining rows stay in
+     * {@code varde.task_outcome}, unreachable from the API. Topic ids are never reused.
      *
      * @return what was deleted, or empty if no topic has this name
      * @throws TopicInUseException if the topic is still in use

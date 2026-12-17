@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Varde has not had a stable release yet. Security fixes go to `main` and to the next release.
+Varde is pre-1.0. Security fixes go to `main` and to the next release; older releases are not patched.
 
 ## Reporting a Vulnerability
 

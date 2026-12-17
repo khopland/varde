@@ -9,19 +9,14 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
-- **Breaking:** topics, feeds and workflows are now defined by handler classes instead of `*Ref` constants. Implement
-  `TopicHandler<T>`, `KeyTopicHandler`, `BatchTopicHandler<T>`, `PipelineHandler<T>`, `FeedHandler<E>` or
-  `WorkflowHandler<I, O>` and pass the class wherever a ref went: `varde.push(OrdersHandler.class, id, payload)`,
-  `flows.start(OrderWorkflow.class, key, input)`, `feeds.of(ReleasesFeed.class)`. Payload types are still checked at
-  compile time. Signals and published state are plain classes (`flow.await(Approval.class)`,
-  `flow.publish(new Stage("DONE"))`). Removed: `TopicRef`, `WorkflowRef`, `SignalRef`, `StateKey`,
-  `Varde.TopicRegistration`, `WorkflowRegistration`, the old `FeedSink`, `EntryWriter`, `PageWriter`, `Routing`.
+- **Breaking:** topics and feeds are now defined by handler classes instead of `*Ref` constants. Implement
+  `TopicHandler<T>`, `KeyTopicHandler`, `BatchTopicHandler<T>`, `PipelineHandler<T>` or `FeedHandler<E>` and pass the
+  class wherever a ref went: `varde.push(OrdersHandler.class, id, payload)`, `feeds.of(ReleasesFeed.class)`. Payload
+  types are still checked at compile time. Removed: `TopicRef`, `Varde.TopicRegistration`, `EntryWriter`, `PageWriter`,
+  `Routing`.
 - **Breaking:** names come from the class (`OrderFulfillmentHandler` is `order-fulfillment`) or from `@VardeName`. When
-  migrating, set `@VardeName` to the old ref's name so queued tasks and open runs are still found.
-- **Breaking:** topics, feeds and workflows are registered before `Varde.start()`, which then freezes them. Removed:
-  `mountTopic`, `unmountTopic`, `VardeBinding`, `TopicFamily`, `WorkflowFamily`, `FeedHandle`, the
-  `varde.topic_family_key` table (drop it if you created it from a snapshot) and the `/api/families` UI endpoints. Use
-  a composite identifier or a header instead of one topic per key.
+  migrating, set `@VardeName` to the old ref's name.
+- **Breaking:** topics and feeds are registered before `Varde.start()`, which then freezes them.
 - **Breaking:** unknown topics in `varde.topics.*` and unmatched `varde.processing.include` / `exclude` patterns now
   fail in `Varde.start()` rather than in `build()`, so with `varde.auto-start=false` they surface when you start.
 - **Breaking:** `varde-crypto` encrypts only topics declared with `EncryptedTopicSpec<T>`, `EncryptedTopicHandler<T>` or
@@ -30,13 +25,17 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** the `io.github.khopland.varde.steps` package is gone, with its `Pipeline` builder, `TaskKey`, `BatchKey`,
   `Steps` and modes. Use `PipelineHandler<T>` (see Added), where each step returns the value the next one gets.
 - **Breaking:** `TaskDraft.Builder.build()` refuses options that contradict each other: `dedupKey` with `COALESCE` or
-  `REPLACE`, and `suspended` with `COALESCE`. The second option used to be dropped silently. `VardeAdmin.pushRaw`
-  refuses a suspended `COALESCE` too.
+  `REPLACE`, and `suspended` with `COALESCE`. A `dedupKey` with `COALESCE` used to be dropped silently.
 - **Breaking:** removed fan-in batches (`BatchDraft`, `pushBatch`, `VardeAdmin.batch`, `QueueState.HELD`),
   `NodeTaskLimit`, `Task.reportProgress`, `TopicOptions.blockLaneOnDeadLetter` and `Varde.Builder.managePartitions`. Use
   a `varde-flow` workflow for work that has to wait for many parts.
 - **Breaking:** succeeded tasks no longer leave a `task_outcome` row by default (they were kept for 7 days). Set
   `Varde.Builder.defaultRetention(...)` or `TopicOptions.retention(...)` to keep them for history and replay.
+- **Breaking:** `varde-spring-boot-starter` no longer brings in `varde-micrometer`. Add it yourself to keep the metrics
+  and tracing.
+- `varde-core`: invalid settings are refused when they are set instead of causing trouble later: a blank node name, a
+  negative drain timeout, retry delay or `Decision.later` delay, a `NaN` or infinite retry multiplier or jitter, and
+  null header keys or values.
 - `varde-core`: `task_outcome` is a plain table pruned by housekeeping instead of daily partitions, so the engine runs
   with a database role that has no DDL rights.
 - `varde-core`: less work per task and per node. Scheduling a task no longer wakes the housekeeper when its next pass
@@ -58,31 +57,12 @@ schema; the release's section says what changed and what to do about it.
 - `varde-core`: `BatchSender<M>`, a `BatchContext` that collects messages while a batch runs and sends those of the
   successful tasks in one call at the end. Any handler can add to it; pipelines use `sendAtEnd`. It sends before the
   commit, so at least once. `Varde.start()` fails if a pipeline uses a sender that is not registered.
-- `varde-flow`: durable workflows. Implement `WorkflowHandler<I, O>` and start
-  runs with `flows.start(OrderWorkflow.class, businessKey, input)` (in the caller's transaction, or on a connection
-  with `flows.on(conn)`). Runs replay a journal in `varde.flow_event` on every activation, driven by a
-  `SINGULAR` topic `flow.<name>` per workflow; every journal write is fenced on the run's activation
-  number (`FenceLostException`). The `Flow` context has steps (`use`, `step`, `run`, `call`,
-  `callVoid`), exactly-once `transact`, `now`/`uuid`/`randomLong`, durable `sleep`/`sleepUntil`,
-  and `publish` for state read with `RunHandle.query`. Diverging code makes the run `STUCK` with a
-  `NonDeterminismException` and dead-letters its driver task; failing activations retry with the
-  workflow's `RetryPolicy` until the run fails. `KeyUniqueness` (`FOREVER`, `WHILE_OPEN`,
-  `forDuration`) deduplicates starts; `RunHandle` reads status, outcome and state and polls in
-  `await`. `FlowTester` (with `varde-junit`) drives runs on the test clock and replays a run after
-  every journal entry with `crashAfterEachStep`.
-- `varde-flow`: signals and composite waits. `flows.signal(runId, Approval.class, payload, dedupKey)` (also by
-  business key, on `RunHandle`, and on `flows.on(conn)`) stores a typed payload in the
-  run's inbox and wakes the run in the caller's transaction; a repeated `dedupKey` returns
-  `SignalDelivery.DUPLICATE`. Workflows receive signals in arrival order with `flow.await(type)`,
-  `await(type, timeout)`, `await(type, filter, timeout)` and `awaitAny(Wait...)` over
-  `Wait.signal`, `Wait.signalWhere`, `Wait.timer` and `Wait.until`, returning a sealed `WaitResult`.
-  A parked run now finishes its driver task and stages a delayed wake-up instead of
-  `Decision.later`, so a signal is not held behind a pending timer. `RunHandle.await` is woken by
-  `NOTIFY` on `<schema>_flow_done`, with a one-second polling fallback; the `LISTEN` connection opens
-  on a node's first await.
-- `varde-flow`: parallel branches (`flow.all`, `mapParallel`, `race`), child workflows (`startChild`, `runChild`),
-  compensations (`flow.compensate`), `continueAsNew`, step options, `FlowAdmin`, and Micrometer metrics
-  (`VardeFlowMetrics`).
+- `varde-flow`: durable workflows, a new module. Implement `WorkflowHandler<I, O>` and start a run with
+  `flows.start(OrderWorkflow.class, businessKey, input)`, in the caller's transaction if there is one. Completed steps
+  are journaled in Postgres and not repeated after a crash. Workflows have steps, exactly-once `transact`, durable
+  sleeps, typed signals with timeouts, parallel branches, child workflows, compensations, `continueAsNew` and published
+  state. `FlowAdmin` operates runs, `FlowTester` drives them on a test clock and replays them after every step, and
+  `VardeFlowMetrics` reports them. See [docs/workflows.md](docs/workflows.md).
 - `varde-core`, `varde-spring-boot-starter`: auto-discovered `BatchContext` plugins (`BatchContext`
   and `BatchContextRegistration`). Registering a `BatchContextRegistration` via
   `Varde.Builder.batchContext(...)` or as a Spring `@Bean` binds shared read/write helpers to
@@ -122,6 +102,9 @@ schema; the release's section says what changed and what to do about it.
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived
   task came from.
+- `varde-spring-boot-starter`: the jar includes configuration metadata, so editors complete and describe the `varde.*`
+  properties.
+- Every library jar declares an `Automatic-Module-Name`.
 - `varde-crypto`: `decryptingTaskHandler` hands a plain `TaskHandler` a decrypted `Task` view, and
   `sealingCodecs(subjectId, context)` encrypts other values you store under a subject's key.
 
@@ -146,17 +129,14 @@ schema; the release's section says what changed and what to do about it.
   completing it was combined with a claim that is refused while draining. It is now completed on its own.
 - `varde-core`: tasks pushed to a topic that another node had deleted, or whose creation had rolled back, were stored
   under an id no worker reads. The push now notices and creates the topic again.
-- `varde-core`: `pushAll` with several kinds of drafts for one identifier could apply them out of order, so a `REPLACE`
-  cancelled an append that came after it.
+- `varde-core`: `pushAll` with several kinds of drafts for one identifier could apply them out of order.
 - `varde-core`: a `dedupKey` with a NUL character is refused with an `IllegalArgumentException`, like an identifier,
   instead of failing in Postgres.
 - `varde-core`: shutdown. `ClaimGate` permits of tasks that were claimed but released unrun are returned. Every caller of
   `close()` waits until the engine has shut down, not only the first. A forced shutdown gives interrupted handlers two
   seconds to commit. A failed `start()` unregisters its node and can be retried cleanly.
-- `varde-core`, `varde-crypto`: `ForwardingTask` hid the batch contexts of the task it wraps, so `task.context(...)` and
-  `BatchSender` did not work in handlers of encrypted topics.
-- `varde-core`: a task cancelled while its handler decided to retry, wait or suspend was reported as `Retried`, `Later`
-  or `Suspended`; it is now `Cancelled`. Decisions on tasks the node no longer owned are reported as `LostClaim`.
+- `varde-core`: a task cancelled while its handler decided to retry or wait was reported as `Retried` or `Later`; it is
+  now `Cancelled`. Decisions on tasks the node no longer owned are reported as `LostClaim`.
 - `varde-core`: nodes no longer take a `SINGULAR` shard from each other when its only ready tasks wait behind a running
   task of the same key, and worker slots no longer queue up with a connection each while one of them renews the leases.
 - `varde-core`: after a node died, the housekeeper could pause for up to 30 seconds between batches when many of its
@@ -174,10 +154,6 @@ schema; the release's section says what changed and what to do about it.
   for a concurrent claim on the same node. Shard leases now carry an `epoch` that fences the waiting claim.
 - `varde-core`: claims, completions and housekeeping no longer skip a row that another transaction updated
   between the statement's snapshot and its lock, such as a ready task merged by a `COALESCE` push.
-- `varde-core`: `VardeAdmin.resumeSuspended` failed with a unique violation, and resumed nothing, when a
-  suspended `COALESCE` task's key had been pushed again. The task pushed last now goes on absorbing pushes and
-  the older ones run as separate tasks.
-- `varde-core`: `VardeAdmin.suspend` without a reason threw a `NullPointerException`.
 - `varde-core`: claims no longer stall for up to a minute under sustained load. After an autovacuum
   `ANALYZE` that saw few ready rows, Postgres could plan a claim as a bitmap scan, which re-reads every
   dead index entry since the last vacuum on each claim, or as a read-and-sort of the whole ready set.
@@ -185,6 +161,16 @@ schema; the release's section says what changed and what to do about it.
   and housekeeping statements now run on their generic plans with bitmap scans off, set
   transaction-locally in the same round trip, so the settings never reach the application's pooled
   connections. With `preferQueryMode=simple` the settings are not applied.
+- `varde-spring-boot-starter`: a push joins the `@Transactional` transaction when Varde and the transaction manager see
+  the same database through different `DataSource` wrappers, such as `LazyConnectionDataSourceProxy`. A push made while
+  Varde's after-commit work runs gets a transaction of its own instead of using the one that just committed.
+- `varde-spring-boot-starter`: `varde.enabled=false` also turns off the feed, crypto and heartbeat pool
+  auto-configurations.
+- `varde-micrometer`: cancelled tasks are counted, as `outcome=cancelled`, and the push observation covers the insert
+  and its transaction, so a rollback marks it as failed.
+- `varde-recurring`: `VardeScheduler.fireDueOnce()` waits for a fire already running in the same scheduler instead of
+  skipping the schedules it holds.
+- `varde-bom`: importing the BOM no longer pins the versions of third-party libraries, only Varde's own modules.
 
 ## [0.1.0] - 2026-12-12
 

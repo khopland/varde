@@ -47,7 +47,7 @@ final class Scenarios {
         p.put("soak-1h", new Preset(Kind.LOAD, List.of("--duration=1h", "--warmup=2m", "--rate=1000", "--nodes=2"),
             "1 h at a fixed rate after 2 min of warmup; set --rate to a share of the knee"));
         p.put("soak-24h", new Preset(Kind.LOAD, List.of("--duration=24h", "--warmup=2m", "--rate=1000", "--nodes=2"),
-            "24 h at a fixed rate: bloat, autovacuum and partition rollover over a day"));
+            "24 h at a fixed rate: bloat, autovacuum and housekeeping over a day"));
         p.put("backlog", new Preset(Kind.LOAD,
             List.of("--seed-ready=1m", "--rate=0", "--nodes=4", "--duration=6h"),
             "Seed 1M ready tasks, then drain them with 4 nodes (--duration caps the drain)"));

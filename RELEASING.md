@@ -57,14 +57,16 @@ The poms on `main` always carry the next snapshot.
    test or Javadoc error. Central usually serves the release within half an hour of the workflow
    finishing.
 4. **Move `main` past the release** in a pull request:
-   - set the next snapshot, for example `0.2.0-SNAPSHOT`:
+   - set the next snapshot, for example `0.3.0-SNAPSHOT` after 0.2.0:
 
      ```sh
-     mvn versions:set -DnewVersion=0.2.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
+     mvn versions:set -DnewVersion=0.3.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
      ```
 
-   - point `varde.version` in `examples/quickstart/pom.xml` and the BOM snippet in `README.md` at
-     the release.
+   - in `README.md`, point the BOM snippet at the release and drop the note about the unreleased
+     version. Bring the note back when `main` breaks the released API;
+   - point `varde.version` in `examples/quickstart/pom.xml` at the release. When `main` breaks the API,
+     it goes back to the snapshot.
 
 **If the release workflow fails**, fix the cause. If nothing reached Maven Central, run *Actions →
 release → Run workflow* with the tag, or delete the release and its tag and publish it again. Maven
@@ -77,8 +79,8 @@ The Central Portal limits how many files a namespace publishes each month (1,000
 `io.github.khopland`, shared with everything else published under it). Every artifact goes up as
 four files: the file, its `.asc` signature, and its MD5 and SHA-1 checksums. The `release` profile
 leaves out the optional SHA-256 and SHA-512 checksums, which would make it six. A Varde release has
-59 artifacts (a jar, sources jar, Javadoc jar and pom for each of the 14 library modules, plus the
-`varde-parent`, `varde-feed-parent` and `varde-bom` poms), so it costs about 236 files: four
+63 artifacts (a jar, sources jar, Javadoc jar and pom for each of the 15 library modules, plus the
+`varde-parent`, `varde-feed-parent` and `varde-bom` poms), so it costs about 252 files: three
 releases a month fit. A new library module adds 16 files to every release.
 
 To stay under it, try a release with a `-rc` tag first, which uploads nothing, and batch fixes

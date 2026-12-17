@@ -33,7 +33,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <pre>{@code
  * CircuitBreaker breaker = CircuitBreaker.builder()
- *     .topics(PAYMENTS)
+ *     .topics(PaymentHandler.class)
  *     .failureThreshold(5)                        // 5 failures in a row open the circuit
  *     .openDuration(Duration.ofSeconds(30))       // stay open this long, then probe with one task
  *     .failureWhen(e -> e instanceof IOException) // only these count; other errors are the task's own fault

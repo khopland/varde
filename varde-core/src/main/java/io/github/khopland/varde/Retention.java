@@ -20,11 +20,9 @@ import org.jspecify.annotations.Nullable;
  *         .withDeadLetters(Duration.ofDays(90)))
  * }</pre>
  *
- * <p>Retention is whole days, at least one. Finished tasks live in daily partitions shared by every
- * topic. A partition is dropped once it is older than the longest outcome retention of any topic;
- * rows with a shorter retention are deleted row by row before that. Row deletes cost far more than
- * partition drops, so keep the high-volume outcome (usually {@code succeeded}) at the longest
- * retention, or accept that cost.
+ * <p>Retention is whole days. Zero means the outcome is not recorded; dead letters are kept at least one day.
+ * Housekeeping deletes older rows in batches. Recording an outcome costs an insert and later a delete per
+ * task, so the high-volume one, {@code succeeded}, is off by default.
  *
  * @param succeeded how long {@link Decision#success()} outcomes are kept (default {@link Duration#ZERO}: not recorded)
  * @param filtered how long {@link Decision#filtered} outcomes are kept (default 7 days)

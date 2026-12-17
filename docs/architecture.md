@@ -1,0 +1,68 @@
+# Architecture
+
+## Tables
+
+The schema is [one DDL script](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
+tables, indexes, constraints, a sequence and a view, with no functions.
+
+| Table | Holds |
+|---|---|
+| `run_queue` | Every waiting, running and suspended task, payload included |
+| `dead_letter` | Tasks that gave up, kept out of the hot table |
+| `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay |
+| `task_attempt_error` | The latest 20 errors of each task |
+| `topic`, `topic_rate_limit` | Stored topic settings and live rate limits |
+| `node` | One row per worker node, with its lease |
+| `singular_shard` | Leases on the 64 shards of each `SINGULAR` topic |
+| `maintenance_lock` | Which node runs periodic maintenance |
+
+## Engine
+
+All queue logic is Java in [`varde-core/.../engine`](../varde-core/src/main/java/io/github/khopland/varde/engine), running
+the statements in [`engine/sql`](../varde-core/src/main/resources/io/github/khopland/varde/engine/sql), one file each:
+
+| Class | Job |
+|---|---|
+| `TaskPusher` | Insert, coalesce and replace |
+| `TaskClaimer` | Hand ready tasks to workers |
+| `TaskCompleter`, `TaskFailer` | Finish tasks, or send them to retry or dead letter |
+| `NodeLeaseStore` | Heartbeats and leases |
+| `HousekeepingStore`, `Housekeeper` | Promote due tasks, requeue tasks of dead nodes, prune |
+| `IndexMaintenance` | Rebuild bloated indexes |
+| `TopicStore`, `AdminStore`, `AdminQueries` | Topic settings and `VardeAdmin` |
+| `TopicWorker`, `WakeUpBus` | Run handlers, and wake workers across nodes |
+
+**Push.** An append is a plain `INSERT` that takes no locks, so pushes never deadlock each other or hold up completions,
+however slow your transaction is.
+
+**Claim.** `FIFO` workers take ready rows with `SKIP LOCKED`. For `SINGULAR`, identifiers hash to 64 shards that nodes
+lease, and a claim takes the first task of each free key. An `epoch` on each lease rejects claims that were working from
+an old snapshot.
+
+**Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
+and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer
+match and change nothing. A node that can't renew its lease also fences itself.
+
+**Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. Without hooks or pushes, a
+single statement completes the finished tasks and claims the next ones.
+
+**Wake up.** After a commit, a node sends at most one `NOTIFY` per 10 ms, and other nodes wake the workers concerned.
+Polling is only a safety net. The housekeeper sleeps until the next delayed task is due.
+
+**Plans.** Hot statements run on generic plans, with bitmap scans and JIT turned off for that transaction only, because
+statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` checks the plans on a million rows.
+
+## Correctness
+
+- `SqlStateMachineRandomTest` runs random operations and compares every row with a small in-memory model.
+- [`model/Shards.tla`](../model/README.md) is a TLA+ model of `SINGULAR` claims, which checks races between transactions.
+
+## Deliberate limits
+
+- **At-least-once delivery.** A handler can run again if its node dies before the commit. Writes in `task.onCommit`
+  happen once.
+- **No stored results.** Write results with `task.onCommit`, or push them to the next topic. For results across steps,
+  use [`varde-flow`](workflows.md).
+- **Two orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR` and a task's `priority`.
+  Traffic control is built on `TopicExtension` instead of on more SQL.
+- **Recent platforms only.** Nothing older than Java 25, Postgres 17, Spring Boot 4 or Jackson 3 is tested.

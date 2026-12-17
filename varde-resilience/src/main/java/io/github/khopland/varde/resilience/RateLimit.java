@@ -33,7 +33,7 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)) // 100 tasks a second...
  *     .burst(20)                                                 // ...at most 20 at once
- *     .topics(EMAILS)
+ *     .topics(EmailHandler.class)
  *     .build();
  * Varde.builder(dataSource).extension(limit)...
  * }</pre>

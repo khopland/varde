@@ -169,8 +169,8 @@ class IndexMaintenanceTest {
             .listenNotifications(false)
             .reindexInterval(Duration.ofDays(1))
             .reindexBloatThreshold(0.3)
-            .topic(io.github.khopland.varde.TopicRef.of("reindex-topic", String.class),
-                TopicOptions.builder().build(), t -> io.github.khopland.varde.Decision.success())
+            .internalTopic(io.github.khopland.varde.extension.InternalTopic.of(
+                "reindex-topic", String.class, TopicOptions.defaults(), t -> io.github.khopland.varde.Decision.success()))
             .build()) {
             varde.start();
             List<VardeAdmin.IndexStats> stats = varde.admin().indexStats();

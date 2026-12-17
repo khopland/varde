@@ -10,9 +10,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -25,31 +26,53 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ManualProcessingTest {
 
-    private static final TopicRef<String> UP = TopicRef.of("manual-up", String.class);
-    private static final TopicRef<String> DOWN = TopicRef.of("manual-down", String.class);
-    private static final TopicRef<String> FLAKY = TopicRef.of("manual-flaky", String.class);
+    @VardeName("manual-up")
+    interface UpTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            fast(o);
+        }
+    }
+
+    @VardeName("manual-down")
+    interface DownTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            fast(o);
+        }
+    }
+
+    @VardeName("manual-flaky")
+    interface FlakyTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            fast(o);
+        }
+    }
+
+    private static void fast(TopicOptions.Builder o) {
+        o.concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(10));
+    }
 
     private final List<String> handled = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> {
-        TopicOptions fast = TopicOptions.builder().concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(10)).build();
-        b.topic(UP, fast, task -> {
+    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
+        .handler((UpTopic) task -> {
             handled.add("up:" + task.payload());
-            task.push(DOWN, task.identifier(), task.payload());
+            task.push(DownTopic.class, task.identifier(), task.payload());
             return Decision.success();
-        });
-        b.topic(DOWN, fast, task -> {
+        })
+        .handler((DownTopic) task -> {
             handled.add("down:" + task.payload());
             return Decision.success();
-        });
-        b.topic(FLAKY, fast, task -> {
+        })
+        .handler((FlakyTopic) task -> {
             handled.add("flaky:" + task.failures());
             return task.failures() == 0
                 ? Decision.retryAfter(Duration.ofMinutes(10), new IllegalStateException("first attempt"))
                 : Decision.success();
-        });
-    });
+        }));
 
     private VardeAdmin admin() {
         return ext.varde().admin();
@@ -81,33 +104,33 @@ class ManualProcessingTest {
     @Test
     void nothingRunsUntilTheTestDrainsTheTopic() throws Exception {
         assertThat(ext.tester().isManualProcessing()).isTrue();
-        ext.varde().push(TaskDraft.of(UP, "a", "a"));
+        ext.varde().push(TaskDraft.of(UpTopic.class, "a", "a"));
 
         // Pushes wake the workers and they poll every 10 ms, but every topic is held
         Thread.sleep(300);
         ext.tester().awaitIdle();
         assertThat(handled).isEmpty();
-        assertThat(admin().stats(UP)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+        assertThat(admin().stats(UpTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
     }
 
     @Test
     void drainRunsOnlyTheDrainedTopicAndDownstreamWorkStaysQueued() throws Exception {
-        ext.varde().push(TaskDraft.of(UP, "a", "a"));
-        ext.tester().drain(UP);
+        ext.varde().push(TaskDraft.of(UpTopic.class, "a", "a"));
+        ext.tester().drain(UpTopic.class);
         assertThat(handled).containsExactly("up:a");
 
         Thread.sleep(300);
         assertThat(handled).containsExactly("up:a");
-        assertThat(admin().stats(DOWN)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+        assertThat(admin().stats(DownTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
 
-        ext.tester().drain(DOWN);
+        ext.tester().drain(DownTopic.class);
         assertThat(handled).containsExactly("up:a", "down:a");
     }
 
     @Test
     void retriesWaitForTheNextDrainEvenAfterTheClockMoves() throws Exception {
-        ext.varde().push(TaskDraft.of(FLAKY, "f", "f"));
-        try (VardeTester.Hold _ = ext.tester().claimOnly(FLAKY)) {
+        ext.varde().push(TaskDraft.of(FlakyTopic.class, "f", "f"));
+        try (VardeTester.Hold _ = ext.tester().claimOnly(FlakyTopic.class)) {
             ext.tester().awaitIdle();
         }
         // Seen once in ~460 CPU-starved runs: the retry ran again at once despite its 10 min delay.
@@ -118,19 +141,19 @@ class ManualProcessingTest {
         ext.advanceClock(Duration.ofMinutes(11));
         Thread.sleep(300);
         assertThat(handled).as(this::dbState).containsExactly("flaky:0");
-        assertThat(admin().stats(FLAKY).ready()).isEqualTo(1);
+        assertThat(admin().stats(FlakyTopic.class).ready()).isEqualTo(1);
 
-        ext.tester().drain(FLAKY);
+        ext.tester().drain(FlakyTopic.class);
         assertThat(handled).containsExactly("flaky:0", "flaky:1");
     }
 
     @Test
     void resetKeepsManualModeAndCanBeSwitchedOff() throws Exception {
-        ext.varde().push(TaskDraft.of(UP, "a", "a"));
+        ext.varde().push(TaskDraft.of(UpTopic.class, "a", "a"));
         ext.tester().reset();
         assertThat(ext.tester().isManualProcessing()).isTrue();
 
-        ext.varde().push(TaskDraft.of(UP, "b", "b"));
+        ext.varde().push(TaskDraft.of(UpTopic.class, "b", "b"));
         Thread.sleep(300);
         assertThat(handled).isEmpty();
 

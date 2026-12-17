@@ -32,8 +32,15 @@ import org.slf4j.LoggerFactory;
  * dead-letter exchange to keep it, or the broker drops it.
  *
  * <pre>{@code
- * Feed<String> orders = Feed.of("orders", RabbitFeeds.text(connection, "orders.q"))
- *     .to(ORDERS, msg -> ...);
+ * public class OrdersFeed implements FeedHandler<String> {
+ *     @Override public FeedSource source() {
+ *         return RabbitFeeds.text(connection, "orders.q");
+ *     }
+ *
+ *     @Override public void onEntry(String message, FeedContext ctx) {
+ *         ctx.push(OrdersHandler.class, orderId(message), message);
+ *     }
+ * }
  * }</pre>
  *
  * @param <E> decoded entry type

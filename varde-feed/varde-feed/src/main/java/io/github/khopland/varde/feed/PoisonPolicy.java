@@ -4,7 +4,7 @@ package io.github.khopland.varde.feed;
  * What an acknowledged feed ({@link io.github.khopland.varde.feed.source.AckSource}) does with a
  * delivery it can't take: one its source can't decode, or whose filter or route throws.
  *
- * <p>Set with {@link Feed#poisonPolicy(PoisonPolicy)}. Cursor feeds always halt, since an ordered
+ * <p>Set via {@link FeedOptions.Builder#poisonPolicy(PoisonPolicy)}. Cursor feeds always halt, since an ordered
  * log can't skip an entry; an operator moves past one with {@link VardeFeeds#seek}.
  */
 public enum PoisonPolicy {

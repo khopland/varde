@@ -18,7 +18,6 @@ import type {
   TaskDetail,
   TaskState,
   TaskSummary,
-  TopicFamily,
 } from './types';
 
 const now = Date.now();
@@ -626,38 +625,6 @@ export function mutateFixtureFeedPause(name: string, paused: boolean): void {
 export function mutateFixtureSchedulePause(name: string, paused: boolean): void {
   const sched = fixtureSchedules.find((s) => s.name === name);
   if (sched) sched.paused = paused;
-}
-
-const fixtureFamiliesData: TopicFamily[] = [
-  {
-    name: 'billing',
-    activeKeys: ['2026'],
-    keys: [
-      { key: '2025', active: false, updatedAt: iso(-86400) },
-      { key: '2026', active: true, updatedAt: iso(-3600) },
-    ],
-  },
-];
-
-export function getFixtureFamilies(): TopicFamily[] {
-  return fixtureFamiliesData.map((f) => ({
-    name: f.name,
-    activeKeys: f.keys.filter((k) => k.active).map((k) => k.key),
-    keys: f.keys.map((k) => ({ ...k })),
-  }));
-}
-
-export function mutateFixtureFamilyKey(family: string, key: string, active: boolean): void {
-  const f = fixtureFamiliesData.find((x) => x.name === family);
-  if (!f) return;
-  const existing = f.keys.find((k) => k.key === key);
-  if (existing) {
-    existing.active = active;
-    existing.updatedAt = new Date().toISOString();
-  } else if (active) {
-    f.keys.push({ key, active: true, updatedAt: new Date().toISOString() });
-  }
-  f.activeKeys = f.keys.filter((k) => k.active).map((k) => k.key);
 }
 
 export function previewFixtureBulk(

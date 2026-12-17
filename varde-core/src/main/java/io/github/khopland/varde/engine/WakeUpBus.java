@@ -41,8 +41,6 @@ final class WakeUpBus implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(WakeUpBus.class);
     private final String channel;
-    private final @Nullable String familyChannel;
-    private final @Nullable Consumer<String> onFamilyPayload;
 
     /** Minimum spacing between two {@code NOTIFY}s from this node; announcements inside it coalesce. */
     static final Duration DEFAULT_COALESCE_WINDOW = Duration.ofMillis(10);
@@ -104,26 +102,7 @@ final class WakeUpBus implements AutoCloseable {
         Duration coalesceWindow,
         String channel
     ) {
-        this(dataSource, originNodeId, notifyEnabled, listenEnabled, scheduler, onTopicReady, onListenEstablished,
-            coalesceWindow, channel, null, null);
-    }
-
-    WakeUpBus(
-        DataSource dataSource,
-        long originNodeId,
-        boolean notifyEnabled,
-        boolean listenEnabled,
-        ScheduledExecutorService scheduler,
-        Consumer<Short> onTopicReady,
-        Runnable onListenEstablished,
-        Duration coalesceWindow,
-        String channel,
-        @Nullable String familyChannel,
-        @Nullable Consumer<String> onFamilyPayload
-    ) {
         this.channel = channel;
-        this.familyChannel = familyChannel;
-        this.onFamilyPayload = onFamilyPayload;
         if (coalesceWindow.isNegative()) {
             throw new IllegalArgumentException("coalesceWindow must not be negative: " + coalesceWindow);
         }
@@ -261,9 +240,6 @@ final class WakeUpBus implements AutoCloseable {
                     PGConnection pg = conn.unwrap(PGConnection.class);
                     try (Statement stmt = conn.createStatement()) {
                         stmt.execute("LISTEN " + channel);
-                        if (familyChannel != null) {
-                            stmt.execute("LISTEN " + familyChannel);
-                        }
                     }
                     boolean wasListening = false;
                     try {
@@ -275,14 +251,7 @@ final class WakeUpBus implements AutoCloseable {
                             PGNotification[] notes = pg.getNotifications(100);
                             if (notes != null) {
                                 for (PGNotification note : notes) {
-                                    if (familyChannel != null && familyChannel.equals(note.getName())) {
-                                        Consumer<String> handler = onFamilyPayload;
-                                        if (handler != null) {
-                                            handler.accept(note.getParameter());
-                                        }
-                                    } else {
-                                        handlePayload(note.getParameter());
-                                    }
+                                    handlePayload(note.getParameter());
                                 }
                             }
                         }
@@ -295,9 +264,6 @@ final class WakeUpBus implements AutoCloseable {
                     }
                     try (Statement stmt = conn.createStatement()) {
                         stmt.execute("UNLISTEN " + channel);
-                        if (familyChannel != null) {
-                            stmt.execute("UNLISTEN " + familyChannel);
-                        }
                     }
                 } finally {
                     if (!prevAuto) {

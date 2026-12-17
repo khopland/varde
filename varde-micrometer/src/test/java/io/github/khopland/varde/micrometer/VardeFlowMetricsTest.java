@@ -5,11 +5,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.flow.Flow;
 import io.github.khopland.varde.flow.FlowTester;
 import io.github.khopland.varde.flow.RunHandle;
 import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.flow.WorkflowHandler;
 import io.github.khopland.varde.flow.WorkflowOptions;
-import io.github.khopland.varde.flow.WorkflowRef;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import io.micrometer.core.instrument.Gauge;
@@ -19,13 +21,20 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 class VardeFlowMetricsTest {
 
-    private static final WorkflowRef<String, String> GREET =
-        WorkflowRef.of("greet", String.class, String.class);
+    @VardeName("greet")
+    static final class GreetWorkflow implements WorkflowHandler<String, String> {
+        @Override
+        public void configure(WorkflowOptions.Builder options) {
+            options.retryPolicy(RetryPolicy.none());
+        }
 
-    private final VardeFlows flows = VardeFlows.builder()
-        .workflow(GREET, WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            (flow, name) -> flow.step("say", () -> "hi " + name))
-        .build();
+        @Override
+        public String run(Flow flow, String name) throws Exception {
+            return flow.step("say", () -> "hi " + name);
+        }
+    }
+
+    private final VardeFlows flows = VardeFlows.of(new GreetWorkflow());
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
@@ -38,7 +47,7 @@ class VardeFlowMetricsTest {
         VardeFlowMetrics metrics = new VardeFlowMetrics(flows, Duration.ZERO);
         metrics.bindTo(registry);
 
-        RunHandle<String> run = flows.start(GREET, "k1", "Ada");
+        RunHandle<String> run = flows.start(GreetWorkflow.class, "k1", "Ada");
         FlowTester.of(flows, ext.tester()).runToEnd(run);
         metrics.refresh();
 

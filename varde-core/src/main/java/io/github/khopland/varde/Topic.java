@@ -8,19 +8,15 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * Lightweight executable handle bound to a {@link Varde} instance and a typed topic.
+ * Lightweight executable producer handle bound to a {@link Varde} instance and a typed topic.
  *
- * <p>Obtained via {@link Varde#topic(String, Class)} or {@link Varde#keyTopic(String)} without
- * requiring a handler up front, which allows producers (such as repositories or controllers) to
- * inject a {@code Topic<T>} while handlers are mounted separately via {@link #handle(TaskHandler)},
- * {@link #handleKey(KeyHandler)}, or {@link #handleBatch(BatchHandler)}.
+ * <p>Obtained via {@link Varde#topic(Class)} for fluent pushing, batching, draft building, explicit
+ * JDBC connections ({@link #on(Connection)}), and explicit task staging ({@link #from(Task)}).
  *
  * <p>When called inside an active {@link TopicScope}, push methods automatically stage downstream
  * tasks on the current task so they commit atomically with its outcome and inherit
@@ -32,13 +28,13 @@ import org.jspecify.annotations.Nullable;
 public final class Topic<T> {
 
     private final Varde varde;
-    private final TopicRef<T> ref;
-    private final TopicOptions options;
+    private final String name;
+    private final TypeRef<T> payloadType;
 
-    Topic(Varde varde, TopicRef<T> ref, TopicOptions options) {
+    Topic(Varde varde, String name, TypeRef<T> payloadType) {
         this.varde = Objects.requireNonNull(varde, "varde");
-        this.ref = Objects.requireNonNull(ref, "ref");
-        this.options = Objects.requireNonNull(options, "options");
+        this.name = Objects.requireNonNull(name, "name");
+        this.payloadType = Objects.requireNonNull(payloadType, "payloadType");
     }
 
     /** An identifier and payload pair for batch pushes. */
@@ -56,36 +52,15 @@ public final class Topic<T> {
     }
 
     public String name() {
-        return ref.name();
+        return name;
     }
 
     public TypeRef<T> payloadType() {
-        return ref.payloadType();
-    }
-
-    public TopicRef<T> ref() {
-        return ref;
-    }
-
-    public TopicOptions options() {
-        return options;
+        return payloadType;
     }
 
     public Varde varde() {
         return varde;
-    }
-
-    /** Returns a handle for the same topic configured with {@code options}. */
-    public Topic<T> withOptions(TopicOptions options) {
-        return new Topic<>(varde, ref, Objects.requireNonNull(options, "options"));
-    }
-
-    /** Returns a handle for the same topic with options customized from this handle's current options. */
-    public Topic<T> withOptions(Consumer<TopicOptions.Builder> configurer) {
-        Objects.requireNonNull(configurer, "configurer");
-        TopicOptions.Builder builder = options.toBuilder();
-        configurer.accept(builder);
-        return new Topic<>(varde, ref, builder.build());
     }
 
     // -----------------------------------------------------------------------
@@ -104,7 +79,7 @@ public final class Topic<T> {
      *         {@link TopicScope} task
      */
     public @Nullable PushResult push(String identifier, @Nullable T payload) {
-        return dispatch(TaskDraft.of(ref, identifier, payload));
+        return dispatch(TaskDraft.ofInternal(name, payloadType, identifier, payload));
     }
 
     /** Enqueues a payload-less task with {@link Insertion#REPLACE}. */
@@ -120,7 +95,7 @@ public final class Topic<T> {
      *         {@link TopicScope} task
      */
     public @Nullable PushResult replace(String identifier, @Nullable T payload) {
-        return dispatch(TaskDraft.builder(ref, identifier).payload(payload).replace().build());
+        return dispatch(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).replace().build());
     }
 
     /** Enqueues a payload-less task with {@link Insertion#COALESCE}. */
@@ -136,17 +111,17 @@ public final class Topic<T> {
      *         {@link TopicScope} task
      */
     public @Nullable PushResult coalesce(String identifier, @Nullable T payload) {
-        return dispatch(TaskDraft.builder(ref, identifier).payload(payload).coalesce().build());
+        return dispatch(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).coalesce().build());
     }
 
     /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#APPEND}. */
     public @Nullable List<PushResult> pushKeys(Collection<String> identifiers) {
-        return dispatchAll(toKeyDrafts(ref, identifiers, Insertion.APPEND));
+        return dispatchAll(toKeyDrafts(name, payloadType, identifiers, Insertion.APPEND));
     }
 
     /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#REPLACE}. */
     public @Nullable List<PushResult> replaceKeys(Collection<String> identifiers) {
-        return dispatchAll(toKeyDrafts(ref, identifiers, Insertion.REPLACE));
+        return dispatchAll(toKeyDrafts(name, payloadType, identifiers, Insertion.REPLACE));
     }
 
     /**
@@ -196,7 +171,7 @@ public final class Topic<T> {
 
     /** Starts a fluent draft builder for this topic. */
     public DraftBuilder<T> draft(String identifier, @Nullable T payload) {
-        return new DraftBuilder<>(this, TaskDraft.builder(ref, identifier).payload(payload));
+        return new DraftBuilder<>(this, TaskDraft.builderInternal(name, payloadType, identifier).payload(payload));
     }
 
     /**
@@ -215,12 +190,12 @@ public final class Topic<T> {
      */
     public void sameKey(@Nullable T payload) {
         Task<?> current = TopicScope.requireCurrent();
-        current.push(TaskDraft.of(ref, current.identifier(), payload));
+        current.push(TaskDraft.ofInternal(name, payloadType, current.identifier(), payload));
     }
 
     /** Cancels all waiting, never-claimed tasks for {@code identifier} on this topic. */
     public int cancelPending(String identifier) {
-        return varde.cancelPending(ref, identifier);
+        return varde.cancelPending(name, identifier);
     }
 
     // -----------------------------------------------------------------------
@@ -232,71 +207,16 @@ public final class Topic<T> {
      * {@link TopicScope}.
      */
     public ConnectionPusher<T> on(Connection connection) {
-        return new ConnectionPusher<>(ref, varde.on(Objects.requireNonNull(connection, "connection")));
+        return new ConnectionPusher<>(name, payloadType, varde.on(Objects.requireNonNull(connection, "connection")));
     }
 
     /**
      * Returns a pusher that stages downstream tasks directly on {@code task} without relying on
-     * thread-bound {@link TopicScope} (useful in {@link BatchHandler}s or thread-hopping contexts
-     * such as Kotlin coroutines).
+     * thread-bound {@link TopicScope} (useful in {@link BatchTopicHandler}s or thread-hopping
+     * contexts such as Kotlin coroutines).
      */
     public TaskPusher<T> from(Task<?> task) {
-        return new TaskPusher<>(ref, Objects.requireNonNull(task, "task"));
-    }
-
-    // -----------------------------------------------------------------------
-    // Handler binding (separated from handle creation)
-    // -----------------------------------------------------------------------
-
-    /** Mounts a single-task handler on this topic using this handle's {@link #options()}. */
-    public VardeBinding handle(TaskHandler<T> handler) {
-        return handle(options, handler);
-    }
-
-    /** Mounts a single-task handler on this topic with explicit {@code options}. */
-    public VardeBinding handle(TopicOptions options, TaskHandler<T> handler) {
-        Objects.requireNonNull(options, "options");
-        Objects.requireNonNull(handler, "handler");
-        return mount(Varde.TopicRegistration.of(ref, options, handler));
-    }
-
-    /** Key-only single-task handler receiving just the task identifier. */
-    @FunctionalInterface
-    public interface KeyHandler {
-        Decision handle(String identifier) throws Exception;
-    }
-
-    /** Mounts a key-only single-task handler using this handle's {@link #options()}. */
-    public VardeBinding handleKey(KeyHandler handler) {
-        return handleKey(options, handler);
-    }
-
-    /** Mounts a key-only single-task handler with explicit {@code options}. */
-    public VardeBinding handleKey(TopicOptions options, KeyHandler handler) {
-        Objects.requireNonNull(handler, "handler");
-        return handle(options, task -> handler.handle(task.identifier()));
-    }
-
-    /** Mounts a batch handler on this topic using this handle's {@link #options()}. */
-    public VardeBinding handleBatch(BatchHandler<T> handler) {
-        return handleBatch(options, handler);
-    }
-
-    /** Mounts a batch handler on this topic with explicit {@code options}. */
-    public VardeBinding handleBatch(TopicOptions options, BatchHandler<T> handler) {
-        Objects.requireNonNull(options, "options");
-        Objects.requireNonNull(handler, "handler");
-        return mount(Varde.TopicRegistration.batch(ref, options, handler));
-    }
-
-    private VardeBinding mount(Varde.TopicRegistration<T> registration) {
-        varde.mountTopic(registration);
-        AtomicBoolean closed = new AtomicBoolean();
-        return () -> {
-            if (closed.compareAndSet(false, true)) {
-                varde.unmountTopic(ref);
-            }
-        };
+        return new TaskPusher<>(name, payloadType, Objects.requireNonNull(task, "task"));
     }
 
     private @Nullable PushResult dispatch(TaskDraft<T> draft) {
@@ -320,11 +240,11 @@ public final class Topic<T> {
     }
 
     private List<TaskDraft<T>> toDrafts(Collection<Entry<T>> entries, Insertion insertion) {
-        return toDrafts(ref, entries, insertion);
+        return toDrafts(name, payloadType, entries, insertion);
     }
 
     private List<TaskDraft<T>> toDrafts(Map<String, T> payloadsByIdentifier, Insertion insertion) {
-        return toDrafts(ref, payloadsByIdentifier, insertion);
+        return toDrafts(name, payloadType, payloadsByIdentifier, insertion);
     }
 
     private List<TaskDraft<T>> toDrafts(
@@ -332,11 +252,12 @@ public final class Topic<T> {
         Function<? super T, String> identifierExtractor,
         Insertion insertion
     ) {
-        return toDrafts(ref, items, identifierExtractor, insertion);
+        return toDrafts(name, payloadType, items, identifierExtractor, insertion);
     }
 
     private static <T> List<TaskDraft<T>> toKeyDrafts(
-        TopicRef<T> ref,
+        String topicName,
+        TypeRef<T> payloadType,
         Collection<String> identifiers,
         Insertion insertion
     ) {
@@ -346,13 +267,14 @@ public final class Topic<T> {
         }
         List<TaskDraft<T>> drafts = new ArrayList<>(identifiers.size());
         for (String id : identifiers) {
-            drafts.add(TaskDraft.builder(ref, id).insertion(insertion).build());
+            drafts.add(TaskDraft.builderInternal(topicName, payloadType, id).insertion(insertion).build());
         }
         return drafts;
     }
 
     private static <T> List<TaskDraft<T>> toDrafts(
-        TopicRef<T> ref,
+        String topicName,
+        TypeRef<T> payloadType,
         Collection<Entry<T>> entries,
         Insertion insertion
     ) {
@@ -363,7 +285,7 @@ public final class Topic<T> {
         List<TaskDraft<T>> drafts = new ArrayList<>(entries.size());
         for (Entry<T> entry : entries) {
             Objects.requireNonNull(entry, "entry");
-            drafts.add(TaskDraft.builder(ref, entry.identifier())
+            drafts.add(TaskDraft.builderInternal(topicName, payloadType, entry.identifier())
                 .payload(entry.payload())
                 .insertion(insertion)
                 .build());
@@ -372,7 +294,8 @@ public final class Topic<T> {
     }
 
     private static <T> List<TaskDraft<T>> toDrafts(
-        TopicRef<T> ref,
+        String topicName,
+        TypeRef<T> payloadType,
         Map<String, T> payloadsByIdentifier,
         Insertion insertion
     ) {
@@ -382,7 +305,7 @@ public final class Topic<T> {
         }
         List<TaskDraft<T>> drafts = new ArrayList<>(payloadsByIdentifier.size());
         for (Map.Entry<String, T> entry : payloadsByIdentifier.entrySet()) {
-            drafts.add(TaskDraft.builder(ref, entry.getKey())
+            drafts.add(TaskDraft.builderInternal(topicName, payloadType, entry.getKey())
                 .payload(entry.getValue())
                 .insertion(insertion)
                 .build());
@@ -391,7 +314,8 @@ public final class Topic<T> {
     }
 
     private static <T> List<TaskDraft<T>> toDrafts(
-        TopicRef<T> ref,
+        String topicName,
+        TypeRef<T> payloadType,
         Collection<T> items,
         Function<? super T, String> identifierExtractor,
         Insertion insertion
@@ -404,7 +328,7 @@ public final class Topic<T> {
         List<TaskDraft<T>> drafts = new ArrayList<>(items.size());
         for (T item : items) {
             String id = Objects.requireNonNull(identifierExtractor.apply(item), "identifierExtractor returned null");
-            drafts.add(TaskDraft.builder(ref, id)
+            drafts.add(TaskDraft.builderInternal(topicName, payloadType, id)
                 .payload(item)
                 .insertion(insertion)
                 .build());
@@ -414,7 +338,7 @@ public final class Topic<T> {
 
     @Override
     public String toString() {
-        return "Topic[" + ref.name() + "]";
+        return "Topic[" + name + "]";
     }
 
     // -----------------------------------------------------------------------
@@ -471,6 +395,16 @@ public final class Topic<T> {
             return this;
         }
 
+        public DraftBuilder<T> suspended() {
+            delegate.suspended();
+            return this;
+        }
+
+        public DraftBuilder<T> suspended(@Nullable String reason) {
+            delegate.suspended(reason);
+            return this;
+        }
+
         public TaskDraft<T> build() {
             return delegate.build();
         }
@@ -494,11 +428,13 @@ public final class Topic<T> {
 
     /** Topic-scoped pusher bound to an explicit JDBC {@link Connection}. */
     public static final class ConnectionPusher<T> {
-        private final TopicRef<T> ref;
+        private final String name;
+        private final TypeRef<T> payloadType;
         private final Varde.Pusher pusher;
 
-        private ConnectionPusher(TopicRef<T> ref, Varde.Pusher pusher) {
-            this.ref = ref;
+        private ConnectionPusher(String name, TypeRef<T> payloadType, Varde.Pusher pusher) {
+            this.name = name;
+            this.payloadType = payloadType;
             this.pusher = pusher;
         }
 
@@ -507,7 +443,7 @@ public final class Topic<T> {
         }
 
         public PushResult push(String identifier, @Nullable T payload) {
-            return pusher.push(TaskDraft.of(ref, identifier, payload));
+            return pusher.push(TaskDraft.ofInternal(name, payloadType, identifier, payload));
         }
 
         public PushResult replace(String identifier) {
@@ -515,7 +451,7 @@ public final class Topic<T> {
         }
 
         public PushResult replace(String identifier, @Nullable T payload) {
-            return pusher.push(TaskDraft.builder(ref, identifier).payload(payload).replace().build());
+            return pusher.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).replace().build());
         }
 
         public PushResult coalesce(String identifier) {
@@ -523,39 +459,39 @@ public final class Topic<T> {
         }
 
         public PushResult coalesce(String identifier, @Nullable T payload) {
-            return pusher.push(TaskDraft.builder(ref, identifier).payload(payload).coalesce().build());
+            return pusher.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).coalesce().build());
         }
 
         public List<PushResult> pushKeys(Collection<String> identifiers) {
-            return pusher.pushAll(toKeyDrafts(ref, identifiers, Insertion.APPEND));
+            return pusher.pushAll(toKeyDrafts(name, payloadType, identifiers, Insertion.APPEND));
         }
 
         public List<PushResult> replaceKeys(Collection<String> identifiers) {
-            return pusher.pushAll(toKeyDrafts(ref, identifiers, Insertion.REPLACE));
+            return pusher.pushAll(toKeyDrafts(name, payloadType, identifiers, Insertion.REPLACE));
         }
 
         public List<PushResult> pushAll(Collection<Entry<T>> entries) {
-            return pusher.pushAll(toDrafts(ref, entries, Insertion.APPEND));
+            return pusher.pushAll(toDrafts(name, payloadType, entries, Insertion.APPEND));
         }
 
         public List<PushResult> pushAll(Map<String, T> payloadsByIdentifier) {
-            return pusher.pushAll(toDrafts(ref, payloadsByIdentifier, Insertion.APPEND));
+            return pusher.pushAll(toDrafts(name, payloadType, payloadsByIdentifier, Insertion.APPEND));
         }
 
         public List<PushResult> pushAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
-            return pusher.pushAll(toDrafts(ref, items, identifierExtractor, Insertion.APPEND));
+            return pusher.pushAll(toDrafts(name, payloadType, items, identifierExtractor, Insertion.APPEND));
         }
 
         public List<PushResult> replaceAll(Collection<Entry<T>> entries) {
-            return pusher.pushAll(toDrafts(ref, entries, Insertion.REPLACE));
+            return pusher.pushAll(toDrafts(name, payloadType, entries, Insertion.REPLACE));
         }
 
         public List<PushResult> replaceAll(Map<String, T> payloadsByIdentifier) {
-            return pusher.pushAll(toDrafts(ref, payloadsByIdentifier, Insertion.REPLACE));
+            return pusher.pushAll(toDrafts(name, payloadType, payloadsByIdentifier, Insertion.REPLACE));
         }
 
         public List<PushResult> replaceAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
-            return pusher.pushAll(toDrafts(ref, items, identifierExtractor, Insertion.REPLACE));
+            return pusher.pushAll(toDrafts(name, payloadType, items, identifierExtractor, Insertion.REPLACE));
         }
 
         public ConnectionDraftBuilder<T> draft(String identifier) {
@@ -563,11 +499,11 @@ public final class Topic<T> {
         }
 
         public ConnectionDraftBuilder<T> draft(String identifier, @Nullable T payload) {
-            return new ConnectionDraftBuilder<>(pusher, TaskDraft.builder(ref, identifier).payload(payload));
+            return new ConnectionDraftBuilder<>(pusher, TaskDraft.builderInternal(name, payloadType, identifier).payload(payload));
         }
 
         public int cancelPending(String identifier) {
-            return pusher.cancelPending(ref, identifier);
+            return pusher.cancelPending(name, identifier);
         }
 
         /** Wakes workers after the caller commits the connection. */
@@ -649,11 +585,13 @@ public final class Topic<T> {
 
     /** Topic-scoped pusher that stages downstream tasks explicitly on a given {@link Task}. */
     public static final class TaskPusher<T> {
-        private final TopicRef<T> ref;
+        private final String name;
+        private final TypeRef<T> payloadType;
         private final Task<?> task;
 
-        private TaskPusher(TopicRef<T> ref, Task<?> task) {
-            this.ref = ref;
+        private TaskPusher(String name, TypeRef<T> payloadType, Task<?> task) {
+            this.name = name;
+            this.payloadType = payloadType;
             this.task = task;
         }
 
@@ -662,7 +600,7 @@ public final class Topic<T> {
         }
 
         public void push(String identifier, @Nullable T payload) {
-            task.push(TaskDraft.of(ref, identifier, payload));
+            task.push(TaskDraft.ofInternal(name, payloadType, identifier, payload));
         }
 
         public void replace(String identifier) {
@@ -670,7 +608,7 @@ public final class Topic<T> {
         }
 
         public void replace(String identifier, @Nullable T payload) {
-            task.push(TaskDraft.builder(ref, identifier).payload(payload).replace().build());
+            task.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).replace().build());
         }
 
         public void coalesce(String identifier) {
@@ -678,60 +616,60 @@ public final class Topic<T> {
         }
 
         public void coalesce(String identifier, @Nullable T payload) {
-            task.push(TaskDraft.builder(ref, identifier).payload(payload).coalesce().build());
+            task.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).coalesce().build());
         }
 
         public void pushKeys(Collection<String> identifiers) {
-            List<TaskDraft<T>> drafts = toKeyDrafts(ref, identifiers, Insertion.APPEND);
+            List<TaskDraft<T>> drafts = toKeyDrafts(name, payloadType, identifiers, Insertion.APPEND);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
         }
 
         public void replaceKeys(Collection<String> identifiers) {
-            List<TaskDraft<T>> drafts = toKeyDrafts(ref, identifiers, Insertion.REPLACE);
+            List<TaskDraft<T>> drafts = toKeyDrafts(name, payloadType, identifiers, Insertion.REPLACE);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
         }
 
         public void pushAll(Collection<Entry<T>> entries) {
-            List<TaskDraft<T>> drafts = toDrafts(ref, entries, Insertion.APPEND);
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, entries, Insertion.APPEND);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
         }
 
         public void pushAll(Map<String, T> payloadsByIdentifier) {
-            List<TaskDraft<T>> drafts = toDrafts(ref, payloadsByIdentifier, Insertion.APPEND);
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, payloadsByIdentifier, Insertion.APPEND);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
         }
 
         public void pushAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
-            List<TaskDraft<T>> drafts = toDrafts(ref, items, identifierExtractor, Insertion.APPEND);
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, items, identifierExtractor, Insertion.APPEND);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
         }
 
         public void replaceAll(Collection<Entry<T>> entries) {
-            List<TaskDraft<T>> drafts = toDrafts(ref, entries, Insertion.REPLACE);
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, entries, Insertion.REPLACE);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
         }
 
         public void replaceAll(Map<String, T> payloadsByIdentifier) {
-            List<TaskDraft<T>> drafts = toDrafts(ref, payloadsByIdentifier, Insertion.REPLACE);
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, payloadsByIdentifier, Insertion.REPLACE);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
         }
 
         public void replaceAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
-            List<TaskDraft<T>> drafts = toDrafts(ref, items, identifierExtractor, Insertion.REPLACE);
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, items, identifierExtractor, Insertion.REPLACE);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
@@ -744,7 +682,7 @@ public final class Topic<T> {
 
         /** Stages a push reusing {@code task.identifier()}. */
         public void sameKey(@Nullable T payload) {
-            task.push(TaskDraft.of(ref, task.identifier(), payload));
+            task.push(TaskDraft.ofInternal(name, payloadType, task.identifier(), payload));
         }
 
         public TaskDraftBuilder<T> draft(String identifier) {
@@ -752,7 +690,7 @@ public final class Topic<T> {
         }
 
         public TaskDraftBuilder<T> draft(String identifier, @Nullable T payload) {
-            return new TaskDraftBuilder<>(task, TaskDraft.builder(ref, identifier).payload(payload));
+            return new TaskDraftBuilder<>(task, TaskDraft.builderInternal(name, payloadType, identifier).payload(payload));
         }
     }
 

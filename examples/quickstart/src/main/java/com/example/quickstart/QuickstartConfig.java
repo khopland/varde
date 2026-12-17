@@ -1,97 +1,26 @@
 package com.example.quickstart;
 
 import java.time.Duration;
-import java.time.Year;
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Ordering;
-import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicFamily;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeBinding;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Declares lightweight Varde v2 topic handles as Spring beans (which producers/services inject
- * directly) and mounts all handlers separately in a {@link VardeBinding} bean auto-collected by
- * {@code VardeLifecycle} with zero circular dependencies.
+ * Declares recurring schedules. Topic handlers ({@link OrderFulfillmentHandler},
+ * {@link OrderNotificationHandler}, {@link OrderDigestHandler}) are plain {@code @Component}
+ * classes implementing {@code TopicHandler} / {@code KeyTopicHandler} and are auto-discovered by
+ * {@code varde-spring-boot-starter}.
  */
 @Configuration
 public class QuickstartConfig {
 
-    private final List<String> digestsSent = new CopyOnWriteArrayList<>();
-
-    public List<String> digestsSent() {
-        return digestsSent;
-    }
-
     @Bean
-    Topic<Topics.OrderPlaced> orderFulfillmentTopic(Varde varde) {
-        return varde.topic("order-fulfillment", Topics.OrderPlaced.class, TopicOptions.builder()
-            .ordering(Ordering.SINGULAR)
-            .concurrency(4)
-            .batchSize(10)
-            .pollInterval(Duration.ofMillis(25))
-            .build());
-    }
-
-    @Bean
-    Topic<Void> orderNotificationTopic(Varde varde) {
-        return varde.keyTopic("order-notification", TopicOptions.builder()
-            .concurrency(2)
-            .pollInterval(Duration.ofMillis(25))
-            .build());
-    }
-
-    @Bean
-    TopicFamily<Year, Void> yearlyArchiveTopic(Varde varde) {
-        return varde.yearlyKeyTopic("order-archive")
-            .options(TopicOptions.builder()
-                .concurrency(1)
-                .pollInterval(Duration.ofMillis(25))
-                .build())
-            .keys(Year.now());
-    }
-
-    @Bean
-    Topic<String> orderDigestTopic(Varde varde) {
-        return varde.topic("order-digest", String.class, TopicOptions.builder()
-            .concurrency(1)
-            .batchSize(1)
-            .pollInterval(Duration.ofMillis(25))
-            .build());
-    }
-
-    @Bean
-    VardeBinding quickstartBindings(
-        Topic<Topics.OrderPlaced> orderFulfillmentTopic,
-        Topic<Void> orderNotificationTopic,
-        TopicFamily<Year, Void> yearlyArchiveTopic,
-        Topic<String> orderDigestTopic,
-        OrderHandlers orderHandlers
-    ) {
-        return VardeBinding.of(
-            orderFulfillmentTopic.handle(orderHandlers::handleOrderFulfillment),
-            orderNotificationTopic.handle(orderHandlers::handleOrderNotification),
-            yearlyArchiveTopic.handle(orderHandlers::handleYearlyArchive),
-            orderDigestTopic.handle(task -> {
-                digestsSent.add(task.payload());
-                return Decision.success();
-            })
-        );
-    }
-
-    @Bean
-    RecurringSchedule<String> digestSchedule(Topic<String> orderDigestTopic) {
+    RecurringSchedule<String> digestSchedule() {
         return RecurringSchedule.fixedRate(
             "order-digest",
-            orderDigestTopic.ref(),
+            OrderDigestHandler.class,
             "digest-singleton",
             "send-digest",
             Duration.ofMinutes(5)

@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -22,10 +23,15 @@ import tools.jackson.databind.json.JsonMapper;
 
 class WorkflowSagaTest {
 
-    private static final SignalRef<String> APPROVED = SignalRef.of("approved", String.class);
-    private static final WorkflowRef<String, String> SAGA = WorkflowRef.of("saga", String.class, String.class);
-    private static final WorkflowRef<String, String> SAGA_RETRY =
-        WorkflowRef.of("saga-retry", String.class, String.class);
+    record Approved(String by) {}
+
+    @VardeName("saga")
+    @FunctionalInterface
+    interface SagaWorkflow extends WorkflowHandler<String, String> {}
+
+    @VardeName("saga-retry")
+    @FunctionalInterface
+    interface SagaRetryWorkflow extends WorkflowHandler<String, String> {}
 
     private final AtomicReference<WorkflowHandler<String, String>> body =
         new AtomicReference<>((flow, in) -> in);
@@ -33,13 +39,11 @@ class WorkflowSagaTest {
         new AtomicReference<>((flow, in) -> in);
 
     private final VardeFlows flows = VardeFlows.builder()
-        .workflow(SAGA, WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            (flow, in) -> body.get().run(flow, in))
-        .workflow(SAGA_RETRY,
-            WorkflowOptions.builder()
-                .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), Duration.ofMillis(1)).attempts(3))
-                .build(),
-            (flow, in) -> retryBody.get().run(flow, in))
+        .handler((SagaWorkflow) (flow, in) -> body.get().run(flow, in))
+        .overrideWorkflowOptions(SagaWorkflow.class, o -> o.retryPolicy(RetryPolicy.none()))
+        .handler((SagaRetryWorkflow) (flow, in) -> retryBody.get().run(flow, in))
+        .overrideWorkflowOptions(SagaRetryWorkflow.class, o -> o
+            .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), Duration.ofMillis(1)).attempts(3)))
         .build();
 
     @RegisterExtension
@@ -79,7 +83,7 @@ class WorkflowSagaTest {
             return "booked";
         });
 
-        RunHandle<String> run = flows.start(SAGA, "order-1", "ORD-1");
+        RunHandle<String> run = flows.start(SagaWorkflow.class, "order-1", "ORD-1");
         RunOutcome<String> outcome = tester.runToEnd(run);
 
         assertThat(outcome).isInstanceOf(RunOutcome.Failed.class);
@@ -115,11 +119,11 @@ class WorkflowSagaTest {
             });
             flow.compensate("release-stock", () -> log.add("release:" + reservation));
 
-            flow.await(APPROVED);
+            flow.await(Approved.class);
             return "shipped";
         });
 
-        RunHandle<String> run = flows.start(SAGA, "cancel-1", "ORD-2");
+        RunHandle<String> run = flows.start(SagaWorkflow.class, "cancel-1", "ORD-2");
         tester.drive(run);
         assertThat(flows.admin().run(run.id()).orElseThrow().status()).isEqualTo(RunStatus.WAITING);
 
@@ -158,7 +162,7 @@ class WorkflowSagaTest {
             return "done";
         });
 
-        RunHandle<String> run = flows.start(SAGA_RETRY, "retry-1", "X");
+        RunHandle<String> run = flows.start(SagaRetryWorkflow.class, "retry-1", "X");
         RunOutcome<String> outcome = tester.runToEnd(run);
 
         assertThat(outcome).isInstanceOf(RunOutcome.Failed.class);
@@ -187,7 +191,7 @@ class WorkflowSagaTest {
             return "ok";
         });
 
-        RunHandle<String> run = flows.start(SAGA, "revive-1", "Y");
+        RunHandle<String> run = flows.start(SagaWorkflow.class, "revive-1", "Y");
         tester.drive(run);
 
         assertThat(flows.admin().run(run.id()).orElseThrow().status()).isEqualTo(RunStatus.COMPENSATION_FAILED);

@@ -16,7 +16,8 @@ import org.jspecify.annotations.Nullable;
  */
 public final class TaskDraft<T> {
 
-    private final TopicRef<T> topic;
+    private final String topicName;
+    private final TypeRef<T> payloadType;
     private final String identifier;
     private final @Nullable T payload;
     private final Insertion insertion;
@@ -30,7 +31,8 @@ public final class TaskDraft<T> {
     private final @Nullable String suspendReason;
 
     private TaskDraft(Builder<T> b) {
-        this.topic = b.topic;
+        this.topicName = b.topicName;
+        this.payloadType = b.payloadType;
         this.identifier = b.identifier;
         this.payload = b.payload;
         this.insertion = b.insertion;
@@ -44,16 +46,45 @@ public final class TaskDraft<T> {
         this.suspendReason = b.suspendReason;
     }
 
-    public static <T> TaskDraft<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {
+    public static <T> TaskDraft<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
         return builder(topic, identifier).payload(payload).build();
     }
 
-    public static <T> Builder<T> builder(TopicRef<T> topic, String identifier) {
-        return new Builder<>(topic, identifier);
+    public static TaskDraft<Void> of(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return builder(topic, identifier).build();
     }
 
-    public TopicRef<T> topic() {
-        return topic;
+    public static <T> Builder<T> builder(Class<? extends TopicSpec<T>> topic, String identifier) {
+        SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
+        return new Builder<>(desc.name(), desc.payloadType(), identifier);
+    }
+
+    /** Internal/SPI factory for companion modules ({@code varde-feed}, {@code varde-flow}, {@code varde-crypto}). */
+    public static <T> TaskDraft<T> ofInternal(
+        String topicName,
+        TypeRef<T> payloadType,
+        String identifier,
+        @Nullable T payload
+    ) {
+        return builderInternal(topicName, payloadType, identifier).payload(payload).build();
+    }
+
+    /** Internal/SPI builder factory for companion modules ({@code varde-feed}, {@code varde-flow}, {@code varde-crypto}). */
+    public static <T> Builder<T> builderInternal(String topicName, TypeRef<T> payloadType, String identifier) {
+        return new Builder<>(topicName, payloadType, identifier);
+    }
+
+    public String topicName() {
+        return topicName;
+    }
+
+    public TypeRef<T> payloadType() {
+        return payloadType;
+    }
+
+    public boolean sameTopic(TaskDraft<?> other) {
+        Objects.requireNonNull(other, "other");
+        return topicName.equals(other.topicName) && payloadType.equals(other.payloadType);
     }
 
     public String identifier() {
@@ -107,7 +138,7 @@ public final class TaskDraft<T> {
      * {@link io.github.khopland.varde.extension.PushInterceptor}).
      */
     public Builder<T> toBuilder() {
-        Builder<T> b = new Builder<>(topic, identifier);
+        Builder<T> b = new Builder<>(topicName, payloadType, identifier);
         b.payload = payload;
         b.insertion = insertion;
         b.priority = priority;
@@ -122,7 +153,8 @@ public final class TaskDraft<T> {
     }
 
     public static final class Builder<T> {
-        private final TopicRef<T> topic;
+        private final String topicName;
+        private final TypeRef<T> payloadType;
         private String identifier;
         private @Nullable T payload;
         private Insertion insertion = Insertion.APPEND;
@@ -135,8 +167,13 @@ public final class TaskDraft<T> {
         private boolean suspended;
         private @Nullable String suspendReason;
 
-        private Builder(TopicRef<T> topic, String identifier) {
-            this.topic = Objects.requireNonNull(topic, "topic");
+        private Builder(String topicName, TypeRef<T> payloadType, String identifier) {
+            Objects.requireNonNull(topicName, "topicName");
+            if (topicName.isBlank()) {
+                throw new IllegalArgumentException("topicName must not be blank");
+            }
+            this.topicName = topicName;
+            this.payloadType = Objects.requireNonNull(payloadType, "payloadType");
             this.identifier = validateIdentifier(identifier);
         }
 

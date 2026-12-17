@@ -5,14 +5,18 @@ import java.time.Instant;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.feed.Feed;
-import io.github.khopland.varde.feed.VardeFeeds;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -46,9 +50,71 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class VardeExtendedSpringFeaturesTest {
 
-    private static final TopicRef<String> ITEMS = TopicRef.of("spring-ext-items", String.class);
-    private static final TopicRef<String> ADMIN_ITEMS = TopicRef.of("spring-ext-admin-items", String.class);
-    private static final TopicRef<String> FEED_OUT = TopicRef.of("spring-ext-feed-out", String.class);
+    private static final String ITEMS = "spring-ext-items";
+    private static final String ADMIN_ITEMS = "spring-ext-admin-items";
+
+    private abstract static class SuccessHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.concurrency(1);
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @VardeName(ITEMS)
+    static final class ItemsHandler extends SuccessHandler {}
+
+    @VardeName(ADMIN_ITEMS)
+    static final class AdminItemsHandler extends SuccessHandler {}
+
+    @VardeName("spring-ext-feed-out")
+    static final class FeedOutHandler extends SuccessHandler {}
+
+    @VardeName("sample-feed")
+    static final class SampleFeed implements FeedHandler<String> {
+        @Override
+        public FeedSource source() {
+            return new CursorSource<String, Long>() {
+                private final List<String> items = List.of("e1", "e2", "e3");
+
+                @Override
+                public CursorCodec<Long> cursors() {
+                    return CursorCodec.number();
+                }
+
+                @Override
+                public Long beginning(String partition) {
+                    return 0L;
+                }
+
+                @Override
+                public Page<String, Long> read(String partition, Long cursor, int max) {
+                    int start = Math.min(cursor.intValue(), items.size());
+                    int end = Math.min(start + max, items.size());
+                    return new Page<>(items.subList(start, end), (long) end, end < items.size());
+                }
+            };
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public String dedupKey(String entry) {
+            return entry;
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(FeedOutHandler.class, entry, entry);
+        }
+    }
 
     private static EmbeddedPostgres pg;
     private static HikariDataSource primaryDs;
@@ -107,7 +173,7 @@ class VardeExtendedSpringFeaturesTest {
                 Varde varde = ctx.getBean(Varde.class);
                 // Topic override start-paused=false wins over global start-new-topics-paused=true
                 VardeAdmin.TopicInfo info = varde.admin().topics().stream()
-                    .filter(t -> t.name().equals(ITEMS.name()))
+                    .filter(t -> t.name().equals(ITEMS))
                     .findFirst().orElseThrow();
                 assertThat(info.paused()).isFalse();
             });
@@ -129,7 +195,7 @@ class VardeExtendedSpringFeaturesTest {
                 assertThat(ctx).hasNotFailed();
                 Varde varde = ctx.getBean(Varde.class);
                 VardeAdmin.TopicInfo info = varde.admin().topics().stream()
-                    .filter(t -> t.name().equals(ITEMS.name()))
+                    .filter(t -> t.name().equals(ITEMS))
                     .findFirst().orElseThrow();
                 assertThat(info.paused()).isTrue();
             });
@@ -160,7 +226,7 @@ class VardeExtendedSpringFeaturesTest {
                 ).build();
 
                 // 1) Pause with metadata
-                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS.name() + "/pause")
+                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS + "/pause")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                             {"reason":"release freeze","pausedBy":"ci-bot"}
@@ -170,12 +236,12 @@ class VardeExtendedSpringFeaturesTest {
 
                 mvc.perform(get("/varde/admin/topics"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$[?(@.name=='" + ADMIN_ITEMS.name() + "')].pausedReason").value("release freeze"))
-                    .andExpect(jsonPath("$[?(@.name=='" + ADMIN_ITEMS.name() + "')].pausedBy").value("ci-bot"));
+                    .andExpect(jsonPath("$[?(@.name=='" + ADMIN_ITEMS + "')].pausedReason").value("release freeze"))
+                    .andExpect(jsonPath("$[?(@.name=='" + ADMIN_ITEMS + "')].pausedBy").value("ci-bot"));
 
                 // 2) Manual raw push (one suspended, one ready with headers)
                 Instant beforePush = Instant.now().minusSeconds(1);
-                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS.name() + "/tasks")
+                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS + "/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                             [
@@ -187,12 +253,12 @@ class VardeExtendedSpringFeaturesTest {
                     .andExpect(jsonPath("$.taskIds.length()").value(2));
 
                 // 3) Suspended listing, suspend by selector, resume suspended
-                mvc.perform(get("/varde/admin/topics/" + ADMIN_ITEMS.name() + "/suspended"))
+                mvc.perform(get("/varde/admin/topics/" + ADMIN_ITEMS + "/suspended"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.length()").value(1))
                     .andExpect(jsonPath("$[0].identifier").value("m-1"));
 
-                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS.name() + "/suspend")
+                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS + "/suspend")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                             {"headers":{"tenant":"south"},"reason":"parked-south","limit":10}
@@ -201,7 +267,7 @@ class VardeExtendedSpringFeaturesTest {
                     .andExpect(jsonPath("$.suspended").value(1));
 
                 // 4) Query with headers & descending
-                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS.name() + "/query")
+                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS + "/query")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                             {"scope":"QUEUE","state":"SUSPENDED","headers":{"tenant":"north"},"limit":10,"descending":true}
@@ -218,7 +284,7 @@ class VardeExtendedSpringFeaturesTest {
                     .andExpect(jsonPath("$.taskId").isNumber());
 
                 // 6) Resume suspended
-                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS.name() + "/suspended/resume")
+                mvc.perform(post("/varde/admin/topics/" + ADMIN_ITEMS + "/suspended/resume")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                             {"limit":10}
@@ -227,7 +293,7 @@ class VardeExtendedSpringFeaturesTest {
                     .andExpect(jsonPath("$.resumed").value(2));
 
                 // 7) Rate limit optimistic locking (200 then 409 Conflict)
-                mvc.perform(put("/varde/admin/rate-limits/" + ADMIN_ITEMS.name())
+                mvc.perform(put("/varde/admin/rate-limits/" + ADMIN_ITEMS)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                             {"permits":25,"per":"PT1S","burst":50,"updatedBy":"alice","expectedRevision":0}
@@ -236,7 +302,7 @@ class VardeExtendedSpringFeaturesTest {
                     .andExpect(jsonPath("$.revision").value(1))
                     .andExpect(jsonPath("$.updatedBy").value("alice"));
 
-                mvc.perform(put("/varde/admin/rate-limits/" + ADMIN_ITEMS.name())
+                mvc.perform(put("/varde/admin/rate-limits/" + ADMIN_ITEMS)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                             {"permits":10,"per":"PT1S","updatedBy":"bob","expectedRevision":0}
@@ -244,7 +310,7 @@ class VardeExtendedSpringFeaturesTest {
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.error").isNotEmpty());
 
-                mvc.perform(delete("/varde/admin/rate-limits/" + ADMIN_ITEMS.name())
+                mvc.perform(delete("/varde/admin/rate-limits/" + ADMIN_ITEMS)
                         .param("expectedRevision", "1"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.cleared").value(true));
@@ -307,8 +373,8 @@ class VardeExtendedSpringFeaturesTest {
         }
 
         @Bean
-        VardeConfigurer topics() {
-            return b -> b.topic(ITEMS, TopicOptions.builder().concurrency(1).build(), t -> Decision.success());
+        ItemsHandler itemsHandler() {
+            return new ItemsHandler();
         }
     }
 
@@ -320,38 +386,18 @@ class VardeExtendedSpringFeaturesTest {
         }
 
         @Bean
-        Feed<String> sampleFeed() {
-            CursorSource<String, Long> src = new CursorSource<>() {
-                private final List<String> items = List.of("e1", "e2", "e3");
-
-                @Override
-                public CursorCodec<Long> cursors() {
-                    return CursorCodec.number();
-                }
-
-                @Override
-                public Long beginning(String partition) {
-                    return 0L;
-                }
-
-                @Override
-                public Page<String, Long> read(String partition, Long cursor, int max) {
-                    int start = Math.min(cursor.intValue(), items.size());
-                    int end = Math.min(start + max, items.size());
-                    return new Page<>(items.subList(start, end), (long) end, end < items.size());
-                }
-            };
-            return Feed.of("sample-feed", src)
-                .to(FEED_OUT, s -> s)
-                .deduplicateBy(s -> s)
-                .pollInterval(Duration.ofSeconds(30));
+        SampleFeed sampleFeed() {
+            return new SampleFeed();
         }
 
         @Bean
-        VardeConfigurer topics() {
-            return b -> b
-                .topic(ADMIN_ITEMS, TopicOptions.builder().concurrency(1).build(), t -> Decision.success())
-                .topic(FEED_OUT, TopicOptions.builder().concurrency(1).build(), t -> Decision.success());
+        AdminItemsHandler adminItemsHandler() {
+            return new AdminItemsHandler();
+        }
+
+        @Bean
+        FeedOutHandler feedOutHandler() {
+            return new FeedOutHandler();
         }
     }
 }

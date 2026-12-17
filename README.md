@@ -37,33 +37,44 @@ Import `varde-bom` and add `varde-spring-boot-starter` (see [examples/quickstart
 Releases are on Maven Central; [CHANGELOG.md](CHANGELOG.md) says what changed in each one.
 
 ```java
-// 1. Define a typed topic
-public static final TopicRef<OrderPlaced> ORDERS = TopicRef.of("orders", OrderPlaced.class);
+// 1. Define a topic handler (topic name defaults to kebab-case "orders", or override with @VardeName)
+@Component
+public class OrdersHandler implements TopicHandler<OrderPlaced> {
 
-// 2. Push atomically inside your existing @Transactional service method
+    @Override
+    public void configure(TopicOptions.Builder options) {
+        options.ordering(Ordering.SINGULAR)
+            .concurrency(4)
+            .batchSize(10);
+    }
+
+    @Override
+    public Decision handle(Task<OrderPlaced> task) {
+        // External calls happen with NO DB connection held
+        task.onCommit(conn -> markOrderFulfilled(conn, task.payload().orderId()));
+        return Decision.success();
+    }
+}
+
+// 2. Push atomically inside your existing @Transactional service method — no *Ref constants needed
 @Transactional
 public void placeOrder(OrderPlaced order) {
     jdbc.update("INSERT INTO orders (id, status) VALUES (?, 'PENDING')", order.orderId());
-    varde.push(TaskDraft.of(ORDERS, order.orderId(), order));
-}
-
-// 3. Register a virtual-thread handler with atomic domain completion via onCommit(...)
-@Bean
-VardeConfigurer vardeTopics() {
-    return builder -> builder.topic(ORDERS, TopicOptions.builder()
-        .ordering(Ordering.SINGULAR)
-        .concurrency(4)
-        .batchSize(10)
-        .build(), task -> {
-            // External calls happen with NO DB connection held
-            task.onCommit(conn -> markOrderFulfilled(conn, task.payload().orderId()));
-            return Decision.success();
-        });
+    varde.push(OrdersHandler.class, order.orderId(), order);
 }
 ```
 
+Handlers that use default or YAML-configured options only need to implement `handle(...)` (all handler interfaces are
+`@FunctionalInterface`s). For cross-service producer/consumer splits where the producer does not depend on the handler
+class, declare a shared marker interface `interface OrdersTopic extends TopicSpec<OrderPlaced> {}` (with optional
+`@VardeName("orders")`) and have the consumer implement `OrdersTopic, TopicHandler<OrderPlaced>`.
+
+The derived name is what Postgres stores, so renaming a handler class without `@VardeName` starts a new topic and
+leaves queued tasks on the old one. Put `@VardeName` on anything you run in production. Handlers are registered before
+`varde.start()`, which freezes the set of topics, feeds and workflows; registering later throws.
+
 `concurrency` caps how many handlers of a topic run at once on a node. `batchSize` caps how many tasks one claim
-takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `BatchHandler`, `concurrency` is the
+takes; a claimed batch runs in parallel and never exceeds `concurrency`. For a `BatchTopicHandler`, `concurrency` is the
 number of batches in flight. Pushes through `varde.on(connection)` on a non-auto-commit connection wake workers only
 after you call `afterCommit()` on the returned pusher; otherwise they wait for the next poll.
 
@@ -76,7 +87,7 @@ including ones waiting to retry, are left alone. It returns how many tasks it ca
 @Transactional
 public void cancelOrder(long orderId) {
     orders.markCancelled(orderId);
-    varde.cancelPending(SHIPMENTS, "order-" + orderId); // rolls back with the order update
+    varde.cancelPending(ShipmentsHandler.class, "order-" + orderId); // rolls back with the order update
 }
 ```
 
@@ -92,57 +103,109 @@ are staged in memory and inserted inside the task's completion transaction only 
 on every node as soon as the completion commits, and delayed children wake the housekeeper.
 
 ```java
-builder.topic(ORDERS, options, task -> {
-    task.onCommit(conn -> markOrderPaid(conn, task.payload().orderId()));
-    task.push(TaskDraft.of(SHIPMENTS, task.identifier(), new Ship(task.payload().orderId())));
-    task.coalesce(CUSTOMER_STATS, task.payload().customerId(), null);
-    return Decision.success();
-});
+@Component
+public class OrdersHandler implements TopicHandler<OrderPlaced> {
+    private final Varde varde;
+
+    public OrdersHandler(Varde varde) { this.varde = varde; }
+
+    @Override
+    public Decision handle(Task<OrderPlaced> task) {
+        task.onCommit(conn -> markOrderPaid(conn, task.payload().orderId()));
+        // Automatically staged onto the current task via TopicScope — commits atomically with lineage!
+        varde.push(ShipmentsHandler.class, task.identifier(), new Ship(task.payload().orderId()));
+        varde.coalesce(CustomerStatsHandler.class, task.payload().customerId());
+        return Decision.success();
+    }
+}
 ```
 
 Topic settings persisted in `varde.topic` (ordering, retry policy, and retention)
 are guarded by `TopicOptions.Builder.settingsVersion(int)` (default `0`). Bump `settingsVersion` when changing stored
 settings: newer nodes upgrade the row, conflicting nodes at the same version fail startup fast, and older nodes
 restarting during a rolling deploy leave the row intact while reporting `DEGRADED` in `health()` with every differing
-field. Producer-only services can register `builder.producerTopic(ORDERS)` (without `TopicOptions`) to stay non-owning
-and never overwrite consumer settings or report config drift.
+field. Producer-only services can register `builder.producerTopic(OrdersTopic.class)` (without `TopicOptions`) to stay
+non-owning and never overwrite consumer settings or report config drift.
+
+## Pipelines
+
+When a handler is really a few steps, and some of them should run once for the whole batch, implement
+`PipelineHandler<T>`. Each step gets what the one before it returned, so the compiler checks the chain:
+
+```java
+@Component
+public class OrdersHandler implements PipelineHandler<Order> {
+    record WithCustomer(Order order, Customer customer) {}
+    record Scored(Order order, Customer customer, Score score) {}
+
+    // ... constructor injection, configure(...) and @VardeName work as in any handler
+
+    @Override
+    public Pipeline<Order> pipeline(Stage<Order, Order> start) {
+        return start
+            .check((task, order) -> order.cents() > 0 ? Decision.success() : Decision.filtered("empty order"))
+            .fetchAll(Order::customerId, customers::findAll,               // one lookup per batch
+                WithCustomer::new, Decision.filtered("no customer"))
+            .then((task, x) -> new Scored(x.order(), x.customer(), scorer.score(x.order())))
+            .sendAtEnd(AuditSender.class, (task, x) -> new AuditEvent(task.idempotencyKey(), x.score()))
+            .finish((task, x) -> {
+                task.onCommit(conn -> save(conn, x));
+                return Decision.success();
+            });
+    }
+}
+```
+
+| Step | What it does |
+|---|---|
+| `check` | Continues on `Decision.success()`; any other decision is final for that task |
+| `then` | Turns the current value into the next one |
+| `fetchAll` | Loads something by key with one call for the batch; tasks whose key is missing get the decision you give |
+| `parallel` | Makes two calls for a task at the same time and combines the results |
+| `batch` | Makes one call for all tasks still active and returns one result per task, in order |
+| `sendAtEnd` | Hands a message to a [`BatchSender`](#batch-contexts), sent in one call once the batch is decided |
+| `finish` | Returns the final decision |
+
+- **Failures stay small.** An exception in `check`, `then`, `parallel` or `finish` retries that task only. An exception
+  in `fetchAll` or `batch` retries the tasks still active.
+- **`concurrency` counts batches**, as for a `BatchTopicHandler`. Within a batch, per-task steps run one task at a time;
+  raise `concurrency` or use `batch` when a step waits on a slow service.
+- **Not durable between steps.** A retry starts from the first step. Use a [workflow](#durable-workflows-varde-flow) when
+  finished steps must not run again.
+- **Testing.** `Pipeline.of(new OrdersHandler(...)).handle(List.of(TestTask.of("order-1", order)))` runs the steps without
+  a database.
 
 ## Batch Contexts
 
-A `BatchContext` is created once per claimed batch for matching `TaskHandler` or `BatchHandler` topics, exposed via
+A `BatchContext` is created once per claimed batch, whatever the kind of handler, exposed via
 `task.context(Type.class)`, and flushed via `apply(tasks, decisions)` before Varde commits the batch. Use it for
-shared per-batch lookup caches or staged writes that send one batched HTTP/DB call at the end of the batch for every
-task that returned `Decision.success()`:
+lookups shared by a batch, or to collect work and send it in one call at the end.
+
+For the second case, extend `BatchSender<M>`. Any handler can add messages while it runs, and `send` gets those of the
+tasks that ended in `Decision.success()`:
 
 ```java
-final class AuditBatchContext implements AuditConsumer, BatchContext {
-    private final Map<Long, String> staged = new ConcurrentHashMap<>();
+public final class AuditSender extends BatchSender<AuditEvent> {
     private final AuditClient client;
 
-    AuditBatchContext(AuditClient client) { this.client = client; }
+    public AuditSender(AuditClient client) { this.client = client; }
 
     @Override
-    public void record(Task<?> task, String event) { staged.put(task.id(), event); }
-
-    @Override
-    public Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) {
-        List<String> events = BatchContext.succeeded(tasks, decisions).stream()
-            .map(t -> staged.get(t.id())).filter(Objects::nonNull).toList();
-        if (!events.isEmpty()) {
-            client.sendBatch(events);
-        }
-        return Map.of();
-    }
+    protected void send(List<AuditEvent> events) { client.sendAll(events); }
 }
 
 // Register on Varde.Builder (or expose as a Spring @Bean with varde-spring-boot-starter)
-builder.batchContext(BatchContextRegistration.of(AuditConsumer.class, (topic, tasks) -> new AuditBatchContext(client)))
-       .topic(ORDERS, TopicOptions.builder().batchSize(50).build(), task -> {
-           task.context(AuditConsumer.class).record(task, "order:" + task.identifier());
-           return Decision.success();
-       });
+builder.batchContext(BatchContextRegistration.of(AuditSender.class, (topic, tasks) -> new AuditSender(client)));
+
+// In a TopicHandler or BatchTopicHandler; a pipeline uses .sendAtEnd(AuditSender.class, ...)
+task.context(AuditSender.class).add(task, new AuditEvent(task.idempotencyKey(), score));
 ```
 
+`send` runs before the tasks commit. If it throws, the tasks with messages retry; if the commit fails after it returned,
+they run and send again. Messages are therefore sent at least once, so include something the receiver can deduplicate
+on. When a message must go out only if the task commits, `task.push(...)` it to a topic of its own instead.
+
+For anything else, implement `BatchContext` directly: `apply(tasks, decisions)` sees every decision and may change them.
 Use `BatchContextRegistration.of(Producer.class, Consumer.class, factory)` to expose one context under two interfaces,
 or `BatchContextRegistration.builder(name, factory).bind(...).topics(...).build()` to scope it to specific topics.
 For JDBC batch writes that must commit in Varde's completion transaction, override `onCommit(List<? extends Task<?>> succeeded)`
@@ -167,22 +230,28 @@ varde:
 ```
 
 Define your own `KeyWrapper` bean to keep KEKs in a KMS or Vault (the key store is still built from it), or your
-own `KeyProvider` or `VardeCrypto` to replace the rest. Encrypted topics are registered on the wire topic, with
-either a single-task handler or any batch handler, including a `Pipeline` written for the plaintext payload:
+own `KeyProvider` or `VardeCrypto` to replace the rest. Encryption is explicitly **opt-in**: implement
+`EncryptedTopicHandler<T>` (or `EncryptedBatchTopicHandler<T>`) on topics carrying personal data, leaving normal
+`TopicHandler<T>` topics readable in Postgres:
 
 ```java
-@Bean
-VardeConfigurer customerTopics(VardeCrypto crypto, Pipeline<Application> assess) {
-    return b -> b
-        .topic(VardeCrypto.wireTopic(NOTICES), options, crypto.decryptingHandler(NOTICES, task -> {
-            mailer.send(task.sensitiveHeaders().get("email"), task.payload());
-            return Decision.success();
-        }))
-        .topicBatch(VardeCrypto.wireTopic(APPLICATIONS), options, crypto.decryptingBatchHandler(APPLICATIONS, assess));
+@Component
+public class NoticesHandler implements EncryptedTopicHandler<Notice> {
+    @Override
+    public Decision handle(VardeCrypto.DecryptedTask<Notice> task) {
+        mailer.send(task.sensitiveHeaders().get("email"), task.payload());
+        return Decision.success();
+    }
 }
 
-varde.push(crypto.encryptDraft(APPLICATIONS, subjectId, rawIdentifier, application, Map.of("email", email)));
+// Push encrypted tasks via VardeCrypto:
+crypto.push(varde, NoticesHandler.class, subjectId, rawIdentifier, notice, Map.of("email", email));
+// Plain Java registration (Spring Boot auto-discovers EncryptedTopicHandler beans when VardeCrypto is configured):
+builder.internalTopic(crypto.wrap(new NoticesHandler()));
 ```
+
+An encrypted topic is a `TopicSpec<byte[]>` to the rest of Varde, so `varde.push(NoticesHandler.class, id, notice)`
+does not compile: plaintext only gets in through `VardeCrypto`.
 
 Inside a batch handler, `VardeCrypto.decrypted(task)` gives a step the subject, raw identifier, and sensitive headers.
 
@@ -199,22 +268,37 @@ The wrappers decide tasks so that nothing written back to Postgres can carry per
 
 `varde-feed` reads external streams and queues into Varde with Postgres-backed cursors (`varde.feed`,
 `varde.feed_partition`, `varde.feed_replay`, `varde.feed_history`, `varde.feed_seen_key`), per-partition `SINGULAR`
-polling, fast in-memory `.filter(...)`, persistent cross-page `.deduplicateBy(...)`, atomic direct DB writes
-(`.onEntry` / `.onPage`), task routing (`.to(...)`), pause/resume with reason/actor metadata, start-paused creation
-(`.startPaused(Boolean)` or `VardeFeeds.Builder.startNewFeedsPaused(boolean)`), cursor seeks, read-only peeking
-(`peekBeginning`, `peekAt`, `peekBackward`, `peekCurrent`), synthetic `publish(...)`, and bounded range replays.
-Cursor-backed feeds support `FeedDirection.FORWARD`, `FORWARD_ONCE`, `BACKWARD`, and `BACKWARD_THEN_FORWARD` (via
-`ReverseCursorSource`), plus `.stopWhen(...)` and manual `complete(...)` / `resetAndRestart(...)`:
+polling, fast in-memory `accept(entry)` filtering, persistent cross-page `dedupKey(entry)` deduplication, atomic direct
+DB writes (`ctx.connection()`) and task dispatching (`ctx.push(...)` / `ctx.draft(...)`) inside `onEntry` / `onPage`,
+pause/resume with reason/actor metadata, start-paused creation, cursor seeks, read-only peeking (`peekBeginning`,
+`peekAt`, `peekBackward`, `peekCurrent`), synthetic `publish(...)`, and bounded range replays. Cursor-backed feeds
+support `FeedDirection.FORWARD`, `FORWARD_ONCE`, `BACKWARD`, and `BACKWARD_THEN_FORWARD` (via `ReverseCursorSource`),
+plus `stopWhen(entry)` and manual `complete(...)` / `resetAndRestart(...)`:
 
 ```java
-VardeFeeds feeds = VardeFeeds.of(
-    Feed.of("releases", WebFeeds.atom("https://example.com/releases.atom"))
-        .filter(item -> item.title() != null)
-        .to(RELEASES, FeedItem::id, FeedItem::title));
+@Component
+public class ReleasesFeed implements FeedHandler<FeedItem> {
+    @Override
+    public FeedSource source() {
+        return WebFeeds.atom("https://example.com/releases.atom");
+    }
 
+    @Override
+    public boolean accept(FeedItem item) {
+        return item.title() != null;
+    }
+
+    @Override
+    public void onEntry(FeedItem item, FeedContext ctx) {
+        ctx.draft(ReleasesHandler.class, item.id(), item.title()).dedupKey(item.id()).push();
+    }
+}
+
+// Plain Java (Spring Boot auto-discovers FeedHandler beans automatically):
+VardeFeeds feeds = VardeFeeds.of(new ReleasesFeed());
 Varde varde = Varde.builder(dataSource)
     .configure(feeds)
-    .topic(RELEASES, TopicOptions.defaults(), handler)
+    .handler(new ReleasesHandler())
     .build();
 ```
 
@@ -223,36 +307,6 @@ poison deliveries by default with operator `skipFailing(...)`), or `LiveSource`.
 `varde-feed-web` (Atom, RSS, JSON Feed, JSON-Seq, NDJSON, SSE, HTTP API), `varde-feed-kafka`, `varde-feed-rabbitmq`,
 `varde-feed-sqs`, or `SqlFeeds` in `varde-feed` itself; use `varde-feed-test` for in-memory sources and TCKs.
 
-## Checkpointed Tasks (`varde-flow`)
-
-`varde-flow` makes a multi-step handler resumable. Each step's result is stored in `varde.flow_checkpoint`; when the
-task runs again (a retry, another node after a lease loss, or a revived dead letter) completed steps return their
-stored result instead of running, and the checkpoints are deleted in the task's success transaction:
-
-```java
-VardeFlows flows = VardeFlows.builder().build();
-
-Varde varde = Varde.builder(dataSource)
-    .codecs(new JacksonPayloadCodecs(mapper))   // checkpoint values use the engine's codecs
-    .configure(flows)
-    .topic(INVOICES, TopicOptions.defaults(), flows.checkpointed((task, cp) -> {
-        byte[] pdf = cp.use(renderer).render(task.payload().id());          // step "PdfRenderer.render"
-        List<Line> lines = cp.use(catalog).lines(task.payload().id());      // generic return type kept
-        String url = cp.call("upload", key -> s3.put(task.identifier(), pdf, key));
-        cp.use(mailer).sendInvoice(task.payload().email(), url);
-        return Decision.success();
-    }))
-    .build();
-```
-
-Steps get a deterministic idempotency key (`<topic>:<taskId>:<seq>`, also `Flow.currentIdempotencyKey()` inside a
-proxied call) for external APIs. Renamed or reordered steps dead-letter the task with a `CheckpointException` rather
-than replay the wrong result; `typeAlias(oldClassName, NewClass.class)` keeps renamed classes replayable; a non-empty
-raw `List`/`Map`/`Optional` from a lambda step needs a `TypeRef`. Checkpointed tasks add no topics, threads or
-`LISTEN` connections. With `varde-crypto`, wrap the handler in `crypto.decryptingTaskHandler(...)` and seal checkpoints
-under the task's subject with `VardeFlows.builder().checkpointCodecs((task, codecs) -> crypto.sealingCodecs(
-VardeCrypto.decrypted(task).subjectId(), "flow_checkpoint:" + task.id()))`.
-
 ## Durable Workflows (`varde-flow`)
 
 A workflow is plain Java that survives restarts, retries and long waits. Each run executes in activations: the code
@@ -260,26 +314,36 @@ runs from the start every time, and every `Flow` call that completed before (ste
 timers) returns its recorded result from the run's journal (`varde.flow_event`) instead of running again.
 
 ```java
-static final WorkflowRef<OrderRequest, Receipt> ORDERS =
-    WorkflowRef.of("order-fulfillment", OrderRequest.class, Receipt.class);
-static final StateKey<String> STAGE = StateKey.of("stage", String.class);
+record Stage(String status) {}
 
-VardeFlows flows = VardeFlows.builder()
-    .workflow(ORDERS, (flow, req) -> {
-        flow.publish(STAGE, "CHARGING");
+@Component
+public class OrderFulfillmentWorkflow implements WorkflowHandler<OrderRequest, Receipt> {
+    private final Payments payments;
+    private final OrderRepo orders;
+
+    public OrderFulfillmentWorkflow(Payments payments, OrderRepo orders) {
+        this.payments = payments;
+        this.orders = orders;
+    }
+
+    @Override
+    public Receipt run(Flow flow, OrderRequest req) throws Exception {
+        flow.publish(new Stage("CHARGING"));
         Charge charge = flow.use(payments).charge(req.customerId(), req.totalCents()); // step "Payments.charge"
         flow.sleep(Duration.ofHours(1));                                                // parks; no thread held
         Receipt receipt = flow.transact("mark-paid", conn -> orders.markPaid(conn, req.orderId(), charge.id()));
-        flow.publish(STAGE, "DONE");
+        flow.publish(new Stage("DONE"));
         return receipt;
-    })
-    .build();
+    }
+}
 
+// Plain Java (Spring Boot auto-discovers WorkflowHandler beans automatically):
+VardeFlows flows = VardeFlows.of(new OrderFulfillmentWorkflow(payments, orders));
 Varde varde = Varde.builder(dataSource).codecs(jacksonCodecs).configure(flows).build();
 varde.start();
 
-RunHandle<Receipt> run = flows.start(ORDERS, "order-42", request); // joins @Transactional if there is one
-run.query(STAGE);                       // Optional[CHARGING]
+RunHandle<Receipt> run = flows.start(OrderFulfillmentWorkflow.class, "order-42", request); // joins @Transactional
+run.query(Stage.class);                                                                    // Optional[Stage[CHARGING]]
 Receipt receipt = run.await(Duration.ofMinutes(5));
 ```
 
@@ -294,12 +358,12 @@ Receipt receipt = run.await(Duration.ofMinutes(5));
 - **Failures retry, then fail the run.** When the workflow throws, the activation is retried with
   `WorkflowOptions.retryPolicy` (replaying completed steps) until it fails `maxAttempts` times in a row without
   recording progress; the run then ends `FAILED` and `await` throws `FlowFailedException`.
-- **Signals and waits.** `flows.signal(runId, APPROVAL, approval, webhookEventId)` (or `run.signal(...)`) stores
-  the signal in the run's inbox and wakes it in the caller's transaction; a repeated deduplication key is dropped.
-  The workflow takes signals in arrival order with `flow.await(APPROVAL)`, `flow.await(APPROVAL, timeout)`, or
-  `flow.awaitAny(Wait.signal(APPROVAL), Wait.signalWhere(AMOUNT, a -> a > 100), Wait.timer(Duration.ofHours(24)))`,
-  which returns a sealed `WaitResult` (`Signalled` or `TimedOut`) for pattern matching. A waiting run holds no thread,
-  connection or queued task unless its wait has a timeout; a signal makes it due at once.
+- **Signals and waits.** Signals are plain record/class types (resolved via `@VardeName` or kebab-case class name):
+  `flows.signal(runId, Approval.class, approval, webhookEventId)` (or `run.signal(approval)`) stores the signal in the
+  run's inbox and wakes it in the caller's transaction; a repeated deduplication key is dropped. The workflow takes
+  signals in arrival order with `flow.await(Approval.class)`, `flow.await(Approval.class, timeout)`, or
+  `flow.awaitAny(Wait.signal(Approval.class), Wait.signalWhere(Amount.class, a -> a.cents() > 100), Wait.timer(Duration.ofHours(24)))`,
+  which returns a sealed `WaitResult` (`Signalled`, `TimedOut`, or `ChildFinished`) for pattern matching.
 - **One run per business key.** `KeyUniqueness.FOREVER` (default), `WHILE_OPEN` or `forDuration(window)`; a duplicate
   start returns the existing run with `created() == false`.
 - **Testing.** `FlowTester.of(flows, ext.tester())` drives runs on `varde-junit`'s movable clock: `drive`, `runToEnd`
@@ -326,7 +390,7 @@ does not process the topic (a separate admin service or UI pod).
 | Dry-run bulk actions | `count(SelectorScope, Selector)` (total matching rows), `preview(SelectorScope, Selector)` (up to `limit` matching `TaskSummary` rows) |
 | Live rate limits | `setRateLimit(topic, permits, per, burst[, updatedBy, expectedRevision])`, `clearRateLimit(topic[, expectedRevision])`, `rateLimits()` (persisted in `varde.topic_rate_limit`, synced by `RateLimit.builder().syncFromDatabase(...)`) |
 | Unstick work | `runNow` (scheduled -> ready), `reviveDeadLetters`, `reviveWithPayload` (codec-validated edit), `replay` (re-run a finished task), `resumeSuspended` (suspended -> ready) |
-| Park work | `suspend` (ready/scheduled -> suspended, or from a handler via `Decision.suspend(reason)` or enqueue via `TaskDraft.Builder.suspended(reason)`), `pushManual` (enqueue raw payloads/headers directly) |
+| Park work | `suspend` (ready/scheduled -> suspended, or from a handler via `Decision.suspend(reason)` or enqueue via `TaskDraft.Builder.suspended(reason)`), `pushRaw` (enqueue raw payloads/headers directly) |
 | Move work | `reschedule(runAt)` (ready/scheduled tasks; never active ones), `reprioritize(priority)` (`FIFO` topics only) |
 | Remove work | `cancel` (ready/scheduled/suspended tasks finish as `CANCELLED`; active tasks get a cancel request), `discardDeadLetters` |
 | Stop a topic | `pause(topic[, reason, pausedBy])` / `resume` (cluster-wide; queued tasks keep their place; new topics can also start paused via `TopicOptions.Builder.startPaused` or `Varde.Builder.startNewTopicsPaused`) |
@@ -342,16 +406,16 @@ in a loop without scripting task ids:
 
 ```java
 // A bad deploy dead-lettered 50k tasks with the same error: revive them 1,000 at a time
-Selector failed = Selector.builder(ORDERS).errorContains("NoSuchMethodError").limit(1_000).build();
+Selector failed = Selector.builder(OrdersHandler.class).errorContains("NoSuchMethodError").limit(1_000).build();
 while (admin.reviveDeadLetters(failed) > 0) { }
 
 // Downstream outage: push every queued task for the topic out by 30 minutes (compute runAt once)
 Instant runAt = Instant.now().plus(Duration.ofMinutes(30));
-Selector queued = Selector.builder(ORDERS).limit(1_000).build();
+Selector queued = Selector.builder(OrdersHandler.class).limit(1_000).build();
 while (admin.reschedule(queued, runAt) > 0) { }
 
 // Cancel one customer's queued work
-while (admin.cancel(Selector.builder(ORDERS).identifier("customer-42").limit(1_000).build()) > 0) { }
+while (admin.cancel(Selector.builder(OrdersHandler.class).identifier("customer-42").limit(1_000).build()) > 0) { }
 ```
 
 An operation rejects filters that do not apply to it (for example `errorContains` on `cancel`), and rows it has
@@ -401,8 +465,8 @@ These are deliberate choices, not omissions:
   cancelled, expired, discarded) keeps its `task_outcome` row. By default, `SUCCEEDED` outcomes are not written
   (`Duration.ZERO`) so the high-volume happy path pays zero outcome-table writes, while non-success outcomes are kept
   for 7 days. Override globally via `Varde.Builder.defaultRetention(Retention)` or per topic. Dead letters stay until
-  revived or discarded unless `Retention.withDeadLetters(...)` gives them an expiry. Partitions are shared and dropped
-  at the longest outcome retention of any topic, and shorter retentions are deleted row by row.
+  revived or discarded unless `Retention.withDeadLetters(...)` gives them an expiry. Housekeeping
+  deletes expired rows.
 - **Runtime floor.** Java 25 LTS, Spring Boot 4, Jackson 3, and Postgres 17+. Older JVMs, Jackson 2, and Postgres
   15/16 are not tested.
 - **Ordering and insertion modes.** `FIFO` and 64-shard `SINGULAR` are the orderings in
@@ -412,7 +476,7 @@ These are deliberate choices, not omissions:
   `SINGULAR` topics). Topic-level traffic controls are built on top via the JVM `TopicExtension` API (`ClaimGate`,
   `TaskInterceptor`, `BatchInterceptor`) without modifying SQL claiming. `varde-resilience` ships two:
   - `RateLimit` (`varde-resilience`) is a token bucket in front of the claim, so tasks over the rate stay queued
-    instead of being claimed and held: `RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EMAILS).build()`.
+    instead of being claimed and held: `RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EmailsHandler.class).build()`.
     Add `.shared()` to put several topics on one bucket. `limit.update(200, Duration.ofSeconds(1))` changes the rate
     at runtime on the node it's called on, for example from your configuration's change listener. Call it on every
     node.
@@ -424,7 +488,7 @@ These are deliberate choices, not omissions:
       that processes tasks does, even if it doesn't process the limited topics; in that case the cluster runs
       below the rate.
   - `CircuitBreaker` (`varde-resilience`) stops claiming while a downstream system fails, then probes with one task:
-    `CircuitBreaker.builder().topics(PAYMENTS).failureThreshold(5).openDuration(Duration.ofSeconds(30))
+    `CircuitBreaker.builder().topics(PaymentsHandler.class).failureThreshold(5).openDuration(Duration.ofSeconds(30))
     .failureWhen(e -> e instanceof IOException).build()`. Each node opens its breaker on its own, after the
     threshold of failures it sees itself. Its state shows in `health().extensionDiagnostics()`.
 
@@ -439,12 +503,12 @@ embedded Postgres 17 database (cloned from a pre-migrated template in millisecon
 
 ```java
 @RegisterExtension
-final VardeExtension ext = VardeExtension.create().configure(b -> b.topic(ORDERS, options, handler));
+final VardeExtension ext = VardeExtension.create().configure(b -> b.handler(new OrdersHandler()));
 
 @Test
 void fulfils() {
-    ext.varde().push(TaskDraft.of(ORDERS, "order-42", order));
-    ext.tester().drain(ORDERS);
+    ext.varde().push(OrdersHandler.class, "order-42", order);
+    ext.tester().drain(OrdersHandler.class);
 }
 ```
 
@@ -464,14 +528,14 @@ class OrderFlowTest {
     @Test
     void committedOrderIsFulfilled() {
         orders.placeOrder("ord-42");
-        varde.assertPushed(Topics.ORDER_FULFILLMENT, 1);
-        varde.drain(Topics.ORDER_FULFILLMENT);   // runs until nothing runnable is left, no polling loops
+        varde.assertPushed(OrderFulfillmentHandler.class, 1);
+        varde.drain(OrderFulfillmentHandler.class);   // runs until nothing runnable is left, no polling loops
     }
 
     @Test
     void hourlyDigestFires() {
         varde.advanceClock(Duration.ofHours(1)); // also fires due varde-recurring schedules
-        varde.drain(Topics.ORDER_DIGEST);
+        varde.drain(OrderDigestHandler.class);
     }
 }
 ```
@@ -516,11 +580,11 @@ final VardeExtension ext = VardeExtension.create().manualProcessing().configure(
 ```
 
 ```java
-varde.push(TaskDraft.of(ORDERS, "o-1", order));
-assertThat(admin.stats(ORDERS).ready()).isEqualTo(1);    // nothing can have claimed it
-tester.drain(ORDERS);                                    // runs ORDERS only
-assertThat(admin.stats(SHIPMENTS).ready()).isEqualTo(1); // the downstream push is still queued
-tester.drain(SHIPMENTS);
+varde.push(OrdersHandler.class, "o-1", order);
+assertThat(admin.stats(OrdersHandler.class).ready()).isEqualTo(1);    // nothing can have claimed it
+tester.drain(OrdersHandler.class);                                    // runs ORDERS only
+assertThat(admin.stats(ShipmentsHandler.class).ready()).isEqualTo(1); // the downstream push is still queued
+tester.drain(ShipmentsHandler.class);
 ```
 
 Pushes, admin actions and housekeeping still run, so delayed tasks whose real time has passed still become ready;
@@ -553,7 +617,10 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys propagated across task hops via `system_meta` (headers stay untouched) |
 | `varde.processing.enabled` | `true` | Set `false` for push-only pods (no local workers or `LISTEN` connection) |
 | `varde.processing.include` / `exclude` | `[]` | Topic names or `*` globs processed by this deployment (`exclude` wins; unmatched fails fast) |
+| `varde.defaults.*` | unset | Global topic option defaults applied before each handler's `configure(...)` hook |
 | `varde.topics.<name>.*` | unset | Per-topic overrides (`concurrency`, `batch-size`, `ordering`, `poll-interval`, `listening-poll-interval`, `batch-deadline`, `retry.*`, `retention.*`; unknown topic fails fast) |
+| `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*` | unset | Global feed defaults and per-feed overrides (`page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`; unknown feed fails fast) |
+| `varde.flow.defaults.*` / `varde.flow.workflows.<name>.*` | unset | Global workflow defaults and per-workflow overrides (`concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `retry.*`; unknown workflow fails fast) |
 | `varde.admin.enabled` | `false` | Expose `VardeAdminController` on the app's own Spring MVC container (inherits app security) |
 | `varde.admin.path` | `/varde/admin` | Base path for `VardeAdminController` (Actuator endpoint `/actuator/varde` is also registered when `spring-boot-actuator` is present) |
 | `varde.metrics.queue-gauges-enabled` | `true` | Expose cached per-topic queue depth and `oldest.ready`/`oldest.failing` gauges |
@@ -613,8 +680,8 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
-- `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, fast in-memory `.filter(...)`, atomic direct DB writers (`.onEntry` / `.onPage`), task routing (`.to(...)`), Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
-- `varde-flow` — Durable workflows: `Workflow` lambdas replayed from a fenced journal, with steps, `flow.use(service)` proxies, sagas/compensations, child workflows, parallel branches, exactly-once `transact`, durable timers, signals and composite waits, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
+- `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, `FeedHandler` beans with fast in-memory `accept(...)`, atomic DB writes and task pushes through `FeedContext` in `onEntry` / `onPage`, Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
+- `varde-flow` — Durable workflows: `WorkflowHandler` classes replayed from a fenced journal, with steps, `flow.use(service)` proxies, sagas/compensations, child workflows, parallel branches, exactly-once `transact`, durable timers, signals and composite waits, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).
 - `varde-bench` — End-to-end Postgres 17 benchmark harness (`FIFO`, 64-shard `SINGULAR`, `COALESCE`, WAL/task, and `LISTEN/NOTIFY` vs polling wake-up latency), plus a sustained-load mode that reports per-task database cost.

@@ -35,7 +35,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
@@ -51,7 +50,7 @@ final class TopicWorker<T> {
     private final VardeEngine engine;
     private final DecisionCommitter<T> committer;
     final short topicId;
-    final TopicRef<T> topicRef;
+    final String topicName;
     final TopicOptions options;
     final boolean synchronousCommit;
     final @Nullable TaskHandler<T> singleHandler;
@@ -88,7 +87,7 @@ final class TopicWorker<T> {
     TopicWorker(
         VardeEngine engine,
         short topicId,
-        TopicRef<T> topicRef,
+        String topicName,
         TopicOptions options,
         @Nullable TaskHandler<T> singleHandler,
         @Nullable BatchHandler<T> batchHandler,
@@ -99,7 +98,7 @@ final class TopicWorker<T> {
         this.engine = engine;
         this.committer = new DecisionCommitter<>(this, engine);
         this.topicId = topicId;
-        this.topicRef = topicRef;
+        this.topicName = topicName;
         this.options = options;
         this.synchronousCommit = options.synchronousCommit() != null
             ? options.synchronousCommit()
@@ -113,7 +112,7 @@ final class TopicWorker<T> {
             ? options.concurrency()
             : (options.concurrency() + options.batchSize() - 1) / options.batchSize();
         this.slotDeferredUntil = new AtomicReferenceArray<>(slotCount);
-        this.handlerThreads = Thread.ofVirtual().name("varde-" + topicRef.name() + "-task-", 0).factory();
+        this.handlerThreads = Thread.ofVirtual().name("varde-" + topicName + "-task-", 0).factory();
     }
 
     void start() {
@@ -198,7 +197,7 @@ final class TopicWorker<T> {
     }
 
     String topicName() {
-        return topicRef.name();
+        return topicName;
     }
 
     int inFlightCount() {
@@ -325,14 +324,14 @@ final class TopicWorker<T> {
             }
         } catch (RuntimeException e) {
             VardeEngine.log.debug("Failed to release {} prefetched row(s) on drain for topic {}: {}",
-                prefetched.size(), topicRef.name(), e.getMessage());
+                prefetched.size(), topicName, e.getMessage());
         } finally {
             untrackClaimed(prefetched);
         }
     }
 
     void workerLoop(int slot, int claimLimit) {
-        Thread.currentThread().setName("varde-" + topicRef.name() + "-" + slot);
+        Thread.currentThread().setName("varde-" + topicName + "-" + slot);
         List<PostgresProtocol.ClaimedRow> prefetched = List.of();
         try {
             while (!isStopping()) {
@@ -344,7 +343,7 @@ final class TopicWorker<T> {
                     long gateWakeSeen = gateWakeEpoch.get();
                     claimWindow.incrementAndGet();
                     inClaimWindow = true;
-                    if (workerPaused.get() || engine.isHeldForClaim(topicRef.name())) {
+                    if (workerPaused.get() || engine.isHeldForClaim(topicName)) {
                         slotDeferredUntil.set(slot, null);
                         if (!prefetched.isEmpty()) {
                             releasePrefetchedOnDrain(prefetched);
@@ -428,7 +427,7 @@ final class TopicWorker<T> {
                     if (isStopping()) {
                         return;
                     }
-                    VardeEngine.log.warn("Worker loop error on topic {}: {}", topicRef.name(), t.getMessage());
+                    VardeEngine.log.warn("Worker loop error on topic {}: {}", topicName, t.getMessage());
                     EngineSupport.sleepQuietly(Math.min(options.pollInterval().toMillis(), 500L));
                 }
             }
@@ -549,7 +548,7 @@ final class TopicWorker<T> {
                 if (EngineSupport.isFatalError(t)) {
                     throw (Error) t;
                 }
-                VardeEngine.log.warn("ClaimGate.afterClaim failed on topic {}: {}", topicRef.name(), t.getMessage());
+                VardeEngine.log.warn("ClaimGate.afterClaim failed on topic {}: {}", topicName, t.getMessage());
             }
         }
     }
@@ -562,7 +561,7 @@ final class TopicWorker<T> {
                 if (EngineSupport.isFatalError(t)) {
                     throw (Error) t;
                 }
-                VardeEngine.log.warn("ClaimGate.onBatchFinished failed on topic {}: {}", topicRef.name(), t.getMessage());
+                VardeEngine.log.warn("ClaimGate.onBatchFinished failed on topic {}: {}", topicName, t.getMessage());
             }
         }
     }
@@ -571,7 +570,7 @@ final class TopicWorker<T> {
         try {
             scope.onError(error);
         } catch (RuntimeException e) {
-            VardeEngine.log.warn("VardeObserver.Scope.onError failed on topic {}: {}", topicRef.name(), e.getMessage());
+            VardeEngine.log.warn("VardeObserver.Scope.onError failed on topic {}: {}", topicName, e.getMessage());
         }
     }
 
@@ -592,7 +591,7 @@ final class TopicWorker<T> {
 
             for (int i = 0; i < n; i++) {
                 PostgresProtocol.ClaimedRow row = rows.get(i);
-                Throwable injected = engine.injectedFailure(topicRef.name());
+                Throwable injected = engine.injectedFailure(topicName);
                 if (injected != null) {
                     // VardeTester.failNext: fail this execution as if the handler had thrown, without running it
                     decisions[i] = Decision.retry(injected);
@@ -601,7 +600,7 @@ final class TopicWorker<T> {
                 try {
                     T payload = row.payload() != null ? codec.decode(row.payload()) : null;
                     ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(
-                        engine, row, topicRef.name(), payload, batchDeadline, interruptOnCancel);
+                        engine, row, topicName, payload, batchDeadline, interruptOnCancel);
                     handleArr[i] = handle;
                     if (firstRunnableIdx < 0) {
                         firstRunnableIdx = i;
@@ -642,7 +641,7 @@ final class TopicWorker<T> {
                         try {
                             for (int c = 0; c < batchContexts.length; c++) {
                                 BatchContextRegistration<?> reg = batchContexts[c];
-                                BatchContext ctx = reg.create(topicRef.name(), contextTasks);
+                                BatchContext ctx = reg.create(topicName, contextTasks);
                                 activeContexts[c] = ctx;
                                 for (Class<?> type : reg.types()) {
                                     bound.put(type, ctx);
@@ -755,7 +754,7 @@ final class TopicWorker<T> {
                         for (ActiveTaskHandle<T> h : handles) {
                             h.attachThread(current);
                         }
-                        VardeObserver.Scope scope = engine.safeOpenBatchScope(topicRef.name(), handles);
+                        VardeObserver.Scope scope = engine.safeOpenBatchScope(topicName, handles);
                         try (scope) {
                             Map<Long, Decision> returned;
                             try {
@@ -964,7 +963,7 @@ final class TopicWorker<T> {
                     }
                 } else {
                     VardeEngine.log.warn("BatchContext '{}' close() failed on topic {}: {}",
-                        batchContexts[c].name(), topicRef.name(), t.getMessage());
+                        batchContexts[c].name(), topicName, t.getMessage());
                 }
             }
         }
@@ -1061,10 +1060,10 @@ final class TopicWorker<T> {
         Map<Long, TaskEvent.Run> runs = new LinkedHashMap<>(rows.size() * 2);
         for (PostgresProtocol.ClaimedRow row : rows) {
             runs.put(row.taskId(), new TaskEvent.Run(
-                topicRef.name(), row.taskId(), row.identifier(), row.claimToken(), row.failures(),
+                topicName, row.taskId(), row.identifier(), row.claimToken(), row.failures(),
                 row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), row.systemMeta()));
         }
-        engine.emit(new TaskEvent.Claimed(topicRef.name(), List.copyOf(runs.values())));
+        engine.emit(new TaskEvent.Claimed(topicName, List.copyOf(runs.values())));
         return runs;
     }
 

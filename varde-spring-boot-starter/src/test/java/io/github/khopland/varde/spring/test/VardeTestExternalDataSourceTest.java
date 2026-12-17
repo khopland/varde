@@ -6,14 +6,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTester;
-import io.github.khopland.varde.spring.VardeConfigurer;
 import io.github.khopland.varde.spring.VardeProperties;
 
 import org.junit.jupiter.api.Test;
@@ -33,8 +34,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 @VardeTest
 class VardeTestExternalDataSourceTest {
 
-    static final TopicRef<String> JOBS = TopicRef.of("vt-ext-jobs", String.class);
     static final List<String> HANDLED = new CopyOnWriteArrayList<>();
+
+    @VardeName("vt-ext-jobs")
+    static class JobsHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            HANDLED.add(String.valueOf(task.payload()));
+            return Decision.success();
+        }
+    }
 
     @Autowired ApplicationContext context;
     @Autowired DataSource dataSource;
@@ -52,8 +66,8 @@ class VardeTestExternalDataSourceTest {
 
     @Test
     void drainsDelayedWorkWithTheMovableClock() {
-        varde.push(TaskDraft.builder(JOBS, "j-1").payload("hello").delay(Duration.ofDays(1)).build());
-        assertThat(tester.drain(JOBS)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+        varde.push(TaskDraft.builder(JobsHandler.class, "j-1").payload("hello").delay(Duration.ofDays(1)).build());
+        assertThat(tester.drain(JobsHandler.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
         assertThat(HANDLED).contains("hello");
     }
 
@@ -71,13 +85,8 @@ class VardeTestExternalDataSourceTest {
         }
 
         @Bean
-        VardeConfigurer topics() {
-            return builder -> builder.topic(JOBS,
-                TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(),
-                task -> {
-                    HANDLED.add(String.valueOf(task.payload()));
-                    return Decision.success();
-                });
+        JobsHandler jobsHandler() {
+            return new JobsHandler();
         }
     }
 }

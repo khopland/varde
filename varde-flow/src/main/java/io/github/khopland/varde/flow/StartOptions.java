@@ -7,7 +7,7 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Per-start overrides for {@link VardeFlows#start(WorkflowRef, String, Object, StartOptions)}.
+ * Per-start overrides for {@link VardeFlows#start(Class, String, Object, StartOptions)}.
  *
  * @param keyUniqueness overrides the workflow's {@link WorkflowOptions#keyUniqueness()} for this run
  * @param delay         runs the first activation this long after the start commits

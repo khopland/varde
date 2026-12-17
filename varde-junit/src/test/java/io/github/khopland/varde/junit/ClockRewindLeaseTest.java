@@ -4,8 +4,9 @@ import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.junit.jupiter.api.Test;
@@ -19,11 +20,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ClockRewindLeaseTest {
 
-    private static final TopicRef<String> T = TopicRef.of("rewind-lease", String.class);
+    @VardeName("rewind-lease")
+    interface RewindLeaseTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1);
+        }
+    }
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().configure(b -> b.topic(T,
-        TopicOptions.builder().concurrency(1).batchSize(1).build(), _ -> Decision.success()));
+    final VardeExtension ext = VardeExtension.create().configure(b ->
+        b.handler((RewindLeaseTopic) _ -> Decision.success()));
 
     @Test
     void rewindingTheClockNeverFencesTheNodeUnderConcurrentHousekeeping() throws Exception {

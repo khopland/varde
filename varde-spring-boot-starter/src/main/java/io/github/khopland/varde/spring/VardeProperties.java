@@ -43,6 +43,7 @@ public class VardeProperties {
     private boolean dedicatedHeartbeatPool = true;
     private List<String> mdcHeaders = new ArrayList<>();
     private final Processing processing = new Processing();
+    private final TopicOverride defaults = new TopicOverride();
     private final Map<String, TopicOverride> topics = new LinkedHashMap<>();
     private final Metrics metrics = new Metrics();
     private final Ui ui = new Ui();
@@ -69,6 +70,10 @@ public class VardeProperties {
 
     public Processing getProcessing() {
         return processing;
+    }
+
+    public TopicOverride getDefaults() {
+        return defaults;
     }
 
     public Map<String, TopicOverride> getTopics() {
@@ -128,6 +133,8 @@ public class VardeProperties {
         private boolean enabled = true;
         private @Nullable Boolean migrateSchema;
         private Duration runPruneInterval = Duration.ofHours(1);
+        private final WorkflowOverride defaults = new WorkflowOverride();
+        private final Map<String, WorkflowOverride> workflows = new LinkedHashMap<>();
 
         public boolean isEnabled() {
             return enabled;
@@ -156,6 +163,77 @@ public class VardeProperties {
         public void setRunPruneInterval(Duration runPruneInterval) {
             this.runPruneInterval = runPruneInterval;
         }
+
+        public WorkflowOverride getDefaults() {
+            return defaults;
+        }
+
+        public Map<String, WorkflowOverride> getWorkflows() {
+            return workflows;
+        }
+    }
+
+    /** Per-workflow option overrides under {@code varde.flow.defaults.*} and {@code varde.flow.workflows.<name>.*}. */
+    public static final class WorkflowOverride {
+        private @Nullable Integer concurrency;
+        private @Nullable Duration activationDeadline;
+        private @Nullable Duration retention;
+        private @Nullable Integer version;
+        private @Nullable String keyUniqueness;
+        private @Nullable Duration keyUniquenessDuration;
+        private final RetryOverride retry = new RetryOverride();
+
+        public @Nullable Integer getConcurrency() {
+            return concurrency;
+        }
+
+        public void setConcurrency(@Nullable Integer concurrency) {
+            this.concurrency = concurrency;
+        }
+
+        public @Nullable Duration getActivationDeadline() {
+            return activationDeadline;
+        }
+
+        public void setActivationDeadline(@Nullable Duration activationDeadline) {
+            this.activationDeadline = activationDeadline;
+        }
+
+        public @Nullable Duration getRetention() {
+            return retention;
+        }
+
+        public void setRetention(@Nullable Duration retention) {
+            this.retention = retention;
+        }
+
+        public @Nullable Integer getVersion() {
+            return version;
+        }
+
+        public void setVersion(@Nullable Integer version) {
+            this.version = version;
+        }
+
+        public @Nullable String getKeyUniqueness() {
+            return keyUniqueness;
+        }
+
+        public void setKeyUniqueness(@Nullable String keyUniqueness) {
+            this.keyUniqueness = keyUniqueness;
+        }
+
+        public @Nullable Duration getKeyUniquenessDuration() {
+            return keyUniquenessDuration;
+        }
+
+        public void setKeyUniquenessDuration(@Nullable Duration keyUniquenessDuration) {
+            this.keyUniquenessDuration = keyUniquenessDuration;
+        }
+
+        public RetryOverride getRetry() {
+            return retry;
+        }
     }
 
     /** Configuration properties for {@code varde-feed} under {@code varde.feed.*}. */
@@ -165,6 +243,8 @@ public class VardeProperties {
         private @Nullable Boolean migrateSchema;
         private Duration keeperInterval = Duration.ofMinutes(1);
         private boolean startNewFeedsPaused = false;
+        private final FeedOverride defaults = new FeedOverride();
+        private final Map<String, FeedOverride> feeds = new LinkedHashMap<>();
 
         public boolean isEnabled() {
             return enabled;
@@ -208,6 +288,63 @@ public class VardeProperties {
 
         public void setStartNewFeedsPaused(boolean startNewFeedsPaused) {
             this.startNewFeedsPaused = startNewFeedsPaused;
+        }
+
+        public FeedOverride getDefaults() {
+            return defaults;
+        }
+
+        public Map<String, FeedOverride> getFeeds() {
+            return feeds;
+        }
+    }
+
+    /** Per-feed option overrides under {@code varde.feed.defaults.*} and {@code varde.feed.feeds.<name>.*}. */
+    public static final class FeedOverride {
+        private @Nullable Integer pageSize;
+        private @Nullable Duration pollInterval;
+        private @Nullable Integer concurrency;
+        private @Nullable String poisonPolicy;
+        private @Nullable Boolean startPaused;
+
+        public @Nullable Integer getPageSize() {
+            return pageSize;
+        }
+
+        public void setPageSize(@Nullable Integer pageSize) {
+            this.pageSize = pageSize;
+        }
+
+        public @Nullable Duration getPollInterval() {
+            return pollInterval;
+        }
+
+        public void setPollInterval(@Nullable Duration pollInterval) {
+            this.pollInterval = pollInterval;
+        }
+
+        public @Nullable Integer getConcurrency() {
+            return concurrency;
+        }
+
+        public void setConcurrency(@Nullable Integer concurrency) {
+            this.concurrency = concurrency;
+        }
+
+        public @Nullable String getPoisonPolicy() {
+            return poisonPolicy;
+        }
+
+        public void setPoisonPolicy(@Nullable String poisonPolicy) {
+            this.poisonPolicy = poisonPolicy;
+        }
+
+        public @Nullable Boolean getStartPaused() {
+            return startPaused;
+        }
+
+        public void setStartPaused(@Nullable Boolean startPaused) {
+            this.startPaused = startPaused;
         }
     }
 
@@ -340,6 +477,21 @@ public class VardeProperties {
             TopicOptions.Builder b = base.toBuilder()
                 .retryPolicy(retry.applyTo(base.retryPolicy()))
                 .retention(retention.applyTo(base.retention()));
+            applyFields(b);
+            return b.build();
+        }
+
+        void applyToBuilder(TopicOptions.Builder b) {
+            if (retry.hasAnyOverride()) {
+                b.retryPolicy(retry.applyTo(TopicOptions.defaults().retryPolicy()));
+            }
+            if (retention.hasAnyOverride()) {
+                b.retention(retention.applyTo(Retention.defaults()));
+            }
+            applyFields(b);
+        }
+
+        private void applyFields(TopicOptions.Builder b) {
             if (ordering != null) {
                 b.ordering(ordering);
             }
@@ -367,7 +519,6 @@ public class VardeProperties {
             if (startPaused != null) {
                 b.startPaused(startPaused);
             }
-            return b.build();
         }
     }
 
@@ -430,6 +581,11 @@ public class VardeProperties {
 
         public void setDeadLetters(@Nullable Duration deadLetters) {
             this.deadLetters = deadLetters;
+        }
+
+        boolean hasAnyOverride() {
+            return succeeded != null || filtered != null || cancelled != null
+                || expired != null || discarded != null || deadLetters != null;
         }
 
         Retention applyTo(Retention base) {
@@ -520,6 +676,11 @@ public class VardeProperties {
 
         public void setForever(@Nullable Boolean forever) {
             this.forever = forever;
+        }
+
+        boolean hasAnyOverride() {
+            return initialDelay != null || maxDelay != null || multiplier != null || jitter != null
+                || maxAttempts != null || budget != null || forever != null;
         }
 
         RetryPolicy applyTo(RetryPolicy base) {

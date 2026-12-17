@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -17,15 +18,18 @@ import tools.jackson.databind.json.JsonMapper;
 
 class WorkflowStepOptionsAndStartOrSignalTest {
 
-    private static final SignalRef<String> PING = SignalRef.of("ping", String.class);
-    private static final WorkflowRef<String, String> WF = WorkflowRef.of("step-opts", String.class, String.class);
+    record Ping(String message) {}
+
+    @VardeName("step-opts")
+    @FunctionalInterface
+    interface StepOptsWorkflow extends WorkflowHandler<String, String> {}
 
     private final AtomicReference<WorkflowHandler<String, String>> body =
         new AtomicReference<>((flow, in) -> in);
 
     private final VardeFlows flows = VardeFlows.builder()
-        .workflow(WF, WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            (flow, in) -> body.get().run(flow, in))
+        .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
+        .handler((StepOptsWorkflow) (flow, in) -> body.get().run(flow, in))
         .build();
 
     @RegisterExtension
@@ -56,7 +60,7 @@ class WorkflowStepOptionsAndStartOrSignalTest {
             return "ok:" + in;
         }));
 
-        RunHandle<String> run = flows.start(WF, "retry-1", "A");
+        RunHandle<String> run = flows.start(StepOptsWorkflow.class, "retry-1", "A");
         RunOutcome<String> outcome = tester.runToEnd(run);
 
         assertThat(outcome).isEqualTo(new RunOutcome.Completed<>("ok:A"));
@@ -84,7 +88,7 @@ class WorkflowStepOptionsAndStartOrSignalTest {
             return primary;
         });
 
-        String result = tester.crashAfterEachStep(WF, "catch-1", "X");
+        String result = tester.crashAfterEachStep(StepOptsWorkflow.class, "catch-1", "X");
         assertThat(result).isEqualTo("fallback:provider-1 down");
         // Even with crash-after-each-step, primary-provider ran ONCE and its failure replayed from the journal!
         assertThat(flakyRuns.get()).isEqualTo(1);
@@ -108,7 +112,7 @@ class WorkflowStepOptionsAndStartOrSignalTest {
             }
         });
 
-        RunHandle<String> run = flows.start(WF, "timeout-1", "T");
+        RunHandle<String> run = flows.start(StepOptsWorkflow.class, "timeout-1", "T");
         RunOutcome<String> outcome = tester.runToEnd(run);
 
         assertThat(outcome).isEqualTo(
@@ -118,18 +122,18 @@ class WorkflowStepOptionsAndStartOrSignalTest {
     @Test
     void startOrSignalCreatesRunAndDeliversSignalAtomicallyThenSignalsExistingRun() {
         body.set((flow, in) -> {
-            String first = flow.await(PING);
-            String second = flow.await(PING);
+            String first = flow.await(Ping.class).message();
+            String second = flow.await(Ping.class).message();
             return in + ":" + first + "+" + second;
         });
 
-        RunHandle<String> h1 = flows.startOrSignal(WF, "entity-1", "init", PING, "msg1");
+        RunHandle<String> h1 = flows.startOrSignal(StepOptsWorkflow.class, "entity-1", "init", new Ping("msg1"));
         assertThat(h1.created()).isTrue();
 
         tester.drive(h1);
         assertThat(flows.admin().run(h1.id()).orElseThrow().status()).isEqualTo(RunStatus.WAITING);
 
-        RunHandle<String> h2 = flows.startOrSignal(WF, "entity-1", "ignored", PING, "msg2");
+        RunHandle<String> h2 = flows.startOrSignal(StepOptsWorkflow.class, "entity-1", "ignored", Ping.class, new Ping("msg2"));
         assertThat(h2.created()).isFalse();
         assertThat(h2.id()).isEqualTo(h1.id());
 

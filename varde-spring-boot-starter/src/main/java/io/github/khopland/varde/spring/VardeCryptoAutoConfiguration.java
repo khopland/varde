@@ -6,6 +6,7 @@ import java.util.Map;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.crypto.EncryptedTopicSpec;
 import io.github.khopland.varde.crypto.KeyProvider;
 import io.github.khopland.varde.crypto.KeyWrapper;
 import io.github.khopland.varde.crypto.PostgresKeyStore;
@@ -118,6 +119,28 @@ public class VardeCryptoAutoConfiguration {
         // VardeCrypto appends PayloadCodecs.builtIn() itself, so String, byte[] and Void always resolve
         PayloadCodecs codecs = PayloadCodecs.chain(codecProviders.orderedStream().toList());
         return new VardeCrypto(keyProvider, codecs, crypto.getOnShredded());
+    }
+
+    /**
+     * Registers opt-in {@link EncryptedTopicSpec} handler beans on {@code Varde} via
+     * {@link VardeCrypto#wrap(EncryptedTopicSpec)}, failing fast if an encrypted handler bean is
+     * present without a configured {@link VardeCrypto} bean.
+     */
+    @Bean
+    public VardeTopicHandlerRegistrar vardeEncryptedTopicHandlerRegistrar(ObjectProvider<VardeCrypto> cryptoProvider) {
+        return (varde, spec) -> {
+            if (!(spec instanceof EncryptedTopicSpec<?> encrypted)) {
+                return false;
+            }
+            VardeCrypto crypto = cryptoProvider.getIfAvailable();
+            if (crypto == null) {
+                throw new IllegalStateException(
+                    "EncryptedTopicHandler bean " + spec.getClass().getName()
+                        + " requires a VardeCrypto bean (configure varde.crypto.keks / KeyProvider)");
+            }
+            varde.registerInternal(crypto.wrap(encrypted));
+            return true;
+        };
     }
 
     /** Names the property only: the message never carries the secret or the decoder's view of it. */

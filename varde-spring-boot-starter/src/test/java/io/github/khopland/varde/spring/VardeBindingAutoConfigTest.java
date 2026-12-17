@@ -1,50 +1,72 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
-import java.time.Year;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicFamily;
+import io.github.khopland.varde.KeyTopicHandler;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeBinding;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.crypto.EncryptedTopicHandler;
+import io.github.khopland.varde.crypto.VardeCrypto;
+import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.feed.Feed;
-import io.github.khopland.varde.feed.FeedHandle;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.varde.flow.Flow;
 import io.github.khopland.varde.flow.RunHandle;
 import io.github.khopland.varde.flow.VardeFlows;
-import io.github.khopland.varde.flow.Workflow;
+import io.github.khopland.varde.flow.VoidWorkflowHandler;
+import io.github.khopland.varde.flow.WorkflowHandler;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.annotation.DirtiesContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Verifies zero-circular-dependency Spring Boot wiring of v2 {@link Topic},
- * {@link TopicFamily}, {@link Workflow}, and {@link FeedHandle} handles via {@link VardeBinding}
- * beans auto-collected by {@link VardeLifecycle}.
+ * Verifies zero-circular-dependency Spring Boot auto-discovery for the Handler-Class SPI:
+ * {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, {@link FeedHandler},
+ * {@link WorkflowHandler}, {@link VoidWorkflowHandler}, YAML defaults/overrides across topics,
+ * feeds, and workflows, and fail-fast when an {@link EncryptedTopicHandler} bean exists without
+ * {@link VardeCrypto}.
  */
 @SpringBootTest(
     classes = VardeBindingAutoConfigTest.TestApp.class,
     properties = {
         "varde.heartbeat-interval=250ms",
-        "varde.node-lease=2s"
+        "varde.node-lease=2s",
+        "varde.defaults.concurrency=3",
+        "varde.defaults.poll-interval=25ms",
+        "varde.topics.audit-log.concurrency=1",
+        "varde.topics.audit-log.batch-size=4",
+        "varde.feed.defaults.poll-interval=30s",
+        "varde.feed.feeds.spring-items.page-size=15",
+        "varde.flow.defaults.retention=14d",
+        "varde.flow.workflows.spring-greet.concurrency=2"
     }
 )
 @VardeTest
@@ -52,76 +74,123 @@ import static org.assertj.core.api.Assertions.assertThat;
 class VardeBindingAutoConfigTest {
 
     @Autowired
+    Varde varde;
+
+    @Autowired
+    VardeFeeds feeds;
+
+    @Autowired
+    VardeFlows flows;
+
+    @Autowired
     FakeRepo repo;
 
     @Autowired
-    Topic<Void> skattekortTopic;
+    AuditLogHandler auditLogHandler;
 
     @Autowired
-    Topic<String> auditTopic;
+    BatchReportHandler batchReportHandler;
 
     @Autowired
-    TopicFamily<Year, Void> yearlyArchive;
-
-    @Autowired
-    Workflow<String, String> greetingWorkflow;
-
-    @Autowired
-    FeedHandle<String> itemsFeed;
+    SpringNotifyWorkflow notifyWorkflow;
 
     @Autowired
     VardeTester tester;
 
-    @Autowired
-    TestApp app;
-
     @Test
-    void wiresRepoTopicAndHandlerWithoutCircularDependencies() {
+    void autoDiscoversTopicKeyAndBatchHandlersWithoutCircularDependency() {
         repo.submitApplication("part-100");
-        tester.drain(skattekortTopic.ref());
-        tester.drain(auditTopic.ref());
+        tester.drain(SkattekortHandler.class);
+        tester.drain(AuditLogHandler.class);
 
         assertThat(repo.processed()).contains("part-100");
-        assertThat(app.auditEvents()).contains("part-100:done");
-        assertThat(app.lazyBindingMounted().get()).isTrue();
+        assertThat(auditLogHandler.events()).contains("part-100:done");
+
+        varde.push(TaskDraft.of(BatchReportHandler.class, "r1", "alpha"));
+        varde.push(TaskDraft.of(BatchReportHandler.class, "r2", "beta"));
+        tester.drain(BatchReportHandler.class);
+
+        assertThat(batchReportHandler.handled()).contains("alpha", "beta");
     }
 
     @Test
-    void wiresTopicFamilyAndSupportsRuntimeActivation() {
-        yearlyArchive.at(Year.of(2025)).push("doc-1");
-        tester.drain(yearlyArchive.ref(Year.of(2025)));
-        assertThat(app.archived()).contains("2025:doc-1");
+    void autoDiscoversFeedHandlerAndWorkflowHandlers() throws Exception {
+        RunHandle<String> greet = flows.start(SpringGreetWorkflow.class, "req-1", "world");
+        assertThat(greet.await(Duration.ofSeconds(10))).isEqualTo("hello world");
 
-        yearlyArchive.activate(Year.of(2026));
-        assertThat(yearlyArchive.activeKeys()).contains(Year.of(2025), Year.of(2026));
-        yearlyArchive.at(Year.of(2026)).push("doc-2");
-        tester.drain(yearlyArchive.ref(Year.of(2026)));
-        assertThat(app.archived()).contains("2026:doc-2");
-    }
+        RunHandle<Void> notify = flows.start(SpringNotifyWorkflow.class, "n-1", "ping");
+        notify.await(Duration.ofSeconds(10));
+        assertThat(notifyWorkflow.received()).contains("ping");
 
-    @Test
-    void wiresWorkflowAndFeedHandleBindingsCleanly() throws Exception {
-        RunHandle<String> run = greetingWorkflow.start("req-1", "world");
-        assertThat(run.await(Duration.ofSeconds(10))).isEqualTo("hello world");
-
-        assertThat(itemsFeed.isMounted()).isTrue();
-        itemsFeed.pollNow();
-        tester.drain(skattekortTopic);
-        tester.drain(auditTopic);
+        assertThat(feeds.isRegistered("spring-items")).isTrue();
+        // The feed already polled at startup, and the per-test reset may have removed what it pushed: start over
+        feeds.of(SpringItemsFeed.class).resetAndRestart();
+        tester.awaitIdle();
+        tester.drain(SkattekortHandler.class);
+        tester.drain(AuditLogHandler.class);
         assertThat(repo.processed()).contains("feed-item-1");
     }
 
-    /** Producer repository depending on a key-only {@link Topic} handle — zero dependency on handler beans. */
+    @Test
+    void appliesDefaultsAndPerTopicFeedAndWorkflowYamlOverrides() {
+        VardeEngine engine = (VardeEngine) varde;
+
+        // SkattekortHandler inherits global varde.defaults.*
+        TopicOptions skattekortOpts = engine.registeredTopicOptions("skattekort");
+        assertThat(skattekortOpts).isNotNull();
+        assertThat(skattekortOpts.concurrency()).isEqualTo(3);
+        assertThat(skattekortOpts.pollInterval()).isEqualTo(Duration.ofMillis(25));
+
+        // AuditLogHandler overrides concurrency in code (5), then varde.topics.audit-log.* wins (1, batch-size 4)
+        TopicOptions auditOpts = engine.registeredTopicOptions("audit-log");
+        assertThat(auditOpts).isNotNull();
+        assertThat(auditOpts.concurrency()).isEqualTo(1);
+        assertThat(auditOpts.batchSize()).isEqualTo(4);
+        assertThat(auditOpts.pollInterval()).isEqualTo(Duration.ofMillis(25));
+
+        // Feed inherits varde.feed.defaults.poll-interval and applies varde.feed.feeds.spring-items.page-size
+        Feed<?> itemsFeed = feeds.feeds().stream()
+            .filter(f -> f.name().equals("spring-items"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(itemsFeed.pollInterval()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(itemsFeed.pageSize()).isEqualTo(15);
+
+        // Workflow driver topic reflects varde.flow.workflows.spring-greet.concurrency=2
+        TopicOptions greetDriverOpts = engine.registeredTopicOptions("flow.spring-greet");
+        assertThat(greetDriverOpts).isNotNull();
+        assertThat(greetDriverOpts.concurrency()).isEqualTo(2);
+    }
+
+    @Test
+    void failsFastWhenEncryptedTopicHandlerBeanExistsWithoutVardeCrypto() {
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(
+                VardeAutoConfiguration.class,
+                VardeCryptoAutoConfiguration.class
+            ))
+            .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
+            .withBean(SecretNoteHandler.class, SecretNoteHandler::new)
+            .withPropertyValues("varde.auto-start=false")
+            .run(ctx -> {
+                assertThat(ctx).hasFailed();
+                assertThat(ctx).getFailure()
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("requires a VardeCrypto bean");
+            });
+    }
+
+    /** Producer repository depending on {@link Varde} — zero dependency on handler beans. */
     static final class FakeRepo {
-        private final Topic<Void> skattekort;
+        private final Varde varde;
         private final List<String> processed = new CopyOnWriteArrayList<>();
 
-        FakeRepo(Topic<Void> skattekort) {
-            this.skattekort = skattekort;
+        FakeRepo(Varde varde) {
+            this.varde = varde;
         }
 
         void submitApplication(String partsnummer) {
-            skattekort.push(partsnummer);
+            varde.push(TaskDraft.of(SkattekortHandler.class, partsnummer));
         }
 
         void markProcessed(String partsnummer) {
@@ -133,93 +202,70 @@ class VardeBindingAutoConfigTest {
         }
     }
 
-    @SpringBootApplication
-    static class TestApp {
+    /** Key-only handler injecting BOTH {@link Varde} and {@link FakeRepo} with zero circular dependency. */
+    @VardeName("skattekort")
+    static final class SkattekortHandler implements KeyTopicHandler {
+        private final Varde varde;
+        private final FakeRepo repo;
 
-        private final List<String> auditEvents = new CopyOnWriteArrayList<>();
-        private final List<String> archived = new CopyOnWriteArrayList<>();
-        private final AtomicBoolean lazyBindingMounted = new AtomicBoolean();
-        private final AtomicInteger closedCount = new AtomicInteger();
-
-        List<String> auditEvents() {
-            return auditEvents;
+        SkattekortHandler(Varde varde, FakeRepo repo) {
+            this.varde = varde;
+            this.repo = repo;
         }
 
-        List<String> archived() {
-            return archived;
+        @Override
+        public Decision handle(String identifier) {
+            repo.markProcessed(identifier);
+            varde.push(AuditLogHandler.class, identifier, identifier + ":done");
+            return Decision.success();
+        }
+    }
+
+    @VardeName("audit-log")
+    static final class AuditLogHandler implements TopicHandler<String> {
+        private final List<String> events = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            // Overridden to 1 by varde.topics.audit-log.concurrency=1
+            options.concurrency(5);
         }
 
-        AtomicBoolean lazyBindingMounted() {
-            return lazyBindingMounted;
+        @Override
+        public Decision handle(Task<String> task) {
+            events.add(task.payload());
+            return Decision.success();
         }
 
-        @Bean
-        Topic<Void> skattekortTopic(Varde varde) {
-            return varde.keyTopic("skattekort", TopicOptions.builder()
-                .concurrency(2)
-                .pollInterval(Duration.ofMillis(20))
-                .build());
+        List<String> events() {
+            return events;
+        }
+    }
+
+    @VardeName("batch-report")
+    static final class BatchReportHandler implements BatchTopicHandler<String> {
+        private final List<String> handled = new CopyOnWriteArrayList<>();
+
+        @Override
+        public Map<Long, Decision> handle(List<Task<String>> batch) {
+            Map<Long, Decision> decisions = new LinkedHashMap<>(batch.size());
+            for (Task<String> task : batch) {
+                handled.add(task.payload());
+                decisions.put(task.id(), Decision.success());
+            }
+            return decisions;
         }
 
-        @Bean
-        Topic<String> auditTopic(Varde varde) {
-            return varde.topic("audit-log", String.class, TopicOptions.builder()
-                .concurrency(1)
-                .pollInterval(Duration.ofMillis(20))
-                .build());
+        List<String> handled() {
+            return handled;
         }
+    }
 
-        @Bean
-        TopicFamily<Year, Void> yearlyArchive(Varde varde) {
-            return varde.yearlyKeyTopic("yearly-archive")
-                .options(TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build())
-                .keys(Year.of(2025));
-        }
-
-        @Bean
-        FakeRepo fakeRepo(Topic<Void> skattekortTopic) {
-            return new FakeRepo(skattekortTopic);
-        }
-
-        @Bean
-        Workflow<String, String> greetingWorkflow(VardeFlows flows) {
-            return flows.workflow("spring-greet", String.class, String.class);
-        }
-
-        // Handler bindings inject BOTH topic handles and FakeRepo — zero circular dependency!
-        @Bean
-        VardeBinding skattekortBindings(
-            Topic<Void> skattekortTopic,
-            Topic<String> auditTopic,
-            TopicFamily<Year, Void> yearlyArchive,
-            FakeRepo repo
-        ) {
-            VardeBinding skattekort = skattekortTopic.handle(task -> {
-                String key = task.identifier();
-                repo.markProcessed(key);
-                auditTopic.push(key, key + ":done"); // TopicScope staged push
-                return Decision.success();
-            });
-            VardeBinding audit = auditTopic.handle(task -> {
-                auditEvents.add(task.payload());
-                return Decision.success();
-            });
-            VardeBinding archive = yearlyArchive.handle((year, task) -> {
-                archived.add(year + ":" + task.identifier());
-                return Decision.success();
-            });
-            return VardeBinding.of(skattekort, audit, archive);
-        }
-
-        @Bean
-        VardeBinding greetingWorkflowBinding(Workflow<String, String> greetingWorkflow) {
-            return greetingWorkflow.handle((flow, input) -> "hello " + input);
-        }
-
-        // FeedHandle implements VardeBinding — auto-collected by VardeLifecycle!
-        @Bean
-        FeedHandle<String> itemsFeed(VardeFeeds feeds, Topic<Void> skattekortTopic) {
-            CursorSource<String, String> source = new CursorSource<>() {
+    @VardeName("spring-items")
+    static final class SpringItemsFeed implements FeedHandler<String> {
+        @Override
+        public FeedSource source() {
+            return new CursorSource<String, String>() {
                 @Override
                 public CursorCodec<String> cursors() {
                     return CursorCodec.text();
@@ -238,17 +284,80 @@ class VardeBindingAutoConfigTest {
                     return Page.empty(cursor);
                 }
             };
-            return feeds.mount(Feed.of("spring-items", source)
-                .toKey(skattekortTopic, id -> id)
-                .pollInterval(Duration.ofSeconds(30)));
         }
 
-        // Even a @Lazy VardeBinding is materialized by VardeLifecycle before Varde starts
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(SkattekortHandler.class, entry);
+        }
+    }
+
+    @VardeName("spring-greet")
+    static final class SpringGreetWorkflow implements WorkflowHandler<String, String> {
+        @Override
+        public String run(Flow flow, String input) {
+            return "hello " + input;
+        }
+    }
+
+    @VardeName("spring-notify")
+    static final class SpringNotifyWorkflow implements VoidWorkflowHandler<String> {
+        private final List<String> received = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void execute(Flow flow, String input) throws Exception {
+            flow.step("record", () -> received.add(input));
+        }
+
+        List<String> received() {
+            return received;
+        }
+    }
+
+    @VardeName("secret-notes")
+    static final class SecretNoteHandler implements EncryptedTopicHandler<String> {
+        @Override
+        public Decision handle(VardeCrypto.DecryptedTask<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @SpringBootApplication
+    static class TestApp {
+
         @Bean
-        @Lazy
-        VardeBinding lazyLifecycleBinding() {
-            lazyBindingMounted.set(true);
-            return closedCount::incrementAndGet;
+        FakeRepo fakeRepo(Varde varde) {
+            return new FakeRepo(varde);
+        }
+
+        @Bean
+        SkattekortHandler skattekortHandler(Varde varde, FakeRepo repo) {
+            return new SkattekortHandler(varde, repo);
+        }
+
+        @Bean
+        AuditLogHandler auditLogHandler() {
+            return new AuditLogHandler();
+        }
+
+        @Bean
+        BatchReportHandler batchReportHandler() {
+            return new BatchReportHandler();
+        }
+
+        @Bean
+        SpringItemsFeed springItemsFeed() {
+            return new SpringItemsFeed();
+        }
+
+        @Bean
+        SpringGreetWorkflow springGreetWorkflow() {
+            return new SpringGreetWorkflow();
+        }
+
+        @Bean
+        SpringNotifyWorkflow springNotifyWorkflow() {
+            return new SpringNotifyWorkflow();
         }
     }
 }

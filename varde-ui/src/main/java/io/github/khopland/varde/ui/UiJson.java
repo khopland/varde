@@ -29,13 +29,7 @@ final class UiJson {
         boolean paused
     ) {}
 
-    record FamilyKeyRow(String key, boolean active, Instant updatedAt) {}
-
-    record FamilyRow(String name, List<FamilyKeyRow> keys) {}
-
     record DeadLetterRow(long taskId, String identifier, int failures, Instant deadAt, @Nullable String lastError) {}
-
-    record FamilyDto(String name, List<String> activeKeys, List<FamilyKeyRow> keys) {}
 
     record HealthDto(
         String status,
@@ -124,16 +118,6 @@ final class UiJson {
         List<UiQueries.FlowSignalRow> signals,
         List<FlowRunDto> children
     ) {}
-
-    static String families(List<FamilyRow> rows) {
-        return write(rows.stream()
-            .map(f -> new FamilyDto(
-                f.name(),
-                f.keys().stream().filter(FamilyKeyRow::active).map(FamilyKeyRow::key).toList(),
-                f.keys()
-            ))
-            .toList());
-    }
 
     static String health(VardeHealth h) {
         return write(new HealthDto(

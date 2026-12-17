@@ -13,12 +13,12 @@ import io.github.khopland.varde.TypeRef;
 public final class ChildHandle<O> {
 
     private final UUID runId;
-    private final WorkflowRef<?, O> workflowRef;
+    private final WorkflowDescriptor<?, O> descriptor;
     private final String businessKey;
 
-    ChildHandle(UUID runId, WorkflowRef<?, O> workflowRef, String businessKey) {
+    ChildHandle(UUID runId, WorkflowDescriptor<?, O> descriptor, String businessKey) {
         this.runId = Objects.requireNonNull(runId, "runId");
-        this.workflowRef = Objects.requireNonNull(workflowRef, "workflowRef");
+        this.descriptor = Objects.requireNonNull(descriptor, "descriptor");
         this.businessKey = Objects.requireNonNull(businessKey, "businessKey");
     }
 
@@ -27,7 +27,7 @@ public final class ChildHandle<O> {
     }
 
     public String workflowName() {
-        return workflowRef.name();
+        return descriptor.name();
     }
 
     public String businessKey() {
@@ -35,11 +35,11 @@ public final class ChildHandle<O> {
     }
 
     public TypeRef<O> outputType() {
-        return workflowRef.outputType();
+        return descriptor.outputType();
     }
 
-    WorkflowRef<?, O> workflowRef() {
-        return workflowRef;
+    WorkflowDescriptor<?, O> descriptor() {
+        return descriptor;
     }
 
     @Override
@@ -54,6 +54,6 @@ public final class ChildHandle<O> {
 
     @Override
     public String toString() {
-        return "ChildHandle[" + workflowRef.name() + "/" + runId + "]";
+        return "ChildHandle[" + descriptor.name() + "/" + runId + "]";
     }
 }

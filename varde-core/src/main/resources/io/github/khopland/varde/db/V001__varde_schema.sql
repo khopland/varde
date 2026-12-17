@@ -285,23 +285,6 @@ CREATE TABLE IF NOT EXISTS varde.topic_rate_limit (
 );
 
 -- ---------------------------------------------------------------------------
--- Dynamic topic family keys (cluster-wide active/inactive keys)
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS varde.topic_family_key (
-    family_name  text NOT NULL,
-    key_value    text NOT NULL,
-    active       boolean NOT NULL DEFAULT true,
-    updated_at   timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (family_name, key_value),
-    CONSTRAINT topic_family_key_family_chk CHECK (char_length(family_name) > 0),
-    CONSTRAINT topic_family_key_value_chk CHECK (char_length(key_value) > 0)
-);
-
-CREATE INDEX IF NOT EXISTS topic_family_key_active_idx
-    ON varde.topic_family_key (family_name, key_value)
-    WHERE active = true;
-
--- ---------------------------------------------------------------------------
 -- Human-friendly unified inspection view across run_queue, dead_letter, and task_outcome
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE VIEW varde.task_view AS

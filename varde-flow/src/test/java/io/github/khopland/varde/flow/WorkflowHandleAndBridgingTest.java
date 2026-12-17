@@ -4,21 +4,20 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
-import java.time.Year;
-import java.util.List;
-import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicFamily;
-import io.github.khopland.varde.VardeBinding;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicScope;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -36,18 +35,133 @@ class WorkflowHandleAndBridgingTest {
 
     record Receipt(String orderId, String status) {}
 
-    record TaxFiling(String personId, long income) {}
-
-    record TaxDecision(String personId, int year, long tax) {}
-
     record ShipmentRequest(String orderId, String destination) {}
 
     record ShipmentDone(String trackingId) {}
 
-    static final SignalRef<String> APPROVAL = SignalRef.of("approval", String.class);
-    static final SignalRef<ShipmentDone> SHIPPED = SignalRef.of("shipped", ShipmentDone.class);
+    record Approval(String by) {}
 
-    private final VardeFlows flows = VardeFlows.builder().build();
+    @VardeName("pre-start-orders")
+    @FunctionalInterface
+    interface PreStartOrdersWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("late-orders")
+    @FunctionalInterface
+    interface LateOrdersWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("unregistered-orders")
+    interface UnregisteredOrdersWorkflow extends WorkflowSpec<Order, Receipt> {}
+
+    @VardeName("orders")
+    @FunctionalInterface
+    interface OrdersWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("audit-orders")
+    @FunctionalInterface
+    interface AuditOrdersWorkflow extends VoidWorkflowHandler<Order> {}
+
+    @VardeName("overridden-orders")
+    static final class OverriddenOrdersWorkflow implements WorkflowHandler<Order, Receipt> {
+        private final AtomicInteger attempts;
+
+        OverriddenOrdersWorkflow(AtomicInteger attempts) {
+            this.attempts = attempts;
+        }
+
+        @Override
+        public void configure(WorkflowOptions.Builder options) {
+            options.retryPolicy(RetryPolicy.standard()).version(1).retention(Duration.ofDays(10));
+        }
+
+        @Override
+        public Receipt run(Flow flow, Order order) {
+            attempts.incrementAndGet();
+            if (order.cents() < 0) {
+                throw new IllegalStateException("negative amount");
+            }
+            return new Receipt(order.id(), "v" + flow.workflowVersion());
+        }
+    }
+
+    @VardeName("order-fulfillment")
+    @FunctionalInterface
+    interface OrderFulfillmentWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("process-order")
+    @FunctionalInterface
+    interface ProcessOrderWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("explicit-order")
+    @FunctionalInterface
+    interface ExplicitOrderWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("checkout")
+    @FunctionalInterface
+    interface CheckoutWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("order-roundtrip")
+    @FunctionalInterface
+    interface OrderRoundTripWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("order-intake")
+    @FunctionalInterface
+    interface OrderIntakeTopic extends TopicHandler<Order> {}
+
+    @VardeName("order-batch")
+    @FunctionalInterface
+    interface OrderBatchTopic extends BatchTopicHandler<Order> {}
+
+    @VardeName("shipments")
+    @FunctionalInterface
+    interface ShipmentsTopic extends TopicHandler<ShipmentRequest> {}
+
+    @VardeName("audit-keys")
+    @FunctionalInterface
+    interface AuditKeysTopic extends KeyTopicHandler {}
+
+    @VardeName("notifications")
+    @FunctionalInterface
+    interface NotificationsTopic extends TopicHandler<Order> {}
+
+    @VardeName("shipments-rt")
+    @FunctionalInterface
+    interface ShipmentsRoundTripTopic extends TopicHandler<ShipmentRequest> {}
+
+    private final AtomicReference<String> auditSeen = new AtomicReference<>();
+    private final AtomicInteger overriddenAttempts = new AtomicInteger();
+    private final AtomicInteger intakeAttempts = new AtomicInteger();
+    private final AtomicLong intakeTaskId = new AtomicLong();
+    private final AtomicInteger shipmentCount = new AtomicInteger();
+    private final AtomicInteger auditCount = new AtomicInteger();
+    private final AtomicInteger notificationCount = new AtomicInteger();
+
+    private final VardeFlows flows = VardeFlows.builder()
+        .handler((OrdersWorkflow) (flow, order) -> {
+            Approval approval = flow.await(Approval.class);
+            return new Receipt(order.id(), "approved:" + approval.by());
+        })
+        .handler((AuditOrdersWorkflow) (flow, order) -> auditSeen.set(order.id()))
+        .overrideWorkflowOptions(AuditOrdersWorkflow.class, o -> o.retention(Duration.ofHours(1)))
+        .handler(new OverriddenOrdersWorkflow(overriddenAttempts))
+        .overrideWorkflowOptions(OverriddenOrdersWorkflow.class, o -> o
+            .retryPolicy(RetryPolicy.none())
+            .version(7))
+        .handler((OrderFulfillmentWorkflow) (flow, order) ->
+            new Receipt(order.id(), "fulfilled:" + order.cents()))
+        .handler((ProcessOrderWorkflow) (flow, order) -> new Receipt(order.id(), "via-batch"))
+        .handler((ExplicitOrderWorkflow) (flow, order) -> new Receipt(order.id(), "via-from"))
+        .handler((CheckoutWorkflow) (flow, order) -> {
+            PushResult r1 = flow.push(ShipmentsTopic.class, order.id(), new ShipmentRequest(order.id(), "Oslo"));
+            PushResult r2 = flow.push(AuditKeysTopic.class, order.id());
+            PushResult r3 = flow.push(this.ext.varde().topic(NotificationsTopic.class), order.id(), order);
+            return new Receipt(order.id(), r1.status() + ":" + r2.status() + ":" + r3.status());
+        })
+        .handler((OrderRoundTripWorkflow) (flow, order) -> {
+            flow.push(ShipmentsRoundTripTopic.class, order.id(), new ShipmentRequest(order.id(), "Bergen"));
+            ShipmentDone done = flow.await(ShipmentDone.class);
+            return new Receipt(order.id(), done.trackingId());
+        })
+        .build();
 
     private Workflow<Order, Receipt> preStartWorkflow;
 
@@ -55,11 +169,61 @@ class WorkflowHandleAndBridgingTest {
     final VardeExtension ext = VardeExtension.create()
         .manualProcessing()
         .configure(b -> {
+            Workflow<Order, Receipt> fulfillment = flows.workflow(OrderFulfillmentWorkflow.class);
+            Workflow<Order, Receipt> processOrder = flows.workflow(ProcessOrderWorkflow.class);
+            Workflow<Order, Receipt> explicitOrder = flows.workflow(ExplicitOrderWorkflow.class);
+            Workflow<Order, Receipt> roundTrip = flows.workflow(OrderRoundTripWorkflow.class);
+
             b.codecs(new JacksonPayloadCodecs(JsonMapper.builder().build()))
-                .configure(flows);
-            // Mounted between configure(flows) and varde.start() — exercises deferred startup mounting
-            preStartWorkflow = flows.workflow("pre-start-orders", Order.class, Receipt.class);
-            preStartWorkflow.handle((flow, order) -> new Receipt(order.id(), "pre-mounted:" + order.cents()));
+                .configure(flows)
+                .handler((OrderIntakeTopic) task -> {
+                    Order order = task.payload();
+                    intakeTaskId.set(task.id());
+                    // Ambient TopicScope-aware start
+                    fulfillment.start(order.id(), order);
+                    if (intakeAttempts.incrementAndGet() == 1 && "fail-me".equals(order.id())) {
+                        throw new RuntimeException("boom after staging workflow start");
+                    }
+                    return Decision.success();
+                })
+                .overrideTopicOptions(OrderIntakeTopic.class, o -> o.retryPolicy(RetryPolicy.none()))
+                .handler((OrderBatchTopic) tasks -> {
+                    Map<Long, Decision> out = new LinkedHashMap<>();
+                    for (var task : tasks) {
+                        TopicScope.run(task, () -> {
+                            Order order = task.payload();
+                            // sameKey uses task.identifier()
+                            processOrder.sameKey(order);
+                            // explicit from(task) escape hatch
+                            explicitOrder.from(task).start(order.id(), order);
+                            out.put(task.id(), Decision.success());
+                        });
+                    }
+                    return out;
+                })
+                .handler((ShipmentsTopic) task -> {
+                    shipmentCount.incrementAndGet();
+                    return Decision.success();
+                })
+                .handler((AuditKeysTopic) key -> {
+                    auditCount.incrementAndGet();
+                    return Decision.success();
+                })
+                .handler((NotificationsTopic) task -> {
+                    notificationCount.incrementAndGet();
+                    return Decision.success();
+                })
+                .handler((ShipmentsRoundTripTopic) task -> {
+                    ShipmentRequest req = task.payload();
+                    // Stage signal onto the task commit so it commits atomically with the task
+                    roundTrip.from(task).signal(req.orderId(), new ShipmentDone("TRK-" + req.orderId()));
+                    return Decision.success();
+                });
+
+            // Registered via flows.register(...) between configure(flows) and varde.start()
+            flows.register((PreStartOrdersWorkflow) (flow, order) ->
+                new Receipt(order.id(), "pre-registered:" + order.cents()));
+            preStartWorkflow = flows.workflow(PreStartOrdersWorkflow.class);
         });
 
     private FlowTester tester;
@@ -70,308 +234,178 @@ class WorkflowHandleAndBridgingTest {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // 1. Bound Workflow<I, O> handle & VardeBinding lifecycle
+    // 1. Pre-start registration, post-start freeze, options overrides, & Workflow<I, O> handle
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    void preStartMountedWorkflowExecutesViaHandle() {
+    void preStartRegisterWorksAndPostStartRegisterThrowsIllegalState() {
         RunHandle<Receipt> run = preStartWorkflow.start("ord-1", new Order("ord-1", 4200));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
 
-        assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-1", "pre-mounted:4200")));
+        assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-1", "pre-registered:4200")));
         assertThat(preStartWorkflow.status("ord-1")).contains(RunStatus.COMPLETED);
+
+        assertThatThrownBy(() -> flows.register((LateOrdersWorkflow) (flow, order) ->
+            new Receipt(order.id(), "late")))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("after Varde.start()");
     }
 
     @Test
-    void runtimeMountStartSignalCancelAndUnmountViaBinding() {
-        Workflow<Order, Receipt> orders = flows.workflow("dynamic-orders", Order.class, Receipt.class);
+    void workflowHandleSupportsStartSignalCancelStatusAndRejectsUnregistered() {
+        Workflow<Order, Receipt> orders = flows.workflow(OrdersWorkflow.class);
+        assertThat(orders.name()).isEqualTo("orders");
 
-        // Before handle(...) is called, starting fails because no handler is mounted
-        assertThatThrownBy(() -> orders.start("ord-0", new Order("ord-0", 100)))
+        // Explicit key + signal directly on the Workflow handle
+        RunHandle<Receipt> run = orders.start("ord-2", new Order("ord-2", 9900));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
+        assertThat(orders.status("ord-2")).contains(RunStatus.WAITING);
+
+        orders.signal("ord-2", new Approval("alice"));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(orders.status("ord-2")).contains(RunStatus.COMPLETED);
+        assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-2", "approved:alice")));
+
+        // Auto-generated key + cancel directly on the Workflow handle
+        RunHandle<Receipt> cancelRun = orders.start(new Order("ord-3", 500));
+        assertThat(tester.drive(cancelRun)).isEqualTo(RunStatus.WAITING);
+
+        assertThat(orders.cancel(cancelRun.businessKey(), "customer cancelled")).isTrue();
+        assertThat(tester.drive(cancelRun)).isEqualTo(RunStatus.CANCELLED);
+        assertThat(orders.status(cancelRun.businessKey())).contains(RunStatus.CANCELLED);
+
+        // Unregistered workflow spec fails cleanly on start
+        Workflow<Order, Receipt> unregistered = flows.workflow(UnregisteredOrdersWorkflow.class);
+        assertThatThrownBy(() -> unregistered.start("ord-0", new Order("ord-0", 100)))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("dynamic-orders");
-
-        try (VardeBinding binding = orders.handle((flow, order) -> {
-            String approval = flow.await(APPROVAL);
-            return new Receipt(order.id(), "approved:" + approval);
-        })) {
-            // Explicit key + signal directly on the Workflow handle
-            RunHandle<Receipt> run = orders.start("ord-2", new Order("ord-2", 9900));
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
-            assertThat(orders.status("ord-2")).contains(RunStatus.WAITING);
-
-            orders.signal("ord-2", APPROVAL, "alice");
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(orders.status("ord-2")).contains(RunStatus.COMPLETED);
-            assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-2", "approved:alice")));
-
-            // Auto-generated key + cancel directly on the Workflow handle
-            RunHandle<Receipt> cancelRun = orders.start(new Order("ord-3", 500));
-            assertThat(tester.drive(cancelRun)).isEqualTo(RunStatus.WAITING);
-
-            assertThat(orders.cancel(cancelRun.businessKey(), "customer cancelled")).isTrue();
-            assertThat(tester.drive(cancelRun)).isEqualTo(RunStatus.CANCELLED);
-            assertThat(orders.status(cancelRun.businessKey())).contains(RunStatus.CANCELLED);
-        }
-
-        // After closing VardeBinding, the workflow is cleanly unmounted
-        assertThatThrownBy(() -> orders.start("ord-4", new Order("ord-4", 100)))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("dynamic-orders");
-
-        // Re-mounting the same handle works cleanly
-        try (VardeBinding remounted = orders.handle((flow, order) -> new Receipt(order.id(), "v2"))) {
-            RunHandle<Receipt> run = orders.start("ord-5", new Order("ord-5", 100));
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-5", "v2")));
-        }
+            .hasMessageContaining("unregistered-orders");
     }
 
     @Test
-    void voidWorkflowAndWithOptionsWork() {
-        AtomicReference<String> seen = new AtomicReference<>();
-        Workflow<Order, Void> audit = flows.voidWorkflow("audit-orders", Order.class)
-            .withOptions(WorkflowOptions.builder().retention(Duration.ofHours(1)).build());
+    void workflowOnConnectionCommitsAndRollsBack() throws Exception {
+        Workflow<Order, Receipt> orders = flows.workflow(OrdersWorkflow.class);
+        RunHandle<Receipt> committed;
 
-        try (VardeBinding binding = audit.handle((flow, order) -> {
-            seen.set(order.id());
-            return null;
-        })) {
-            RunHandle<Void> run = audit.start("aud-1", new Order("aud-1", 100));
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(seen.get()).isEqualTo("aud-1");
-        }
-    }
+        try (Connection conn = ext.dataSource().getConnection()) {
+            conn.setAutoCommit(false);
+            Workflow.ConnectionClient<Order, Receipt> client = orders.on(conn);
+            client.start("tx-rolled-back", new Order("tx-rolled-back", 100));
+            conn.rollback();
 
-    // ---------------------------------------------------------------------------------------------
-    // 2. WorkflowFamily<K, I, O> & yearlyWorkflow
-    // ---------------------------------------------------------------------------------------------
-
-    @Test
-    void yearlyWorkflowMountsStaticKeysAndSupportsRuntimeActivateDeactivate() {
-        WorkflowFamily<Year, TaxFiling, TaxDecision> tax = flows
-            .yearlyWorkflow("tax-assessment", TaxFiling.class, TaxDecision.class)
-            .keys(Year.of(2025), Year.of(2026));
-
-        List<Set<Year>> observedActive = new CopyOnWriteArrayList<>();
-        tax.onActiveKeysChanged(observedActive::add);
-
-        try (VardeBinding binding = tax.handle((year, flow, filing) -> {
-            long rate = year.getValue() >= 2027 ? 25 : 22;
-            return new TaxDecision(filing.personId(), year.getValue(), filing.income() * rate / 100);
-        })) {
-            assertThat(tax.activeKeys()).containsExactlyInAnyOrder(Year.of(2025), Year.of(2026));
-
-            RunHandle<TaxDecision> r25 = tax.at(Year.of(2025)).start("p-1", new TaxFiling("p-1", 1000));
-            RunHandle<TaxDecision> r26 = tax.at(Year.of(2026)).start("p-1", new TaxFiling("p-1", 2000));
-            assertThat(tester.drive(r25)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(tester.drive(r26)).isEqualTo(RunStatus.COMPLETED);
-
-            assertThat(r25.outcome()).contains(new RunOutcome.Completed<>(new TaxDecision("p-1", 2025, 220)));
-            assertThat(r26.outcome()).contains(new RunOutcome.Completed<>(new TaxDecision("p-1", 2026, 440)));
-
-            // Runtime activate 2027
-            tax.activate(Year.of(2027));
-            assertThat(tax.activeKeys()).containsExactlyInAnyOrder(Year.of(2025), Year.of(2026), Year.of(2027));
-
-            RunHandle<TaxDecision> r27 = tax.at(Year.of(2027)).start("p-1", new TaxFiling("p-1", 1000));
-            assertThat(tester.drive(r27)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(r27.outcome()).contains(new RunOutcome.Completed<>(new TaxDecision("p-1", 2027, 250)));
-
-            // Runtime deactivate 2025
-            tax.deactivate(Year.of(2025));
-            assertThat(tax.activeKeys()).containsExactlyInAnyOrder(Year.of(2026), Year.of(2027));
-            assertThatThrownBy(() -> tax.at(Year.of(2025)).start("p-2", new TaxFiling("p-2", 1000)))
-                .isInstanceOf(IllegalArgumentException.class);
-
-            assertThat(observedActive).isNotEmpty();
-            assertThat(observedActive.getLast()).containsExactlyInAnyOrder(Year.of(2026), Year.of(2027));
+            committed = client.start("tx-committed", new Order("tx-committed", 200));
+            conn.commit();
+            client.afterCommit();
         }
 
-        // Closing family binding unmounts all active member workflows
-        assertThatThrownBy(() -> tax.at(Year.of(2026)).start("p-3", new TaxFiling("p-3", 1000)))
-            .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tax.at(Year.of(2027)).start("p-3", new TaxFiling("p-3", 1000)))
-            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(orders.run("tx-rolled-back")).isEmpty();
+        assertThat(orders.run("tx-committed")).isPresent();
+        assertThat(tester.drive(committed)).isEqualTo(RunStatus.WAITING);
+
+        try (Connection conn = ext.dataSource().getConnection()) {
+            conn.setAutoCommit(false);
+            Workflow.ConnectionClient<Order, Receipt> client = orders.on(conn);
+            assertThat(client.signal(committed.id(), new Approval("bob"))).isEqualTo(SignalDelivery.DELIVERED);
+            conn.commit();
+            client.afterCommit();
+        }
+
+        assertThat(tester.drive(committed)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(committed.outcome()).contains(new RunOutcome.Completed<>(new Receipt("tx-committed", "approved:bob")));
     }
 
     @Test
-    void workflowFamilySupportsCustomNamingAndKeyCodec() {
-        record Tenant(String code) {}
+    void voidWorkflowAndOverrideWorkflowOptionsWork() {
+        Workflow<Order, Void> audit = flows.workflow(AuditOrdersWorkflow.class);
+        RunHandle<Void> auditRun = audit.start("aud-1", new Order("aud-1", 100));
+        assertThat(tester.drive(auditRun)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(auditSeen.get()).isEqualTo("aud-1");
 
-        WorkflowFamily<Tenant, Order, Receipt> perTenant = flows
-            .workflowFamily("tenant-orders", Tenant.class, Order.class, Receipt.class)
-            .keyCodec(Tenant::code, Tenant::new)
-            .naming(tenant -> "tenant-orders-" + tenant.code())
-            .keys(new Tenant("acme"));
+        // overrideWorkflowOptions overrides version (1 -> 7) and retryPolicy (standard -> none) from configure()
+        RunHandle<Receipt> ok = flows.start(OverriddenOrdersWorkflow.class, "ov-ok", new Order("ov-ok", 500));
+        assertThat(tester.drive(ok)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(ok.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ov-ok", "v7")));
+        assertThat(flows.admin().run(ok.id()).orElseThrow().workflowVersion()).isEqualTo(7);
 
-        assertThat(perTenant.at(new Tenant("acme")).name()).isEqualTo("tenant-orders-acme");
-
-        try (VardeBinding binding = perTenant.handle((tenant, flow, order) ->
-            new Receipt(order.id(), "tenant:" + tenant.code()))) {
-            RunHandle<Receipt> run = perTenant.at(new Tenant("acme")).start("o-1", new Order("o-1", 100));
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("o-1", "tenant:acme")));
-        }
+        overriddenAttempts.set(0);
+        RunHandle<Receipt> failing = flows.start(OverriddenOrdersWorkflow.class, "ov-fail", new Order("ov-fail", -1));
+        assertThat(tester.runToEnd(failing)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(overriddenAttempts.get()).isEqualTo(1);
     }
 
     // ---------------------------------------------------------------------------------------------
-    // 3. Task -> Flow bridging
+    // 2. Task -> Flow bridging
     // ---------------------------------------------------------------------------------------------
 
     @Test
     void topicHandlerStartsWorkflowAtomicallyWithLineageAndRollsBackOnFailure() throws Exception {
-        Topic<Order> intake = ext.varde().topic("order-intake", Order.class);
-        Workflow<Order, Receipt> fulfillment = flows.workflow("order-fulfillment", Order.class, Receipt.class);
+        Workflow<Order, Receipt> fulfillment = flows.workflow(OrderFulfillmentWorkflow.class);
 
-        AtomicInteger attempts = new AtomicInteger();
-        AtomicLong intakeTaskId = new AtomicLong();
+        // 1. Failing topic handler must roll back the staged workflow start
+        ext.varde().push(OrderIntakeTopic.class, "fail-me", new Order("fail-me", 100));
+        ext.tester().drain(OrderIntakeTopic.class);
+        assertThat(countFlowRuns("order-fulfillment", "fail-me")).isZero();
 
-        try (VardeBinding wfBinding = fulfillment.handle((flow, order) ->
-                 new Receipt(order.id(), "fulfilled:" + order.cents()));
-             VardeBinding topicBinding = intake.handle(
-                 io.github.khopland.varde.TopicOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-                 task -> {
-                     Order order = task.payload();
-                     intakeTaskId.set(task.id());
-                     // Ambient TopicScope-aware start
-                     fulfillment.start(order.id(), order);
-                     if (attempts.incrementAndGet() == 1 && "fail-me".equals(order.id())) {
-                         throw new RuntimeException("boom after staging workflow start");
-                     }
-                     return Decision.success();
-                 })) {
+        // 2. Succeeding topic handler commits workflow start atomically with parent/root lineage
+        ext.varde().push(OrderIntakeTopic.class, "ok-1", new Order("ok-1", 500));
+        ext.tester().drain(OrderIntakeTopic.class);
 
-            // 1. Failing topic handler must roll back the staged workflow start
-            intake.push("fail-me", new Order("fail-me", 100));
-            ext.tester().drain(intake.ref());
-            assertThat(countFlowRuns("order-fulfillment", "fail-me")).isZero();
+        RunHandle<Receipt> run = fulfillment.run("ok-1").orElseThrow();
+        // Verify driver task carries parent_id and root_id from the intake task while queued
+        Lineage lineage = driverTaskLineage("flow.order-fulfillment", run.id().toString());
+        assertThat(lineage.parentId()).isEqualTo(intakeTaskId.get());
+        assertThat(lineage.rootId()).isEqualTo(intakeTaskId.get());
 
-            // 2. Succeeding topic handler commits workflow start atomically with parent/root lineage
-            intake.push("ok-1", new Order("ok-1", 500));
-            ext.tester().drain(intake.ref());
-
-            RunHandle<Receipt> run = fulfillment.run("ok-1").orElseThrow();
-            // Verify driver task carries parent_id and root_id from the intake task while queued
-            Lineage lineage = driverTaskLineage("flow.order-fulfillment", run.id().toString());
-            assertThat(lineage.parentId()).isEqualTo(intakeTaskId.get());
-            assertThat(lineage.rootId()).isEqualTo(intakeTaskId.get());
-
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ok-1", "fulfilled:500")));
-        }
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ok-1", "fulfilled:500")));
     }
 
     @Test
     void workflowFromTaskAndSameKeyAndBatchHandlerBridgeToFlow() {
-        Topic<Order> batchTopic = ext.varde().topic("order-batch", Order.class);
-        Workflow<Order, Receipt> processOrder = flows.workflow("process-order", Order.class, Receipt.class);
-        Workflow<Order, Receipt> explicitOrder = flows.workflow("explicit-order", Order.class, Receipt.class);
+        Workflow<Order, Receipt> processOrder = flows.workflow(ProcessOrderWorkflow.class);
+        Workflow<Order, Receipt> explicitOrder = flows.workflow(ExplicitOrderWorkflow.class);
 
-        io.github.khopland.varde.BatchHandler<Order> batchHandler = tasks -> {
-            java.util.Map<Long, Decision> out = new java.util.LinkedHashMap<>();
-            for (var task : tasks) {
-                io.github.khopland.varde.TopicScope.run(task, () -> {
-                    Order order = task.payload();
-                    // sameKey uses task.identifier()
-                    processOrder.sameKey(order);
-                    // explicit from(task) escape hatch
-                    explicitOrder.from(task).start(order.id(), order);
-                    out.put(task.id(), Decision.success());
-                });
-            }
-            return out;
-        };
+        ext.varde().push(OrderBatchTopic.class, "ord-99", new Order("ord-99", 777));
+        ext.tester().drain(OrderBatchTopic.class);
 
-        try (VardeBinding wf1 = processOrder.handle((flow, order) -> new Receipt(order.id(), "via-batch"));
-             VardeBinding wf2 = explicitOrder.handle((flow, order) -> new Receipt(order.id(), "via-from"));
-             VardeBinding pipeBinding = batchTopic.handleBatch(batchHandler)) {
+        RunHandle<Receipt> r1 = processOrder.run("ord-99").orElseThrow();
+        RunHandle<Receipt> r2 = explicitOrder.run("ord-99").orElseThrow();
+        assertThat(tester.drive(r1)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(tester.drive(r2)).isEqualTo(RunStatus.COMPLETED);
 
-            batchTopic.push("ord-99", new Order("ord-99", 777));
-            ext.tester().drain(batchTopic.ref());
-
-            RunHandle<Receipt> r1 = processOrder.run("ord-99").orElseThrow();
-            RunHandle<Receipt> r2 = explicitOrder.run("ord-99").orElseThrow();
-            assertThat(tester.drive(r1)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(tester.drive(r2)).isEqualTo(RunStatus.COMPLETED);
-
-            assertThat(r1.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-99", "via-batch")));
-            assertThat(r2.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-99", "via-from")));
-        }
+        assertThat(r1.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-99", "via-batch")));
+        assertThat(r2.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-99", "via-from")));
     }
 
     // ---------------------------------------------------------------------------------------------
-    // 4. Flow -> Task bridging (including replay determinism and round-trip signal)
+    // 3. Flow -> Task bridging (including replay determinism and round-trip signal)
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    void flowPushToTopicKeyTopicAndTopicFamilyIsExactlyOnceAcrossCrashReplay() {
-        Topic<ShipmentRequest> shipments = ext.varde().topic("shipments", ShipmentRequest.class);
-        Topic<Void> auditKeys = ext.varde().keyTopic("audit-keys");
-        TopicFamily<Year, Order> archive = ext.varde().yearlyTopic("order-archive", Order.class)
-            .keys(Year.of(2026));
-        Workflow<Order, Receipt> checkout = flows.workflow("checkout", Order.class, Receipt.class);
+    void flowPushToTopicAndKeyTopicIsExactlyOnceAcrossCrashReplay() {
+        Workflow<Order, Receipt> checkout = flows.workflow(CheckoutWorkflow.class);
 
-        AtomicInteger shipmentCount = new AtomicInteger();
-        AtomicInteger auditCount = new AtomicInteger();
-        AtomicInteger archiveCount = new AtomicInteger();
+        // Crash after every step so the workflow replays multiple times
+        Receipt receipt = tester.crashAfterEachStep(checkout, "ord-replay", new Order("ord-replay", 1200));
+        ext.tester().drain(ShipmentsTopic.class);
+        ext.tester().drain(AuditKeysTopic.class);
+        ext.tester().drain(NotificationsTopic.class);
 
-        try (VardeBinding shipBinding = shipments.handle(task -> {
-                 shipmentCount.incrementAndGet();
-                 return Decision.success();
-             });
-             VardeBinding auditBinding = auditKeys.handleKey(key -> {
-                 auditCount.incrementAndGet();
-                 return Decision.success();
-             });
-             VardeBinding archiveBinding = archive.handle((year, task) -> {
-                 archiveCount.incrementAndGet();
-                 return Decision.success();
-             });
-             VardeBinding wfBinding = checkout.handle((flow, order) -> {
-                 PushResult r1 = flow.push(shipments, order.id(), new ShipmentRequest(order.id(), "Oslo"));
-                 PushResult r2 = flow.push(auditKeys, order.id());
-                 PushResult r3 = flow.push(archive.at(Year.of(2026)), order.id(), order);
-                 return new Receipt(order.id(), r1.status() + ":" + r2.status() + ":" + r3.status());
-             })) {
-
-            // Crash after every step so the workflow replays multiple times
-            Receipt receipt = tester.crashAfterEachStep(checkout, "ord-replay", new Order("ord-replay", 1200));
-            ext.tester().drain(shipments.ref());
-            ext.tester().drain(auditKeys.ref());
-            ext.tester().drain(archive.at(Year.of(2026)).ref());
-
-            assertThat(receipt).isEqualTo(new Receipt("ord-replay", "ENQUEUED:ENQUEUED:ENQUEUED"));
-            assertThat(shipmentCount.get()).isEqualTo(1);
-            assertThat(auditCount.get()).isEqualTo(1);
-            assertThat(archiveCount.get()).isEqualTo(1);
-        }
+        assertThat(receipt).isEqualTo(new Receipt("ord-replay", "ENQUEUED:ENQUEUED:ENQUEUED"));
+        assertThat(shipmentCount.get()).isEqualTo(1);
+        assertThat(auditCount.get()).isEqualTo(1);
+        assertThat(notificationCount.get()).isEqualTo(1);
     }
 
     @Test
     void flowPushesTopicAndTopicSignalsWorkflowBack() {
-        Topic<ShipmentRequest> shipments = ext.varde().topic("shipments-rt", ShipmentRequest.class);
-        Workflow<Order, Receipt> orderFlow = flows.workflow("order-roundtrip", Order.class, Receipt.class);
+        Workflow<Order, Receipt> orderFlow = flows.workflow(OrderRoundTripWorkflow.class);
 
-        try (VardeBinding shipBinding = shipments.handle(task -> {
-                 ShipmentRequest req = task.payload();
-                 // Inside a Topic handler, signal the waiting workflow atomically on task commit!
-                 orderFlow.signal(req.orderId(), SHIPPED, new ShipmentDone("TRK-" + req.orderId()));
-                 return Decision.success();
-             });
-             VardeBinding wfBinding = orderFlow.handle((flow, order) -> {
-                 flow.push(shipments, order.id(), new ShipmentRequest(order.id(), "Bergen"));
-                 ShipmentDone done = flow.await(SHIPPED);
-                 return new Receipt(order.id(), done.trackingId());
-             })) {
+        RunHandle<Receipt> run = orderFlow.start("ord-rt", new Order("ord-rt", 3300));
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
 
-            RunHandle<Receipt> run = orderFlow.start("ord-rt", new Order("ord-rt", 3300));
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
-
-            ext.tester().drain(shipments.ref());
-            assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
-            assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-rt", "TRK-ord-rt")));
-        }
+        ext.tester().drain(ShipmentsRoundTripTopic.class);
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(run.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-rt", "TRK-ord-rt")));
     }
 
     // ---------------------------------------------------------------------------------------------

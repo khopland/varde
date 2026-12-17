@@ -16,8 +16,8 @@ import java.util.function.Supplier;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.extension.InternalTopic;
 
 import org.jspecify.annotations.Nullable;
 
@@ -80,7 +80,7 @@ public final class PostgresProtocol {
         return topicStore.getOrCreateTopic(conn, name);
     }
 
-    List<String> findTopicConfigDrifts(Connection conn, List<Varde.TopicRegistration<?>> regs) throws SQLException {
+    List<String> findTopicConfigDrifts(Connection conn, List<InternalTopic<?>> regs) throws SQLException {
         return topicStore.findTopicConfigDrifts(conn, regs);
     }
 

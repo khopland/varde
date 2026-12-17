@@ -16,10 +16,13 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
+import io.github.khopland.varde.extension.InternalTopic;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -36,8 +39,20 @@ class IdlePollingTest {
 
     private static final int TOPICS = 4;
     private static final int CONCURRENCY = 2;
+    private static final int HIGH_CONCURRENCY = 8;
     private static final Duration POLL = Duration.ofMillis(50);
     private static final Duration WINDOW = Duration.ofSeconds(3);
+
+    @VardeName("burst-topic")
+    interface BurstTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(HIGH_CONCURRENCY)
+                .batchSize(1)
+                .pollInterval(Duration.ofMillis(50))
+                .listeningPollInterval(Duration.ofMillis(500));
+        }
+    }
 
     private final List<String> handled = new CopyOnWriteArrayList<>();
 
@@ -57,8 +72,7 @@ class IdlePollingTest {
 
     @Test
     void singleIdlePollerDoesNotScaleWithConcurrencyYetCascadesToFullConcurrencyOnBurst() throws Exception {
-        int highConcurrency = 8;
-        CountDownLatch allActive = new CountDownLatch(highConcurrency);
+        CountDownLatch allActive = new CountDownLatch(HIGH_CONCURRENCY);
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger maxConcurrent = new AtomicInteger();
         AtomicInteger current = new AtomicInteger();
@@ -66,31 +80,23 @@ class IdlePollingTest {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
              HikariDataSource heartbeatPool = db.newPool(2)) {
             CountingDataSource counting = new CountingDataSource(db.dataSource());
-            TopicRef<String> burstTopic = TopicRef.of("burst-topic", String.class);
             Varde worker = Varde.builder(counting)
                 .heartbeatDataSource(heartbeatPool)
                 .migrateSchema(false)
                 .listenNotifications(true)
-                .topic(burstTopic,
-                    TopicOptions.builder()
-                        .concurrency(highConcurrency)
-                        .batchSize(1)
-                        .pollInterval(Duration.ofMillis(50))
-                        .listeningPollInterval(Duration.ofMillis(500))
-                        .build(),
-                    task -> {
-                        int active = current.incrementAndGet();
-                        maxConcurrent.accumulateAndGet(active, Math::max);
-                        allActive.countDown();
-                        try {
-                            release.await(15, TimeUnit.SECONDS);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        } finally {
-                            current.decrementAndGet();
-                        }
-                        return Decision.success();
-                    })
+                .handler((BurstTopic) _ -> {
+                    int active = current.incrementAndGet();
+                    maxConcurrent.accumulateAndGet(active, Math::max);
+                    allActive.countDown();
+                    try {
+                        release.await(15, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        current.decrementAndGet();
+                    }
+                    return Decision.success();
+                })
                 .build();
             worker.start();
             try {
@@ -109,13 +115,13 @@ class IdlePollingTest {
                 assertThat(idleCheckouts).as("single idle poller checkouts over 1.5s for 8 slots").isLessThanOrEqualTo(10);
 
                 // Pushing a burst of 8 tasks cascades across all 8 concurrent slots in parallel
-                for (int i = 0; i < highConcurrency; i++) {
-                    worker.push(TaskDraft.of(burstTopic, "k-" + i, "v-" + i));
+                for (int i = 0; i < HIGH_CONCURRENCY; i++) {
+                    worker.push(TaskDraft.of(BurstTopic.class, "k-" + i, "v-" + i));
                 }
                 assertThat(allActive.await(10, TimeUnit.SECONDS))
-                    .as("all %d concurrent slots should activate via cascade wake", highConcurrency)
+                    .as("all %d concurrent slots should activate via cascade wake", HIGH_CONCURRENCY)
                     .isTrue();
-                assertThat(maxConcurrent.get()).isEqualTo(highConcurrency);
+                assertThat(maxConcurrent.get()).isEqualTo(HIGH_CONCURRENCY);
             } finally {
                 release.countDown();
                 worker.close();
@@ -132,12 +138,12 @@ class IdlePollingTest {
                 .migrateSchema(false)
                 .listenNotifications(listen);
             for (int i = 0; i < TOPICS; i++) {
-                builder.topic(TopicRef.of("idle-" + i, String.class),
+                builder.internalTopic(InternalTopic.of("idle-" + i, String.class,
                     TopicOptions.builder().concurrency(CONCURRENCY).batchSize(1).pollInterval(POLL).build(),
                     task -> {
                         handled.add(task.payload());
                         return Decision.success();
-                    });
+                    }));
             }
             Varde worker = builder.build();
             worker.start();
@@ -162,7 +168,7 @@ class IdlePollingTest {
                 // A push from another node still wakes the idle worker immediately (not after 2 s)
                 String payload = "wake-" + listen;
                 long t0 = System.nanoTime();
-                producer.push(TaskDraft.of(TopicRef.of("idle-0", String.class), "k", payload));
+                producer.push(TaskDraft.ofInternal("idle-0", TypeRef.of(String.class), "k", payload));
                 while (!handled.contains(payload) && System.nanoTime() - t0 < Duration.ofSeconds(5).toNanos()) {
                     Thread.sleep(5);
                 }

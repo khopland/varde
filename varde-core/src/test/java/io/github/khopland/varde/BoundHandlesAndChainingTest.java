@@ -2,7 +2,6 @@ package io.github.khopland.varde;
 
 import java.sql.Connection;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,7 +10,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.engine.VardeEngine;
@@ -57,45 +55,98 @@ class BoundHandlesAndChainingTest {
         return Varde.builder(dataSource)
             .heartbeatInterval(Duration.ofMillis(100))
             .nodeLease(Duration.ofSeconds(5))
+            .defaultTopicOptions(o -> o
+                .pollInterval(Duration.ofMillis(20))
+                .listeningPollInterval(Duration.ofMillis(50)))
             .build();
     }
 
-    private static TopicOptions fastOptions() {
-        return TopicOptions.builder()
-            .pollInterval(Duration.ofMillis(20))
-            .listeningPollInterval(Duration.ofMillis(50))
-            .build();
-    }
+    @VardeName("bh-orders")
+    interface BhOrders extends TopicSpec<String> {}
+    @VardeName("bh-notify")
+    interface BhNotify extends KeyTopicSpec {}
+    @VardeName("bh-conn-typed")
+    interface BhConnTyped extends TopicSpec<String> {}
+    @VardeName("bh-conn-key")
+    interface BhConnKey extends KeyTopicSpec {}
+    @VardeName("bh-chain-a")
+    interface BhChainA extends TopicSpec<String> {}
+    @VardeName("bh-chain-b")
+    interface BhChainB extends TopicSpec<String> {}
+    @VardeName("bh-chain-c")
+    interface BhChainC extends KeyTopicSpec {}
+    @VardeName("bh-escape-src")
+    interface BhEscapeSrc extends TopicSpec<String> {}
+    @VardeName("bh-escape-dst")
+    interface BhEscapeDst extends TopicSpec<String> {}
+    @VardeName("bh-escape-hook")
+    interface BhEscapeHook extends KeyTopicSpec {}
+    @VardeName("bh-outside-t")
+    interface BhOutsideT extends TopicSpec<String> {}
+    @VardeName("bh-outside-k")
+    interface BhOutsideK extends KeyTopicSpec {}
+    @VardeName("bh-batch-in")
+    interface BhBatchIn extends TopicSpec<String> {}
+    @VardeName("bh-batch-out")
+    interface BhBatchOut extends KeyTopicSpec {}
+    @VardeName("bh-freeze-late")
+    interface BhFreezeLate extends TopicSpec<String> {}
 
     @Test
-    void topicAndKeyTopicPushBeforeHandlerBindingAndSupportAllDirectOperations() throws Exception {
-        try (Varde varde = newEngine()) {
-            // Handles created BEFORE start() and BEFORE any handler is mounted (zero circular dependency)
-            Topic<String> orders = varde.topic("bh-orders", String.class, fastOptions());
-            Topic<Void> notifications = varde.keyTopic("bh-notify").withOptions(b -> b
-                .pollInterval(Duration.ofMillis(20))
-                .listeningPollInterval(Duration.ofMillis(50)));
+    void topicAndKeyTopicSupportAllDirectOperationsAndPreStartRegistration() throws Exception {
+        Map<String, String> receivedOrders = new ConcurrentHashMap<>();
+        AtomicReference<Map<String, String>> draftHeaders = new AtomicReference<>();
+        CountDownLatch ordersDone = new CountDownLatch(7);
+        List<String> receivedKeys = new CopyOnWriteArrayList<>();
+        CountDownLatch keysDone = new CountDownLatch(5);
 
+        class OrdersHandler implements BhOrders, TopicHandler<String> {
+            @Override
+            public Decision handle(Task<String> task) {
+                receivedOrders.put(task.identifier(), task.payload() != null ? task.payload() : "");
+                if ("o-draft".equals(task.identifier())) {
+                    draftHeaders.set(task.headers());
+                }
+                ordersDone.countDown();
+                return Decision.success();
+            }
+        }
+        class NotifyHandler implements BhNotify, KeyTopicHandler {
+            @Override
+            public Decision handle(String key) {
+                receivedKeys.add(key);
+                keysDone.countDown();
+                return Decision.success();
+            }
+        }
+
+        try (Varde varde = newEngine()) {
+            // Handles created BEFORE start() and handlers registered before start() (zero circular dependency)
+            Topic<String> orders = varde.topic(BhOrders.class);
+            Topic<Void> notifications = varde.topic(BhNotify.class);
+
+            varde.register(new OrdersHandler());
+            varde.register(new NotifyHandler());
             varde.start();
 
-            // Direct pushes before any handler is bound
+            // Pause briefly to verify replace, coalesce, dedup, and cancelPending deterministically
+            varde.admin().pause(BhOrders.class);
+            varde.admin().pause(BhNotify.class);
+
             PushResult first = orders.push("o-1", "v1");
             assertThat(first).isNotNull();
             assertThat(first.status()).isEqualTo(PushResult.Status.ENQUEUED);
 
-            // Replace supersedes waiting o-1
             PushResult replaced = orders.replace("o-1", "v2");
             assertThat(replaced).isNotNull();
             assertThat(replaced.status()).isEqualTo(PushResult.Status.ENQUEUED);
 
-            // Coalesce merges into a single waiting task
             PushResult c1 = orders.coalesce("o-coal", "c1");
             PushResult c2 = orders.coalesce("o-coal", "c2");
             assertThat(c1).isNotNull();
             assertThat(c2).isNotNull();
             assertThat(c2.status()).isEqualTo(PushResult.Status.COALESCED);
 
-            // Draft with headers, priority, dedupKey, and delay
             PushResult drafted = orders.draft("o-draft", "draft-payload")
                 .header("source", "api")
                 .priority(5)
@@ -108,12 +159,10 @@ class BoundHandlesAndChainingTest {
             assertThat(deduped).isNotNull();
             assertThat(deduped.status()).isEqualTo(PushResult.Status.DEDUPLICATED);
 
-            // Delayed draft stays scheduled
             orders.draft("o-delayed", "later").delay(Duration.ofHours(1)).push();
-            assertThat(varde.admin().stats(orders.ref()).scheduled()).isEqualTo(1);
+            assertThat(varde.admin().stats(BhOrders.class).scheduled()).isEqualTo(1);
             assertThat(orders.cancelPending("o-delayed")).isEqualTo(1);
 
-            // Batch pushes: entries, map, extractor
             List<PushResult> batchRes = orders.pushAll(List.of(
                 Topic.Entry.of("o-b1", "b1"),
                 Topic.Entry.of("o-b2", "b2")));
@@ -121,7 +170,6 @@ class BoundHandlesAndChainingTest {
             orders.replaceAll(Map.of("o-b1", "b1-replaced"));
             orders.pushAll(List.of("ext-1", "ext-2"), s -> "id-" + s);
 
-            // KeyTopic direct pushes (zero Void/null noise)
             PushResult k1 = notifications.push("part-1");
             assertThat(k1).isNotNull();
             notifications.replace("part-1");
@@ -134,238 +182,239 @@ class BoundHandlesAndChainingTest {
             notifications.replaceKeys(List.of("part-2"));
             notifications.draft("part-4").header("k", "v").push();
 
-            // Now mount handlers AFTER pushes are already queued
-            Map<String, String> receivedOrders = new ConcurrentHashMap<>();
-            AtomicReference<Map<String, String>> draftHeaders = new AtomicReference<>();
-            CountDownLatch ordersDone = new CountDownLatch(7);
+            varde.admin().resume(BhOrders.class);
+            varde.admin().resume(BhNotify.class);
 
-            List<String> receivedKeys = new CopyOnWriteArrayList<>();
-            CountDownLatch keysDone = new CountDownLatch(5);
+            assertThat(ordersDone.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(keysDone.await(5, TimeUnit.SECONDS)).isTrue();
 
-            try (VardeBinding _ = VardeBinding.of(
-                orders.handle(task -> {
-                    receivedOrders.put(task.identifier(), task.payload() != null ? task.payload() : "");
-                    if ("o-draft".equals(task.identifier())) {
-                        draftHeaders.set(task.headers());
-                    }
-                    ordersDone.countDown();
-                    return Decision.success();
-                }),
-                notifications.handleKey(key -> {
-                    receivedKeys.add(key);
-                    keysDone.countDown();
-                    return Decision.success();
-                })
-            )) {
-                assertThat(ordersDone.await(5, TimeUnit.SECONDS)).isTrue();
-                assertThat(keysDone.await(5, TimeUnit.SECONDS)).isTrue();
-
-                assertThat(receivedOrders).containsOnly(
-                    Map.entry("o-1", "v2"),
-                    Map.entry("o-coal", "c2"),
-                    Map.entry("o-draft", "draft-payload"),
-                    Map.entry("o-b1", "b1-replaced"),
-                    Map.entry("o-b2", "b2"),
-                    Map.entry("id-ext-1", "ext-1"),
-                    Map.entry("id-ext-2", "ext-2")
-                );
-                assertThat(draftHeaders.get()).containsEntry("source", "api");
-                assertThat(receivedKeys).containsExactlyInAnyOrder("part-1", "part-c", "part-2", "part-3", "part-4");
-            }
+            assertThat(receivedOrders).containsOnly(
+                Map.entry("o-1", "v2"),
+                Map.entry("o-coal", "c2"),
+                Map.entry("o-draft", "draft-payload"),
+                Map.entry("o-b1", "b1-replaced"),
+                Map.entry("o-b2", "b2"),
+                Map.entry("id-ext-1", "ext-1"),
+                Map.entry("id-ext-2", "ext-2")
+            );
+            assertThat(draftHeaders.get()).containsEntry("source", "api");
+            assertThat(receivedKeys).containsExactlyInAnyOrder("part-1", "part-c", "part-2", "part-3", "part-4");
         }
     }
 
     @Test
     void explicitConnectionPusherCommitsAtomicallyAndWakesOnAfterCommit() throws Exception {
-        try (Varde varde = newEngine()) {
-            // Long poll interval so only afterCommit() wake-up delivers quickly
-            TopicOptions slowPoll = TopicOptions.builder()
-                .pollInterval(Duration.ofSeconds(30))
-                .listeningPollInterval(Duration.ofSeconds(30))
-                .build();
-            Topic<String> typed = varde.topic("bh-conn-typed", String.class, slowPoll);
-            Topic<Void> keyed = varde.keyTopic("bh-conn-key", slowPoll);
+        List<String> typedSeen = new CopyOnWriteArrayList<>();
+        List<String> keySeen = new CopyOnWriteArrayList<>();
+        CountDownLatch typedLatch = new CountDownLatch(2);
+        CountDownLatch keyLatch = new CountDownLatch(2);
 
+        class SlowTypedHandler implements BhConnTyped, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.pollInterval(Duration.ofSeconds(30)).listeningPollInterval(Duration.ofSeconds(30));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
+                typedSeen.add(task.identifier() + "=" + task.payload());
+                typedLatch.countDown();
+                return Decision.success();
+            }
+        }
+        class SlowKeyHandler implements BhConnKey, KeyTopicHandler {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.pollInterval(Duration.ofSeconds(30)).listeningPollInterval(Duration.ofSeconds(30));
+            }
+            @Override
+            public Decision handle(String id) {
+                keySeen.add(id);
+                keyLatch.countDown();
+                return Decision.success();
+            }
+        }
+
+        try (Varde varde = newEngine()) {
+            Topic<String> typed = varde.topic(BhConnTyped.class);
+            Topic<Void> keyed = varde.topic(BhConnKey.class);
+            varde.register(new SlowTypedHandler());
+            varde.register(new SlowKeyHandler());
             varde.start();
+
             VardeEngine engine = (VardeEngine) varde;
             awaitTrue(engine::isListening);
 
-            List<String> typedSeen = new CopyOnWriteArrayList<>();
-            List<String> keySeen = new CopyOnWriteArrayList<>();
-            CountDownLatch typedLatch = new CountDownLatch(2);
-            CountDownLatch keyLatch = new CountDownLatch(2);
-
-            try (VardeBinding _ = typed.handle(task -> {
-                    typedSeen.add(task.identifier() + "=" + task.payload());
-                    typedLatch.countDown();
-                    return Decision.success();
-                }).and(keyed.handleKey(id -> {
-                    keySeen.add(id);
-                    keyLatch.countDown();
-                    return Decision.success();
-                }))) {
-
-                // Rolled-back transaction must NOT enqueue tasks
-                try (Connection conn = dataSource.getConnection()) {
-                    conn.setAutoCommit(false);
-                    typed.on(conn).push("rolled-back", "nope");
-                    keyed.on(conn).push("key-rolled-back");
-                    conn.rollback();
-                }
-
-                // Committed transaction + afterCommit() wakes workers immediately
-                try (Connection conn = dataSource.getConnection()) {
-                    conn.setAutoCommit(false);
-                    Topic.ConnectionPusher<String> tp = typed.on(conn);
-                    Topic.ConnectionPusher<Void> kp = keyed.on(conn);
-
-                    tp.push("c-1", "one");
-                    tp.draft("c-2", "two").header("tx", "yes").push();
-                    kp.pushKeys(List.of("k-1", "k-2"));
-
-                    conn.commit();
-                    tp.afterCommit();
-                    kp.afterCommit();
-                }
-
-                assertThat(typedLatch.await(3, TimeUnit.SECONDS)).isTrue();
-                assertThat(keyLatch.await(3, TimeUnit.SECONDS)).isTrue();
-                assertThat(typedSeen).containsExactlyInAnyOrder("c-1=one", "c-2=two");
-                assertThat(keySeen).containsExactlyInAnyOrder("k-1", "k-2");
+            try (Connection conn = dataSource.getConnection()) {
+                conn.setAutoCommit(false);
+                typed.on(conn).push("rolled-back", "nope");
+                keyed.on(conn).push("key-rolled-back");
+                conn.rollback();
             }
+
+            try (Connection conn = dataSource.getConnection()) {
+                conn.setAutoCommit(false);
+                Topic.ConnectionPusher<String> tp = typed.on(conn);
+                Topic.ConnectionPusher<Void> kp = keyed.on(conn);
+
+                tp.push("c-1", "one");
+                tp.draft("c-2", "two").header("tx", "yes").push();
+                kp.pushKeys(List.of("k-1", "k-2"));
+
+                conn.commit();
+                tp.afterCommit();
+                kp.afterCommit();
+            }
+
+            assertThat(typedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(keyLatch.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(typedSeen).containsExactlyInAnyOrder("c-1=one", "c-2=two");
+            assertThat(keySeen).containsExactlyInAnyOrder("k-1", "k-2");
         }
     }
 
     @Test
     void scopedValueChainingInTaskHandlerPreservesLineageAndRollsBackOnFailure() throws Exception {
+        AtomicReference<Long> aId = new AtomicReference<>();
+        AtomicReference<Long> bId = new AtomicReference<>();
+        AtomicReference<Long> bParent = new AtomicReference<>();
+        AtomicReference<Long> bRoot = new AtomicReference<>();
+        AtomicReference<Long> cParent = new AtomicReference<>();
+        AtomicReference<Long> cRoot = new AtomicReference<>();
+        AtomicReference<String> cIdent = new AtomicReference<>();
+        List<String> bPayloads = new CopyOnWriteArrayList<>();
+        CountDownLatch chainFinished = new CountDownLatch(1);
+        CountDownLatch failedHandled = new CountDownLatch(1);
+
         try (Varde varde = newEngine()) {
-            Topic<String> stepA = varde.topic("bh-chain-a", String.class, fastOptions());
-            Topic<String> stepB = varde.topic("bh-chain-b", String.class, fastOptions());
-            Topic<Void> stepC = varde.keyTopic("bh-chain-c", fastOptions());
+            Topic<String> stepA = varde.topic(BhChainA.class);
+            Topic<String> stepB = varde.topic(BhChainB.class);
 
-            varde.start();
-
-            AtomicReference<Long> aId = new AtomicReference<>();
-            AtomicReference<Long> bId = new AtomicReference<>();
-            AtomicReference<Long> bParent = new AtomicReference<>();
-            AtomicReference<Long> bRoot = new AtomicReference<>();
-            AtomicReference<Long> cParent = new AtomicReference<>();
-            AtomicReference<Long> cRoot = new AtomicReference<>();
-            AtomicReference<String> cIdent = new AtomicReference<>();
-            List<String> bPayloads = new CopyOnWriteArrayList<>();
-            CountDownLatch chainFinished = new CountDownLatch(1);
-            CountDownLatch failedHandled = new CountDownLatch(1);
-
-            try (VardeBinding _ = VardeBinding.of(
-                stepA.handle(task -> {
+            class HandlerA implements BhChainA, TopicHandler<String> {
+                @Override
+                public Decision handle(Task<String> task) {
                     if ("fail-me".equals(task.identifier())) {
-                        // Stage downstream push, then fail — must NOT be committed!
                         assertThat(stepB.push("should-not-exist", "ghost")).isNull();
                         failedHandled.countDown();
                         return Decision.deadLetter(new IllegalStateException("boom"));
                     }
                     aId.set(task.id());
-                    // Staged push inside TopicScope returns null
                     assertThat(stepB.draft(task.identifier(), task.payload() + "->B").push()).isNull();
                     return Decision.success();
-                }),
-                stepB.handle(task -> {
+                }
+            }
+            class HandlerB implements BhChainB, TopicHandler<String> {
+                @Override
+                public Decision handle(Task<String> task) {
                     bId.set(task.id());
                     bParent.set(task.parentId());
                     bRoot.set(task.rootId());
                     bPayloads.add(task.payload() != null ? task.payload() : "");
-                    // Linear chaining helper Decision.next(keyTopic) reuses task.identifier()
-                    return Decision.next(stepC);
-                }),
-                stepC.handle(task -> {
+                    return Decision.next(BhChainC.class);
+                }
+            }
+            class HandlerC implements BhChainC, TopicHandler<Void> {
+                @Override
+                public Decision handle(Task<Void> task) {
                     cParent.set(task.parentId());
                     cRoot.set(task.rootId());
                     cIdent.set(task.identifier());
                     chainFinished.countDown();
                     return Decision.success();
-                })
-            )) {
-                stepA.push("fail-me", "bad");
-                assertThat(failedHandled.await(3, TimeUnit.SECONDS)).isTrue();
-
-                stepA.push("ord-42", "start");
-                assertThat(chainFinished.await(5, TimeUnit.SECONDS)).isTrue();
-
-                assertThat(bPayloads).containsExactly("start->B");
-                assertThat(bParent.get()).isEqualTo(aId.get());
-                assertThat(bRoot.get()).isEqualTo(aId.get());
-                assertThat(cParent.get()).isEqualTo(bId.get());
-                assertThat(cRoot.get()).isEqualTo(aId.get());
-                assertThat(cIdent.get()).isEqualTo("ord-42");
+                }
             }
+
+            varde.register(new HandlerA());
+            varde.register(new HandlerB());
+            varde.register(new HandlerC());
+            varde.start();
+
+            stepA.push("fail-me", "bad");
+            assertThat(failedHandled.await(3, TimeUnit.SECONDS)).isTrue();
+
+            stepA.push("ord-42", "start");
+            assertThat(chainFinished.await(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(bPayloads).containsExactly("start->B");
+            assertThat(bParent.get()).isEqualTo(aId.get());
+            assertThat(bRoot.get()).isEqualTo(aId.get());
+            assertThat(cParent.get()).isEqualTo(bId.get());
+            assertThat(cRoot.get()).isEqualTo(aId.get());
+            assertThat(cIdent.get()).isEqualTo("ord-42");
         }
     }
 
     @Test
     void explicitFromTaskEscapeHatchWorksAcrossThreadHopsAndCommitHooksBindScope() throws Exception {
+        AtomicReference<Long> srcId = new AtomicReference<>();
+        List<String> dstEvents = new CopyOnWriteArrayList<>();
+        Map<String, Long> dstParents = new ConcurrentHashMap<>();
+        CountDownLatch dstLatch = new CountDownLatch(2);
+        CountDownLatch hookLatch = new CountDownLatch(1);
+        AtomicReference<Long> hookParent = new AtomicReference<>();
+
         try (Varde varde = newEngine()) {
-            Topic<String> source = varde.topic("bh-escape-src", String.class, fastOptions());
-            Topic<String> dest = varde.topic("bh-escape-dst", String.class, fastOptions());
-            Topic<Void> hookDest = varde.keyTopic("bh-escape-hook", fastOptions());
+            Topic<String> dest = varde.topic(BhEscapeDst.class);
+            Topic<Void> hookDest = varde.topic(BhEscapeHook.class);
 
-            varde.start();
-
-            AtomicReference<Long> srcId = new AtomicReference<>();
-            List<String> dstEvents = new CopyOnWriteArrayList<>();
-            Map<String, Long> dstParents = new ConcurrentHashMap<>();
-            CountDownLatch dstLatch = new CountDownLatch(2);
-            CountDownLatch hookLatch = new CountDownLatch(1);
-            AtomicReference<Long> hookParent = new AtomicReference<>();
-
-            try (VardeBinding _ = VardeBinding.of(
-                source.handle(task -> {
+            class SrcHandler implements BhEscapeSrc, TopicHandler<String> {
+                @Override
+                public Decision handle(Task<String> task) throws Exception {
                     srcId.set(task.id());
-                    // Simulate thread-hopping (e.g. Kotlin coroutine dispatcher switch) where TopicScope is NOT bound
                     Thread hopped = Thread.ofVirtual().start(() -> {
                         assertThat(TopicScope.isBound()).isFalse();
                         dest.from(task).sameKey("via-from-task");
-                        task.push(dest, "explicit-id", "via-task-push");
+                        task.push(BhEscapeDst.class, "explicit-id", "via-task-push");
                     });
                     hopped.join(3000);
 
-                    // CommitHook also runs with TopicScope bound to this task
                     task.onCommit(_ -> hookDest.sameKey());
                     return Decision.success();
-                }),
-                dest.handle(task -> {
+                }
+            }
+            class DstHandler implements BhEscapeDst, TopicHandler<String> {
+                @Override
+                public Decision handle(Task<String> task) {
                     dstEvents.add(task.identifier() + "=" + task.payload());
                     if (task.parentId() != null) {
                         dstParents.put(task.identifier(), task.parentId());
                     }
                     dstLatch.countDown();
                     return Decision.success();
-                }),
-                hookDest.handle(task -> {
+                }
+            }
+            class HookHandler implements BhEscapeHook, TopicHandler<Void> {
+                @Override
+                public Decision handle(Task<Void> task) {
                     hookParent.set(task.parentId());
                     hookLatch.countDown();
                     return Decision.success();
-                })
-            )) {
-                source.push("hop-1", "go");
-                assertThat(dstLatch.await(5, TimeUnit.SECONDS)).isTrue();
-                assertThat(hookLatch.await(5, TimeUnit.SECONDS)).isTrue();
-
-                assertThat(dstEvents).containsExactlyInAnyOrder(
-                    "hop-1=via-from-task",
-                    "explicit-id=via-task-push"
-                );
-                assertThat(dstParents.get("hop-1")).isEqualTo(srcId.get());
-                assertThat(dstParents.get("explicit-id")).isEqualTo(srcId.get());
-                assertThat(hookParent.get()).isEqualTo(srcId.get());
+                }
             }
+
+            varde.register(new SrcHandler());
+            varde.register(new DstHandler());
+            varde.register(new HookHandler());
+            varde.start();
+
+            varde.push(BhEscapeSrc.class, "hop-1", "go");
+            assertThat(dstLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(hookLatch.await(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(dstEvents).containsExactlyInAnyOrder(
+                "hop-1=via-from-task",
+                "explicit-id=via-task-push"
+            );
+            assertThat(dstParents.get("hop-1")).isEqualTo(srcId.get());
+            assertThat(dstParents.get("explicit-id")).isEqualTo(srcId.get());
+            assertThat(hookParent.get()).isEqualTo(srcId.get());
         }
     }
 
     @Test
     void sameKeyAndDecisionNextFailFastOutsideTopicScope() {
         try (Varde varde = newEngine()) {
-            Topic<String> t = varde.topic("bh-outside-t", String.class);
-            Topic<Void> k = varde.keyTopic("bh-outside-k");
+            Topic<String> t = varde.topic(BhOutsideT.class);
+            Topic<Void> k = varde.topic(BhOutsideK.class);
 
             assertThat(TopicScope.isBound()).isFalse();
             assertThat(TopicScope.current()).isNull();
@@ -374,115 +423,65 @@ class BoundHandlesAndChainingTest {
             assertThatThrownBy(k::sameKey).isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(() -> Decision.next(t, "x")).isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(() -> Decision.next(k)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> Decision.next(BhOutsideT.class, "x")).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> Decision.next(BhOutsideK.class)).isInstanceOf(IllegalStateException.class);
         }
     }
 
     @Test
-    void vardeBindingComposesClosesInReverseOrderIsIdempotentAndUnmountsAtRuntime() throws Exception {
-        // Pure unit checks for VardeBinding composition & error handling
-        List<String> closedOrder = new ArrayList<>();
-        VardeBinding b1 = () -> closedOrder.add("b1");
-        VardeBinding b2 = () -> {
-            closedOrder.add("b2");
-            throw new IllegalStateException("b2-fail");
-        };
-        VardeBinding b3 = () -> closedOrder.add("b3");
-        VardeBinding composed = VardeBinding.of(b1, b2, b3);
-
-        assertThatThrownBy(composed::close)
-            .isInstanceOf(IllegalStateException.class)
-            .hasMessage("b2-fail");
-        // All three ran in reverse order despite b2 throwing
-        assertThat(closedOrder).containsExactly("b3", "b2", "b1");
-        // Second close is a no-op
-        composed.close();
-        assertThat(closedOrder).containsExactly("b3", "b2", "b1");
-
-        // Runtime unmount + remount via VardeBinding
+    void registeringHandlerAfterStartFailsFast() {
+        class LateHandler implements BhFreezeLate, TopicHandler<String> {
+            @Override public Decision handle(Task<String> task) { return Decision.success(); }
+        }
         try (Varde varde = newEngine()) {
-            Topic<String> dynamic = varde.topic("bh-binding-dyn", String.class, fastOptions());
-            Topic<String> sibling = varde.topic("bh-binding-sib", String.class, fastOptions());
             varde.start();
-
-            AtomicInteger dynCount = new AtomicInteger();
-            AtomicInteger sibCount = new AtomicInteger();
-            CountDownLatch firstHandled = new CountDownLatch(1);
-
-            VardeBinding dynBinding = dynamic.handle(_ -> {
-                dynCount.incrementAndGet();
-                firstHandled.countDown();
-                return Decision.success();
-            });
-            VardeBinding sibBinding = sibling.handle(_ -> {
-                sibCount.incrementAndGet();
-                return Decision.success();
-            });
-
-            try (VardeBinding _ = sibBinding) {
-                dynamic.push("d1", "one");
-                assertThat(firstHandled.await(3, TimeUnit.SECONDS)).isTrue();
-
-                // Close dynamic binding -> unmounts dynamic only; sibling keeps working
-                dynBinding.close();
-                dynBinding.close(); // idempotent
-
-                dynamic.push("d2", "queued-while-unmounted");
-                sibling.push("s1", "still-running");
-                awaitTrue(() -> sibCount.get() == 1);
-                Thread.sleep(100);
-                assertThat(dynCount.get()).isEqualTo(1);
-                assertThat(varde.admin().stats(dynamic.ref()).ready()).isEqualTo(1);
-
-                // Remount picks up d2; closing the old dynBinding again must NOT unmount the new one
-                CountDownLatch remounted = new CountDownLatch(1);
-                try (VardeBinding _ = dynamic.handle(_ -> {
-                    remounted.countDown();
-                    return Decision.success();
-                })) {
-                    dynBinding.close();
-                    assertThat(remounted.await(3, TimeUnit.SECONDS)).isTrue();
-                }
-            }
+            assertThatThrownBy(() -> varde.register(new LateHandler()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("after Varde has started");
         }
     }
 
     @Test
     void batchHandlerCanScopePerTaskWithTopicScopeRun() throws Exception {
+        Map<String, Long> parentByKey = new ConcurrentHashMap<>();
+        Map<String, Long> inIds = new ConcurrentHashMap<>();
+        CountDownLatch outDone = new CountDownLatch(2);
+        AtomicBoolean scopeWasUnboundInBatch = new AtomicBoolean();
+
+        class BatchInHandler implements BhBatchIn, BatchTopicHandler<String> {
+            @Override
+            public Map<Long, Decision> handle(List<Task<String>> batch) {
+                scopeWasUnboundInBatch.set(!TopicScope.isBound());
+                Map<Long, Decision> decisions = new LinkedHashMap<>();
+                for (Task<String> task : batch) {
+                    inIds.put(task.identifier(), task.id());
+                    Decision d = TopicScope.call(task, () -> Decision.next(BhBatchOut.class));
+                    decisions.put(task.id(), d);
+                }
+                return decisions;
+            }
+        }
+        class BatchOutHandler implements BhBatchOut, TopicHandler<Void> {
+            @Override
+            public Decision handle(Task<Void> task) {
+                if (task.parentId() != null) {
+                    parentByKey.put(task.identifier(), task.parentId());
+                }
+                outDone.countDown();
+                return Decision.success();
+            }
+        }
+
         try (Varde varde = newEngine()) {
-            Topic<String> batchIn = varde.topic("bh-batch-in", String.class, fastOptions());
-            Topic<Void> batchOut = varde.keyTopic("bh-batch-out", fastOptions());
+            varde.register(new BatchInHandler());
+            varde.register(new BatchOutHandler());
             varde.start();
 
-            Map<String, Long> parentByKey = new ConcurrentHashMap<>();
-            Map<String, Long> inIds = new ConcurrentHashMap<>();
-            CountDownLatch outDone = new CountDownLatch(2);
-            AtomicBoolean scopeWasUnboundInBatch = new AtomicBoolean();
-
-            try (VardeBinding _ = VardeBinding.of(
-                batchIn.handleBatch(batch -> {
-                    scopeWasUnboundInBatch.set(!TopicScope.isBound());
-                    Map<Long, Decision> decisions = new LinkedHashMap<>();
-                    for (Task<String> task : batch) {
-                        inIds.put(task.identifier(), task.id());
-                        Decision d = TopicScope.call(task, () -> Decision.next(batchOut));
-                        decisions.put(task.id(), d);
-                    }
-                    return decisions;
-                }),
-                batchOut.handle(task -> {
-                    if (task.parentId() != null) {
-                        parentByKey.put(task.identifier(), task.parentId());
-                    }
-                    outDone.countDown();
-                    return Decision.success();
-                })
-            )) {
-                batchIn.pushAll(List.of(Topic.Entry.of("bk-1", "v1"), Topic.Entry.of("bk-2", "v2")));
-                assertThat(outDone.await(5, TimeUnit.SECONDS)).isTrue();
-                assertThat(scopeWasUnboundInBatch.get()).isTrue();
-                assertThat(parentByKey.get("bk-1")).isEqualTo(inIds.get("bk-1"));
-                assertThat(parentByKey.get("bk-2")).isEqualTo(inIds.get("bk-2"));
-            }
+            varde.topic(BhBatchIn.class).pushAll(List.of(Topic.Entry.of("bk-1", "v1"), Topic.Entry.of("bk-2", "v2")));
+            assertThat(outDone.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(scopeWasUnboundInBatch.get()).isTrue();
+            assertThat(parentByKey.get("bk-1")).isEqualTo(inIds.get("bk-1"));
+            assertThat(parentByKey.get("bk-2")).isEqualTo(inIds.get("bk-2"));
         }
     }
 

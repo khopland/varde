@@ -90,19 +90,12 @@ public interface TopicExtension {
     }
 
     /**
-     * Lifecycle hook invoked when a topic is mounted at runtime on an already-started
-     * {@link io.github.khopland.varde.Varde} engine. Runs in registration order after the topic row
-     * is persisted and (when {@link TopicRuntime#hasWorker()} is true) before its worker threads
-     * begin claiming.
+     * Pre-start hook invoked at the beginning of {@link io.github.khopland.varde.Varde#start()},
+     * before the engine freezes its topic registry, applies topic option overrides, and validates
+     * include/exclude globs. Companion modules (such as {@code varde-feed} and {@code varde-flow})
+     * use this to freeze their own registries and register driver topics.
      */
-    default void onTopicMounted(TopicRuntime topic) {}
-
-    /**
-     * Lifecycle hook invoked when a topic is unmounted at runtime from a running
-     * {@link io.github.khopland.varde.Varde} engine. Runs in reverse registration order after the
-     * topic's worker threads have drained and stopped.
-     */
-    default void onTopicUnmounted(TopicRuntime topic) {}
+    default void onBeforeStart(InternalTopicRegistrar registrar) {}
 
     /**
      * Lifecycle hook invoked during {@link io.github.khopland.varde.Varde#close()} after workers

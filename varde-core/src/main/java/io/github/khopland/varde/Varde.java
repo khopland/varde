@@ -2,22 +2,20 @@ package io.github.khopland.varde;
 
 import java.sql.Connection;
 import java.time.Duration;
-import java.time.Year;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
-import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
 
 import org.jspecify.annotations.Nullable;
@@ -27,7 +25,11 @@ import org.jspecify.annotations.Nullable;
  */
 public interface Varde extends AutoCloseable {
 
-    /** Starts schema migration (if enabled), node registration, heartbeats, housekeeper, and workers. */
+    /**
+     * Freezes pre-start topic registrations, applies option defaults/overrides, validates
+     * configuration fail-fast, runs schema migration (if enabled), registers this node, and starts
+     * heartbeats, housekeeper, extensions, and workers.
+     */
     void start();
 
     /** True if the engine is running and its node lease is currently valid (not fenced). */
@@ -59,20 +61,89 @@ public interface Varde extends AutoCloseable {
      */
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
+    // -----------------------------------------------------------------------
+    // Typed Handler-Class SPI push & cancel shortcuts (TopicScope-aware)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Enqueues a task on {@code topic} with {@link Insertion#APPEND}. Automatically stages onto
+     * the active {@link TopicScope} task when called inside a handler (returning {@code null}).
+     */
+    default <T> @Nullable PushResult push(
+        Class<? extends TopicSpec<T>> topic,
+        String identifier,
+        @Nullable T payload
+    ) {
+        return topic(topic).push(identifier, payload);
+    }
+
+    /**
+     * Enqueues a payload-less key-only task on {@code topic} with {@link Insertion#APPEND}.
+     * Automatically stages onto the active {@link TopicScope} task when called inside a handler.
+     */
+    default @Nullable PushResult push(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return topic(topic).push(identifier);
+    }
+
+    /**
+     * Enqueues a task on {@code topic} with {@link Insertion#REPLACE}. Automatically stages onto
+     * the active {@link TopicScope} task when called inside a handler.
+     */
+    default <T> @Nullable PushResult replace(
+        Class<? extends TopicSpec<T>> topic,
+        String identifier,
+        @Nullable T payload
+    ) {
+        return topic(topic).replace(identifier, payload);
+    }
+
+    /** Enqueues a key-only task on {@code topic} with {@link Insertion#REPLACE}. */
+    default @Nullable PushResult replace(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return topic(topic).replace(identifier);
+    }
+
+    /**
+     * Enqueues a task on {@code topic} with {@link Insertion#COALESCE}. Automatically stages onto
+     * the active {@link TopicScope} task when called inside a handler.
+     */
+    default <T> @Nullable PushResult coalesce(
+        Class<? extends TopicSpec<T>> topic,
+        String identifier,
+        @Nullable T payload
+    ) {
+        return topic(topic).coalesce(identifier, payload);
+    }
+
+    /** Enqueues a key-only task on {@code topic} with {@link Insertion#COALESCE}. */
+    default @Nullable PushResult coalesce(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return topic(topic).coalesce(identifier);
+    }
+
     /**
      * Cancels every waiting, never-claimed task for {@code identifier} on {@code topic}, joining the
-     * active {@link TransactionBinding} if one exists, so the cancel commits or rolls back with the
-     * caller's own writes. Ready and scheduled tasks that no worker has claimed yet finish as
-     * {@code CANCELLED}. Tasks that were ever claimed are untouched: running tasks keep running and
-     * tasks waiting to retry still retry (use {@link VardeAdmin#cancel} for those).
-     *
-     * <p>Cancelling frees the task's {@code dedupKey} and its {@link Insertion#COALESCE} slot. The
-     * lookup scans the topic's waiting tasks, so it is meant for occasional use, not as a hot path
-     * on topics with a large backlog.
+     * active {@link TransactionBinding} if one exists.
+     */
+    default int cancelPending(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return cancelPending(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), identifier);
+    }
+
+    /**
+     * Cancels every waiting, never-claimed task for {@code identifier} on {@code topicName}, joining
+     * the active {@link TransactionBinding} if one exists.
      *
      * @return the number of tasks cancelled (0 if the topic does not exist)
      */
-    int cancelPending(TopicRef<?> topic, String identifier);
+    int cancelPending(String topicName, String identifier);
+
+    /**
+     * Returns a lightweight executable producer handle for {@code topic} supporting fluent drafts,
+     * batch pushes, explicit JDBC connections ({@link Topic#on(Connection)}), and explicit task
+     * staging ({@link Topic#from(Task)}).
+     */
+    default <T> Topic<T> topic(Class<? extends TopicSpec<T>> topic) {
+        SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
+        return new Topic<>(this, desc.name(), desc.payloadType());
+    }
 
     /**
      * Returns a pusher bound explicitly to the given JDBC connection (caller commits).
@@ -86,115 +157,37 @@ public interface Varde extends AutoCloseable {
     /** Administrative and inspection operations. */
     VardeAdmin admin();
 
-    /**
-     * Returns a lightweight executable handle for a typed topic without requiring a handler up front.
-     * Mount a handler separately with {@link Topic#handle(TaskHandler)} or
-     * {@link Topic#handleBatch(BatchHandler)}.
-     */
-    default <T> Topic<T> topic(String name, Class<T> payloadType) {
-        return topic(TopicRef.of(name, payloadType));
-    }
-
-    /** Returns a lightweight executable handle for a typed topic using a {@link TypeRef}. */
-    default <T> Topic<T> topic(String name, TypeRef<T> payloadType) {
-        return topic(TopicRef.of(name, payloadType));
-    }
-
-    /** Returns a lightweight executable handle for an existing {@link TopicRef}. */
-    default <T> Topic<T> topic(TopicRef<T> ref) {
-        return new Topic<>(this, ref, TopicOptions.defaults());
-    }
-
-    /** Returns a lightweight executable handle for a typed topic with default {@link TopicOptions}. */
-    default <T> Topic<T> topic(String name, Class<T> payloadType, TopicOptions options) {
-        return topic(TopicRef.of(name, payloadType), options);
-    }
-
-    /** Returns a lightweight executable handle for a typed topic with default {@link TopicOptions}. */
-    default <T> Topic<T> topic(String name, TypeRef<T> payloadType, TopicOptions options) {
-        return topic(TopicRef.of(name, payloadType), options);
-    }
-
-    /** Returns a lightweight executable handle for an existing {@link TopicRef} with default {@link TopicOptions}. */
-    default <T> Topic<T> topic(TopicRef<T> ref, TopicOptions options) {
-        return new Topic<>(this, ref, options);
-    }
-
-    /** Returns a lightweight executable handle for a payload-less key-only topic. */
-    default Topic<Void> keyTopic(String name) {
-        return topic(TopicRef.of(name, Void.class));
-    }
-
-    /** Returns a lightweight executable handle for a payload-less key-only topic with default {@link TopicOptions}. */
-    default Topic<Void> keyTopic(String name, TopicOptions options) {
-        return topic(TopicRef.of(name, Void.class), options);
-    }
-
-    /** Returns a handle for a dynamic family of typed topics keyed by {@code keyType}. */
-    default <K, T> TopicFamily<K, T> topicFamily(String familyName, Class<K> keyType, Class<T> payloadType) {
-        return topicFamily(familyName, keyType, TypeRef.of(payloadType));
-    }
-
-    /** Returns a handle for a dynamic family of typed topics keyed by {@code keyType}. */
-    default <K, T> TopicFamily<K, T> topicFamily(String familyName, Class<K> keyType, TypeRef<T> payloadType) {
-        return new TopicFamily<>(this, familyName, keyType, payloadType);
-    }
-
-    /** Returns a handle for a dynamic family of payload-less key topics keyed by {@code keyType}. */
-    default <K> TopicFamily<K, Void> keyTopicFamily(String familyName, Class<K> keyType) {
-        return topicFamily(familyName, keyType, Void.class);
-    }
-
-    /** Convenience shortcut for a {@link Year}-keyed typed topic family named {@code <familyName>-<year>}. */
-    default <T> TopicFamily<Year, T> yearlyTopic(String familyName, Class<T> payloadType) {
-        return topicFamily(familyName, Year.class, payloadType);
-    }
-
-    /** Convenience shortcut for a {@link Year}-keyed typed topic family named {@code <familyName>-<year>}. */
-    default <T> TopicFamily<Year, T> yearlyTopic(String familyName, TypeRef<T> payloadType) {
-        return topicFamily(familyName, Year.class, payloadType);
-    }
-
-    /** Convenience shortcut for a {@link Year}-keyed payload-less topic family named {@code <familyName>-<year>}. */
-    default TopicFamily<Year, Void> yearlyKeyTopic(String familyName) {
-        return keyTopicFamily(familyName, Year.class);
-    }
-
     /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */
     String schema();
 
-    /**
-     * Registers and activates a topic on this engine. Safe to call both before {@link #start()} and
-     * while the engine is running; uses the same topic-persistence, routing, extension, and worker
-     * startup path as builder-registered topics.
-     */
-    <T> void mountTopic(TopicRegistration<T> registration);
+    // -----------------------------------------------------------------------
+    // Pre-start handler registration (frozen on start())
+    // -----------------------------------------------------------------------
 
     /**
-     * Unmounts a topic from this engine, gracefully draining its local worker threads (if any) up to
-     * the engine's {@link Builder#shutdownDrainTimeout(Duration)} without affecting other topics.
-     *
-     * @return {@code true} if the topic was registered and unmounted, {@code false} if not registered
+     * Registers a {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, or {@link PipelineHandler}
+     * before {@link #start()}. Calling this after {@link #start()} throws
+     * {@link IllegalStateException}.
      */
-    boolean unmountTopic(String topicName);
+    void register(TopicSpec<?> handler);
 
     /**
-     * Unmounts a topic from this engine, gracefully draining its local worker threads (if any) up to
-     * {@code drainTimeout} without affecting other topics.
-     *
-     * @return {@code true} if the topic was registered and unmounted, {@code false} if not registered
+     * Registers a non-owning producer-only topic before {@link #start()} (no local worker threads,
+     * skips config drift checks).
      */
-    boolean unmountTopic(String topicName, Duration drainTimeout);
+    void registerProducer(Class<? extends TopicSpec<?>> topic);
 
-    /** Convenience overload for {@link #unmountTopic(String)}. */
-    default boolean unmountTopic(TopicRef<?> topic) {
-        return unmountTopic(Objects.requireNonNull(topic, "topic").name());
-    }
+    /**
+     * Registers an owning producer-only topic before {@link #start()} (no local worker threads,
+     * declares and enforces persisted {@link TopicOptions}).
+     */
+    void registerProducer(Class<? extends TopicSpec<?>> topic, Consumer<TopicOptions.Builder> options);
 
-    /** Convenience overload for {@link #unmountTopic(String, Duration)}. */
-    default boolean unmountTopic(TopicRef<?> topic, Duration drainTimeout) {
-        return unmountTopic(Objects.requireNonNull(topic, "topic").name(), drainTimeout);
-    }
+    /**
+     * Internal/SPI hook for companion modules ({@code varde-feed}, {@code varde-flow},
+     * {@code varde-crypto}) to register framework-managed topics before {@link #start()}.
+     */
+    <T> void registerInternal(InternalTopic<T> topic);
 
     /** Gracefully stops claiming, drains in-flight tasks, unregisters the node, and closes resources. */
     @Override
@@ -207,8 +200,13 @@ public interface Varde extends AutoCloseable {
         /** Same chunking as {@link Varde#pushAll}; every chunk runs on this pusher's connection. */
         <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
-        /** Same as {@link Varde#cancelPending}, on this pusher's connection. */
-        int cancelPending(TopicRef<?> topic, String identifier);
+        /** Same as {@link Varde#cancelPending(Class, String)}, on this pusher's connection. */
+        default int cancelPending(Class<? extends TopicSpec<?>> topic, String identifier) {
+            return cancelPending(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), identifier);
+        }
+
+        /** Same as {@link Varde#cancelPending(String, String)}, on this pusher's connection. */
+        int cancelPending(String topicName, String identifier);
 
         /**
          * Wakes workers (on this node and, via {@code NOTIFY}, on other nodes) for everything pushed
@@ -246,6 +244,7 @@ public interface Varde extends AutoCloseable {
         private boolean startNewTopicsPaused = false;
         private final List<String> includeTopics = new ArrayList<>();
         private final List<String> excludeTopics = new ArrayList<>();
+        private Consumer<TopicOptions.Builder> defaultTopicOptions = _ -> {};
         private final Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides = new LinkedHashMap<>();
         private Duration heartbeatInterval = Duration.ofSeconds(5);
         private Duration nodeLease = Duration.ofSeconds(30);
@@ -261,11 +260,18 @@ public interface Varde extends AutoCloseable {
         private final List<TopicExtension> extensions = new ArrayList<>();
         private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
-        private final Map<String, TopicRegistration<?>> topics = new LinkedHashMap<>();
+        private final List<TopicSpec<?>> handlers = new ArrayList<>();
+        private final List<ProducerTopicDecl> producerTopics = new ArrayList<>();
+        private final List<InternalTopic<?>> internalTopics = new ArrayList<>();
 
         private Builder(DataSource dataSource) {
             this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         }
+
+        private record ProducerTopicDecl(
+            Class<? extends TopicSpec<?>> topic,
+            @Nullable Consumer<TopicOptions.Builder> optionsConfigurer
+        ) {}
 
         /** Dedicated 1–2 connection pool for heartbeats, isolated from worker/producer pool saturation. */
         public Builder heartbeatDataSource(@Nullable DataSource heartbeatDataSource) {
@@ -299,11 +305,6 @@ public interface Varde extends AutoCloseable {
         /**
          * Connection source for maintenance DDL that cannot run inside a transaction and may run for minutes
          * ({@code REINDEX INDEX CONCURRENTLY}). Defaults to the main {@code DataSource}.
-         *
-         * <p>Behind PgBouncer in transaction mode, point this at a direct or session-mode connection: a
-         * pooler's {@code query_timeout} or the server's {@code statement_timeout} can cancel a long
-         * rebuild. A cancelled rebuild is harmless (the original index stays, and the leftover is dropped),
-         * but it never finishes.
          */
         public Builder maintenanceDataSource(@Nullable DataSource maintenanceDataSource) {
             this.maintenanceDataSource = maintenanceDataSource;
@@ -312,11 +313,7 @@ public interface Varde extends AutoCloseable {
 
         /**
          * Postgres schema for Varde's tables (default {@code varde}): a lower-case unquoted identifier
-         * of at most 51 characters. Engines with different schemas share nothing: not tables, not
-         * advisory locks, not the {@code NOTIFY} channel. So several isolated instances (per tenant,
-         * per team, or parallel test runs) can share one database. {@code migrateSchema(true)} creates
-         * the schema. To apply the DDL yourself, render the scripts for the schema first: see
-         * {@code SchemaMigrator.script(SqlSchema)}.
+         * of at most 51 characters.
          */
         public Builder schema(String schema) {
             this.schema = SqlSchema.of(schema);
@@ -325,8 +322,7 @@ public interface Varde extends AutoCloseable {
 
         /**
          * How often to check {@code run_queue} indexes and rebuild bloated ones with
-         * {@code REINDEX INDEX CONCURRENTLY} (default 1 day; {@link Duration#ZERO} disables it). Runs on one
-         * node at a time. Invalid indexes, and leftovers of an interrupted rebuild, are always handled on a run.
+         * {@code REINDEX INDEX CONCURRENTLY} (default 1 day; {@link Duration#ZERO} disables it).
          */
         public Builder reindexInterval(Duration reindexInterval) {
             Objects.requireNonNull(reindexInterval, "reindexInterval");
@@ -337,9 +333,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /**
-         * Estimated dead-space fraction (0..1, default 0.3) at which an index of at least 8 MiB is rebuilt.
-         */
+        /** Estimated dead-space fraction (0..1, default 0.3) at which an index of at least 8 MiB is rebuilt. */
         public Builder reindexBloatThreshold(double reindexBloatThreshold) {
             if (!(reindexBloatThreshold > 0.0 && reindexBloatThreshold < 1.0)) {
                 throw new IllegalArgumentException("reindexBloatThreshold must be in (0, 1)");
@@ -355,9 +349,7 @@ public interface Varde extends AutoCloseable {
 
         /**
          * Enables or disables local task processing on this node. When {@code false}, this node
-         * runs in push-only mode: schema migration, topic registration, {@link #push}, and
-         * {@link #admin()} still work, while no topic workers, housekeeper, or {@code LISTEN}
-         * loop start.
+         * runs in push-only mode.
          */
         public Builder processingEnabled(boolean processingEnabled) {
             this.processingEnabled = processingEnabled;
@@ -376,7 +368,7 @@ public interface Varde extends AutoCloseable {
         /**
          * Restricts local workers on this node to topics matching at least one pattern ({@code *}
          * matches any characters). Every pattern must match at least one registered topic or
-         * {@link #build()} fails fast. Excluded topics stay registered for pushes.
+         * {@link Varde#start()} fails fast. Excluded topics stay registered for pushes.
          */
         public Builder includeTopics(Collection<String> patterns) {
             Objects.requireNonNull(patterns, "patterns");
@@ -392,7 +384,7 @@ public interface Varde extends AutoCloseable {
         /**
          * Prevents local workers on this node from claiming topics matching any pattern ({@code *}
          * matches any characters); wins over {@link #includeTopics}. Every pattern must match at
-         * least one registered topic or {@link #build()} fails fast.
+         * least one registered topic or {@link Varde#start()} fails fast.
          */
         public Builder excludeTopics(Collection<String> patterns) {
             Objects.requireNonNull(patterns, "patterns");
@@ -406,14 +398,46 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
+         * Customizes the engine-wide default {@link TopicOptions} applied to every handler before its
+         * own {@code configure(TopicOptions.Builder)} hook and before per-topic overrides.
+         */
+        public Builder defaultTopicOptions(Consumer<TopicOptions.Builder> configurer) {
+            Objects.requireNonNull(configurer, "configurer");
+            Consumer<TopicOptions.Builder> prev = this.defaultTopicOptions;
+            this.defaultTopicOptions = builder -> {
+                prev.accept(builder);
+                configurer.accept(builder);
+            };
+            return this;
+        }
+
+        /**
          * Applies a post-registration override to a topic's {@link TopicOptions} (e.g. from
-         * environment YAML). Fails fast in {@link #build()} if {@code topicName} was not registered.
+         * environment YAML). Fails fast in {@link Varde#start()} if {@code topicName} was not registered.
          */
         public Builder overrideTopicOptions(String topicName, UnaryOperator<TopicOptions> override) {
             Objects.requireNonNull(topicName, "topicName");
             Objects.requireNonNull(override, "override");
             this.topicOverrides.computeIfAbsent(topicName, _ -> new ArrayList<>()).add(override);
             return this;
+        }
+
+        /**
+         * Applies a post-registration override to {@code topic}'s {@link TopicOptions}. Fails fast
+         * in {@link Varde#start()} if {@code topic} was not registered.
+         */
+        public Builder overrideTopicOptions(
+            Class<? extends TopicSpec<?>> topic,
+            Consumer<TopicOptions.Builder> override
+        ) {
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(override, "override");
+            String topicName = SpecResolver.topicName(topic);
+            return overrideTopicOptions(topicName, current -> {
+                TopicOptions.Builder b = current.toBuilder();
+                override.accept(b);
+                return b.build();
+            });
         }
 
         public Builder heartbeatInterval(Duration heartbeatInterval) {
@@ -434,10 +458,6 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /**
-         * How long a stopped (or lease-expired) node row is kept in {@code varde.node} before housekeeping
-         * deletes it. Rows still referenced by a claimed task are never deleted. Default 7 days.
-         */
         public Builder nodeRetention(Duration nodeRetention) {
             Objects.requireNonNull(nodeRetention, "nodeRetention");
             if (nodeRetention.isNegative()) {
@@ -476,8 +496,7 @@ public interface Varde extends AutoCloseable {
 
         /**
          * Engine-wide default {@link Retention} applied to topics that do not specify an explicit
-         * {@link TopicOptions.Builder#retention(Retention)}. Defaults to {@link Retention#defaults()}
-         * (succeeded outcomes not recorded; non-success outcomes kept 7 days).
+         * {@link TopicOptions.Builder#retention(Retention)}.
          */
         public Builder defaultRetention(Retention defaultRetention) {
             this.defaultRetention = Objects.requireNonNull(defaultRetention, "defaultRetention");
@@ -500,11 +519,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /**
-         * Registers a topic-scoped JVM extension (pre-claim gate, task/batch interceptor, lifecycle).
-         * Extensions execute in registration order (first registered = outermost interceptor and first
-         * claim gate) and close in reverse order.
-         */
+        /** Registers a topic-scoped JVM extension (pre-claim gate, task/batch interceptor, lifecycle). */
         public Builder extension(TopicExtension extension) {
             Objects.requireNonNull(extension, "extension");
             String name = extension.name();
@@ -515,82 +530,67 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /**
-         * Registers a per-batch {@link BatchContext} exposed to matching {@link TaskHandler} and
-         * {@link BatchHandler} executions via {@link Task#context(Class)}. Contexts are created and
-         * applied in registration order and closed in reverse order.
-         */
+        /** Registers a per-batch {@link BatchContext} exposed via {@link Task#context(Class)}. */
         public Builder batchContext(BatchContextRegistration<?> registration) {
             this.batchContexts.add(Objects.requireNonNull(registration, "registration"));
             return this;
         }
 
-        /** Applies a reusable module or topic configurer (e.g. {@code VardeFeeds}) to this builder. */
+        /** Applies a reusable module configurer (e.g. {@code VardeFeeds}, {@code VardeFlows}) to this builder. */
         public Builder configure(Consumer<? super Builder> configurer) {
             Objects.requireNonNull(configurer, "configurer").accept(this);
             return this;
         }
 
-        public <T> Builder topic(TopicRef<T> ref, TaskHandler<T> handler) {
-            return topic(ref, TopicOptions.defaults(), handler);
-        }
-
-        public <T> Builder topic(TopicRef<T> ref, TopicOptions options, TaskHandler<T> handler) {
-            Objects.requireNonNull(ref, "ref");
-            Objects.requireNonNull(options, "options");
-            Objects.requireNonNull(handler, "handler");
-            if (topics.containsKey(ref.name())) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
-            }
-            topics.put(ref.name(), new TopicRegistration<>(ref, options, handler, null));
+        /** Registers a {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, or {@link PipelineHandler}. */
+        public Builder handler(TopicSpec<?> handler) {
+            this.handlers.add(Objects.requireNonNull(handler, "handler"));
             return this;
         }
 
-        public <T> Builder topicBatch(TopicRef<T> ref, TopicOptions options, BatchHandler<T> handler) {
-            Objects.requireNonNull(ref, "ref");
-            Objects.requireNonNull(options, "options");
-            Objects.requireNonNull(handler, "handler");
-            if (topics.containsKey(ref.name())) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
+        /** Registers multiple handlers ({@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, or {@link PipelineHandler}). */
+        public Builder handlers(TopicSpec<?>... handlers) {
+            Objects.requireNonNull(handlers, "handlers");
+            for (TopicSpec<?> h : handlers) {
+                handler(h);
             }
-            topics.put(ref.name(), new TopicRegistration<>(ref, options, null, handler));
             return this;
         }
 
-        /** Registers a standalone {@link TopicRegistration} descriptor (also used by Spring {@code @Bean} discovery). */
-        public <T> Builder topic(TopicRegistration<T> registration) {
-            Objects.requireNonNull(registration, "registration");
-            if (topics.containsKey(registration.ref().name())) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + registration.ref().name());
+        /** Registers a collection of handlers. */
+        public Builder handlers(Collection<? extends TopicSpec<?>> handlers) {
+            Objects.requireNonNull(handlers, "handlers");
+            for (TopicSpec<?> h : handlers) {
+                handler(h);
             }
-            topics.put(registration.ref().name(), registration);
             return this;
         }
 
         /**
-         * Registers a non-owning producer-only topic (no local worker threads). Creates a topic stub if
-         * missing without overwriting settings configured by consumer nodes, and skips config drift checks.
+         * Registers a non-owning producer-only topic (no local worker threads, skips config drift checks).
          */
-        public <T> Builder producerTopic(TopicRef<T> ref) {
-            Objects.requireNonNull(ref, "ref");
-            if (topics.containsKey(ref.name())) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
-            }
-            topics.put(ref.name(), new TopicRegistration<>(ref, null, null, null));
+        public Builder producerTopic(Class<? extends TopicSpec<?>> topic) {
+            this.producerTopics.add(new ProducerTopicDecl(Objects.requireNonNull(topic, "topic"), null));
             return this;
         }
 
         /**
-         * Registers an owning producer-only topic (no local worker threads) that declares and enforces
-         * the topic's persisted {@link TopicOptions} on startup and in health drift checks.
+         * Registers an owning producer-only topic (no local worker threads, enforces persisted options).
          */
-        public <T> Builder producerTopic(TopicRef<T> ref, TopicOptions options) {
-            Objects.requireNonNull(ref, "ref");
-            Objects.requireNonNull(options, "options");
-            if (topics.containsKey(ref.name())) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + ref.name());
-            }
-            topics.put(ref.name(), new TopicRegistration<>(ref, options, null, null));
+        public Builder producerTopic(
+            Class<? extends TopicSpec<?>> topic,
+            Consumer<TopicOptions.Builder> options
+        ) {
+            this.producerTopics.add(new ProducerTopicDecl(
+                Objects.requireNonNull(topic, "topic"),
+                Objects.requireNonNull(options, "options")
+            ));
+            return this;
+        }
+
+        /** Internal/SPI registration for companion modules ({@code varde-feed}, {@code varde-flow}, {@code varde-crypto}). */
+        public Builder internalTopic(InternalTopic<?> topic) {
+            this.internalTopics.add(Objects.requireNonNull(topic, "topic"));
             return this;
         }
 
@@ -599,34 +599,9 @@ public interface Varde extends AutoCloseable {
                 throw new IllegalArgumentException("nodeLease must be at least 2x heartbeatInterval");
             }
 
-            // Apply and validate topic overrides (fail fast on typos / unknown topics)
-            Map<String, TopicRegistration<?>> resolved = new LinkedHashMap<>(topics);
-            for (Map.Entry<String, List<UnaryOperator<TopicOptions>>> entry : topicOverrides.entrySet()) {
-                String name = entry.getKey();
-                TopicRegistration<?> existing = resolved.get(name);
-                if (existing == null) {
-                    throw new IllegalArgumentException(
-                        "Cannot override options for unregistered topic '" + name + "' (registered: " + resolved.keySet() + ")");
-                }
-                TopicOptions updated = existing.options();
-                if (updated == null) {
-                    throw new IllegalArgumentException(
-                        "Cannot override options for non-owning producer topic '" + name + "'");
-                }
-                for (UnaryOperator<TopicOptions> fn : entry.getValue()) {
-                    updated = Objects.requireNonNull(fn.apply(updated), "TopicOptions override returned null for " + name);
-                }
-                resolved.put(name, existing.withOptions(updated));
-            }
-
-            // Resolve and validate include/exclude topic routing patterns (fail fast on unmatched patterns)
-            Set<String> allNames = resolved.keySet();
-            List<Pattern> includeRegexes = compileAndValidatePatterns("include", includeTopics, allNames);
-            List<Pattern> excludeRegexes = compileAndValidatePatterns("exclude", excludeTopics, allNames);
-
             List<PayloadCodecs> allCodecs = new ArrayList<>(codecResolvers);
             allCodecs.add(PayloadCodecs.builtIn());
-            return new VardeEngine(
+            VardeEngine engine = new VardeEngine(
                 dataSource,
                 heartbeatDataSource != null ? heartbeatDataSource : dataSource,
                 nodeName,
@@ -637,8 +612,10 @@ public interface Varde extends AutoCloseable {
                 reindexBloatThreshold,
                 listenNotifications,
                 processingEnabled,
-                List.copyOf(includeRegexes),
-                List.copyOf(excludeRegexes),
+                List.copyOf(includeTopics),
+                List.copyOf(excludeTopics),
+                defaultTopicOptions,
+                topicOverrides,
                 heartbeatInterval,
                 nodeLease,
                 nodeRetention,
@@ -651,112 +628,28 @@ public interface Varde extends AutoCloseable {
                 List.copyOf(extensions),
                 List.copyOf(batchContexts),
                 PayloadCodecs.chain(allCodecs),
-                List.copyOf(resolved.values()),
                 defaultRetention,
                 startNewTopicsPaused,
                 schema
             );
-        }
-
-        private static List<Pattern> compileAndValidatePatterns(String kind, List<String> globs, Set<String> registered) {
-            if (globs.isEmpty()) {
-                return List.of();
+            for (TopicSpec<?> h : handlers) {
+                engine.register(h);
             }
-            List<Pattern> compiled = new ArrayList<>(globs.size());
-            for (String glob : globs) {
-                Pattern pattern = compileGlob(glob);
-                boolean matched = false;
-                for (String topic : registered) {
-                    if (pattern.matcher(topic).matches()) {
-                        matched = true;
-                        break;
-                    }
-                }
-                if (!matched) {
-                    throw new IllegalArgumentException(
-                        "Topic processing " + kind + " pattern '" + glob + "' matched no registered topic (registered: " + registered + ")");
-                }
-                compiled.add(pattern);
-            }
-            return compiled;
-        }
-
-        private static Pattern compileGlob(String glob) {
-            StringBuilder regex = new StringBuilder("^");
-            int start = 0;
-            for (int i = 0; i < glob.length(); i++) {
-                if (glob.charAt(i) == '*') {
-                    if (i > start) {
-                        regex.append(Pattern.quote(glob.substring(start, i)));
-                    }
-                    regex.append(".*");
-                    start = i + 1;
+            for (ProducerTopicDecl decl : producerTopics) {
+                if (decl.optionsConfigurer() != null) {
+                    engine.registerProducer(decl.topic(), decl.optionsConfigurer());
+                } else {
+                    engine.registerProducer(decl.topic());
                 }
             }
-            if (start < glob.length()) {
-                regex.append(Pattern.quote(glob.substring(start)));
+            for (InternalTopic<?> t : internalTopics) {
+                engine.registerInternal(t);
             }
-            regex.append("$");
-            return Pattern.compile(regex.toString());
+            return engine;
         }
 
         private static String defaultNodeName() {
             return "varde-" + ProcessHandle.current().pid();
-        }
-    }
-
-    /**
-     * Standalone topic registration descriptor that can be declared as a Spring {@code @Bean} (auto-discovered
-     * by {@code varde-spring-boot-starter}) or passed to {@link Builder#topic(TopicRegistration)}.
-     */
-    public record TopicRegistration<T>(
-        TopicRef<T> ref,
-        @Nullable TopicOptions options,
-        @Nullable TaskHandler<T> singleHandler,
-        @Nullable BatchHandler<T> batchHandler
-    ) {
-        public TopicRegistration {
-            Objects.requireNonNull(ref, "ref");
-            if (singleHandler != null && batchHandler != null) {
-                throw new IllegalArgumentException("TopicRegistration cannot have both singleHandler and batchHandler");
-            }
-        }
-
-        public static <T> TopicRegistration<T> of(TopicRef<T> ref, TaskHandler<T> handler) {
-            return of(ref, TopicOptions.defaults(), handler);
-        }
-
-        public static <T> TopicRegistration<T> of(TopicRef<T> ref, TopicOptions options, TaskHandler<T> handler) {
-            return new TopicRegistration<>(
-                Objects.requireNonNull(ref, "ref"),
-                Objects.requireNonNull(options, "options"),
-                Objects.requireNonNull(handler, "handler"),
-                null);
-        }
-
-        public static <T> TopicRegistration<T> batch(TopicRef<T> ref, TopicOptions options, BatchHandler<T> handler) {
-            return new TopicRegistration<>(
-                Objects.requireNonNull(ref, "ref"),
-                Objects.requireNonNull(options, "options"),
-                null,
-                Objects.requireNonNull(handler, "handler"));
-        }
-
-        public static <T> TopicRegistration<T> producerOnly(TopicRef<T> ref) {
-            return new TopicRegistration<>(Objects.requireNonNull(ref, "ref"), null, null, null);
-        }
-
-        public boolean hasWorker() {
-            return singleHandler != null || batchHandler != null;
-        }
-
-        /** True when this registration declares and owns the topic's persisted settings. */
-        public boolean ownsSettings() {
-            return options != null;
-        }
-
-        public TopicRegistration<T> withOptions(TopicOptions updated) {
-            return new TopicRegistration<>(ref, updated, singleHandler, batchHandler);
         }
     }
 }

@@ -12,10 +12,14 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
@@ -48,9 +52,66 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class VardeProductionConfigAndObservabilityTest {
 
-    private static final TopicRef<String> REPORTS_FAST = TopicRef.of("reports.fast", String.class);
-    private static final TopicRef<String> REPORTS_HEAVY = TopicRef.of("reports.heavy", String.class);
-    private static final TopicRef<String> ORDERS_SYNC = TopicRef.of("orders.sync", String.class);
+    /** Delegates to a per-test body so each test can register the same topics with its own behaviour. */
+    private abstract static class ScriptedHandler implements TopicHandler<String> {
+        private final TaskHandler<String> body;
+
+        ScriptedHandler(TaskHandler<String> body) {
+            this.body = body;
+        }
+
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(20));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) throws Exception {
+            return body.handle(task);
+        }
+    }
+
+    @VardeName("reports.fast")
+    private static final class ReportsFast extends ScriptedHandler {
+        ReportsFast(TaskHandler<String> body) {
+            super(body);
+        }
+    }
+
+    @VardeName("reports.heavy")
+    private static final class ReportsHeavy extends ScriptedHandler {
+        ReportsHeavy(TaskHandler<String> body) {
+            super(body);
+        }
+    }
+
+    @VardeName("orders.sync")
+    private static final class OrdersSync extends ScriptedHandler {
+        OrdersSync(TaskHandler<String> body) {
+            super(body);
+        }
+    }
+
+    /** Configures the {@code reports.fast} topic in code so YAML overrides have something to layer over. */
+    @VardeName("reports.fast")
+    private static final class TunedReportsFast implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options
+                .concurrency(2)
+                .batchSize(5)
+                .retryPolicy(RetryPolicy.standard().attempts(3).deadLetterAt(IllegalArgumentException.class));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    /** Producer-only topic: pushed from here, handled by some other service. */
+    @VardeName("orders.sync")
+    private interface OrdersSyncTopic extends TopicSpec<String> {}
 
     private ApplicationContextRunner baseRunner(EmbeddedVardePostgres.TestDatabase db) {
         return new ApplicationContextRunner()
@@ -74,23 +135,22 @@ class VardeProductionConfigAndObservabilityTest {
             List<String> processed = new CopyOnWriteArrayList<>();
             CountDownLatch fastDone = new CountDownLatch(1);
 
-            VardeConfigurer configurer = b -> b
-                .topic(REPORTS_FAST, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+            ApplicationContextRunner runner = baseRunner(db)
+                .withBean(ReportsFast.class, () -> new ReportsFast(task -> {
                     processed.add("fast:" + task.payload());
                     fastDone.countDown();
                     return Decision.success();
-                })
-                .topic(REPORTS_HEAVY, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                }))
+                .withBean(ReportsHeavy.class, () -> new ReportsHeavy(task -> {
                     processed.add("heavy:" + task.payload());
                     return Decision.success();
-                })
-                .topic(ORDERS_SYNC, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
+                }))
+                .withBean(OrdersSync.class, () -> new OrdersSync(task -> {
                     processed.add("orders:" + task.payload());
                     return Decision.success();
-                });
+                }));
 
-            baseRunner(db)
-                .withBean(VardeConfigurer.class, () -> configurer)
+            runner
                 .withPropertyValues(
                     "varde.processing.include[0]=reports.*",
                     "varde.processing.exclude[0]=reports.heavy"
@@ -100,21 +160,20 @@ class VardeProductionConfigAndObservabilityTest {
                     VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
                     assertThat(engine.processingTopicNames()).containsExactly("reports.fast");
 
-                    engine.push(TaskDraft.of(REPORTS_FAST, "f1", "ok"));
-                    engine.push(TaskDraft.of(REPORTS_HEAVY, "h1", "wait"));
-                    engine.push(TaskDraft.of(ORDERS_SYNC, "o1", "wait"));
+                    engine.push(TaskDraft.of(ReportsFast.class, "f1", "ok"));
+                    engine.push(TaskDraft.of(ReportsHeavy.class, "h1", "wait"));
+                    engine.push(TaskDraft.of(OrdersSync.class, "o1", "wait"));
 
                     assertThat(fastDone.await(5, TimeUnit.SECONDS)).isTrue();
                     Thread.sleep(100);
 
                     assertThat(processed).containsExactly("fast:ok");
-                    assertThat(engine.admin().stats(REPORTS_HEAVY).ready()).isEqualTo(1);
-                    assertThat(engine.admin().stats(ORDERS_SYNC).ready()).isEqualTo(1);
+                    assertThat(engine.admin().stats(ReportsHeavy.class).ready()).isEqualTo(1);
+                    assertThat(engine.admin().stats(OrdersSync.class).ready()).isEqualTo(1);
                 });
 
             // Unmatched pattern fails startup fast
-            baseRunner(db)
-                .withBean(VardeConfigurer.class, () -> configurer)
+            runner
                 .withPropertyValues("varde.processing.include[0]=nonexistent.*")
                 .run(ctx -> {
                     assertThat(ctx).hasFailed();
@@ -127,17 +186,11 @@ class VardeProductionConfigAndObservabilityTest {
     void pushOnlyModeRegistersTopicsAndAllowsPushingWithoutClaiming() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             List<String> processed = new CopyOnWriteArrayList<>();
-            VardeConfigurer configurer = b -> b.topic(
-                REPORTS_FAST,
-                TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
-                task -> {
+            baseRunner(db)
+                .withBean(ReportsFast.class, () -> new ReportsFast(task -> {
                     processed.add(task.identifier());
                     return Decision.success();
-                }
-            );
-
-            baseRunner(db)
-                .withBean(VardeConfigurer.class, () -> configurer)
+                }))
                 .withPropertyValues("varde.processing.enabled=false")
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
@@ -147,10 +200,10 @@ class VardeProductionConfigAndObservabilityTest {
                     assertThat(engine.processingTopicNames()).isEmpty();
                     assertThat(engine.usesDirectListenConnection()).isFalse();
 
-                    engine.push(TaskDraft.of(REPORTS_FAST, "p1", "payload"));
+                    engine.push(TaskDraft.of(ReportsFast.class, "p1", "payload"));
                     Thread.sleep(100);
                     assertThat(processed).isEmpty();
-                    assertThat(engine.admin().stats(REPORTS_FAST).ready()).isEqualTo(1);
+                    assertThat(engine.admin().stats(ReportsFast.class).ready()).isEqualTo(1);
                 });
         }
     }
@@ -158,20 +211,9 @@ class VardeProductionConfigAndObservabilityTest {
     @Test
     void perTopicYamlOverridesUpdateOptionsPreserveExceptionClassifiersAndFailFastOnUnknownTopic() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
-            VardeConfigurer configurer = b -> b.topic(
-                REPORTS_FAST,
-                TopicOptions.builder()
-                    .concurrency(2)
-                    .batchSize(5)
-                    .retryPolicy(RetryPolicy.standard().attempts(3).deadLetterAt(IllegalArgumentException.class))
-                    .build(),
-                _ -> Decision.success()
-            );
-
             baseRunner(db)
-                .withBean(VardeConfigurer.class, () -> configurer)
+                .withBean(TunedReportsFast.class, TunedReportsFast::new)
                 .withPropertyValues(
-                    "varde.auto-start=false",
                     "varde.topics.[reports.fast].concurrency=12",
                     "varde.topics.[reports.fast].batch-size=25",
                     "varde.topics.[reports.fast].ordering=SINGULAR",
@@ -206,9 +248,8 @@ class VardeProductionConfigAndObservabilityTest {
 
             // Typo / unknown topic fails startup fast
             baseRunner(db)
-                .withBean(VardeConfigurer.class, () -> configurer)
+                .withBean(TunedReportsFast.class, TunedReportsFast::new)
                 .withPropertyValues(
-                    "varde.auto-start=false",
                     "varde.topics.typo-topic.concurrency=8"
                 )
                 .run(ctx -> {
@@ -252,26 +293,26 @@ class VardeProductionConfigAndObservabilityTest {
             AtomicReference<String> hop2Correlation = new AtomicReference<>();
             CountDownLatch hop2Done = new CountDownLatch(1);
 
-            VardeConfigurer configurer = b -> b
-                .topic(REPORTS_FAST, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
-                    hop1Correlation.set(MDC.get("correlationId"));
-                    hop1MdcTopic.set(MDC.get(MicrometerVardeObserver.MDC_TOPIC));
-                    hop1Headers.set(task.headers());
-                    // Downstream staged push should automatically carry MDC + trace context
-                    task.push(REPORTS_HEAVY, task.identifier(), "hop2");
-                    return Decision.success();
-                })
-                .topic(REPORTS_HEAVY, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
-                    hop2Correlation.set(MDC.get("correlationId"));
-                    hop2Done.countDown();
-                    return Decision.success();
-                })
-                .producerTopic(ORDERS_SYNC, TopicOptions.defaults());
+            ReportsFast hop1 = new ReportsFast(task -> {
+                hop1Correlation.set(MDC.get("correlationId"));
+                hop1MdcTopic.set(MDC.get(MicrometerVardeObserver.MDC_TOPIC));
+                hop1Headers.set(task.headers());
+                // Downstream staged push should automatically carry MDC + trace context
+                task.push(ReportsHeavy.class, task.identifier(), "hop2");
+                return Decision.success();
+            });
+            ReportsHeavy hop2 = new ReportsHeavy(_ -> {
+                hop2Correlation.set(MDC.get("correlationId"));
+                hop2Done.countDown();
+                return Decision.success();
+            });
 
             baseRunner(db)
                 .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
                 .withBean(ObservationRegistry.class, () -> obsRegistry)
-                .withBean(VardeConfigurer.class, () -> configurer)
+                .withBean(ReportsFast.class, () -> hop1)
+                .withBean(ReportsHeavy.class, () -> hop2)
+                .withBean(VardeConfigurer.class, () -> b -> b.producerTopic(OrdersSyncTopic.class, _ -> {}))
                 .withPropertyValues(
                     "varde.mdc-headers[0]=correlationId",
                     "varde.metrics.queue-refresh-interval=50ms"
@@ -283,11 +324,11 @@ class VardeProductionConfigAndObservabilityTest {
                     VardeQueueMetrics queueMetrics = ctx.getBean(VardeQueueMetrics.class);
 
                     // Push one ready task to producer-only topic so queue gauges see a live ready backlog
-                    varde.push(TaskDraft.of(ORDERS_SYNC, "backlog-1", "waiting"));
+                    varde.push(TaskDraft.of(OrdersSyncTopic.class, "backlog-1", "waiting"));
 
                     MDC.put("correlationId", "corr-xyz-99");
                     try {
-                        varde.push(TaskDraft.builder(REPORTS_FAST, "req-1")
+                        varde.push(TaskDraft.builder(ReportsFast.class, "req-1")
                             .payload("hop1")
                             .header("user-key", "user-val")
                             .build());

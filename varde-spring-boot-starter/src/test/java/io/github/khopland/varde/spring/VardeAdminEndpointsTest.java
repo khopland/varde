@@ -6,11 +6,14 @@ import java.util.Map;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -165,41 +168,60 @@ class VardeAdminEndpointsTest {
             });
     }
 
+    @VardeName("bean-parent")
+    static final class BeanParentHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(20));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            task.push(TaskDraft.of(BeanChildHandler.class, task.identifier() + "-child", "child-payload"));
+            return Decision.success();
+        }
+    }
+
+    @VardeName("bean-child")
+    static final class BeanChildHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(20))
+                .retention(Retention.allOutcomes(Duration.ofDays(7)));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @VardeName("bean-backlog")
+    static final class BeanBacklogHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
     @Test
     void dryRunLineageTopicBeanDiscoveryAndHealthIndicatorDown() throws Exception {
-        TopicRef<String> parentTopic = TopicRef.of("bean-parent", String.class);
-        TopicRef<String> childTopic = TopicRef.of("bean-child", String.class);
-        TopicRef<String> backlogTopic = TopicRef.of("bean-backlog", String.class);
-
         new WebApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
                 VardeAutoConfiguration.class,
                 VardeAdminAutoConfiguration.class,
                 VardeHealthAutoConfiguration.class))
             .withBean("dataSource", DataSource.class, () -> dataSource, bd -> bd.setDestroyMethodName(""))
-            .withBean("parentTopicReg", Varde.TopicRegistration.class, () ->
-                Varde.TopicRegistration.of(
-                    parentTopic,
-                    TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
-                    task -> {
-                        task.push(TaskDraft.of(childTopic, task.identifier() + "-child", "child-payload"));
-                        return Decision.success();
-                    }))
-            .withBean("childTopicReg", Varde.TopicRegistration.class, () ->
-                Varde.TopicRegistration.of(
-                    childTopic,
-                    TopicOptions.builder()
-                        .pollInterval(Duration.ofMillis(20))
-                        .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
-                        .build(),
-                    _ -> Decision.success()))
+            .withBean("parentHandler", BeanParentHandler.class, BeanParentHandler::new)
+            .withBean("childHandler", BeanChildHandler.class, BeanChildHandler::new)
             .withBean("lineageRetentionConfigurer", VardeConfigurer.class, () ->
-                b -> b.defaultRetention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7))))
-            .withBean("backlogTopicReg", Varde.TopicRegistration.class, () ->
-                Varde.TopicRegistration.of(
-                    backlogTopic,
-                    TopicOptions.builder().pollInterval(Duration.ofSeconds(30)).build(),
-                    _ -> Decision.success()))
+                b -> b.defaultRetention(Retention.allOutcomes(Duration.ofDays(7))))
+            .withBean("backlogHandler", BeanBacklogHandler.class, BeanBacklogHandler::new)
             .withPropertyValues(
                 "varde.admin.enabled=true",
                 "varde.dedicated-heartbeat-pool=false"
@@ -212,8 +234,8 @@ class VardeAdminEndpointsTest {
                 VardeHealthIndicator healthIndicator = ctx.getBean(VardeHealthIndicator.class);
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
-                // Push parent -> child lineage via auto-discovered @Bean TopicRegistration
-                long parentId = varde.push(TaskDraft.of(parentTopic, "lin-1", "root-payload")).taskId();
+                // Push parent -> child lineage via auto-discovered @Bean TopicHandler
+                long parentId = varde.push(TaskDraft.of(BeanParentHandler.class, "lin-1", "root-payload")).taskId();
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
                 while (admin.lineage(parentId).size() < 2 && System.nanoTime() < deadline) {
                     Thread.sleep(25);
@@ -231,13 +253,13 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$[0].taskId").value(parentId))
                     .andExpect(jsonPath("$[1].parentId").value(parentId));
 
-                // Pause backlogTopic and push 3 tasks to test dry-run count/preview AND health DOWN
-                admin.pause(backlogTopic);
-                varde.push(TaskDraft.of(backlogTopic, "b1", "1"));
-                varde.push(TaskDraft.of(backlogTopic, "b2", "2"));
-                varde.push(TaskDraft.of(backlogTopic, "b3", "3"));
+                // Pause backlogTopic and push 3 tasks to test dry-run count/preview AND health status
+                admin.pause(BeanBacklogHandler.class);
+                varde.push(TaskDraft.of(BeanBacklogHandler.class, "b1", "1"));
+                varde.push(TaskDraft.of(BeanBacklogHandler.class, "b2", "2"));
+                varde.push(TaskDraft.of(BeanBacklogHandler.class, "b3", "3"));
 
-                VardeAdmin.Selector sel = VardeAdmin.Selector.builder(backlogTopic).limit(2).build();
+                VardeAdmin.Selector sel = VardeAdmin.Selector.builder(BeanBacklogHandler.class).limit(2).build();
                 assertThat(admin.count(VardeAdmin.SelectorScope.QUEUE, sel)).isEqualTo(3);
                 assertThat(admin.preview(VardeAdmin.SelectorScope.QUEUE, sel)).hasSize(2);
 
@@ -259,7 +281,18 @@ class VardeAdminEndpointsTest {
 
     @Configuration
     static class BaseConfig {
-        static final TopicRef<String> DEMO = TopicRef.of("admin-demo", String.class);
+        @VardeName("admin-demo")
+        static final class AdminDemoHandler implements TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.pollInterval(Duration.ofMillis(50));
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                return Decision.success();
+            }
+        }
 
         @Bean(destroyMethod = "")
         DataSource dataSource() {
@@ -267,12 +300,8 @@ class VardeAdminEndpointsTest {
         }
 
         @Bean
-        VardeConfigurer demoTopic() {
-            return builder -> builder.topic(
-                DEMO,
-                TopicOptions.builder().pollInterval(Duration.ofMillis(50)).build(),
-                _ -> Decision.success()
-            );
+        AdminDemoHandler demoTopic() {
+            return new AdminDemoHandler();
         }
     }
 }

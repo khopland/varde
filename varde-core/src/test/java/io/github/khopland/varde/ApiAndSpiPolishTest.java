@@ -40,10 +40,12 @@ class ApiAndSpiPolishTest {
         assertThat(modified.batchDeadline()).isEqualTo(Duration.ofMinutes(10));
     }
 
+    @VardeName("draft-id-test")
+    interface DraftIdTestTopic extends TopicSpec<String> {}
+
     @Test
     void taskDraftToBuilderCanReplaceIdentifier() {
-        TopicRef<String> topic = TopicRef.of("draft-id-test", String.class);
-        TaskDraft<String> original = TaskDraft.builder(topic, "raw-id")
+        TaskDraft<String> original = TaskDraft.builder(DraftIdTestTopic.class, "raw-id")
             .payload("hello")
             .priority(5)
             .header("k", "v")

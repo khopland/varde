@@ -11,22 +11,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Drives workflow runs in tests, on {@code varde-junit}'s {@link VardeTester} and its movable clock, so timers and
- * retry backoffs pass without real waiting. Needs {@code varde-junit} on the test classpath:
- *
- * <pre>{@code
- * @RegisterExtension
- * VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.configure(flows));
- *
- * @Test
- * void fulfilsOrder() {
- *     FlowTester flowTester = FlowTester.of(flows, ext.tester());
- *     RunHandle<Receipt> run = flowTester.start(OrderFulfillment.REF, "order-1", request);
- *     assertThat(flowTester.runToEnd(run)).isInstanceOf(RunOutcome.Completed.class);
- *
- *     // every prefix of the journal replays to the same result
- *     assertThat(flowTester.crashAfterEachStep(OrderFulfillment.REF, "order-2", request)).isNotNull();
- * }
- * }</pre>
+ * retry backoffs pass without real waiting. Needs {@code varde-junit} on the test classpath.
  */
 public final class FlowTester {
 
@@ -45,15 +30,15 @@ public final class FlowTester {
         return new FlowTester(Objects.requireNonNull(flows, "flows"), Objects.requireNonNull(tester, "tester"));
     }
 
-    /** Starts a run; see {@link VardeFlows#start(WorkflowRef, String, Object)}. */
-    public <I, O> RunHandle<O> start(WorkflowRef<I, O> ref, String businessKey, @Nullable I input) {
-        return flows.start(ref, businessKey, input);
+    /** Starts a run; see {@link VardeFlows#start(Class, String, Object)}. */
+    public <I, O> RunHandle<O> start(Class<? extends WorkflowSpec<I, O>> workflow, String businessKey, @Nullable I input) {
+        return flows.start(workflow, businessKey, input);
     }
 
     /** Starts a run of {@code workflow}; see {@link Workflow#start(String, Object)}. */
     public <I, O> RunHandle<O> start(Workflow<I, O> workflow, String businessKey, @Nullable I input) {
         Objects.requireNonNull(workflow, "workflow");
-        return flows.start(workflow.ref(), businessKey, input);
+        return flows.start(workflow.descriptor(), businessKey, input, StartOptions.defaults());
     }
 
     /**
@@ -64,17 +49,16 @@ public final class FlowTester {
      */
     public RunStatus drive(RunHandle<?> run) {
         Objects.requireNonNull(run, "run");
-        WorkflowDefinition<?, ?> def = flows.definition(run.workflow());
+        WorkflowDefinition<?, ?> def = flows.requireDefinitionByName(run.workflowName());
         for (int i = 0; i < MAX_ACTIVATIONS; i++) {
             if (run.status().isTerminal()) {
                 return run.status();
             }
-            // Step the run's topic and any registered child workflow topics until nothing is due.
-            int stepped = tester.step(def.topic());
+            int stepped = tester.step(def.topicName());
             for (String wfName : flows.registeredWorkflowNames()) {
                 WorkflowDefinition<?, ?> other = flows.definitionByName(wfName);
-                if (other != null && !other.topic().equals(def.topic())) {
-                    stepped += tester.step(other.topic());
+                if (other != null && !other.topicName().equals(def.topicName())) {
+                    stepped += tester.step(other.topicName());
                 }
             }
             if (stepped == 0) {
@@ -92,7 +76,7 @@ public final class FlowTester {
      */
     public <O> RunOutcome<O> runToEnd(RunHandle<O> run) {
         Objects.requireNonNull(run, "run");
-        WorkflowDefinition<?, ?> def = flows.definition(run.workflow());
+        WorkflowDefinition<?, ?> def = flows.requireDefinitionByName(run.workflowName());
         for (int i = 0; i < MAX_ACTIVATIONS; i++) {
             RunStatus status = drive(run);
             if (status.isTerminal()) {
@@ -115,35 +99,40 @@ public final class FlowTester {
     }
 
     /**
-     * Starts a run and runs it to its end (see {@link #runToEnd}) while simulating a crash right after every journal
-     * entry it records: each activation records one new entry, stops, and the next activation replays the whole
-     * journal before it continues. A workflow that is not deterministic gets stuck ({@link NonDeterminismException})
-     * and fails the test.
-     *
-     * @return the run's output
-     * @throws AssertionError if the run gets stuck or does not complete
+     * Starts a run and runs it to its end while simulating a crash right after every journal entry it records.
      */
-    public <I, O> @Nullable O crashAfterEachStep(WorkflowRef<I, O> ref, String businessKey, @Nullable I input) {
-        Objects.requireNonNull(ref, "ref");
+    public <I, O> @Nullable O crashAfterEachStep(
+        Class<? extends WorkflowSpec<I, O>> workflow,
+        String businessKey,
+        @Nullable I input
+    ) {
+        return crashAfterEachStep(WorkflowDescriptor.resolve(workflow), businessKey, input);
+    }
+
+    /** See {@link #crashAfterEachStep(Class, String, Object)}. */
+    public <I, O> @Nullable O crashAfterEachStep(Workflow<I, O> workflow, String businessKey, @Nullable I input) {
+        Objects.requireNonNull(workflow, "workflow");
+        return crashAfterEachStep(workflow.descriptor(), businessKey, input);
+    }
+
+    private <I, O> @Nullable O crashAfterEachStep(
+        WorkflowDescriptor<I, O> desc,
+        String businessKey,
+        @Nullable I input
+    ) {
         Objects.requireNonNull(businessKey, "businessKey");
         FlowTestHooks hooks = flows.testHooks();
-        hooks.armCrashes(ref.name(), businessKey);
+        hooks.armCrashes(desc.name(), businessKey);
         try {
-            RunHandle<O> run = start(ref, businessKey, input);
+            RunHandle<O> run = flows.start(desc, businessKey, input, StartOptions.defaults());
             RunOutcome<O> outcome = runToEnd(run);
             if (outcome instanceof RunOutcome.Completed<O>(O output)) {
                 return output;
             }
             throw new AssertionError(run + " did not complete: " + outcome);
         } finally {
-            hooks.disarmCrashes(ref.name(), businessKey);
+            hooks.disarmCrashes(desc.name(), businessKey);
         }
-    }
-
-    /** See {@link #crashAfterEachStep(WorkflowRef, String, Object)}. */
-    public <I, O> @Nullable O crashAfterEachStep(Workflow<I, O> workflow, String businessKey, @Nullable I input) {
-        Objects.requireNonNull(workflow, "workflow");
-        return crashAfterEachStep(workflow.ref(), businessKey, input);
     }
 
     /** Moves the engine clock forward; see {@link VardeTester#advanceClock(Duration)}. */
@@ -153,7 +142,7 @@ public final class FlowTester {
 
     private @Nullable Instant nextActivation(WorkflowDefinition<?, ?> def, RunHandle<?> run) {
         try {
-            return flows.runtime().flowStore().nextDriverRunAt(def.topic().name(), run.id());
+            return flows.runtime().flowStore().nextDriverRunAt(def.topicName(), run.id());
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the next activation of " + run, e);
         }

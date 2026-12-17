@@ -1,11 +1,16 @@
 package io.github.khopland.varde.spring;
 
+import java.util.List;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.BatchTopicHandler;
+import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.PipelineHandler;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeBinding;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
@@ -13,6 +18,7 @@ import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -52,7 +58,6 @@ public class VardeAutoConfiguration {
         ObjectProvider<VardeObserver> observerProviders,
         ObjectProvider<TopicExtension> extensionProviders,
         ObjectProvider<BatchContextRegistration<?>> batchContextProviders,
-        ObjectProvider<Varde.TopicRegistration<?>> topicRegistrations,
         ObjectProvider<VardeConfigurer> configurers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
@@ -91,29 +96,59 @@ public class VardeAutoConfiguration {
             builder.nodeName(properties.getNodeName());
         }
 
-        // Register ALL PayloadCodecs, VardeObserver, TopicExtension, BatchContextRegistration, and TopicRegistration beans
+        // Apply global topic defaults from varde.defaults.* before handler configure() hooks
+        builder.defaultTopicOptions(properties.getDefaults()::applyToBuilder);
+
         codecProviders.orderedStream().forEach(builder::codecs);
         observerProviders.orderedStream().forEach(builder::observer);
         extensionProviders.orderedStream().forEach(builder::extension);
         batchContextProviders.orderedStream().forEach(builder::batchContext);
-        topicRegistrations.orderedStream().forEach(builder::topic);
         configurers.orderedStream().forEach(c -> c.configure(builder));
 
-        // Apply per-topic YAML overrides after all configurers have registered their topics
+        // Apply per-topic YAML overrides (varde.topics.<name>.*) after handler configure() hooks
         properties.getTopics().forEach((topicName, override) ->
             builder.overrideTopicOptions(topicName, override::applyTo));
 
         return builder.build();
     }
 
+    /**
+     * Registers all discovered {@link TopicHandler}, {@link KeyTopicHandler},
+     * {@link BatchTopicHandler}, {@link PipelineHandler}, and extension-handled {@link TopicSpec} beans on {@link Varde}
+     * after all singletons have been instantiated (preventing circular DI when handlers inject
+     * {@code Varde}) and before {@link VardeLifecycle#start()} freezes registrations.
+     */
+    @Bean
+    public SmartInitializingSingleton vardeTopicHandlerRegistrar(
+        Varde varde,
+        ObjectProvider<TopicSpec<?>> topicSpecs,
+        ObjectProvider<VardeTopicHandlerRegistrar> specializedRegistrars
+    ) {
+        return () -> {
+            List<VardeTopicHandlerRegistrar> registrars = specializedRegistrars.orderedStream().toList();
+            for (TopicSpec<?> spec : topicSpecs.orderedStream().toList()) {
+                boolean handled = false;
+                for (VardeTopicHandlerRegistrar registrar : registrars) {
+                    if (registrar.tryRegister(varde, spec)) {
+                        handled = true;
+                        break;
+                    }
+                }
+                if (handled) {
+                    continue;
+                }
+                if (spec instanceof TopicHandler<?> || spec instanceof KeyTopicHandler
+                    || spec instanceof BatchTopicHandler<?> || spec instanceof PipelineHandler<?>) {
+                    varde.register(spec);
+                }
+            }
+        };
+    }
+
     @Bean
     @ConditionalOnMissingBean
-    public VardeLifecycle vardeLifecycle(
-        Varde varde,
-        VardeProperties properties,
-        ObjectProvider<VardeBinding> bindings
-    ) {
-        return new VardeLifecycle(varde, properties.isAutoStart(), bindings);
+    public VardeLifecycle vardeLifecycle(Varde varde, VardeProperties properties) {
+        return new VardeLifecycle(varde, properties.isAutoStart());
     }
 
     @Configuration(proxyBeanMethods = false)

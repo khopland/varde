@@ -13,12 +13,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import com.sun.net.httpserver.HttpServer;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.feed.Feed;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.sql.JdbcFeedSource;
 import io.github.khopland.varde.feed.sql.JdbcRow;
@@ -34,10 +38,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class SqlAndHttpApiFeedTest {
-
-    private static final TopicRef<String> SQL_EVENTS = TopicRef.of("sql-events", String.class);
-    private static final TopicRef<String> API_EVENTS = TopicRef.of("api-events", String.class);
+final class SqlAndHttpApiFeedTest {
 
     private HttpServer server;
     private URI baseUri;
@@ -104,21 +105,16 @@ class SqlAndHttpApiFeedTest {
         List<String> apiSeen = new CopyOnWriteArrayList<>();
 
         VardeFeeds feeds = VardeFeeds.of(
-            Feed.of("legacy-sql", sqlSource)
-                .to(SQL_EVENTS, row -> Long.toString(row.cursor()), JdbcRow::value)
-                .pageSize(2)
-                .pollInterval(Duration.ofSeconds(30)),
-            Feed.of("partner-api", apiSource)
-                .to(API_EVENTS, s -> s)
-                .pollInterval(Duration.ofSeconds(30))
+            new LegacySqlFeed(sqlSource),
+            new PartnerApiFeed(apiSource)
         );
 
-        TopicOptions seq = TopicOptions.builder().concurrency(1).batchSize(1).build();
         try (Varde varde = Varde.builder(ext.dataSource())
             .schema("feed_sql_api_it")
+            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
             .configure(feeds)
-            .topic(SQL_EVENTS, seq, t -> { sqlSeen.add(t.payload()); return Decision.success(); })
-            .topic(API_EVENTS, seq, t -> { apiSeen.add(t.payload()); return Decision.success(); })
+            .handler(new SqlEventsHandler(sqlSeen))
+            .handler(new ApiEventsHandler(apiSeen))
             .build()) {
             varde.start();
 
@@ -130,6 +126,84 @@ class SqlAndHttpApiFeedTest {
             assertThat(sqlSeen).containsExactly("row-1", "row-2", "row-3");
             assertThat(apiSeen).containsExactly("1:alpha", "2:beta");
             assertThat(feeds.status("legacy-sql").getFirst().lag()).isZero();
+        }
+    }
+
+    @VardeName("sql-events")
+    private static final class SqlEventsHandler implements TopicHandler<String> {
+        private final List<String> seen;
+
+        SqlEventsHandler(List<String> seen) {
+            this.seen = seen;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            seen.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("api-events")
+    private static final class ApiEventsHandler implements TopicHandler<String> {
+        private final List<String> seen;
+
+        ApiEventsHandler(List<String> seen) {
+            this.seen = seen;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            seen.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("legacy-sql")
+    private static final class LegacySqlFeed implements FeedHandler<JdbcRow<String>> {
+        private final JdbcFeedSource<String> source;
+
+        LegacySqlFeed(JdbcFeedSource<String> source) {
+            this.source = source;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pageSize(2).pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public void onEntry(JdbcRow<String> row, FeedContext ctx) {
+            ctx.push(SqlEventsHandler.class, Long.toString(row.cursor()), row.value());
+        }
+    }
+
+    @VardeName("partner-api")
+    private static final class PartnerApiFeed implements FeedHandler<String> {
+        private final HttpApiSource<String, Long> source;
+
+        PartnerApiFeed(HttpApiSource<String, Long> source) {
+            this.source = source;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(ApiEventsHandler.class, entry, entry);
         }
     }
 }

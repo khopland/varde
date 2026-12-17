@@ -12,17 +12,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTestClock;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.recurring.RecurringSchedule;
-import io.github.khopland.varde.spring.VardeConfigurer;
 import io.github.khopland.varde.spring.VardeProperties;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -50,15 +51,55 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class VardeTestEmbeddedPostgresTest {
 
-    static final TopicRef<String> WORK = TopicRef.of("vt-work", String.class);
-    static final TopicRef<String> NEXT = TopicRef.of("vt-next", String.class);
-    static final TopicRef<String> TICK = TopicRef.of("vt-tick", String.class);
-
     static final Map<String, AtomicInteger> WORK_CALLS = new ConcurrentHashMap<>();
     static final List<String> NEXT_HANDLED = new CopyOnWriteArrayList<>();
     static final List<String> TICKS = new CopyOnWriteArrayList<>();
     static final Set<ApplicationContext> CONTEXTS = ConcurrentHashMap.newKeySet();
     static final Set<Long> NODE_IDS = ConcurrentHashMap.newKeySet();
+
+    private abstract static class FastHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("vt-work")
+    static class WorkHandler extends FastHandler {
+        @Override
+        public Decision handle(Task<String> task) {
+            int calls = WORK_CALLS.computeIfAbsent(task.identifier(), _ -> new AtomicInteger()).incrementAndGet();
+            return switch (String.valueOf(task.payload())) {
+                case "retry-once" -> calls == 1
+                    ? Decision.retryAfter(Duration.ofMinutes(30), new IllegalStateException("flaky"))
+                    : Decision.success();
+                case "dead" -> Decision.deadLetter(new IllegalStateException("doomed"));
+                case "push-next" -> {
+                    task.push(NextHandler.class, task.identifier(), "from:" + task.identifier());
+                    yield Decision.success();
+                }
+                default -> Decision.success();
+            };
+        }
+    }
+
+    @VardeName("vt-next")
+    static class NextHandler extends FastHandler {
+        @Override
+        public Decision handle(Task<String> task) {
+            NEXT_HANDLED.add(String.valueOf(task.payload()));
+            return Decision.success();
+        }
+    }
+
+    @VardeName("vt-tick")
+    static class TickHandler extends FastHandler {
+        @Override
+        public Decision handle(Task<String> task) {
+            TICKS.add(String.valueOf(task.payload()));
+            return Decision.success();
+        }
+    }
 
     @Autowired ApplicationContext context;
     @Autowired Varde varde;
@@ -76,7 +117,7 @@ class VardeTestEmbeddedPostgresTest {
         assertThat(NODE_IDS).as("one running node for every test method").hasSize(1);
 
         VardeAdmin admin = varde.admin();
-        for (TopicRef<String> topic : List.of(WORK, NEXT, TICK)) {
+        for (Class<? extends TopicHandler<String>> topic : List.of(WorkHandler.class, NextHandler.class, TickHandler.class)) {
             assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
             assertThat(admin.recentOutcomes(topic, 10)).isEmpty();
         }
@@ -109,36 +150,36 @@ class VardeTestEmbeddedPostgresTest {
     @Order(2)
     void drainAdvancesTheClockPastDelaysAndRetryBackoffs() {
         long t0 = System.nanoTime();
-        varde.push(TaskDraft.builder(WORK, "delayed").payload("ok").delay(Duration.ofHours(2)).build());
-        varde.push(TaskDraft.of(WORK, "flaky", "retry-once"));
+        varde.push(TaskDraft.builder(WorkHandler.class, "delayed").payload("ok").delay(Duration.ofHours(2)).build());
+        varde.push(TaskDraft.of(WorkHandler.class, "flaky", "retry-once"));
 
-        assertThat(tester.drain(WORK)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+        assertThat(tester.drain(WorkHandler.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
 
         assertThat(WORK_CALLS.get("delayed").get()).isEqualTo(1);
         assertThat(WORK_CALLS.get("flaky").get()).isEqualTo(2);
         // The delay counts from the push; the clock covers it minus the real time that already passed
         assertThat(clock.get()).isGreaterThan(Duration.ofMinutes(119));
         assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(10));
-        assertThat(varde.admin().recentOutcomes(WORK, 10)).hasSize(2);
+        assertThat(varde.admin().recentOutcomes(WorkHandler.class, 10)).hasSize(2);
     }
 
     @Test
     @Order(3)
     void leavesEveryKindOfStateBehind() {
         // dead letter
-        varde.push(TaskDraft.of(WORK, "doomed", "dead"));
-        assertThat(tester.drain(WORK).deadLetter()).isEqualTo(1);
+        varde.push(TaskDraft.of(WorkHandler.class, "doomed", "dead"));
+        assertThat(tester.drain(WorkHandler.class).deadLetter()).isEqualTo(1);
         // completed outcome + captured downstream push left queued on a paused topic
-        varde.admin().pause(NEXT);
-        varde.push(TaskDraft.of(WORK, "fan-out", "push-next"));
-        tester.drain(WORK);
-        assertThat(varde.admin().stats(NEXT).ready()).isEqualTo(1);
+        varde.admin().pause(NextHandler.class);
+        varde.push(TaskDraft.of(WorkHandler.class, "fan-out", "push-next"));
+        tester.drain(WorkHandler.class);
+        assertThat(varde.admin().stats(NextHandler.class).ready()).isEqualTo(1);
         // scheduled far in the future
-        varde.push(TaskDraft.builder(WORK, "later").payload("ok").delay(Duration.ofDays(3)).build());
+        varde.push(TaskDraft.builder(WorkHandler.class, "later").payload("ok").delay(Duration.ofDays(3)).build());
         // deliverTwice left switched on, clock moved, recurring schedule fired
-        tester.deliverTwice(WORK);
+        tester.deliverTwice(WorkHandler.class);
         tester.advanceClock(Duration.ofHours(1).plusMinutes(1));
-        tester.drain(TICK);
+        tester.drain(TickHandler.class);
         assertThat(TICKS).containsExactly("tick");
         assertThat(tester.captured()).isNotEmpty();
         assertThat(clock.get()).isGreaterThan(Duration.ofHours(1));
@@ -147,8 +188,8 @@ class VardeTestEmbeddedPostgresTest {
     @Test
     @Order(4)
     void resetLeftNoDeliverTwiceStateAndTheNodeKeepsItsLease() throws Exception {
-        varde.push(TaskDraft.of(WORK, "once", "ok"));
-        tester.drain(WORK);
+        varde.push(TaskDraft.of(WorkHandler.class, "once", "ok"));
+        tester.drain(WorkHandler.class);
         assertThat(WORK_CALLS.get("once").get()).as("deliverTwice must not leak across tests").isEqualTo(1);
 
         // Several heartbeats after the clock jumped back: the node is still alive, not fenced
@@ -164,24 +205,24 @@ class VardeTestEmbeddedPostgresTest {
     @Order(5)
     void drainOnlyAndClaimOnlyIsolateOnePipelineStage() {
         // Manual processing keeps every topic held once drainOnly/claimOnly return, so the queued
-        // downstream task can be asserted without racing NEXT's background workers.
+        // downstream task can be asserted without racing the next topic's background workers.
         tester.setManualProcessing(true);
         try {
-            varde.push(TaskDraft.of(WORK, "stage", "push-next"));
-            tester.drainOnly(WORK);
+            varde.push(TaskDraft.of(WorkHandler.class, "stage", "push-next"));
+            tester.drainOnly(WorkHandler.class);
             assertThat(NEXT_HANDLED).isEmpty();
-            assertThat(varde.admin().stats(NEXT).ready()).isEqualTo(1);
-            tester.assertPushed(NEXT, 1);
-            assertThat(tester.pushedPayloads(NEXT)).containsExactly("from:stage");
+            assertThat(varde.admin().stats(NextHandler.class).ready()).isEqualTo(1);
+            tester.assertPushed(NextHandler.class, 1);
+            assertThat(tester.pushedPayloads(NextHandler.class)).containsExactly("from:stage");
 
-            try (VardeTester.Hold _ = tester.claimOnly(WORK)) {
-                varde.push(TaskDraft.of(WORK, "stage-2", "push-next"));
-                tester.drain(WORK);
+            try (VardeTester.Hold _ = tester.claimOnly(WorkHandler.class)) {
+                varde.push(TaskDraft.of(WorkHandler.class, "stage-2", "push-next"));
+                tester.drain(WorkHandler.class);
                 assertThat(NEXT_HANDLED).doesNotContain("from:stage-2");
-                assertThat(tester.pushedPayloads(NEXT)).containsExactly("from:stage", "from:stage-2");
+                assertThat(tester.pushedPayloads(NextHandler.class)).containsExactly("from:stage", "from:stage-2");
             }
-            assertThat(varde.admin().stats(NEXT).ready()).isEqualTo(2);
-            tester.drain(NEXT);
+            assertThat(varde.admin().stats(NextHandler.class).ready()).isEqualTo(2);
+            tester.drain(NextHandler.class);
             assertThat(NEXT_HANDLED).containsExactlyInAnyOrder("from:stage", "from:stage-2");
         } finally {
             tester.setManualProcessing(false);
@@ -191,27 +232,27 @@ class VardeTestEmbeddedPostgresTest {
     @Test
     @Order(6)
     void deliverTwiceRunsTheHandlerTwiceButCommitsOnce() {
-        tester.deliverTwice(WORK);
-        varde.push(TaskDraft.of(WORK, "twice", "push-next"));
-        tester.drainOnly(WORK);
+        tester.deliverTwice(WorkHandler.class);
+        varde.push(TaskDraft.of(WorkHandler.class, "twice", "push-next"));
+        tester.drainOnly(WorkHandler.class);
         assertThat(WORK_CALLS.get("twice").get()).isEqualTo(2);
-        tester.assertPushed(NEXT, 1);
-        assertThat(varde.admin().recentOutcomes(WORK, 10)).hasSize(1);
+        tester.assertPushed(NextHandler.class, 1);
+        assertThat(varde.admin().recentOutcomes(WorkHandler.class, 10)).hasSize(1);
     }
 
     @Test
     @Order(7)
     void advancingTheClockFiresRecurringSchedules() {
         tester.advanceClock(Duration.ofMinutes(30));
-        tester.drain(TICK);
+        tester.drain(TickHandler.class);
         assertThat(TICKS).isEmpty();
 
         tester.advanceClock(Duration.ofMinutes(31));
-        tester.drain(TICK);
+        tester.drain(TickHandler.class);
         assertThat(TICKS).containsExactly("tick");
 
         tester.advanceClock(Duration.ofHours(1));
-        tester.drain(TICK);
+        tester.drain(TickHandler.class);
         assertThat(TICKS).containsExactly("tick", "tick");
     }
 
@@ -219,36 +260,23 @@ class VardeTestEmbeddedPostgresTest {
     static class App {
 
         @Bean
-        VardeConfigurer topics() {
-            TopicOptions fast = TopicOptions.builder().concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20)).build();
-            return builder -> builder
-                .topic(WORK, fast, task -> {
-                    int calls = WORK_CALLS.computeIfAbsent(task.identifier(), _ -> new AtomicInteger()).incrementAndGet();
-                    return switch (String.valueOf(task.payload())) {
-                        case "retry-once" -> calls == 1
-                            ? Decision.retryAfter(Duration.ofMinutes(30), new IllegalStateException("flaky"))
-                            : Decision.success();
-                        case "dead" -> Decision.deadLetter(new IllegalStateException("doomed"));
-                        case "push-next" -> {
-                            task.push(NEXT, task.identifier(), "from:" + task.identifier());
-                            yield Decision.success();
-                        }
-                        default -> Decision.success();
-                    };
-                })
-                .topic(NEXT, fast, task -> {
-                    NEXT_HANDLED.add(String.valueOf(task.payload()));
-                    return Decision.success();
-                })
-                .topic(TICK, fast, task -> {
-                    TICKS.add(String.valueOf(task.payload()));
-                    return Decision.success();
-                });
+        WorkHandler workHandler() {
+            return new WorkHandler();
+        }
+
+        @Bean
+        NextHandler nextHandler() {
+            return new NextHandler();
+        }
+
+        @Bean
+        TickHandler tickHandler() {
+            return new TickHandler();
         }
 
         @Bean
         RecurringSchedule<String> hourly() {
-            return RecurringSchedule.fixedRate("vt-hourly", TICK, "tick", "tick", Duration.ofHours(1));
+            return RecurringSchedule.fixedRate("vt-hourly", TickHandler.class, "tick", "tick", Duration.ofHours(1));
         }
     }
 }

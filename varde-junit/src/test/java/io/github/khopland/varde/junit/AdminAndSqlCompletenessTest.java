@@ -3,7 +3,6 @@ package io.github.khopland.varde.junit;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -18,9 +17,10 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.junit.jupiter.api.Test;
@@ -42,12 +42,56 @@ class AdminAndSqlCompletenessTest {
 
     record OrderRow(long id, String status) {}
 
-    private static final TopicRef<String> EDITABLE = TopicRef.of("admin-editable", String.class);
-    private static final TopicRef<String> BLOCKED = TopicRef.of("admin-blocked", String.class);
-    private static final TopicRef<String> PAUSABLE = TopicRef.of("admin-pausable", String.class);
-    private static final TopicRef<String> DELAYED = TopicRef.of("admin-delayed", String.class);
-    private static final TopicRef<String> ACTIVE_INSPECT = TopicRef.of("admin-active", String.class);
-    private static final TopicRef<OrderRow> CDC_ORDERS = TopicRef.of("cdc-orders", OrderRow.class);
+    @VardeName("admin-editable")
+    interface EditableTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retryPolicy(RetryPolicy.none());
+        }
+    }
+
+    @VardeName("admin-blocked")
+    interface BlockedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.ordering(Ordering.SINGULAR)
+                .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retryPolicy(RetryPolicy.none());
+        }
+    }
+
+    @VardeName("admin-pausable")
+    interface PausableTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("admin-delayed")
+    interface DelayedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("admin-active")
+    interface ActiveInspectTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("cdc-orders")
+    interface CdcOrdersTopic extends TopicHandler<OrderRow> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
 
     private final List<String> editableHandled = new CopyOnWriteArrayList<>();
     private final List<String> blockedHandled = new CopyOnWriteArrayList<>();
@@ -64,68 +108,53 @@ class AdminAndSqlCompletenessTest {
         .codecs(new JacksonPayloadCodecs(JsonMapper.builder().build()))
         .heartbeatInterval(Duration.ofMillis(100))
         .nodeLease(Duration.ofSeconds(2))
-        .topic(EDITABLE, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .retryPolicy(RetryPolicy.none())
-            .build(), task -> {
-                if ("bad".equals(task.payload())) {
-                    return Decision.deadLetter(new IllegalArgumentException("bad payload"));
-                }
-                editableHandled.add(task.payload());
-                return Decision.success();
-            })
-        .topic(BLOCKED, TopicOptions.builder()
-            .ordering(Ordering.SINGULAR)
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .retryPolicy(RetryPolicy.none())
-            .build(), task -> {
-                if ("poison".equals(task.payload())) {
-                    return Decision.deadLetter(new RuntimeException("poison"));
-                }
-                blockedHandled.add(task.payload());
-                return Decision.success();
-            })
-        .topic(PAUSABLE, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .build(), task -> {
-                pausableHandled.add(task.payload());
-                return Decision.success();
-            })
-        .topic(DELAYED, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .build(), task -> {
-                delayedHandled.add(task.payload());
-                return Decision.success();
-            })
-        .topic(ACTIVE_INSPECT, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .build(), task -> {
-                activeStarted.countDown();
-                releaseActive.await(15, TimeUnit.SECONDS);
-                return Decision.success();
-            })
-        .topic(CDC_ORDERS, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .build(), task -> {
-                cdcHeaders.set(task.headers());
-                cdcHandled.add(task.payload());
-                return Decision.success();
-            })
+        .handler((EditableTopic) task -> {
+            if ("bad".equals(task.payload())) {
+                return Decision.deadLetter(new IllegalArgumentException("bad payload"));
+            }
+            editableHandled.add(task.payload());
+            return Decision.success();
+        })
+        .handler((BlockedTopic) task -> {
+            if ("poison".equals(task.payload())) {
+                return Decision.deadLetter(new RuntimeException("poison"));
+            }
+            blockedHandled.add(task.payload());
+            return Decision.success();
+        })
+        .handler((PausableTopic) task -> {
+            pausableHandled.add(task.payload());
+            return Decision.success();
+        })
+        .handler((DelayedTopic) task -> {
+            delayedHandled.add(task.payload());
+            return Decision.success();
+        })
+        .handler((ActiveInspectTopic) task -> {
+            activeStarted.countDown();
+            releaseActive.await(15, TimeUnit.SECONDS);
+            return Decision.success();
+        })
+        .handler((CdcOrdersTopic) task -> {
+            cdcHeaders.set(task.headers());
+            cdcHandled.add(task.payload());
+            return Decision.success();
+        })
     );
 
     @Test
     void discardDeadLettersRecordsDiscardedOutcome() {
-        PushResult poison = ext.varde().push(TaskDraft.of(BLOCKED, "lane-1", "poison"));
-        ext.varde().push(TaskDraft.of(BLOCKED, "lane-1", "healthy-after"));
+        PushResult poison = ext.varde().push(TaskDraft.of(BlockedTopic.class, "lane-1", "poison"));
+        ext.varde().push(TaskDraft.of(BlockedTopic.class, "lane-1", "healthy-after"));
 
-        ext.awaitIdle(BLOCKED, Duration.ofSeconds(5));
+        ext.awaitIdle(BlockedTopic.class, Duration.ofSeconds(5));
         assertThat(blockedHandled).containsExactly("healthy-after");
-        assertThat(ext.varde().admin().deadLetters(BLOCKED, 5)).hasSize(1);
+        assertThat(ext.varde().admin().deadLetters(BlockedTopic.class, 5)).hasSize(1);
 
         assertThat(ext.varde().admin().discardDeadLetters(poison.taskId())).isEqualTo(1);
 
-        assertThat(ext.varde().admin().deadLetters(BLOCKED, 5)).isEmpty();
-        assertThat(ext.varde().admin().recentOutcomes(BLOCKED, 10))
+        assertThat(ext.varde().admin().deadLetters(BlockedTopic.class, 5)).isEmpty();
+        assertThat(ext.varde().admin().recentOutcomes(BlockedTopic.class, 10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactlyInAnyOrder(VardeAdmin.Outcome.DISCARDED, VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -133,71 +162,71 @@ class AdminAndSqlCompletenessTest {
     @Test
     void pauseAndResumeControlClaimingClusterWide() {
         VardeAdmin admin = ext.varde().admin();
-        assertThat(admin.pause(PAUSABLE)).isTrue();
-        assertThat(admin.pause(PAUSABLE)).isFalse(); // already paused
+        assertThat(admin.pause(PausableTopic.class)).isTrue();
+        assertThat(admin.pause(PausableTopic.class)).isFalse(); // already paused
 
         assertThat(admin.topics())
-            .filteredOn(t -> t.name().equals(PAUSABLE.name()))
+            .filteredOn(t -> t.name().equals("admin-pausable"))
             .singleElement()
             .satisfies(t -> {
                 assertThat(t.paused()).isTrue();
                 assertThat(t.processingLocally()).isTrue();
             });
 
-        ext.varde().push(TaskDraft.of(PAUSABLE, "p-1", "held"));
+        ext.varde().push(TaskDraft.of(PausableTopic.class, "p-1", "held"));
         sleep(120);
         assertThat(pausableHandled).isEmpty();
-        assertThat(admin.stats(PAUSABLE).ready()).isEqualTo(1);
+        assertThat(admin.stats(PausableTopic.class).ready()).isEqualTo(1);
 
-        assertThat(admin.resume(PAUSABLE)).isTrue();
-        assertThat(admin.resume(PAUSABLE)).isFalse(); // already resumed
-        ext.awaitIdle(PAUSABLE, Duration.ofSeconds(5));
+        assertThat(admin.resume(PausableTopic.class)).isTrue();
+        assertThat(admin.resume(PausableTopic.class)).isFalse(); // already resumed
+        ext.awaitIdle(PausableTopic.class, Duration.ofSeconds(5));
         assertThat(pausableHandled).containsExactly("held");
     }
 
     @Test
     void runNowPromotesDelayedTaskImmediately() {
-        PushResult res = ext.varde().push(TaskDraft.builder(DELAYED, "d-1")
+        PushResult res = ext.varde().push(TaskDraft.builder(DelayedTopic.class, "d-1")
             .payload("soon")
             .delay(Duration.ofHours(2))
             .build());
 
-        assertThat(ext.varde().admin().stats(DELAYED).scheduled()).isEqualTo(1);
+        assertThat(ext.varde().admin().stats(DelayedTopic.class).scheduled()).isEqualTo(1);
         assertThat(ext.varde().admin().runNow(res.taskId())).isEqualTo(1);
 
-        ext.awaitIdle(DELAYED, Duration.ofSeconds(5));
+        ext.awaitIdle(DelayedTopic.class, Duration.ofSeconds(5));
         assertThat(delayedHandled).containsExactly("soon");
     }
 
     @Test
     void reviveWithPayloadEditsDeadLetterAndRejectsWrongTopic() {
-        PushResult bad = ext.varde().push(TaskDraft.of(EDITABLE, "e-1", "bad"));
-        ext.awaitIdle(EDITABLE, Duration.ofSeconds(5));
-        assertThat(ext.varde().admin().deadLetters(EDITABLE, 5)).hasSize(1);
+        PushResult bad = ext.varde().push(TaskDraft.of(EditableTopic.class, "e-1", "bad"));
+        ext.awaitIdle(EditableTopic.class, Duration.ofSeconds(5));
+        assertThat(ext.varde().admin().deadLetters(EditableTopic.class, 5)).hasSize(1);
 
         // Wrong topic returns empty without touching the dead letter
-        assertThat(ext.varde().admin().reviveWithPayload(PAUSABLE, bad.taskId(), "fixed")).isEmpty();
-        assertThat(ext.varde().admin().deadLetters(EDITABLE, 5)).hasSize(1);
+        assertThat(ext.varde().admin().reviveWithPayload(PausableTopic.class, bad.taskId(), "fixed")).isEmpty();
+        assertThat(ext.varde().admin().deadLetters(EditableTopic.class, 5)).hasSize(1);
 
         // Correct topic edits payload & revives
-        Optional<Long> revivedId = ext.varde().admin().reviveWithPayload(EDITABLE, bad.taskId(), "fixed");
+        Optional<Long> revivedId = ext.varde().admin().reviveWithPayload(EditableTopic.class, bad.taskId(), "fixed");
         assertThat(revivedId).isPresent();
 
-        ext.awaitIdle(EDITABLE, Duration.ofSeconds(5));
+        ext.awaitIdle(EditableTopic.class, Duration.ofSeconds(5));
         assertThat(editableHandled).containsExactly("fixed");
-        assertThat(ext.varde().admin().deadLetters(EDITABLE, 5)).isEmpty();
+        assertThat(ext.varde().admin().deadLetters(EditableTopic.class, 5)).isEmpty();
     }
 
     @Test
     void findSearchNodesActiveTasksAndTaskViewWorkAcrossStates() throws Exception {
-        PushResult p1 = ext.varde().push(TaskDraft.of(PAUSABLE, "shared-ident", "done"));
-        ext.awaitIdle(PAUSABLE, Duration.ofSeconds(5));
+        PushResult p1 = ext.varde().push(TaskDraft.of(PausableTopic.class, "shared-ident", "done"));
+        ext.awaitIdle(PausableTopic.class, Duration.ofSeconds(5));
 
-        PushResult p2 = ext.varde().push(TaskDraft.of(ACTIVE_INSPECT, "shared-ident", "running"));
+        PushResult p2 = ext.varde().push(TaskDraft.of(ActiveInspectTopic.class, "shared-ident", "running"));
         try {
             assertThat(activeStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
-            List<VardeAdmin.ActiveTaskInfo> active = ext.varde().admin().activeTasks(ACTIVE_INSPECT, 10);
+            List<VardeAdmin.ActiveTaskInfo> active = ext.varde().admin().activeTasks(ActiveInspectTopic.class, 10);
             assertThat(active).hasSize(1);
             assertThat(active.getFirst().taskId()).isEqualTo(p2.taskId());
 
@@ -226,7 +255,7 @@ class AdminAndSqlCompletenessTest {
         } finally {
             releaseActive.countDown();
         }
-        ext.awaitIdle(ACTIVE_INSPECT, Duration.ofSeconds(5));
+        ext.awaitIdle(ActiveInspectTopic.class, Duration.ofSeconds(5));
     }
 
     private static void sleep(long ms) {

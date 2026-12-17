@@ -26,10 +26,13 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
@@ -576,26 +579,26 @@ final class FlowContext implements Flow, StepRunner {
     // -------------------------------------------------------------------------
 
     @Override
-    public <S> @Nullable S await(SignalRef<S> signal) {
-        Objects.requireNonNull(signal, "signal");
-        WaitResult result = awaitAny(List.of(Wait.signal(signal)));
+    public <S> @Nullable S await(Class<S> signalType) {
+        Objects.requireNonNull(signalType, "signalType");
+        WaitResult result = awaitAny(List.of(Wait.signal(signalType)));
         if (result instanceof WaitResult.Signalled signalled) {
-            return signalled.payload(signal);
+            return signalled.payload(signalType);
         }
         throw new IllegalStateException("A wait without a timer timed out: " + result);
     }
 
     @Override
-    public <S> Optional<S> await(SignalRef<S> signal, Duration timeout) {
-        return await(signal, _ -> true, timeout);
+    public <S> Optional<S> await(Class<S> signalType, Duration timeout) {
+        return await(signalType, _ -> true, timeout);
     }
 
     @Override
-    public <S> Optional<S> await(SignalRef<S> signal, Predicate<? super S> filter, Duration timeout) {
-        Objects.requireNonNull(signal, "signal");
-        WaitResult result = awaitAny(List.of(Wait.signalWhere(signal, filter), Wait.timer(timeout)));
+    public <S> Optional<S> await(Class<S> signalType, Predicate<? super S> filter, Duration timeout) {
+        Objects.requireNonNull(signalType, "signalType");
+        WaitResult result = awaitAny(List.of(Wait.signalWhere(signalType, filter), Wait.timer(timeout)));
         return result instanceof WaitResult.Signalled signalled
-            ? Optional.ofNullable(signalled.payload(signal))
+            ? Optional.ofNullable(signalled.payload(signalType))
             : Optional.empty();
     }
 
@@ -623,7 +626,7 @@ final class FlowContext implements Flow, StepRunner {
             switch (Objects.requireNonNull(wait, "wait")) {
                 case Wait.Signal<?> signal -> {
                     signals.add(signal);
-                    joined.add(signal.ref().name());
+                    joined.add(signal.signalName());
                 }
                 case Wait.Timer _ -> joined.add("timer");
                 case Wait.Deadline _ -> joined.add("deadline");
@@ -669,7 +672,7 @@ final class FlowContext implements Flow, StepRunner {
             Candidate match = signals.isEmpty() ? null : nextSignal(signals);
             Instant now = rt.now();
             if (match != null) {
-                entries.add(new NewEntry(resultPosition, EventKind.SIGNAL, match.condition().ref().name(),
+                entries.add(new NewEntry(resultPosition, EventKind.SIGNAL, match.condition().signalName(),
                     match.signal().payload(), 0));
                 long signalId = match.signal().id();
                 record(entries, conn -> {
@@ -677,7 +680,7 @@ final class FlowContext implements Flow, StepRunner {
                         throw new SQLException("Signal " + signalId + " of run " + runId + " was already consumed");
                     }
                 });
-                return new WaitResult.Signalled(match.condition().ref(), match.payload());
+                return new WaitResult.Signalled(match.condition().signalType(), match.condition().signalName(), match.payload());
             }
             if (deadline != null && !now.isBefore(deadline)) {
                 entries.add(new NewEntry(resultPosition, EventKind.TIMER, TIMEOUT, CheckpointValues.voidResult(), 0));
@@ -713,8 +716,9 @@ final class FlowContext implements Flow, StepRunner {
                                   List<Wait.Child<?>> children, @Nullable Instant deadline) {
         if (result.kind() == EventKind.SIGNAL) {
             for (Wait.Signal<?> signal : signals) {
-                if (signal.ref().name().equals(result.name())) {
-                    return new WaitResult.Signalled(signal.ref(), decodeSignal(signal.ref(), result.value()));
+                if (signal.signalName().equals(result.name())) {
+                    return new WaitResult.Signalled(signal.signalType(), signal.signalName(),
+                        decodeSignal(signal.signalType(), signal.signalName(), result.value()));
                 }
             }
         } else if (result.kind() == EventKind.TIMER && TIMEOUT.equals(result.name()) && deadline != null) {
@@ -738,7 +742,7 @@ final class FlowContext implements Flow, StepRunner {
     private @Nullable Candidate nextSignal(List<Wait.Signal<?>> waits) {
         Set<String> names = new LinkedHashSet<>();
         for (Wait.Signal<?> wait : waits) {
-            names.add(wait.ref().name());
+            names.add(wait.signalName());
         }
         String[] wanted = names.toArray(String[]::new);
         long after = 0;
@@ -752,10 +756,10 @@ final class FlowContext implements Flow, StepRunner {
             for (FlowStore.PendingSignal pending : batch) {
                 after = pending.id();
                 for (Wait.Signal<?> wait : waits) {
-                    if (!wait.ref().name().equals(pending.name())) {
+                    if (!wait.signalName().equals(pending.name())) {
                         continue;
                     }
-                    Object payload = decodeSignal(wait.ref(), pending.payload());
+                    Object payload = decodeSignal(wait.signalType(), wait.signalName(), pending.payload());
                     if (accepts(wait, payload)) {
                         return new Candidate(wait, pending, payload);
                     }
@@ -772,10 +776,10 @@ final class FlowContext implements Flow, StepRunner {
         return ((Predicate<@Nullable Object>) wait.predicate()).test(payload);
     }
 
-    private @Nullable Object decodeSignal(SignalRef<?> ref, CheckpointValues.Stored payload) {
+    private @Nullable Object decodeSignal(Class<?> signalType, String signalName, CheckpointValues.Stored payload) {
         try {
-            return rt.values().decode("signal '" + ref.name() + "'", payload,
-                CheckpointValues.Declared.exact(ref.payloadType().type()), rt.engineCodecs());
+            return rt.values().decode("signal '" + signalName + "'", payload,
+                CheckpointValues.Declared.exact(signalType), rt.engineCodecs());
         } catch (CheckpointException e) {
             throw abort(e);
         }
@@ -786,25 +790,26 @@ final class FlowContext implements Flow, StepRunner {
     // -------------------------------------------------------------------------
 
     @Override
-    public <V> void publish(StateKey<V> key, @Nullable V value) {
-        Objects.requireNonNull(key, "key");
-        enter(key.name());
+    public <V> void publish(Class<V> stateType, @Nullable V value) {
+        Objects.requireNonNull(stateType, "stateType");
+        String stateName = SpecResolver.resolveName(stateType);
+        enter(stateName);
         try {
             int position = ++seq;
-            if (recorded(position, EventKind.STATE, key.name()) != null) {
+            if (recorded(position, EventKind.STATE, stateName) != null) {
                 return;
             }
             CheckpointValues.Stored state = value == null
                 ? null
-                : encode("publish " + key.name(), value, CheckpointValues.Declared.exact(key.valueType().type()));
+                : encode("publish " + stateName, value, CheckpointValues.Declared.exact(stateType));
             Instant now = rt.now();
             try {
                 if (!rt.flowStore().fencedPublishState(runId, activation.activation(), activation.generation(),
-                    branchPath, position, key.name(), state, now)) {
-                    throw abort(fenceLost(key.name()));
+                    branchPath, position, stateName, state, now)) {
+                    throw abort(fenceLost(stateName));
                 }
             } catch (SQLException e) {
-                throw abort(new VardeException("Failed to record " + EventKind.STATE.describe(key.name())
+                throw abort(new VardeException("Failed to record " + EventKind.STATE.describe(stateName)
                     + " of run " + runId, e));
             }
             recorded();
@@ -818,45 +823,75 @@ final class FlowContext implements Flow, StepRunner {
     // -------------------------------------------------------------------------
 
     @Override
+    public <T> PushResult push(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        return push(TaskDraft.of(topic, identifier, payload));
+    }
+
+    @Override
+    public PushResult push(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return push(TaskDraft.of(topic, identifier));
+    }
+
+    @Override
+    public <T> PushResult replace(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        return push(TaskDraft.builder(topic, identifier).payload(payload).replace().build());
+    }
+
+    @Override
+    public PushResult replace(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return push(TaskDraft.builder(topic, identifier).replace().build());
+    }
+
+    @Override
+    public <T> PushResult coalesce(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        return push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
+    }
+
+    @Override
+    public PushResult coalesce(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return push(TaskDraft.builder(topic, identifier).coalesce().build());
+    }
+
+    @Override
     public <T> PushResult push(Topic<T> topic, String identifier, @Nullable T payload) {
         Objects.requireNonNull(topic, "topic");
-        return push(TaskDraft.of(topic.ref(), identifier, payload));
+        return push(TaskDraft.ofInternal(topic.name(), topic.payloadType(), identifier, payload));
     }
 
     @Override
     public PushResult push(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
-        return push(TaskDraft.of(topic.ref(), identifier, null));
+        return push(TaskDraft.ofInternal(topic.name(), topic.payloadType(), identifier, null));
     }
 
     @Override
     public <T> PushResult replace(Topic<T> topic, String identifier, @Nullable T payload) {
         Objects.requireNonNull(topic, "topic");
-        return push(TaskDraft.builder(topic.ref(), identifier).payload(payload).replace().build());
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).payload(payload).replace().build());
     }
 
     @Override
     public PushResult replace(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
-        return push(TaskDraft.builder(topic.ref(), identifier).replace().build());
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).replace().build());
     }
 
     @Override
     public <T> PushResult coalesce(Topic<T> topic, String identifier, @Nullable T payload) {
         Objects.requireNonNull(topic, "topic");
-        return push(TaskDraft.builder(topic.ref(), identifier).payload(payload).coalesce().build());
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).payload(payload).coalesce().build());
     }
 
     @Override
     public PushResult coalesce(Topic<Void> topic, String identifier) {
         Objects.requireNonNull(topic, "topic");
-        return push(TaskDraft.builder(topic.ref(), identifier).coalesce().build());
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).coalesce().build());
     }
 
     @Override
     public <T> PushResult push(TaskDraft<T> draft) {
         Objects.requireNonNull(draft, "draft");
-        String stepName = "push:" + draft.topic().name();
+        String stepName = "push:" + draft.topicName();
         enter(stepName);
         try {
             int position = ++seq;
@@ -895,7 +930,7 @@ final class FlowContext implements Flow, StepRunner {
                     restoreAutoCommit(conn, autoCommit);
                 }
             } catch (SQLException e) {
-                throw abort(new VardeException("Failed to push task to topic '" + draft.topic().name()
+                throw abort(new VardeException("Failed to push task to topic '" + draft.topicName()
                     + "' from run " + runId, e));
             }
             pusher.afterCommit();
@@ -1362,7 +1397,17 @@ final class FlowContext implements Flow, StepRunner {
     // -------------------------------------------------------------------------
 
     @Override
-    public <I, O> ChildHandle<O> startChild(WorkflowRef<I, O> child, @Nullable I input, ChildOptions options) {
+    public <I, O> ChildHandle<O> startChild(Workflow<I, O> child, @Nullable I input, ChildOptions options) {
+        Objects.requireNonNull(child, "child");
+        return startChildDescriptor(child.descriptor(), input, options);
+    }
+
+    @Override
+    public <I, O> ChildHandle<O> startChild(Class<? extends WorkflowSpec<I, O>> child, @Nullable I input, ChildOptions options) {
+        return startChildDescriptor(WorkflowDescriptor.resolve(child), input, options);
+    }
+
+    private <I, O> ChildHandle<O> startChildDescriptor(WorkflowDescriptor<I, O> child, @Nullable I input, ChildOptions options) {
         Objects.requireNonNull(child, "child");
         Objects.requireNonNull(options, "options");
         String stepName = "child:" + child.name();
@@ -1377,9 +1422,9 @@ final class FlowContext implements Flow, StepRunner {
             if (childDef == null) {
                 throw new IllegalArgumentException("Child workflow '" + child.name() + "' is not registered");
             }
-            if (!childDef.ref().equals(child)) {
+            if (!childDef.descriptor().equals(child)) {
                 throw new IllegalArgumentException("Child workflow '" + child.name() + "' is registered as "
-                    + childDef.ref() + ", not " + child);
+                    + childDef.descriptor() + ", not " + child);
             }
             Varde varde = rt.varde();
             if (varde == null) {
@@ -1429,9 +1474,7 @@ final class FlowContext implements Flow, StepRunner {
                         if (store.insertChildRun(conn, newChild)) {
                             actualChildId = candidateId;
                             pusher = varde.on(conn);
-                            TaskDraft.Builder<String> driver = TaskDraft.builder(childDef.topic(), candidateId.toString())
-                                .payload(candidateId.toString())
-                                .coalesce();
+                            TaskDraft.Builder<String> driver = childDef.wakeUp(candidateId);
                             if (startOpts.delay() != null) {
                                 driver.delay(startOpts.delay());
                             } else if (startOpts.runAt() != null) {
@@ -1603,7 +1646,7 @@ final class FlowContext implements Flow, StepRunner {
         };
     }
 
-    private <O> ChildHandle<O> parseChildHandle(String text, WorkflowRef<?, O> child, int position, String stepName) {
+    private <O> ChildHandle<O> parseChildHandle(String text, WorkflowDescriptor<?, O> child, int position, String stepName) {
         int sep = text.indexOf('|');
         if (sep <= 0 || sep == text.length() - 1) {
             throw abort(new NonDeterminismException("Run " + runId + " of workflow '" + def.name()
@@ -1647,7 +1690,7 @@ final class FlowContext implements Flow, StepRunner {
             CheckpointValues.Stored stored;
             try {
                 stored = rt.values().encode("continueAsNew input of workflow '" + def.name() + "'", nextInput,
-                    CheckpointValues.Declared.exact(def.ref().inputType().type()), rt.engineCodecs());
+                    CheckpointValues.Declared.exact(def.inputType().type()), rt.engineCodecs());
             } catch (CheckpointException e) {
                 throw abort(e);
             }

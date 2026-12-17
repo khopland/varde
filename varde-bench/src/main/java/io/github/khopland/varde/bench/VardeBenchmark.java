@@ -31,8 +31,9 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -67,6 +68,9 @@ import org.jspecify.annotations.Nullable;
  * path shows up even on localhost.
  */
 public final class VardeBenchmark {
+
+    private static final TypeRef<byte[]> BYTES = TypeRef.of(byte[].class);
+    private static final TypeRef<String> STRING = TypeRef.of(String.class);
 
     private VardeBenchmark() {}
 
@@ -354,7 +358,7 @@ public final class VardeBenchmark {
         int totalTasks,
         Config cfg
     ) throws Exception {
-        TopicRef<byte[]> topic = TopicRef.of("bench-" + name, byte[].class);
+        String topic = "bench-" + name;
         byte[] payload = new byte[payloadBytes];
         new Random(42L + payloadBytes).nextBytes(payload);
 
@@ -373,7 +377,7 @@ public final class VardeBenchmark {
                     .maxDbInFlight(Math.max(16, concurrency * 2))
                     .heartbeatInterval(Duration.ofSeconds(2))
                     .nodeLease(Duration.ofSeconds(15))
-                    .topic(topic, TopicOptions.builder()
+                    .internalTopic(InternalTopic.of(topic, BYTES, TopicOptions.builder()
                         .ordering(ordering)
                         // `concurrency` here = claim loops; each loop runs a full batch in parallel
                         .concurrency(concurrency * batchSize)
@@ -392,7 +396,7 @@ public final class VardeBenchmark {
                                 activeKeys.remove(task.identifier());
                             }
                         }
-                    })
+                    }))
                     .build();
                 engines.add(engine);
             }
@@ -416,7 +420,7 @@ public final class VardeBenchmark {
                     List<TaskDraft<byte[]>> batch = new ArrayList<>(end - i);
                     for (int j = i; j < end; j++) {
                         String key = "k-" + (j % distinctKeys);
-                        batch.add(TaskDraft.of(topic, key, payload));
+                        batch.add(TaskDraft.ofInternal(topic, BYTES, key, payload));
                     }
                     producer.pushAll(batch);
                 }
@@ -476,7 +480,7 @@ public final class VardeBenchmark {
         int hotKeys,
         Config cfg
     ) throws Exception {
-        TopicRef<byte[]> topic = TopicRef.of("bench-" + name, byte[].class);
+        String topic = "bench-" + name;
         byte[] payload = new byte[payloadBytes];
         new Random(99L + payloadBytes).nextBytes(payload);
 
@@ -489,7 +493,7 @@ public final class VardeBenchmark {
                 .nodeName("bench-" + name)
                 .migrateSchema(cfg.jdbcUrl() != null)
                 .listenNotifications(true)
-                .topic(topic, TopicOptions.builder()
+                .internalTopic(InternalTopic.of(topic, BYTES, TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
                     .concurrency(4)
                     .batchSize(1)
@@ -504,7 +508,7 @@ public final class VardeBenchmark {
                     } finally {
                         activeKeys.remove(task.identifier());
                     }
-                })
+                }))
                 .build();
 
             engine.start();
@@ -518,7 +522,7 @@ public final class VardeBenchmark {
                     int end = Math.min(totalPushes, i + chunk);
                     List<TaskDraft<byte[]>> batch = new ArrayList<>(end - i);
                     for (int j = i; j < end; j++) {
-                        batch.add(TaskDraft.builder(topic, "hot-" + (j % hotKeys))
+                        batch.add(TaskDraft.builderInternal(topic, BYTES, "hot-" + (j % hotKeys))
                             .payload(payload)
                             .insertion(Insertion.COALESCE)
                             .build());
@@ -570,7 +574,7 @@ public final class VardeBenchmark {
         int samples,
         Config cfg
     ) throws Exception {
-        TopicRef<String> topic = TopicRef.of("bench-" + name, String.class);
+        String topic = "bench-" + name;
         try (BenchDb db = openDb(cfg)) {
             AtomicLong startHolder = new AtomicLong();
             AtomicLong latencyHolder = new AtomicLong();
@@ -580,7 +584,7 @@ public final class VardeBenchmark {
                 .nodeName("bench-worker-" + name)
                 .migrateSchema(cfg.jdbcUrl() != null)
                 .listenNotifications(listenNotifications)
-                .topic(topic, TopicOptions.builder()
+                .internalTopic(InternalTopic.of(topic, STRING, TopicOptions.builder()
                     .concurrency(2)
                     .batchSize(1)
                     .pollInterval(pollInterval)
@@ -591,7 +595,7 @@ public final class VardeBenchmark {
                         l.countDown();
                     }
                     return Decision.success();
-                })
+                }))
                 .build();
 
             // Separate producer node so we measure REAL cross-node LISTEN/NOTIFY vs polling wake-up latency!
@@ -612,7 +616,7 @@ public final class VardeBenchmark {
                     CountDownLatch l = new CountDownLatch(1);
                     latchHolder.set(l);
                     startHolder.set(System.nanoTime());
-                    producer.push(TaskDraft.of(topic, "warm-" + i, "w"));
+                    producer.push(TaskDraft.ofInternal(topic, STRING, "warm-" + i, "w"));
                     if (!l.await(5, TimeUnit.SECONDS)) {
                         throw new IllegalStateException("Warmup timed out on " + name);
                     }
@@ -628,7 +632,7 @@ public final class VardeBenchmark {
                     CountDownLatch l = new CountDownLatch(1);
                     latchHolder.set(l);
                     startHolder.set(System.nanoTime());
-                    producer.push(TaskDraft.of(topic, "lat-" + i, "x"));
+                    producer.push(TaskDraft.ofInternal(topic, STRING, "lat-" + i, "x"));
                     if (!l.await(10, TimeUnit.SECONDS)) {
                         throw new IllegalStateException("Latency sample timed out on " + name);
                     }

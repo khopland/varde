@@ -10,8 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -27,8 +28,23 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ClaimHoldRaceTest {
 
-    private static final TopicRef<String> ALLOWED = TopicRef.of("hold-race-allowed", String.class);
-    private static final TopicRef<String> HELD = TopicRef.of("hold-race-held", String.class);
+    private static final String HELD_NAME = "hold-race-held";
+
+    @VardeName("hold-race-allowed")
+    interface AllowedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName(HELD_NAME)
+    interface HeldTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
 
     private final AtomicBoolean gateArmed = new AtomicBoolean(true);
     private final CountDownLatch workerInClaimWindow = new CountDownLatch(1);
@@ -44,7 +60,7 @@ class ClaimHoldRaceTest {
 
         @Override
         public boolean appliesTo(String topic, TopicOptions options) {
-            return topic.equals(HELD.name());
+            return topic.equals(HELD_NAME);
         }
 
         @Override
@@ -66,24 +82,20 @@ class ClaimHoldRaceTest {
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
         .extension(parkingGate)
-        .topic(ALLOWED, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .build(), _ -> Decision.success())
-        .topic(HELD, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .build(), task -> {
-                heldHandled.add(task.identifier());
-                return Decision.success();
-            })
+        .handler((AllowedTopic) _ -> Decision.success())
+        .handler((HeldTopic) task -> {
+            heldHandled.add(task.identifier());
+            return Decision.success();
+        })
     );
 
     @Test
     void claimOnlyWaitsForWorkersThatPassedTheHoldCheckBeforeReturning() throws Exception {
         VardeTester tester = ext.tester();
         assertThat(workerInClaimWindow.await(10, TimeUnit.SECONDS)).isTrue();
-        ext.varde().push(TaskDraft.of(HELD, "h-1", "x"));
+        ext.varde().push(TaskDraft.of(HeldTopic.class, "h-1", "x"));
 
-        CompletableFuture<VardeTester.Hold> holdFuture = CompletableFuture.supplyAsync(() -> tester.claimOnly(ALLOWED));
+        CompletableFuture<VardeTester.Hold> holdFuture = CompletableFuture.supplyAsync(() -> tester.claimOnly(AllowedTopic.class));
         try {
             // The parked worker may still claim, so the hold must not be reported as installed yet
             Thread.sleep(300);
@@ -95,13 +107,13 @@ class ClaimHoldRaceTest {
                 // Whatever the parked worker claimed finished before claimOnly returned
                 assertThat(heldHandled).containsExactly("h-1");
 
-                ext.varde().push(TaskDraft.of(HELD, "h-2", "y"));
-                ext.varde().push(TaskDraft.of(ALLOWED, "a-1", "z"));
-                tester.drain(ALLOWED);
+                ext.varde().push(TaskDraft.of(HeldTopic.class, "h-2", "y"));
+                ext.varde().push(TaskDraft.of(AllowedTopic.class, "a-1", "z"));
+                tester.drain(AllowedTopic.class);
                 assertThat(heldHandled).containsExactly("h-1");
-                assertThat(ext.varde().admin().stats(HELD).ready()).isEqualTo(1);
+                assertThat(ext.varde().admin().stats(HeldTopic.class).ready()).isEqualTo(1);
             }
-            tester.drain(HELD);
+            tester.drain(HeldTopic.class);
             assertThat(heldHandled).containsExactly("h-1", "h-2");
         } finally {
             gateArmed.set(false);

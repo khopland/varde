@@ -202,7 +202,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     /**
      * Opens this task's observer scope unless it is already open on the current thread (the engine
      * opens it around a single-task handler and a batch of one, so a {@code Pipeline} step on the
-     * same thread must not open a second span, while concurrent {@code Pipeline.parallel} branches
+     * same thread must not open a second span, while concurrent {@code Stage.parallel} branches
      * on distinct virtual threads each open their own thread-local scope).
      */
     @Override
@@ -314,7 +314,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
         Objects.requireNonNull(draft, "draft");
         long root = row.rootId() != null ? row.rootId() : row.taskId();
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(List.of(draft), new PushInterceptor.PushContext(row.taskId(), root));
-        Map<String, String> meta = engine.safeCaptureSystemMeta(draft.topic().name());
+        Map<String, String> meta = engine.safeCaptureSystemMeta(draft.topicName());
         writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
     }
 
@@ -325,9 +325,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
             return;
         }
         List<TaskDraft<C>> copy = List.copyOf(drafts);
-        String firstTopic = copy.getFirst().topic().name();
+        String firstTopic = copy.getFirst().topicName();
         for (int i = 1; i < copy.size(); i++) {
-            if (!copy.get(i).topic().name().equals(firstTopic)) {
+            if (!copy.get(i).topicName().equals(firstTopic)) {
                 throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
             }
         }

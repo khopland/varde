@@ -167,7 +167,7 @@ public final class FlowAdmin {
                 return false;
             }
             if (def != null && rt.varde() != null) {
-                rt.varde().on(conn).cancelPending(def.topic(), runId.toString());
+                rt.varde().on(conn).cancelPending(def.topicName(), runId.toString());
             }
             for (FlowStore.RunRef child : store.propagateCancel(conn, runId, reason, now)) {
                 WorkflowDefinition<?, ?> childDef = flows.definitionByName(child.workflow());

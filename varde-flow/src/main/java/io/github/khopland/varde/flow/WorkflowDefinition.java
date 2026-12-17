@@ -9,26 +9,39 @@ import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 
 /** A registered workflow and its driver topic {@code flow.<name>}. */
-record WorkflowDefinition<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, WorkflowHandler<I, O> workflow) {
+record WorkflowDefinition<I, O>(
+    WorkflowDescriptor<I, O> descriptor,
+    WorkflowOptions options,
+    WorkflowHandler<I, O> workflow
+) {
 
     static final String TOPIC_PREFIX = "flow.";
+    static final TypeRef<String> STRING_TYPE = TypeRef.of(String.class);
 
     WorkflowDefinition {
-        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(descriptor, "descriptor");
         Objects.requireNonNull(options, "options");
         Objects.requireNonNull(workflow, "workflow");
     }
 
     String name() {
-        return ref.name();
+        return descriptor.name();
     }
 
-    /** The driver topic; a task's identifier and payload are the run id. */
-    TopicRef<String> topic() {
-        return TopicRef.of(TOPIC_PREFIX + ref.name(), String.class);
+    TypeRef<I> inputType() {
+        return descriptor.inputType();
+    }
+
+    TypeRef<O> outputType() {
+        return descriptor.outputType();
+    }
+
+    /** The driver topic name; a task's identifier and payload are the run id. */
+    String topicName() {
+        return TOPIC_PREFIX + descriptor.name();
     }
 
     /**
@@ -36,7 +49,9 @@ record WorkflowDefinition<I, O>(WorkflowRef<I, O> ref, WorkflowOptions options, 
      * yet, taking the earlier time, so a run never has more than one pending wake-up.
      */
     TaskDraft.Builder<String> wakeUp(UUID runId) {
-        return TaskDraft.builder(topic(), runId.toString()).payload(runId.toString()).coalesce();
+        return TaskDraft.builderInternal(topicName(), STRING_TYPE, runId.toString())
+            .payload(runId.toString())
+            .coalesce();
     }
 
     /**

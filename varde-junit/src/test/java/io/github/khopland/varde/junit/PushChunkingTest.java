@@ -7,9 +7,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -20,18 +21,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** {@code pushAll} splits large batches into 1,000-draft statements inside one transaction. */
 class PushChunkingTest {
 
-    private static final TopicRef<String> BULK = TopicRef.of("chunk-bulk", String.class);
+    @VardeName("chunk-bulk")
+    interface BulkTopic extends TopicSpec<String> {}
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
         .maxPayloadBytes(64)
-        .producerTopic(BULK, TopicOptions.defaults()));
+        .producerTopic(BulkTopic.class, _ -> {}));
 
     @Test
     void largePlainBatchIsEnqueuedInDraftOrder() throws Exception {
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int i = 0; i < 2_501; i++) {
-            drafts.add(TaskDraft.of(BULK, "id-" + i, "p" + i));
+            drafts.add(TaskDraft.of(BulkTopic.class, "id-" + i, "p" + i));
         }
 
         List<PushResult> results = ext.varde().pushAll(drafts);
@@ -49,13 +51,13 @@ class PushChunkingTest {
     @Test
     void dedupAndCoalesceSeeTasksFromEarlierChunks() {
         List<TaskDraft<String>> drafts = new ArrayList<>();
-        drafts.add(TaskDraft.builder(BULK, "dup").payload("first").dedupKey("k").build());
-        drafts.add(TaskDraft.builder(BULK, "merge").payload("v1").coalesce().build());
+        drafts.add(TaskDraft.builder(BulkTopic.class, "dup").payload("first").dedupKey("k").build());
+        drafts.add(TaskDraft.builder(BulkTopic.class, "merge").payload("v1").coalesce().build());
         for (int i = 0; i < 1_500; i++) {
-            drafts.add(TaskDraft.of(BULK, "fill-" + i, "f"));
+            drafts.add(TaskDraft.of(BulkTopic.class, "fill-" + i, "f"));
         }
-        drafts.add(TaskDraft.builder(BULK, "dup").payload("second").dedupKey("k").build());
-        drafts.add(TaskDraft.builder(BULK, "merge").payload("v2").coalesce().build());
+        drafts.add(TaskDraft.builder(BulkTopic.class, "dup").payload("second").dedupKey("k").build());
+        drafts.add(TaskDraft.builder(BulkTopic.class, "merge").payload("v2").coalesce().build());
 
         List<PushResult> results = ext.varde().pushAll(drafts);
 
@@ -68,9 +70,9 @@ class PushChunkingTest {
     void invalidDraftInALaterChunkSendsNothing() throws Exception {
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int i = 0; i < 2_400; i++) {
-            drafts.add(TaskDraft.of(BULK, "id-" + i, "ok"));
+            drafts.add(TaskDraft.of(BulkTopic.class, "id-" + i, "ok"));
         }
-        drafts.add(TaskDraft.of(BULK, "too-big", "x".repeat(200)));
+        drafts.add(TaskDraft.of(BulkTopic.class, "too-big", "x".repeat(200)));
 
         try (Connection conn = ext.dataSource().getConnection()) {
             conn.setAutoCommit(false);
@@ -90,7 +92,7 @@ class PushChunkingTest {
                  SELECT q.identifier FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id
                  WHERE t.name = ? ORDER BY q.task_id
                  """)) {
-            ps.setString(1, BULK.name());
+            ps.setString(1, SpecResolver.topicName(BulkTopic.class));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(rs.getString(1));

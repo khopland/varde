@@ -12,11 +12,25 @@ import tools.jackson.databind.json.JsonMapper;
  * NDJSON, RFC 7464 JSON-Seq, and Server-Sent Events.
  *
  * <pre>{@code
- * Feed<FeedItem> releases = Feed.of("releases", WebFeeds.atom("https://example.com/releases.atom"))
- *     .to(RELEASES, FeedItem::id, FeedItem::title);
+ * public class ReleasesFeed implements FeedHandler<FeedItem> {
+ *     @Override public FeedSource source() {
+ *         return WebFeeds.atom("https://example.com/releases.atom");
+ *     }
  *
- * Feed<Framed<String>> audit = Feed.of("audit", WebFeeds.ndjson(Path.of("/var/log/audit.ndjson")))
- *     .onPage((lines, conn) -> auditRepo.batchInsert(conn, lines));
+ *     @Override public void onEntry(FeedItem item, FeedContext ctx) {
+ *         ctx.push(ReleasesHandler.class, item.id(), item.title());
+ *     }
+ * }
+ *
+ * public class AuditFeed implements FeedHandler<Framed<String>> {
+ *     @Override public FeedSource source() {
+ *         return WebFeeds.ndjson(Path.of("/var/log/audit.ndjson"));
+ *     }
+ *
+ *     @Override public void onPage(List<Framed<String>> lines, FeedContext ctx) {
+ *         auditRepo.batchInsert(ctx.connection(), lines);
+ *     }
+ * }
  * }</pre>
  */
 public final class WebFeeds {

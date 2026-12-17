@@ -18,7 +18,7 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.InternalTopic;
 
 import org.jspecify.annotations.Nullable;
 
@@ -167,9 +167,9 @@ final class TopicStore {
         return existing.id();
     }
 
-    List<String> findTopicConfigDrifts(Connection conn, List<Varde.TopicRegistration<?>> regs) throws SQLException {
-        List<Varde.TopicRegistration<?>> owned = new ArrayList<>();
-        for (Varde.TopicRegistration<?> reg : regs) {
+    List<String> findTopicConfigDrifts(Connection conn, List<InternalTopic<?>> regs) throws SQLException {
+        List<InternalTopic<?>> owned = new ArrayList<>();
+        for (InternalTopic<?> reg : regs) {
             if (reg.options() != null) {
                 owned.add(reg);
             }
@@ -179,7 +179,7 @@ final class TopicStore {
         }
         String[] names = new String[owned.size()];
         for (int i = 0; i < owned.size(); i++) {
-            names[i] = owned.get(i).ref().name();
+            names[i] = owned.get(i).name();
         }
         Map<String, TopicRow> byName = new HashMap<>(owned.size() * 2);
         String sql = Sql.load("topic/find_topic_config_drifts").formatted(RETENTION_COLUMNS);
@@ -192,19 +192,19 @@ final class TopicStore {
             }
         }
         List<String> drifts = new ArrayList<>();
-        for (Varde.TopicRegistration<?> reg : owned) {
+        for (InternalTopic<?> reg : owned) {
             TopicOptions opts = Objects.requireNonNull(reg.options());
-            TopicRow db = byName.get(reg.ref().name());
+            TopicRow db = byName.get(reg.name());
             if (db == null) {
-                drifts.add(reg.ref().name() + ": topic row missing in DB");
+                drifts.add(reg.name() + ": topic row missing in DB");
                 continue;
             }
             if (db.settingsVersion() != null && db.settingsVersion() != opts.settingsVersion()) {
-                drifts.add(reg.ref().name() + ": settings_version differs (local=" + opts.settingsVersion()
+                drifts.add(reg.name() + ": settings_version differs (local=" + opts.settingsVersion()
                     + ", db=" + db.settingsVersion() + ")");
             }
             for (String diff : diffSettings(opts, db)) {
-                drifts.add(reg.ref().name() + ": " + diff);
+                drifts.add(reg.name() + ": " + diff);
             }
         }
         return drifts;

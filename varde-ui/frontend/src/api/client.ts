@@ -18,7 +18,6 @@ import type {
   SnapshotPoint,
   TaskDetail,
   TaskSummary,
-  TopicFamily,
 } from './types';
 
 const TOKEN_STORAGE_KEY = 'varde_ui_bearer_token';
@@ -547,33 +546,6 @@ export const api = {
     if (IS_FIXTURES_MODE) return { deleted: true, outcomes: 0 };
     return request<{ deleted: boolean; outcomes: number }>(
       `/api/topics/${encodeURIComponent(topic)}/delete`,
-      'POST',
-    );
-  },
-
-  families: async (): Promise<TopicFamily[]> => {
-    if (IS_FIXTURES_MODE) return fixtures.getFixtureFamilies();
-    return request<TopicFamily[]>('/api/families');
-  },
-
-  activateFamilyKey: async (family: string, key: string): Promise<{ activated: boolean }> => {
-    if (IS_FIXTURES_MODE) {
-      fixtures.mutateFixtureFamilyKey(family, key, true);
-      return { activated: true };
-    }
-    return request<{ activated: boolean }>(
-      `/api/families/${encodeURIComponent(family)}/keys/${encodeURIComponent(key)}/activate`,
-      'POST',
-    );
-  },
-
-  deactivateFamilyKey: async (family: string, key: string): Promise<{ deactivated: boolean }> => {
-    if (IS_FIXTURES_MODE) {
-      fixtures.mutateFixtureFamilyKey(family, key, false);
-      return { deactivated: true };
-    }
-    return request<{ deactivated: boolean }>(
-      `/api/families/${encodeURIComponent(family)}/keys/${encodeURIComponent(key)}/deactivate`,
       'POST',
     );
   },

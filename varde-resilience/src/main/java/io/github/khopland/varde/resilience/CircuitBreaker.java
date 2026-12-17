@@ -16,14 +16,14 @@ import java.util.function.Predicate;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
-import io.github.khopland.varde.extension.TopicRuntime;
 
 import org.jspecify.annotations.Nullable;
 
@@ -95,8 +95,8 @@ public final class CircuitBreaker implements TopicExtension {
     }
 
     /** The state of {@code topic}'s circuit. */
-    public State state(TopicRef<?> topic) {
-        return state(topic.name());
+    public State state(Class<? extends TopicSpec<?>> topic) {
+        return state(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
     }
 
     @Override
@@ -113,11 +113,6 @@ public final class CircuitBreaker implements TopicExtension {
     public void onStart(ExtensionContext context) {
         this.context = context;
         this.clock = context.clock();
-    }
-
-    @Override
-    public void onTopicUnmounted(TopicRuntime topic) {
-        circuits.remove(topic.name());
     }
 
     @Override
@@ -324,10 +319,20 @@ public final class CircuitBreaker implements TopicExtension {
         }
 
         /** Only these topics get a circuit (default: every topic this node processes). */
-        public Builder topics(TopicRef<?>... topics) {
+        @SafeVarargs
+        public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
             Set<String> names = new HashSet<>();
-            for (TopicRef<?> topic : topics) {
-                names.add(Objects.requireNonNull(topic, "topic").name());
+            for (Class<? extends TopicSpec<?>> topic : topics) {
+                names.add(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+            }
+            return appliesTo((topic, options) -> names.contains(topic));
+        }
+
+        /** Only these topic names get a circuit (default: every topic this node processes). */
+        public Builder topicNames(String... topicNames) {
+            Set<String> names = new HashSet<>();
+            for (String topic : topicNames) {
+                names.add(Objects.requireNonNull(topic, "topic"));
             }
             return appliesTo((topic, options) -> names.contains(topic));
         }

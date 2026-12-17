@@ -97,11 +97,6 @@ public final class SqlSchema {
         return name + "_ready";
     }
 
-    /** {@code LISTEN}/{@code NOTIFY} channel for dynamic topic family key activations/deactivations. */
-    public String familyNotifyChannel() {
-        return name + "_family";
-    }
-
     /** {@code classid} of an advisory lock in Varde's namespace {@code base} (1001 or 1003) for this schema. */
     public int lockClass(int base) {
         return base ^ lockSalt;

@@ -15,7 +15,7 @@ import org.jspecify.annotations.Nullable;
  * from that call is inserted. A child push is intercepted when {@code task.push} is called, so a
  * rejection throws inside the handler rather than failing the completion transaction.
  *
- * <p>The returned draft must target the same {@link io.github.khopland.varde.TopicRef}. Interceptors
+ * <p>The returned draft must target the same topic and payload type. Interceptors
  * run in extension registration order, each seeing the previous one's result, on the pushing thread.
  * Tasks enqueued by {@code varde-recurring} schedules (their payload is encoded when the schedule is
  * saved) and by admin revive or replay are not pushes and are not intercepted.

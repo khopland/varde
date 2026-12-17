@@ -7,18 +7,51 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** topics, feeds and workflows are now defined by handler classes instead of `*Ref` constants. Implement
+  `TopicHandler<T>`, `KeyTopicHandler`, `BatchTopicHandler<T>`, `PipelineHandler<T>`, `FeedHandler<E>` or
+  `WorkflowHandler<I, O>` and pass the class wherever a ref went: `varde.push(OrdersHandler.class, id, payload)`,
+  `flows.start(OrderWorkflow.class, key, input)`, `feeds.of(ReleasesFeed.class)`. Payload types are still checked at
+  compile time. Signals and published state are plain classes (`flow.await(Approval.class)`,
+  `flow.publish(new Stage("DONE"))`). Removed: `TopicRef`, `WorkflowRef`, `SignalRef`, `StateKey`,
+  `Varde.TopicRegistration`, `WorkflowRegistration`, `FeedSink`, `EntryWriter`, `PageWriter`, `Routing`.
+- **Breaking:** names come from the class (`OrderFulfillmentHandler` is `order-fulfillment`) or from `@VardeName`. When
+  migrating, set `@VardeName` to the old ref's name so queued tasks and open runs are still found.
+- **Breaking:** topics, feeds and workflows are registered before `Varde.start()`, which then freezes them. Removed:
+  `mountTopic`, `unmountTopic`, `VardeBinding`, `TopicFamily`, `WorkflowFamily`, `FeedHandle`, the
+  `varde.topic_family_key` table (drop it if you created it from a snapshot) and the `/api/families` UI endpoints. Use
+  a composite identifier or a header instead of one topic per key.
+- **Breaking:** unknown topics in `varde.topics.*` and unmatched `varde.processing.include` / `exclude` patterns now
+  fail in `Varde.start()` rather than in `build()`, so with `varde.auto-start=false` they surface when you start.
+- **Breaking:** `varde-crypto` encrypts only topics declared with `EncryptedTopicSpec<T>`, `EncryptedTopicHandler<T>` or
+  `EncryptedBatchTopicHandler<T>`. Those are `TopicSpec<byte[]>` to the rest of Varde, so pushing plaintext to one does
+  not compile.
+- **Breaking:** the `io.github.khopland.varde.steps` package is gone, with its `Pipeline` builder, `TaskKey`, `BatchKey`,
+  `Steps` and modes. Use `PipelineHandler<T>` (see Added), where each step returns the value the next one gets.
+- **Breaking:** removed fan-in batches (`BatchDraft`, `pushBatch`, `VardeAdmin.batch`, `QueueState.HELD`),
+  `NodeTaskLimit`, `Task.reportProgress`, `TopicOptions.blockLaneOnDeadLetter` and `Varde.Builder.managePartitions`. Use
+  a `varde-flow` workflow for work that has to wait for many parts.
+- **Breaking:** succeeded tasks no longer leave a `task_outcome` row by default (they were kept for 7 days). Set
+  `Varde.Builder.defaultRetention(...)` or `TopicOptions.retention(...)` to keep them for history and replay.
+- `varde-core`: `task_outcome` is a plain table pruned by housekeeping instead of daily partitions, so the engine runs
+  with a database role that has no DDL rights.
+- `varde-spring-boot-starter`: handler beans are discovered and registered after every singleton exists, so a handler
+  may inject `Varde` and the services that push to it. `varde.defaults.*`, `varde.feed.defaults.*`,
+  `varde.feed.feeds.<name>.*`, `varde.flow.defaults.*` and `varde.flow.workflows.<name>.*` configure options, applied
+  after the handler's own `configure(...)` (the defaults before it).
+
 ### Added
 
-- `varde-flow`: checkpointed tasks. `VardeFlows.checkpointed((task, cp) -> ...)` wraps a task handler
-  so each step's result is stored in `varde.flow_checkpoint`; retries, other nodes and revived dead
-  letters resume after the last completed step, and the checkpoints are deleted in the task's success
-  transaction. Steps are proxied collaborator calls (`cp.use(service).method(...)`, typed by the
-  method's generic return type) or lambdas (`step`, `run`, `call`, `callVoid`), each with a
-  deterministic idempotency key (`Flow.currentIdempotencyKey()`). Renamed or reordered steps
-  dead-letter the task instead of replaying the wrong result; `typeAlias` keeps renamed classes
-  replayable. The module registers no topics, threads or listeners for this.
-- `varde-flow`: durable workflows. Register a `Workflow<I, O>` lambda under a `WorkflowRef` and start
-  runs with `flows.start(ref, businessKey, input)` (in the caller's transaction, or on a connection
+- `varde-core`: pipelines. Implement `PipelineHandler<T>` and chain `check`, `then`, `fetchAll` (one lookup per batch),
+  `parallel`, `batch` (one call per batch), `sendAtEnd` and `finish`. The compiler checks that each step gets what the
+  one before it returned. A failing task retries alone, and `Pipeline.of(handler).handle(tasks)` runs the steps in a
+  test without a database.
+- `varde-core`: `BatchSender<M>`, a `BatchContext` that collects messages while a batch runs and sends those of the
+  successful tasks in one call at the end. Any handler can add to it; pipelines use `sendAtEnd`. It sends before the
+  commit, so at least once. `Varde.start()` fails if a pipeline uses a sender that is not registered.
+- `varde-flow`: durable workflows. Implement `WorkflowHandler<I, O>` and start
+  runs with `flows.start(OrderWorkflow.class, businessKey, input)` (in the caller's transaction, or on a connection
   with `flows.on(conn)`). Runs replay a journal in `varde.flow_event` on every activation, driven by a
   `SINGULAR` topic `flow.<name>` per workflow; every journal write is fenced on the run's activation
   number (`FenceLostException`). The `Flow` context has steps (`use`, `step`, `run`, `call`,
@@ -29,60 +62,61 @@ schema; the release's section says what changed and what to do about it.
   `forDuration`) deduplicates starts; `RunHandle` reads status, outcome and state and polls in
   `await`. `FlowTester` (with `varde-junit`) drives runs on the test clock and replays a run after
   every journal entry with `crashAfterEachStep`.
-- `varde-flow`: signals and composite waits. `flows.signal(runId, ref, payload, dedupKey)` (also by
-  business key, on `RunHandle`, and on `flows.on(conn)`) stores a typed `SignalRef` payload in the
+- `varde-flow`: signals and composite waits. `flows.signal(runId, Approval.class, payload, dedupKey)` (also by
+  business key, on `RunHandle`, and on `flows.on(conn)`) stores a typed payload in the
   run's inbox and wakes the run in the caller's transaction; a repeated `dedupKey` returns
-  `SignalDelivery.DUPLICATE`. Workflows receive signals in arrival order with `flow.await(ref)`,
-  `await(ref, timeout)`, `await(ref, filter, timeout)` and `awaitAny(Wait...)` over
+  `SignalDelivery.DUPLICATE`. Workflows receive signals in arrival order with `flow.await(type)`,
+  `await(type, timeout)`, `await(type, filter, timeout)` and `awaitAny(Wait...)` over
   `Wait.signal`, `Wait.signalWhere`, `Wait.timer` and `Wait.until`, returning a sealed `WaitResult`.
   A parked run now finishes its driver task and stages a delayed wake-up instead of
   `Decision.later`, so a signal is not held behind a pending timer. `RunHandle.await` is woken by
   `NOTIFY` on `<schema>_flow_done`, with a one-second polling fallback; the `LISTEN` connection opens
   on a node's first await.
+- `varde-flow`: parallel branches (`flow.all`, `mapParallel`, `race`), child workflows (`startChild`, `runChild`),
+  compensations (`flow.compensate`), `continueAsNew`, step options, `FlowAdmin`, and Micrometer metrics
+  (`VardeFlowMetrics`).
 - `varde-core`, `varde-spring-boot-starter`: auto-discovered `BatchContext` plugins (`BatchContext`
-  and `BatchContextRegistration`) for `Pipeline`s. Registering a `BatchContextRegistration` via
+  and `BatchContextRegistration`). Registering a `BatchContextRegistration` via
   `Varde.Builder.batchContext(...)` or as a Spring `@Bean` binds shared read/write helpers to
-  matching `Pipeline.Fragment` topics (`Varde.Builder.topicPipeline(...)` or
-  `Varde.TopicRegistration.pipeline(...)`) and runs `apply(tasks, decisions)` once per batch after
-  step decisions settle so staged side effects flush only for continued tasks. Standalone
-  `Varde.TopicRegistration<T>` Spring beans are also auto-discovered alongside `VardeConfigurer`.
+  matching topics and runs `apply(tasks, decisions)` once per batch after decisions settle, so staged
+  side effects flush only for tasks that succeeded.
 - `varde-core`, `varde-resilience`, `varde-spring-boot-starter`: DB-backed live rate-limit overrides
-  (`V002__varde_rate_limit.sql`, `VardeAdmin.setRateLimit` / `clearRateLimit` / `rateLimits`, and
+  (`VardeAdmin.setRateLimit` / `clearRateLimit` / `rateLimits`, and
   `RateLimit.Builder.syncFromDatabase(...)`), `VardeAdmin` dry-run (`count`, `preview`) and
   `lineage(taskId)` queries, plus Spring-native admin endpoints: `VardeActuatorEndpoint`
   (`/actuator/varde`) and opt-in `VardeAdminController` (`varde.admin.enabled=true`, default
   `/varde/admin`).
-- `varde-core`: queue semantics and pipeline polish:
-  - `Insertion.REPLACE` (`TaskDraft.Builder.replace()`): atomically supersedes any waiting (`READY`/`SCHEDULED`)
-    tasks for the same `(topic, identifier)` as `CANCELLED` in `task_outcome` (including fan-in batch tracking)
-    and inserts the new task without touching in-flight claimed tasks.
-  - `Ordering.LIFO` (`V003__varde_lifo_ordering.sql` + Liquibase changeset `varde-003-lifo-ordering`): newest-first
-    claiming (`ORDER BY priority DESC, task_id DESC`) backed by partial index `run_queue_lifo_ready_idx`, with
-    single-statement `autoCommit` claim and fused `completeAndClaim` support.
-  - `Steps.deduplicateByIdentifier(Steps.Keep, ...)`: built-in batch step keeping either `Keep.NEWEST` or
-    `Keep.OLDEST` per identifier and filtering duplicates (`Steps.latestPerIdentifier` now delegates to `Keep.NEWEST`).
-  - `Pipeline` post-decision hooks (`Pipeline.Builder.afterEach` and `Pipeline.Builder.finallyStep`): run after
-    step execution and `BatchContext.apply` (before `BatchContext.close`) for every task in the batch, including
-    tasks that returned `FILTER`, `RETRY`, `LATER`, or `DEAD_LETTER`.
-- `varde-core`, `varde-spring-boot-starter`: per-topic health thresholds (`TopicHealthThresholds`
-  for `maxReadyAge`, `maxBacklog`, `maxFailureRate`, `failureWindow`, `minSampleSize`, and
-  `maxIdleTime`, configurable via `TopicOptions` or `varde.topics.<name>.health.*` and surfaced in
-  `VardeHealth.topicHealth()` / `VardeHealthIndicator`) and official Liquibase/Flyway schema
-  packaging (`SchemaMigrator.FLYWAY_LOCATION`, `SchemaMigrator.LIQUIBASE_CHANGELOG`,
-  `SchemaMigrator.scriptNames()`, and `io/github/khopland/varde/db/liquibase/varde-changelog.xml`).
+- `varde-core`: `Insertion.REPLACE` (`varde.replace(...)`, `TaskDraft.Builder.replace()`) cancels any waiting tasks for
+  the same topic and identifier and inserts the new one, without touching a task that is already running.
+- `varde-core`: suspended tasks. `Decision.suspend(reason)`, `TaskDraft.Builder.suspended(reason)` and
+  `VardeAdmin.suspend` park a task until `VardeAdmin.resumeSuspended`. Topics can start paused
+  (`TopicOptions.Builder.startPaused`, `Varde.Builder.startNewTopicsPaused`), and a pause records a reason and who did
+  it.
+- `varde-core`: `Decision.success(detail)` stores a short text on a retained outcome, `Decision.next(topic, payload)`
+  pushes a follow-up and succeeds, `varde.push(...)` inside a handler joins the running task, and
+  `VardeAdmin.Selector` filters on headers.
+- `varde-core`: `synchronousCommit(false)`, for the engine or one topic, trades the flush on each commit for throughput.
+  The latest commits can be lost if Postgres crashes.
+- `varde-core`: official Liquibase and Flyway packaging (`SchemaMigrator.FLYWAY_LOCATION`,
+  `SchemaMigrator.LIQUIBASE_CHANGELOG`, `SchemaMigrator.scriptNames()`, and
+  `io/github/khopland/varde/db/liquibase/varde-changelog.xml`).
+- `varde-feed`: `FeedDirection` reads a feed forward, forward once, backward, or backward and then forward. Also new:
+  `stopWhen`, `dedupKey` across pages, `complete`, `resetAndRestart`, `publish`, read-only peeking, sources with
+  dynamic partitions (`PartitionedSource`), and opt-in `VardeFeedAdminController` endpoints in the starter.
+- `varde-ui`: a new React dashboard with task lineage, workflow and feed views.
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived
   task came from.
 - `varde-crypto`: `decryptingTaskHandler` hands a plain `TaskHandler` a decrypted `Task` view, and
-  `sealingCodecs(subjectId, context)` encrypts other stored values (such as flow checkpoints) under a
-  subject's key.
+  `sealingCodecs(subjectId, context)` encrypts other values you store under a subject's key.
 
 ### Schema
 
-- The core schema changed inside `V001__varde_schema.sql`, with no migration from 0.1.0 or from earlier
-  unreleased builds: `SchemaMigrator` skips `V001` where it is already recorded, and Flyway and Liquibase report
-  a changed checksum. On such a database `SINGULAR` claims fail with `column ss.epoch does not exist`. Drain the
-  queue, drop Varde's schema and let this version create it again.
+- **Breaking:** the schema changed inside `V001__varde_schema.sql` and `V001__varde_feed.sql`, with no migration from
+  0.1.0 or from earlier unreleased builds: `SchemaMigrator` skips `V001` where it is already recorded, and Flyway and
+  Liquibase report a changed checksum. On such a database the engine fails, for example with
+  `column "paused_reason" of relation "topic" does not exist` or `column ss.epoch does not exist`. Drain the queue,
+  drop Varde's schema and let this version create it again.
 
 ### Fixed
 

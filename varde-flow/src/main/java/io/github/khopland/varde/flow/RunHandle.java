@@ -5,6 +5,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 
+import io.github.khopland.varde.TypeRef;
+
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -16,7 +18,11 @@ public interface RunHandle<O> {
 
     UUID id();
 
-    WorkflowRef<?, O> workflow();
+    /** Persisted name of the workflow this run belongs to. */
+    String workflowName();
+
+    /** Output type of this workflow. */
+    TypeRef<O> outputType();
 
     String businessKey();
 
@@ -32,14 +38,17 @@ public interface RunHandle<O> {
     /** How the run ended, or empty while it has not finished. */
     Optional<RunOutcome<O>> outcome();
 
-    /** The value last published under {@code key} with {@link Flow#publish(StateKey, Object)}, or empty. */
-    <V> Optional<V> query(StateKey<V> key);
+    /** The value last published under {@code stateType} with {@link Flow#publish}, or empty. */
+    <V> Optional<V> query(Class<V> stateType);
 
-    /** Sends {@code signal} to this run; see {@link VardeFlows#signal(UUID, SignalRef, Object, String)}. */
-    <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload);
+    /** Sends a non-null signal {@code payload} (keyed by {@code payload.getClass()}) to this run. */
+    SignalDelivery signal(Object payload);
 
-    /** Sends {@code signal} once per {@code dedupKey}; see {@link VardeFlows#signal(UUID, SignalRef, Object, String)}. */
-    <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload, String dedupKey);
+    /** Sends a signal of {@code signalType} (allowing {@code null} or interface types) to this run. */
+    <S> SignalDelivery signal(Class<S> signalType, @Nullable S payload);
+
+    /** Sends a signal of {@code signalType} once per {@code dedupKey} to this run. */
+    <S> SignalDelivery signal(Class<S> signalType, @Nullable S payload, @Nullable String dedupKey);
 
     /** Requests cancellation of this run; see {@link VardeFlows#cancel(UUID, String)}. */
     default boolean cancel() {

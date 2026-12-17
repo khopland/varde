@@ -20,8 +20,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -32,19 +35,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeRecurringTest {
 
-    private static final TopicRef<String> DIGEST_TOPIC = TopicRef.of("daily-digest", String.class);
+    @VardeName("daily-digest")
+    interface DailyDigestTopic extends TopicSpec<String> {}
 
     private final List<String> handled = new CopyOnWriteArrayList<>();
     private final List<Map<String, String>> handledHeaders = new CopyOnWriteArrayList<>();
 
-    @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().configure(b -> b
-        .topic(DIGEST_TOPIC, TopicOptions.builder().concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
+    private final class DailyDigestHandler implements DailyDigestTopic, TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
             handled.add(task.payload());
             handledHeaders.add(task.headers());
             return Decision.success();
-        })
-    );
+        }
+    }
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create().configure(b -> b.handler(new DailyDigestHandler()));
 
     @Test
     void cronExpressionHandlesWeekdaysDomOrDowDstTransitionsAndInvalidSteps() {
@@ -82,7 +94,7 @@ class VardeRecurringTest {
         // 5) Step overflow & sub-ms validation
         assertThatThrownBy(() -> CronExpression.parse("1/2147483647 * * * *"))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> RecurringSchedule.fixedRate("bad", DIGEST_TOPIC, "k", "v", Duration.ofNanos(500)))
+        assertThatThrownBy(() -> RecurringSchedule.fixedRate("bad", DailyDigestTopic.class, "k", "v", Duration.ofNanos(500)))
             .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -95,7 +107,7 @@ class VardeRecurringTest {
              VardeScheduler s3 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset, false)) {
 
             // H-E: Register schedule with custom headers
-            s1.register(RecurringSchedule.fixedRate("hourly-report", DIGEST_TOPIC, "report-key", "run-digest", Duration.ofHours(1))
+            s1.register(RecurringSchedule.fixedRate("hourly-report", DailyDigestTopic.class, "report-key", "run-digest", Duration.ofHours(1))
                 .withHeaders(Map.of("tenant", "acme", "trace", "sched-1")));
             assertThat(s1.fireDueOnce()).isZero();
 
@@ -137,7 +149,7 @@ class VardeRecurringTest {
             }
             assertThat(totalFired.get()).isEqualTo(1);
 
-            ext.awaitIdle(DIGEST_TOPIC, Duration.ofSeconds(5));
+            ext.awaitIdle(DailyDigestTopic.class, Duration.ofSeconds(5));
             assertThat(handled).containsExactly("run-digest");
             assertThat(handledHeaders).hasSize(1);
             assertThat(handledHeaders.getFirst()).containsEntry("tenant", "acme").containsEntry("trace", "sched-1");

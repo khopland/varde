@@ -10,8 +10,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -40,8 +42,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DirtiesContext
 class VardeAddonsAutoConfigTest {
 
-    static final TopicRef<String> TICK_TOPIC = TopicRef.of("spring-tick", String.class);
     static final List<String> HANDLED = new CopyOnWriteArrayList<>();
+
+    @VardeName("spring-tick")
+    static final class TickHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(20));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            HANDLED.add(task.payload());
+            return Decision.success();
+        }
+    }
 
     @Autowired
     DataSource primaryDataSource;
@@ -119,16 +134,13 @@ class VardeAddonsAutoConfigTest {
         }
 
         @Bean
-        VardeConfigurer topics() {
-            return b -> b.topic(TICK_TOPIC, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), task -> {
-                HANDLED.add(task.payload());
-                return Decision.success();
-            });
+        TickHandler tickHandler() {
+            return new TickHandler();
         }
 
         @Bean
         RecurringSchedule<String> fastSchedule() {
-            return RecurringSchedule.fixedRate("fast-tick", TICK_TOPIC, "tick-1", "tick", Duration.ofMillis(80));
+            return RecurringSchedule.fixedRate("fast-tick", TickHandler.class, "tick-1", "tick", Duration.ofMillis(80));
         }
     }
 }

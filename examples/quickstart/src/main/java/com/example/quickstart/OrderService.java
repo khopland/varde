@@ -1,24 +1,25 @@
 package com.example.quickstart;
 
-import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.Varde;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Producer service demonstrating transactional push via a typed {@link Topic} handle: the domain
- * write and Varde task enqueue share the exact same Spring {@code @Transactional} Postgres connection.
+ * Producer service demonstrating transactional push via {@link Varde#push(Class, String, Object)}:
+ * the domain write and Varde task enqueue share the exact same Spring {@code @Transactional}
+ * Postgres connection.
  */
 @Service
 public class OrderService {
 
     private final JdbcTemplate jdbc;
-    private final Topic<Topics.OrderPlaced> orderFulfillment;
+    private final Varde varde;
 
-    public OrderService(JdbcTemplate jdbc, Topic<Topics.OrderPlaced> orderFulfillment) {
+    public OrderService(JdbcTemplate jdbc, Varde varde) {
         this.jdbc = jdbc;
-        this.orderFulfillment = orderFulfillment;
+        this.varde = varde;
     }
 
     @Transactional
@@ -28,7 +29,7 @@ public class OrderService {
             orderId, customerEmail, amountCents
         );
         // Shares the active Spring @Transactional connection — rolls back atomically if the tx fails!
-        orderFulfillment.push(orderId, new Topics.OrderPlaced(orderId, customerEmail, amountCents));
+        varde.push(OrderFulfillmentHandler.class, orderId, new Topics.OrderPlaced(orderId, customerEmail, amountCents));
         if (simulateRollback) {
             throw new IllegalStateException("Simulated business failure after push");
         }

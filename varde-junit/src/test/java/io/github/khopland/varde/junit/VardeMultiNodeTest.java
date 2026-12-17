@@ -9,10 +9,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -24,7 +26,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class VardeMultiNodeTest {
 
-    private static final TopicRef<String> CLUSTER_SINGULAR = TopicRef.of("cluster-singular", String.class);
+    @VardeName("cluster-singular")
+    interface ClusterSingularTopic extends TopicHandler<String> {}
 
     @Test
     void threeNodesProcessShardedSingularTopicWithoutPerKeyOverlap() throws Exception {
@@ -47,23 +50,29 @@ class VardeMultiNodeTest {
                     .migrateSchema(false)
                     .heartbeatInterval(Duration.ofMillis(200))
                     .nodeLease(Duration.ofSeconds(3))
-                    .topic(CLUSTER_SINGULAR, TopicOptions.builder()
-                        .ordering(Ordering.SINGULAR)
-                        .concurrency(4)
-                        .batchSize(10)
-                        .pollInterval(Duration.ofMillis(30))
-                        .build(), task -> {
-                        if (!activeKeys.add(task.identifier())) {
-                            overlaps.incrementAndGet();
+                    .handler(new ClusterSingularTopic() {
+                        @Override
+                        public void configure(TopicOptions.Builder o) {
+                            o.ordering(Ordering.SINGULAR)
+                                .concurrency(4)
+                                .batchSize(10)
+                                .pollInterval(Duration.ofMillis(30));
                         }
-                        try {
-                            nodesThatProcessed.add(nodeName);
-                            Thread.sleep(2);
-                            processed.incrementAndGet();
-                        } finally {
-                            activeKeys.remove(task.identifier());
+
+                        @Override
+                        public Decision handle(Task<String> task) throws Exception {
+                            if (!activeKeys.add(task.identifier())) {
+                                overlaps.incrementAndGet();
+                            }
+                            try {
+                                nodesThatProcessed.add(nodeName);
+                                Thread.sleep(2);
+                                processed.incrementAndGet();
+                            } finally {
+                                activeKeys.remove(task.identifier());
+                            }
+                            return Decision.success();
                         }
-                        return Decision.success();
                     })
                     .build();
                 node.start();
@@ -74,7 +83,7 @@ class VardeMultiNodeTest {
                 // Push 240 tasks across 40 distinct identifiers via node 1
                 List<TaskDraft<String>> batch = new ArrayList<>(240);
                 for (int i = 0; i < 240; i++) {
-                    batch.add(TaskDraft.of(CLUSTER_SINGULAR, "customer-" + (i % 40), "payload-" + i));
+                    batch.add(TaskDraft.of(ClusterSingularTopic.class, "customer-" + (i % 40), "payload-" + i));
                 }
                 nodes.getFirst().pushAll(batch);
 

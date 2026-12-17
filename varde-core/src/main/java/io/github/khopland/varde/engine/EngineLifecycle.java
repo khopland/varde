@@ -8,20 +8,25 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
@@ -30,13 +35,13 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
-import io.github.khopland.varde.extension.TopicRuntime;
 
 import org.jspecify.annotations.Nullable;
 
-/** Start-up (schema, node registration, schedulers, extensions, topic workers) and graceful shutdown with drain. */
+/** Start-up (topology freeze, schema, node registration, schedulers, extensions, workers) and graceful shutdown. */
 final class EngineLifecycle {
 
     private final VardeEngine engine;
@@ -45,147 +50,26 @@ final class EngineLifecycle {
         this.engine = engine;
     }
 
-    void registerInMemory(Varde.TopicRegistration<?> registration) {
-        Varde.TopicRegistration<?> resolved = engine.applyDefaultRetention(registration);
-        String name = resolved.ref().name();
-        if (engine.registrations.putIfAbsent(name, resolved) != null) {
-            throw new IllegalArgumentException("Duplicate topic registration: " + name);
-        }
-        if (engine.isWorkerEnabled(resolved)) {
-            engine.enabledWorkerTopics.add(name);
-            TopicOptions opts = resolved.options();
-            if (opts != null) {
-                engine.activeWorkerTopicOptions.put(name, opts);
-            }
-        }
-    }
-
-    short persistTopic(Connection conn, Varde.TopicRegistration<?> reg) throws SQLException {
+    short persistTopic(Connection conn, InternalTopic<?> reg) throws SQLException {
         TopicOptions opts = reg.options();
         return opts != null
-            ? engine.protocol.ensureTopic(conn, reg.ref().name(), opts)
-            : engine.protocol.getOrCreateTopic(conn, reg.ref().name());
-    }
-
-    <T> void mountTopic(Varde.TopicRegistration<T> registration) {
-        Objects.requireNonNull(registration, "registration");
-        Varde.TopicRegistration<T> bound = engine.applyDefaultRetention(registration);
-        String name = bound.ref().name();
-
-        engine.topicLifecycleLock.lock();
-        try {
-            if (engine.draining.get() || engine.closed.get()) {
-                throw new IllegalStateException("Cannot mount topic '" + name + "' while engine is draining or closed");
-            }
-            if (engine.registrations.containsKey(name)) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + name);
-            }
-            if (!engine.started.get()) {
-                registerInMemory(bound);
-                return;
-            }
-
-            short tid = engine.tx.inTransaction(engine.dataSource, conn -> persistTopic(conn, bound));
-            engine.topicIds.put(name, tid);
-            engine.pushInterceptorsByTopic.remove(name);
-
-            boolean workerEnabled = engine.isWorkerEnabled(bound);
-            registerInMemory(bound);
-
-            TopicRuntime runtime = new TopicRuntime(tid, bound.ref(), bound.options(), workerEnabled);
-            List<TopicExtension> notified = new ArrayList<>(engine.startedExtensions.size());
-            try {
-                for (TopicExtension ext : engine.startedExtensions) {
-                    ext.onTopicMounted(runtime);
-                    notified.add(ext);
-                }
-                if (workerEnabled) {
-                    startTopicWorker(tid, bound);
-                }
-            } catch (Throwable t) {
-                engine.registrations.remove(name, bound);
-                engine.enabledWorkerTopics.remove(name);
-                engine.activeWorkerTopicOptions.remove(name);
-                engine.pushInterceptorsByTopic.remove(name);
-                TopicWorker<?> startedWorker = engine.workersByTopicId.remove(tid);
-                if (startedWorker != null) {
-                    startedWorker.drainAndStop(Duration.ZERO);
-                }
-                notifyExtensionsUnmounted(notified, runtime);
-                throw t;
-            }
-        } finally {
-            engine.topicLifecycleLock.unlock();
-        }
-    }
-
-    boolean unmountTopic(String topicName, Duration drainTimeout) {
-        Objects.requireNonNull(topicName, "topicName");
-        Objects.requireNonNull(drainTimeout, "drainTimeout");
-        if (drainTimeout.isNegative()) {
-            throw new IllegalArgumentException("drainTimeout must be >= 0");
-        }
-
-        Varde.TopicRegistration<?> removed;
-        boolean hadWorker;
-        @Nullable Short tid;
-        @Nullable TopicWorker<?> worker;
-        boolean notifyExtensions;
-
-        engine.topicLifecycleLock.lock();
-        try {
-            removed = engine.registrations.remove(topicName);
-            if (removed == null) {
-                return false;
-            }
-            hadWorker = engine.enabledWorkerTopics.remove(topicName);
-            engine.activeWorkerTopicOptions.remove(topicName);
-            engine.pushInterceptorsByTopic.remove(topicName);
-            tid = engine.topicIds.get(topicName);
-            worker = tid != null ? engine.workersByTopicId.remove(tid) : null;
-            notifyExtensions = engine.started.get() && !engine.closed.get() && tid != null;
-        } finally {
-            engine.topicLifecycleLock.unlock();
-        }
-
-        if (worker != null) {
-            worker.drainAndStop(drainTimeout);
-        }
-        if (notifyExtensions && tid != null) {
-            TopicRuntime runtime = new TopicRuntime(tid, removed.ref(), removed.options(), hadWorker);
-            notifyExtensionsUnmounted(new ArrayList<>(engine.startedExtensions), runtime);
-        }
-        return true;
-    }
-
-    private void notifyExtensionsUnmounted(List<TopicExtension> extensions, TopicRuntime runtime) {
-        for (int i = extensions.size() - 1; i >= 0; i--) {
-            TopicExtension ext = extensions.get(i);
-            try {
-                ext.onTopicUnmounted(runtime);
-            } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    throw (Error) t;
-                }
-                VardeEngine.log.warn("Extension '{}' onTopicUnmounted({}) failed: {}",
-                    ext.name(), runtime.name(), t.getMessage());
-            }
-        }
+            ? engine.protocol.ensureTopic(conn, reg.name(), opts)
+            : engine.protocol.getOrCreateTopic(conn, reg.name());
     }
 
     void start() {
-        boolean transitioned = false;
         engine.topicLifecycleLock.lock();
         try {
             if (!engine.started.compareAndSet(false, true)) {
                 return;
             }
-            transitioned = true;
             engine.draining.set(false);
             engine.closed.set(false);
             engine.fenced.set(false);
 
             try {
+                freezeTopology();
+
                 OptionalInt poolMax = PoolInfo.maximumSize(engine.rawDataSource);
                 if (poolMax.isPresent() && engine.maxDbInFlight > poolMax.getAsInt()) {
                     VardeEngine.log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
@@ -196,13 +80,13 @@ final class EngineLifecycle {
                     SchemaMigrator.migrate(engine.rawDataSource, engine.schema);
                 }
 
-                List<Varde.TopicRegistration<?>> startupRegs = List.copyOf(engine.registrations.values());
+                List<InternalTopic<?>> startupRegs = List.copyOf(engine.registrations.values());
                 // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
                 long regStartNanos = System.nanoTime();
                 long id = engine.tx.inTransaction(engine.dataSource, conn -> {
-                    for (Varde.TopicRegistration<?> reg : startupRegs) {
+                    for (InternalTopic<?> reg : startupRegs) {
                         short tid = persistTopic(conn, reg);
-                        engine.topicIds.put(reg.ref().name(), tid);
+                        engine.topicIds.put(reg.name(), tid);
                     }
                     return engine.processingEnabled ? engine.protocol.registerNode(conn, engine.nodeName, engine.nodeLease) : 0L;
                 });
@@ -212,7 +96,6 @@ final class EngineLifecycle {
                 engine.lastHeartbeatSuccessNanos.set(engine.processingEnabled ? regStartNanos : 0L);
 
                 this.engine.notifyScheduler = singleThreadScheduler("varde-notify-" + id, true);
-                // Always start LISTEN on processing nodes (even with 0 initial topics) so runtime-mounted topics receive wake-ups immediately.
                 boolean shouldListen = engine.processingEnabled && engine.listenNotifications;
                 this.engine.wakeUpBus = new WakeUpBus(
                     engine.rawDataSource,
@@ -223,14 +106,10 @@ final class EngineLifecycle {
                     engine::wakeTopic,
                     engine::onListenEstablished,
                     WakeUpBus.DEFAULT_COALESCE_WINDOW,
-                    engine.schema.notifyChannel(),
-                    engine.schema.familyNotifyChannel(),
-                    engine::handleFamilyNotification
+                    engine.schema.notifyChannel()
                 );
                 this.engine.wakeUpBus.start();
 
-                // Initialize worker/deadline executors before extensions start so extensions (e.g. VardeFeeds)
-                // that mount topics inside onStart() can immediately start their TopicWorkers.
                 if (engine.processingEnabled) {
                     this.engine.deadlineScheduler = singleThreadScheduler("varde-deadline-" + id, true);
                     this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -257,9 +136,9 @@ final class EngineLifecycle {
 
                 this.engine.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::housekeepLoop);
 
-                for (Varde.TopicRegistration<?> reg : startupRegs) {
-                    if (engine.enabledWorkerTopics.contains(reg.ref().name())) {
-                        short tid = Objects.requireNonNull(engine.topicIds.get(reg.ref().name()));
+                for (InternalTopic<?> reg : startupRegs) {
+                    if (engine.enabledWorkerTopics.contains(reg.name())) {
+                        short tid = Objects.requireNonNull(engine.topicIds.get(reg.name()));
                         startTopicWorker(tid, reg);
                     }
                 }
@@ -293,17 +172,121 @@ final class EngineLifecycle {
                     engine.notifyScheduler.shutdownNow();
                     engine.notifyScheduler = null;
                 }
+                engine.registrations.clear();
+                engine.enabledWorkerTopics.clear();
+                engine.activeWorkerTopicOptions.clear();
+                engine.includeTopicPatterns = List.of();
+                engine.excludeTopicPatterns = List.of();
                 // L7: Reset started flag if startup fails so caller can retry or inspect cleanly
                 engine.started.set(false);
-                transitioned = false;
                 throw t;
             }
         } finally {
             engine.topicLifecycleLock.unlock();
         }
-        if (transitioned) {
-            engine.onEngineStarted();
+    }
+
+    private void freezeTopology() {
+        Map<String, InternalTopic<?>> resolved = new LinkedHashMap<>();
+        for (InternalTopic<?> pending : engine.pendingTopics.values()) {
+            InternalTopic<?> built = engine.resolveOptions(pending);
+            if (resolved.putIfAbsent(built.name(), built) != null) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + built.name());
+            }
         }
+
+        // Let companion extensions (e.g. VardeFeeds, VardeFlows) freeze their registries and add driver topics
+        for (TopicExtension ext : engine.extensions) {
+            ext.onBeforeStart(topic -> {
+                Objects.requireNonNull(topic, "topic");
+                InternalTopic<?> bound = engine.resolveOptions(topic);
+                if (resolved.putIfAbsent(bound.name(), bound) != null) {
+                    throw new IllegalArgumentException("Duplicate topic registration: " + bound.name());
+                }
+            });
+        }
+
+        // Apply and validate topic overrides (fail fast on typos / unknown topics)
+        for (Map.Entry<String, List<UnaryOperator<TopicOptions>>> entry : engine.topicOverrides.entrySet()) {
+            String name = entry.getKey();
+            InternalTopic<?> existing = resolved.get(name);
+            if (existing == null) {
+                throw new IllegalArgumentException(
+                    "Cannot override options for unregistered topic '" + name + "' (registered: " + resolved.keySet() + ")");
+            }
+            TopicOptions updated = existing.options();
+            if (updated == null) {
+                throw new IllegalArgumentException(
+                    "Cannot override options for non-owning producer topic '" + name + "'");
+            }
+            for (UnaryOperator<TopicOptions> fn : entry.getValue()) {
+                updated = Objects.requireNonNull(fn.apply(updated), "TopicOptions override returned null for " + name);
+            }
+            resolved.put(name, existing.withOptions(updated));
+        }
+
+        // Resolve and validate include/exclude topic routing patterns (fail fast on unmatched patterns)
+        Set<String> allNames = resolved.keySet();
+        engine.includeTopicPatterns = compileAndValidatePatterns("include", engine.includeTopicGlobs, allNames);
+        engine.excludeTopicPatterns = compileAndValidatePatterns("exclude", engine.excludeTopicGlobs, allNames);
+
+        engine.registrations.clear();
+        engine.enabledWorkerTopics.clear();
+        engine.activeWorkerTopicOptions.clear();
+        engine.pushInterceptorsByTopic.clear();
+
+        for (InternalTopic<?> reg : resolved.values()) {
+            engine.registrations.put(reg.name(), reg);
+            if (engine.isWorkerEnabled(reg)) {
+                engine.enabledWorkerTopics.add(reg.name());
+                TopicOptions opts = reg.options();
+                if (opts != null) {
+                    engine.activeWorkerTopicOptions.put(reg.name(), opts);
+                }
+            }
+        }
+    }
+
+    private static List<Pattern> compileAndValidatePatterns(String kind, List<String> globs, Set<String> registered) {
+        if (globs.isEmpty()) {
+            return List.of();
+        }
+        List<Pattern> compiled = new ArrayList<>(globs.size());
+        for (String glob : globs) {
+            Pattern pattern = compileGlob(glob);
+            boolean matched = false;
+            for (String topic : registered) {
+                if (pattern.matcher(topic).matches()) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                throw new IllegalArgumentException(
+                    "Topic processing " + kind + " pattern '" + glob + "' matched no registered topic (registered: " + registered + ")");
+            }
+            compiled.add(pattern);
+        }
+        return List.copyOf(compiled);
+    }
+
+    private static Pattern compileGlob(String glob) {
+        StringBuilder regex = new StringBuilder("^");
+        int start = 0;
+        for (int i = 0; i < glob.length(); i++) {
+            if (glob.charAt(i) == '*') {
+                if (i > start) {
+                    regex.append(Pattern.quote(glob.substring(start, i)));
+                }
+                regex.append(".*");
+                start = i + 1;
+            }
+        }
+        if (start < glob.length()) {
+            regex.append(Pattern.quote(glob.substring(start)));
+        }
+        regex.append("$");
+        return Pattern.compile(regex.toString());
     }
 
     void startExtensions() {
@@ -312,68 +295,68 @@ final class EngineLifecycle {
         }
         Map<String, TopicOptions> unmodifiableTopics = Collections.unmodifiableMap(engine.activeWorkerTopicOptions);
         ExtensionContext ctx = new ExtensionContext() {
-                    @Override
-                    public DataSource dataSource() {
+            @Override
+            public DataSource dataSource() {
                 return engine.dataSource;
             }
 
-                    @Override
-                    public long nodeId() {
+            @Override
+            public long nodeId() {
                 return engine.nodeId.get();
             }
 
-                    @Override
-                    public InstantSource clock() {
+            @Override
+            public InstantSource clock() {
                 return engine::engineNow;
             }
 
-                    @Override
-                    public Duration clockOffset() {
+            @Override
+            public Duration clockOffset() {
                 return engine.currentClockOffset();
             }
 
-                    @Override
-                    public boolean migrateSchema() {
+            @Override
+            public boolean migrateSchema() {
                 return engine.migrateSchema;
             }
 
-                    @Override
-                    public String schema() {
+            @Override
+            public String schema() {
                 return engine.schema.name();
             }
 
-                    @Override
-                    public VardeAdmin admin() {
+            @Override
+            public VardeAdmin admin() {
                 return engine.admin();
             }
 
-                    @Override
-                    public Varde varde() {
+            @Override
+            public Varde varde() {
                 return engine;
             }
 
-                    @Override
-                    public PayloadCodecs codecs() {
+            @Override
+            public PayloadCodecs codecs() {
                 return engine.codecs;
             }
 
-                    @Override
-                    public TransactionBinding transactionBinding() {
+            @Override
+            public TransactionBinding transactionBinding() {
                 return engine.transactionBinding;
             }
 
-                    @Override
-                    public Map<String, TopicOptions> workerTopics() {
+            @Override
+            public Map<String, TopicOptions> workerTopics() {
                 return unmodifiableTopics;
             }
 
-                    @Override
-                    public void wakeTopic(String topic) {
+            @Override
+            public void wakeTopic(String topic) {
                 engine.wakeTopicForGate(Objects.requireNonNull(topic, "topic"));
             }
 
-                    @Override
-                    public void announceReady(String topic) {
+            @Override
+            public void announceReady(String topic) {
                 engine.announceReady(topic);
                 engine.wakeTopicForGate(topic);
             }
@@ -401,10 +384,10 @@ final class EngineLifecycle {
         }
     }
 
-    <T> void startTopicWorker(short topicId, Varde.TopicRegistration<T> reg) {
-        PayloadCodec<T> codec = engine.pushes.resolveCodec(reg.ref().payloadType());
+    <T> void startTopicWorker(short topicId, InternalTopic<T> reg) {
+        PayloadCodec<T> codec = engine.pushes.resolveCodec(reg.payloadType());
         TopicOptions options = Objects.requireNonNull(reg.options(), "Worker topic requires TopicOptions");
-        String topicName = reg.ref().name();
+        String topicName = reg.name();
 
         List<ClaimGate> claimGates = new ArrayList<>();
         List<TaskInterceptor> taskInterceptors = new ArrayList<>();
@@ -448,13 +431,22 @@ final class EngineLifecycle {
                 matchingContexts.add(ctxReg);
             }
         }
+        if (reg.batchHandler() instanceof Pipeline<T> pipeline) {
+            for (Class<?> required : pipeline.requiredContexts()) {
+                if (matchingContexts.stream().noneMatch(ctxReg -> ctxReg.types().contains(required))) {
+                    throw new IllegalStateException(
+                        "The pipeline on topic '" + topicName + "' uses " + required.getName()
+                            + ", but no BatchContextRegistration provides it for this topic");
+                }
+            }
+        }
 
         TaskHandler<T> effectiveSingle = wrapSingleHandler(reg.singleHandler(), taskInterceptors);
         BatchHandler<T> effectiveBatch = wrapBatchHandler(reg.batchHandler(), batchInterceptors);
         TopicWorker<T> worker = new TopicWorker<>(
             engine,
             topicId,
-            reg.ref(),
+            topicName,
             options,
             effectiveSingle,
             effectiveBatch,

@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,23 +28,33 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.BatchTopicHandler;
+import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Pipeline;
+import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -82,8 +93,12 @@ public final class VardeEngine implements Varde {
     final double reindexBloatThreshold;
     final boolean listenNotifications;
     final boolean processingEnabled;
-    final List<Pattern> includeTopicPatterns;
-    final List<Pattern> excludeTopicPatterns;
+    final List<String> includeTopicGlobs;
+    final List<String> excludeTopicGlobs;
+    final Consumer<TopicOptions.Builder> defaultTopicOptions;
+    final Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides;
+    volatile List<Pattern> includeTopicPatterns = List.of();
+    volatile List<Pattern> excludeTopicPatterns = List.of();
     final Set<String> enabledWorkerTopics = ConcurrentHashMap.newKeySet();
     final Map<String, TopicOptions> activeWorkerTopicOptions = new ConcurrentHashMap<>();
     final Duration heartbeatInterval;
@@ -114,11 +129,12 @@ public final class VardeEngine implements Varde {
     final Housekeeper housekeeper;
     final PushPath pushes;
     final EngineTx tx;
-    final Map<String, TopicRegistration<?>> registrations = new ConcurrentHashMap<>();
+
+    /** Pre-start registrations accumulated until {@link #start()} freezes the topology. */
+    final Map<String, InternalTopic<?>> pendingTopics = new LinkedHashMap<>();
+    /** Frozen registrations populated on {@link #start()} and never mutated while running. */
+    final Map<String, InternalTopic<?>> registrations = new ConcurrentHashMap<>();
     final ReentrantLock topicLifecycleLock = new ReentrantLock();
-    final List<Consumer<TopicFamilySync.Notification>> familyListeners = new CopyOnWriteArrayList<>();
-    final List<Runnable> familyReconnectListeners = new CopyOnWriteArrayList<>();
-    final List<Runnable> familyStartListeners = new CopyOnWriteArrayList<>();
 
     final Map<String, Short> topicIds = new ConcurrentHashMap<>();
     final Map<Short, TopicWorker<?>> workersByTopicId = new ConcurrentHashMap<>();
@@ -175,8 +191,10 @@ public final class VardeEngine implements Varde {
         double reindexBloatThreshold,
         boolean listenNotifications,
         boolean processingEnabled,
-        List<Pattern> includeTopicPatterns,
-        List<Pattern> excludeTopicPatterns,
+        List<String> includeTopicGlobs,
+        List<String> excludeTopicGlobs,
+        Consumer<TopicOptions.Builder> defaultTopicOptions,
+        Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides,
         Duration heartbeatInterval,
         Duration nodeLease,
         Duration nodeRetention,
@@ -189,7 +207,6 @@ public final class VardeEngine implements Varde {
         List<TopicExtension> extensions,
         List<BatchContextRegistration<?>> batchContexts,
         PayloadCodecs codecs,
-        List<TopicRegistration<?>> initialRegistrations,
         Retention defaultRetention,
         boolean startNewTopicsPaused,
         SqlSchema schema
@@ -214,8 +231,12 @@ public final class VardeEngine implements Varde {
         this.reindexBloatThreshold = reindexBloatThreshold;
         this.listenNotifications = listenNotifications;
         this.processingEnabled = processingEnabled;
-        this.includeTopicPatterns = includeTopicPatterns;
-        this.excludeTopicPatterns = excludeTopicPatterns;
+        this.includeTopicGlobs = List.copyOf(includeTopicGlobs);
+        this.excludeTopicGlobs = List.copyOf(excludeTopicGlobs);
+        this.defaultTopicOptions = Objects.requireNonNull(defaultTopicOptions, "defaultTopicOptions");
+        Map<String, List<UnaryOperator<TopicOptions>>> overridesCopy = new LinkedHashMap<>();
+        topicOverrides.forEach((k, v) -> overridesCopy.put(k, List.copyOf(v)));
+        this.topicOverrides = Collections.unmodifiableMap(overridesCopy);
         this.heartbeatInterval = heartbeatInterval;
         this.nodeLease = nodeLease;
         this.nodeRetention = nodeRetention;
@@ -231,13 +252,101 @@ public final class VardeEngine implements Varde {
         this.batchContexts = batchContexts;
         this.codecs = codecs;
         this.protocol = new PostgresProtocol(clockOffsetSupplier, startNewTopicsPaused);
-        for (TopicRegistration<?> reg : initialRegistrations) {
-            lifecycle.registerInMemory(reg);
+    }
+
+    // -----------------------------------------------------------------------
+    // Pre-start registration (frozen on start())
+    // -----------------------------------------------------------------------
+
+    @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public void register(TopicSpec<?> handler) {
+        Objects.requireNonNull(handler, "handler");
+        SpecResolver.TopicDescriptor<?> desc = SpecResolver.resolveTopicRaw(handler.getClass());
+        TaskHandler<?> single = null;
+        BatchHandler<?> batch = null;
+        Consumer<TopicOptions.Builder> configurer;
+        switch (handler) {
+            case TopicHandler h -> {
+                single = task -> h.handle(task);
+                configurer = h::configure;
+            }
+            case KeyTopicHandler h -> {
+                single = task -> h.handle(task.identifier());
+                configurer = h::configure;
+            }
+            case BatchTopicHandler h -> {
+                batch = tasks -> h.handle(tasks);
+                configurer = h::configure;
+            }
+            case PipelineHandler h -> {
+                batch = Pipeline.of(h);
+                configurer = h::configure;
+            }
+            default -> throw new IllegalArgumentException(
+                handler.getClass().getName()
+                    + " must implement TopicHandler, KeyTopicHandler, BatchTopicHandler, or PipelineHandler");
+        }
+        addPending(new InternalTopic(desc.name(), desc.payloadType(), null, configurer, single, batch));
+    }
+
+    @Override
+    public void registerProducer(Class<? extends TopicSpec<?>> topic) {
+        Objects.requireNonNull(topic, "topic");
+        SpecResolver.TopicDescriptor<?> desc = SpecResolver.resolveTopicRaw(topic);
+        addPending(InternalTopic.producerOnly(desc.name(), desc.payloadType(), null));
+    }
+
+    @Override
+    public void registerProducer(
+        Class<? extends TopicSpec<?>> topic,
+        Consumer<TopicOptions.Builder> options
+    ) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(options, "options");
+        SpecResolver.TopicDescriptor<?> desc = SpecResolver.resolveTopicRaw(topic);
+        addPending(new InternalTopic<>(desc.name(), desc.payloadType(), null, options, null, null));
+    }
+
+    @Override
+    public <T> void registerInternal(InternalTopic<T> topic) {
+        Objects.requireNonNull(topic, "topic");
+        addPending(topic);
+    }
+
+    private void addPending(InternalTopic<?> pending) {
+        topicLifecycleLock.lock();
+        try {
+            if (started.get()) {
+                throw new IllegalStateException(
+                    "Cannot register topic '" + pending.name() + "' after Varde has started");
+            }
+            if (pendingTopics.containsKey(pending.name())) {
+                throw new IllegalArgumentException("Duplicate topic registration: " + pending.name());
+            }
+            pendingTopics.put(pending.name(), pending);
+        } finally {
+            topicLifecycleLock.unlock();
         }
     }
 
+    /** Resolves a registration's final options: engine defaults, then its own configurer. */
+    <T> InternalTopic<T> resolveOptions(InternalTopic<T> topic) {
+        Consumer<TopicOptions.Builder> configurer = topic.configurer();
+        if (configurer == null) {
+            return applyDefaultRetention(topic);
+        }
+        TopicOptions.Builder builder = TopicOptions.builder();
+        if (!defaultRetention.equals(Retention.defaults())) {
+            builder.retention(defaultRetention);
+        }
+        defaultTopicOptions.accept(builder);
+        configurer.accept(builder);
+        return topic.withOptions(builder.build());
+    }
+
     boolean synchronousCommitFor(String topicName) {
-        TopicRegistration<?> reg = registrations.get(topicName);
+        InternalTopic<?> reg = registrations.get(topicName);
         if (reg != null && reg.options() != null && reg.options().synchronousCommit() != null) {
             return reg.options().synchronousCommit();
         }
@@ -245,7 +354,7 @@ public final class VardeEngine implements Varde {
     }
 
     @SuppressWarnings("ReferenceEquality") // Retention.defaults() is a singleton sentinel for unset retention
-    <T> TopicRegistration<T> applyDefaultRetention(TopicRegistration<T> reg) {
+    <T> InternalTopic<T> applyDefaultRetention(InternalTopic<T> reg) {
         TopicOptions opts = reg.options();
         if (opts == null || defaultRetention == Retention.defaults() || opts.retention() != Retention.defaults()) {
             return reg;
@@ -309,21 +418,6 @@ public final class VardeEngine implements Varde {
         return schema;
     }
 
-    @Override
-    public <T> void mountTopic(TopicRegistration<T> registration) {
-        lifecycle.mountTopic(registration);
-    }
-
-    @Override
-    public boolean unmountTopic(String topicName) {
-        return lifecycle.unmountTopic(topicName, shutdownDrainTimeout);
-    }
-
-    @Override
-    public boolean unmountTopic(String topicName, Duration drainTimeout) {
-        return lifecycle.unmountTopic(topicName, drainTimeout);
-    }
-
     /** Pauses this node's local worker for {@code topicName} without affecting other topics or DB state. */
     public boolean pauseWorker(String topicName) {
         Objects.requireNonNull(topicName, "topicName");
@@ -365,102 +459,11 @@ public final class VardeEngine implements Varde {
         return worker != null && worker.isPaused();
     }
 
-    /** Registers a listener invoked when a peer node broadcasts a topic family key change via {@code NOTIFY}. */
-    public void addFamilyListener(Consumer<TopicFamilySync.Notification> listener) {
-        familyListeners.add(Objects.requireNonNull(listener, "listener"));
-    }
-
-    /** Removes a previously registered topic family notification listener. */
-    public void removeFamilyListener(Consumer<TopicFamilySync.Notification> listener) {
-        familyListeners.remove(listener);
-    }
-
-    /** Registers a callback invoked when the {@code LISTEN} connection is established or re-established. */
-    public void addFamilyReconnectListener(Runnable listener) {
-        familyReconnectListeners.add(Objects.requireNonNull(listener, "listener"));
-    }
-
-    /** Removes a previously registered {@code LISTEN} reconnect callback. */
-    public void removeFamilyReconnectListener(Runnable listener) {
-        familyReconnectListeners.remove(listener);
-    }
-
-    /** Registers a callback invoked once the engine finishes starting up. */
-    public void addFamilyStartListener(Runnable listener) {
-        familyStartListeners.add(Objects.requireNonNull(listener, "listener"));
-    }
-
-    /** Removes a previously registered engine-start callback. */
-    public void removeFamilyStartListener(Runnable listener) {
-        familyStartListeners.remove(listener);
-    }
-
-    /** Seeds initial static keys in {@code varde.topic_family_key} without overriding existing rows. */
-    public void seedFamilyKeys(String familyName, Collection<String> keyValues) {
-        Objects.requireNonNull(familyName, "familyName");
-        Objects.requireNonNull(keyValues, "keyValues");
-        if (keyValues.isEmpty()) {
-            return;
-        }
-        tx.inTransaction(dataSource, conn -> {
-            for (String keyValue : keyValues) {
-                TopicFamilySync.seedActive(conn, familyName, keyValue);
-            }
-            return Boolean.TRUE;
-        });
-    }
-
-    /** Persists {@code (familyName, keyValue)} as active in {@code varde.topic_family_key}. */
-    public boolean activateFamilyKey(String familyName, String keyValue) {
-        return tx.inTransaction(dataSource, conn -> TopicFamilySync.activate(conn, familyName, keyValue));
-    }
-
-    /** Marks {@code (familyName, keyValue)} as inactive in {@code varde.topic_family_key}. */
-    public boolean deactivateFamilyKey(String familyName, String keyValue) {
-        return tx.inTransaction(dataSource, conn -> TopicFamilySync.deactivate(conn, familyName, keyValue));
-    }
-
-    /** Returns all currently active keys for {@code familyName} from {@code varde.topic_family_key}. */
-    public Set<String> listActiveFamilyKeys(String familyName) {
-        return tx.inTransaction(dataSource, conn -> TopicFamilySync.listActiveKeys(conn, familyName));
-    }
-
-    /** Broadcasts a topic family key change notification to peer nodes via {@link SqlSchema#familyNotifyChannel()}. */
-    public void notifyFamilyChange(TopicFamilySync.Action action, String familyName, String keyValue) {
-        Objects.requireNonNull(action, "action");
-        tx.inAutoCommit(dataSource, conn -> {
-            TopicFamilySync.sendNotify(conn, schema.familyNotifyChannel(), nodeId.get(), action, familyName, keyValue);
-            return Boolean.TRUE;
-        });
-    }
-
-    /**
-     * Dispatches a topic family key change to local family listeners and broadcasts it to peer nodes.
-     * Used by administrative surfaces (such as {@code varde-ui}) that mutate {@code varde.topic_family_key}
-     * directly rather than through a typed {@code TopicFamily} handle.
-     */
-    public void dispatchFamilyChange(TopicFamilySync.Action action, String familyName, String keyValue) {
-        TopicFamilySync.Notification note = new TopicFamilySync.Notification(0L, action, familyName, keyValue);
-        for (Consumer<TopicFamilySync.Notification> listener : familyListeners) {
-            try {
-                listener.accept(note);
-            } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    throw (Error) t;
-                }
-                log.warn("Topic family listener failed for {}:{}: {}", note.familyName(), note.keyValue(), t.getMessage());
-            }
-        }
-        if (isLifecycleActive()) {
-            notifyFamilyChange(action, familyName, keyValue);
-        }
-    }
-
-    boolean isWorkerEnabled(TopicRegistration<?> reg) {
+    boolean isWorkerEnabled(InternalTopic<?> reg) {
         if (!processingEnabled || !reg.hasWorker()) {
             return false;
         }
-        String name = reg.ref().name();
+        String name = reg.name();
         boolean included = includeTopicPatterns.isEmpty() || matchesAnyPattern(name, includeTopicPatterns);
         boolean excluded = matchesAnyPattern(name, excludeTopicPatterns);
         return included && !excluded;
@@ -475,53 +478,21 @@ public final class VardeEngine implements Varde {
         return false;
     }
 
-    void handleFamilyNotification(String payload) {
-        TopicFamilySync.Notification note = TopicFamilySync.decode(payload);
-        if (note == null || note.originNodeId() == nodeId.get()) {
-            return;
-        }
-        for (Consumer<TopicFamilySync.Notification> listener : familyListeners) {
-            try {
-                listener.accept(note);
-            } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    throw (Error) t;
-                }
-                log.warn("Topic family listener failed for {}:{}: {}", note.familyName(), note.keyValue(), t.getMessage());
-            }
-        }
-    }
-
-    void onEngineStarted() {
-        for (Runnable listener : familyStartListeners) {
-            try {
-                listener.run();
-            } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    throw (Error) t;
-                }
-                log.warn("Topic family start listener failed: {}", t.getMessage());
-            }
-        }
-    }
-
     void onListenEstablished() {
         wakeOnePerTopic();
-        for (Runnable listener : familyReconnectListeners) {
-            try {
-                listener.run();
-            } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    throw (Error) t;
-                }
-                log.warn("Topic family reconnect listener failed: {}", t.getMessage());
-            }
-        }
     }
 
     /** Returns the names of topics registered on this node. */
     public List<String> registeredTopicNames() {
-        return List.copyOf(registrations.keySet());
+        if (started.get()) {
+            return List.copyOf(registrations.keySet());
+        }
+        topicLifecycleLock.lock();
+        try {
+            return List.copyOf(pendingTopics.keySet());
+        } finally {
+            topicLifecycleLock.unlock();
+        }
     }
 
     /** Returns the names of topics actively processed by local workers on this node. */
@@ -531,7 +502,7 @@ public final class VardeEngine implements Varde {
 
     /** Returns the effective {@link TopicOptions} for a registered topic, or null if not registered. */
     public @Nullable TopicOptions registeredTopicOptions(String topicName) {
-        TopicRegistration<?> reg = registrations.get(topicName);
+        InternalTopic<?> reg = registrations.get(topicName);
         return reg != null ? reg.options() : null;
     }
 
@@ -561,7 +532,7 @@ public final class VardeEngine implements Varde {
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
         PushPath.PreparedPush<T> prepared = pushes.preparePush(drafts, null, null, null);
-        boolean syncCommit = synchronousCommitFor(prepared.topic().name());
+        boolean syncCommit = synchronousCommitFor(prepared.topicName());
         PushPath.PushOutcome outcome = pushes.isSingleStatementPush(prepared)
             // One statement is atomic on its own: skip the separate COMMIT round trip
             ? tx.inAutoCommit(dataSource, conn -> pushes.executePush(conn, prepared, true, syncCommit))
@@ -571,18 +542,18 @@ public final class VardeEngine implements Varde {
     }
 
     @Override
-    public int cancelPending(TopicRef<?> topic, String identifier) {
-        Objects.requireNonNull(topic, "topic");
+    public int cancelPending(String topicName, String identifier) {
+        Objects.requireNonNull(topicName, "topicName");
         Objects.requireNonNull(identifier, "identifier");
         Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
         if (activeTx.isPresent()) {
             Optional<Connection> boundConn = activeTx.get().connection();
             if (boundConn.isPresent()) {
-                return pushes.cancelPendingOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), topic.name(), identifier);
+                return pushes.cancelPendingOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), topicName, identifier);
             }
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
-        return tx.inTransaction(dataSource, conn -> pushes.cancelPendingOnConnection(conn, topic.name(), identifier));
+        return tx.inTransaction(dataSource, conn -> pushes.cancelPendingOnConnection(conn, topicName, identifier));
     }
 
     @Override
@@ -615,10 +586,10 @@ public final class VardeEngine implements Varde {
             }
 
             @Override
-            public int cancelPending(TopicRef<?> topic, String identifier) {
-                Objects.requireNonNull(topic, "topic");
+            public int cancelPending(String topicName, String identifier) {
+                Objects.requireNonNull(topicName, "topicName");
                 Objects.requireNonNull(identifier, "identifier");
-                return pushes.cancelPendingOnConnection(connection, topic.name(), identifier);
+                return pushes.cancelPendingOnConnection(connection, topicName, identifier);
             }
 
             @Override
@@ -749,11 +720,6 @@ public final class VardeEngine implements Varde {
         return hold != null && hold.test(topicName);
     }
 
-    /**
-     * Worker-side hold check: a held topic may still claim once per step permit granted by
-     * {@link EngineTestHooks#grantStepPermit}. Everything else (prefetching, the tester's idle checks)
-     * keeps seeing the topic as held, so a step runs exactly one claimed batch.
-     */
     boolean isHeldForClaim(String topicName) {
         if (!isTopicHeld(topicName)) {
             return false;
@@ -787,7 +753,7 @@ public final class VardeEngine implements Varde {
     /** Listener notified after a push transaction commits (used by {@code VardeTester}). */
     @FunctionalInterface
     public interface PushCaptureListener {
-        void onCommittedPush(TopicRef<?> topic, List<? extends TaskDraft<?>> drafts, List<PushResult> results);
+        void onCommittedPush(String topicName, List<? extends TaskDraft<?>> drafts, List<PushResult> results);
     }
 
     /** Earliest scheduled task timestamp alongside current DB time (used by {@code VardeTester.drain}). */

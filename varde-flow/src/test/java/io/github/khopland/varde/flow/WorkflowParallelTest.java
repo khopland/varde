@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -21,9 +22,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class WorkflowParallelTest {
 
-    static final WorkflowRef<List<String>, List<String>> BATCH =
-        WorkflowRef.of("batch", new io.github.khopland.varde.TypeRef<>() {}, new io.github.khopland.varde.TypeRef<>() {});
-    static final WorkflowRef<String, String> RACE = WorkflowRef.of("race", String.class, String.class);
+    @VardeName("batch")
+    @FunctionalInterface
+    interface BatchWorkflow extends WorkflowHandler<List<String>, List<String>> {}
+
+    @VardeName("race")
+    @FunctionalInterface
+    interface RaceWorkflow extends WorkflowHandler<String, String> {}
 
     private final AtomicReference<WorkflowHandler<List<String>, List<String>>> batchBody =
         new AtomicReference<>((flow, in) -> in);
@@ -31,12 +36,10 @@ class WorkflowParallelTest {
         new AtomicReference<>((flow, in) -> in);
 
     private final VardeFlows flows = VardeFlows.builder()
-        .workflow(BATCH,
-            WorkflowOptions.builder().retryPolicy(RetryPolicy.standard()).build(),
-            (flow, in) -> batchBody.get().run(flow, in))
-        .workflow(RACE,
-            WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            (flow, in) -> raceBody.get().run(flow, in))
+        .handler((BatchWorkflow) (flow, in) -> batchBody.get().run(flow, in))
+        .overrideWorkflowOptions(BatchWorkflow.class, o -> o.retryPolicy(RetryPolicy.standard()))
+        .handler((RaceWorkflow) (flow, in) -> raceBody.get().run(flow, in))
+        .overrideWorkflowOptions(RaceWorkflow.class, o -> o.retryPolicy(RetryPolicy.none()))
         .build();
 
     @RegisterExtension
@@ -69,7 +72,7 @@ class WorkflowParallelTest {
             })
         )));
 
-        RunHandle<List<String>> run = tester.start(BATCH, "all-1", List.of());
+        RunHandle<List<String>> run = tester.start(BatchWorkflow.class, "all-1", List.of());
         assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>(List.of("A", "B")));
 
         List<FlowAdmin.JournalEntry> journal = flows.admin().journal(run.id());
@@ -94,13 +97,13 @@ class WorkflowParallelTest {
         })));
 
         List<String> items = List.of("a", "b", "c", "d", "e", "f");
-        RunHandle<List<String>> run = tester.start(BATCH, "map-1", items);
+        RunHandle<List<String>> run = tester.start(BatchWorkflow.class, "map-1", items);
         assertThat(tester.runToEnd(run))
             .isEqualTo(new RunOutcome.Completed<>(List.of("A", "B", "C", "D", "E", "F")));
         assertThat(peak.get()).isLessThanOrEqualTo(2);
 
         // Replay safety: crash after every single journal write across branches.
-        List<String> crashedOut = tester.crashAfterEachStep(BATCH, "map-crash", List.of("x", "y", "z"));
+        List<String> crashedOut = tester.crashAfterEachStep(BatchWorkflow.class, "map-crash", List.of("x", "y", "z"));
         assertThat(crashedOut).containsExactly("X", "Y", "Z");
     }
 
@@ -122,7 +125,7 @@ class WorkflowParallelTest {
             }
         )));
 
-        RunHandle<List<String>> run = tester.start(BATCH, "partial-1", List.of());
+        RunHandle<List<String>> run = tester.start(BatchWorkflow.class, "partial-1", List.of());
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
         assertThat(fastRuns.get()).isEqualTo(1);
 
@@ -145,7 +148,7 @@ class WorkflowParallelTest {
             return won + ":" + in;
         });
 
-        RunHandle<String> run = tester.start(RACE, "race-1", "ok");
+        RunHandle<String> run = tester.start(RaceWorkflow.class, "race-1", "ok");
         assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("fast-1:ok"));
         assertThat(winnerCalls.get()).isEqualTo(1);
     }

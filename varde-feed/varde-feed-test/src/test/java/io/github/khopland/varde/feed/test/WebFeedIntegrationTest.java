@@ -13,11 +13,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import com.sun.net.httpserver.HttpServer;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.feed.Feed;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.web.FeedItem;
 import io.github.khopland.varde.feed.web.Framed;
 import io.github.khopland.varde.feed.web.WebFeeds;
@@ -31,13 +35,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class WebFeedIntegrationTest {
-
-    private static final TopicRef<String> ATOM_TOPIC = TopicRef.of("atom-items", String.class);
-    private static final TopicRef<String> RSS_TOPIC = TopicRef.of("rss-items", String.class);
-    private static final TopicRef<String> JSON_TOPIC = TopicRef.of("json-items", String.class);
-    private static final TopicRef<String> SEQ_TOPIC = TopicRef.of("jsonseq-items", String.class);
-    private static final TopicRef<String> NDJSON_TOPIC = TopicRef.of("ndjson-items", String.class);
+final class WebFeedIntegrationTest {
 
     private HttpServer server;
     private URI baseUri;
@@ -139,32 +137,22 @@ class WebFeedIntegrationTest {
         List<String> ndjsonSeen = new CopyOnWriteArrayList<>();
 
         VardeFeeds feeds = VardeFeeds.of(
-            Feed.of("atom", WebFeeds.atom(baseUri.resolve("/releases.atom")))
-                .to(ATOM_TOPIC, FeedItem::id, FeedItem::title)
-                .pollInterval(Duration.ofSeconds(30)),
-            Feed.of("rss", WebFeeds.rss(baseUri.resolve("/news.rss")))
-                .to(RSS_TOPIC, FeedItem::id, FeedItem::title)
-                .pollInterval(Duration.ofSeconds(30)),
-            Feed.of("jsonfeed", WebFeeds.jsonFeed(baseUri.resolve("/feed.json")))
-                .to(JSON_TOPIC, FeedItem::id, FeedItem::title)
-                .pollInterval(Duration.ofSeconds(30)),
-            Feed.of("jsonseq", WebFeeds.jsonSeq(jsonSeqFile))
-                .to(SEQ_TOPIC, f -> Long.toString(f.offset()), Framed::value)
-                .pollInterval(Duration.ofSeconds(30)),
-            Feed.of("ndjson", WebFeeds.ndjson(ndjsonFile))
-                .to(NDJSON_TOPIC, f -> Long.toString(f.offset()), Framed::value)
-                .pollInterval(Duration.ofSeconds(30))
+            new AtomFeed(baseUri.resolve("/releases.atom")),
+            new RssFeed(baseUri.resolve("/news.rss")),
+            new JsonFeed(baseUri.resolve("/feed.json")),
+            new JsonSeqFeed(jsonSeqFile),
+            new NdjsonFeed(ndjsonFile)
         );
 
-        TopicOptions sequential = TopicOptions.builder().concurrency(1).batchSize(1).build();
         try (Varde varde = Varde.builder(ext.dataSource())
             .schema("feed_web_it")
+            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
             .configure(feeds)
-            .topic(ATOM_TOPIC, sequential, t -> { atomSeen.add(t.payload()); return Decision.success(); })
-            .topic(RSS_TOPIC, sequential, t -> { rssSeen.add(t.payload()); return Decision.success(); })
-            .topic(JSON_TOPIC, sequential, t -> { jsonSeen.add(t.payload()); return Decision.success(); })
-            .topic(SEQ_TOPIC, sequential, t -> { seqSeen.add(t.payload()); return Decision.success(); })
-            .topic(NDJSON_TOPIC, sequential, t -> { ndjsonSeen.add(t.payload()); return Decision.success(); })
+            .handler(new AtomTopicHandler(atomSeen))
+            .handler(new RssTopicHandler(rssSeen))
+            .handler(new JsonTopicHandler(jsonSeen))
+            .handler(new SeqTopicHandler(seqSeen))
+            .handler(new NdjsonTopicHandler(ndjsonSeen))
             .build()) {
             varde.start(); // feeds auto-starts!
 
@@ -180,6 +168,209 @@ class WebFeedIntegrationTest {
             assertThat(jsonSeen).containsExactly("One", "Two");
             assertThat(seqSeen).containsExactly("{\"n\":1}", "{\"n\":2}");
             assertThat(ndjsonSeen).containsExactly("{\"k\":\"a\"}", "{\"k\":\"b\"}");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Topic handlers
+    // -------------------------------------------------------------------------
+
+    @VardeName("atom-items")
+    private static final class AtomTopicHandler implements TopicHandler<String> {
+        private final List<String> seen;
+
+        AtomTopicHandler(List<String> seen) {
+            this.seen = seen;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            seen.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("rss-items")
+    private static final class RssTopicHandler implements TopicHandler<String> {
+        private final List<String> seen;
+
+        RssTopicHandler(List<String> seen) {
+            this.seen = seen;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            seen.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("json-items")
+    private static final class JsonTopicHandler implements TopicHandler<String> {
+        private final List<String> seen;
+
+        JsonTopicHandler(List<String> seen) {
+            this.seen = seen;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            seen.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("jsonseq-items")
+    private static final class SeqTopicHandler implements TopicHandler<String> {
+        private final List<String> seen;
+
+        SeqTopicHandler(List<String> seen) {
+            this.seen = seen;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            seen.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("ndjson-items")
+    private static final class NdjsonTopicHandler implements TopicHandler<String> {
+        private final List<String> seen;
+
+        NdjsonTopicHandler(List<String> seen) {
+            this.seen = seen;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            seen.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Feed handlers
+    // -------------------------------------------------------------------------
+
+    @VardeName("atom")
+    private static final class AtomFeed implements FeedHandler<FeedItem> {
+        private final URI uri;
+
+        AtomFeed(URI uri) {
+            this.uri = uri;
+        }
+
+        @Override
+        public FeedSource source() {
+            return WebFeeds.atom(uri);
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public void onEntry(FeedItem item, FeedContext ctx) {
+            ctx.push(AtomTopicHandler.class, item.id(), item.title());
+        }
+    }
+
+    @VardeName("rss")
+    private static final class RssFeed implements FeedHandler<FeedItem> {
+        private final URI uri;
+
+        RssFeed(URI uri) {
+            this.uri = uri;
+        }
+
+        @Override
+        public FeedSource source() {
+            return WebFeeds.rss(uri);
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public void onEntry(FeedItem item, FeedContext ctx) {
+            ctx.push(RssTopicHandler.class, item.id(), item.title());
+        }
+    }
+
+    @VardeName("jsonfeed")
+    private static final class JsonFeed implements FeedHandler<FeedItem> {
+        private final URI uri;
+
+        JsonFeed(URI uri) {
+            this.uri = uri;
+        }
+
+        @Override
+        public FeedSource source() {
+            return WebFeeds.jsonFeed(uri);
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public void onEntry(FeedItem item, FeedContext ctx) {
+            ctx.push(JsonTopicHandler.class, item.id(), item.title());
+        }
+    }
+
+    @VardeName("jsonseq")
+    private static final class JsonSeqFeed implements FeedHandler<Framed<String>> {
+        private final Path file;
+
+        JsonSeqFeed(Path file) {
+            this.file = file;
+        }
+
+        @Override
+        public FeedSource source() {
+            return WebFeeds.jsonSeq(file);
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public void onEntry(Framed<String> framed, FeedContext ctx) {
+            ctx.push(SeqTopicHandler.class, Long.toString(framed.offset()), framed.value());
+        }
+    }
+
+    @VardeName("ndjson")
+    private static final class NdjsonFeed implements FeedHandler<Framed<String>> {
+        private final Path file;
+
+        NdjsonFeed(Path file) {
+            this.file = file;
+        }
+
+        @Override
+        public FeedSource source() {
+            return WebFeeds.ndjson(file);
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(30));
+        }
+
+        @Override
+        public void onEntry(Framed<String> framed, FeedContext ctx) {
+            ctx.push(NdjsonTopicHandler.class, Long.toString(framed.offset()), framed.value());
         }
     }
 }

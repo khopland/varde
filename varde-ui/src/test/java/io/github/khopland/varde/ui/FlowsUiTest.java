@@ -8,13 +8,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.flow.Flow;
 import io.github.khopland.varde.flow.FlowTester;
 import io.github.khopland.varde.flow.RunHandle;
 import io.github.khopland.varde.flow.RunStatus;
-import io.github.khopland.varde.flow.SignalRef;
 import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.flow.WorkflowHandler;
 import io.github.khopland.varde.flow.WorkflowOptions;
-import io.github.khopland.varde.flow.WorkflowRef;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -22,15 +23,26 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 class FlowsUiTest {
 
-    private static final SignalRef<String> GO = SignalRef.of("go", String.class);
-    private static final WorkflowRef<String, String> ORDER =
-        WorkflowRef.of("order", String.class, String.class);
+    @VardeName("go")
+    record Go(String value) {}
+
+    @VardeName("order")
+    static final class OrderWorkflow implements WorkflowHandler<String, String> {
+        @Override
+        public void configure(WorkflowOptions.Builder options) {
+            options.retryPolicy(RetryPolicy.none());
+        }
+
+        @Override
+        public String run(Flow flow, String id) throws Exception {
+            flow.step("validate", () -> "valid:" + id);
+            Go signal = flow.await(Go.class);
+            return signal != null ? signal.value() : "";
+        }
+    }
 
     private final VardeFlows flows = VardeFlows.builder()
-        .workflow(ORDER, WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(), (flow, id) -> {
-            flow.step("validate", () -> "valid:" + id);
-            return flow.await(GO);
-        })
+        .handler(new OrderWorkflow())
         .build();
 
     @RegisterExtension
@@ -40,7 +52,7 @@ class FlowsUiTest {
 
     @Test
     void servesFlowCountsRunsDetailsAndMutations() throws Exception {
-        RunHandle<String> run = flows.start(ORDER, "ord-42", "42");
+        RunHandle<String> run = flows.start(OrderWorkflow.class, "ord-42", "42");
         FlowTester.of(flows, ext.tester()).drive(run);
 
         try (VardeUiServer server = VardeUiServer.builder(ext.varde(), ext.dataSource())

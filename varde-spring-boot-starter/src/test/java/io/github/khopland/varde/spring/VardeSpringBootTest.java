@@ -13,11 +13,15 @@ import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Pipeline;
+import io.github.khopland.varde.PipelineHandler;
+import io.github.khopland.varde.Stage;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -33,6 +37,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.annotation.Order;
+import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.annotation.Transactional;
@@ -53,8 +58,7 @@ class VardeSpringBootTest {
     record Invoice(String customerId, int year) {}
     record CustomPayload(String value) {}
 
-    static final TopicRef<Invoice> INVOICES = TopicRef.of("invoices", Invoice.class);
-    static final TopicRef<CustomPayload> CUSTOM = TopicRef.of("custom-codec", CustomPayload.class);
+    static final String CUSTOM = "custom-codec";
 
     static final List<Invoice> PROCESSED = new CopyOnWriteArrayList<>();
     static final List<CustomPayload> PROCESSED_CUSTOM = new CopyOnWriteArrayList<>();
@@ -65,6 +69,51 @@ class VardeSpringBootTest {
 
     interface InvoiceAudit {
         void record(String customerId);
+    }
+
+    @VardeName("invoices")
+    static class InvoiceHandler implements TopicHandler<Invoice> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(30));
+        }
+
+        @Override
+        public Decision handle(Task<Invoice> task) {
+            HANDLER_HEADERS.add(task.headers());
+            PROCESSED.add(task.payload());
+            task.context(InvoiceAudit.class).record(task.payload().customerId());
+            return Decision.success();
+        }
+    }
+
+    static final List<String> PIPELINED = new CopyOnWriteArrayList<>();
+
+    @Component
+    static class RemindersHandler implements PipelineHandler<String> {
+        @Override
+        public Pipeline<String> pipeline(Stage<String, String> start) {
+            return start
+                .then((_, text) -> text + "!")
+                .finish((_, text) -> {
+                    PIPELINED.add(text);
+                    return Decision.success();
+                });
+        }
+    }
+
+    @VardeName(CUSTOM)
+    static class CustomCodecHandler implements TopicHandler<CustomPayload> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(30));
+        }
+
+        @Override
+        public Decision handle(Task<CustomPayload> task) {
+            PROCESSED_CUSTOM.add(task.payload());
+            return Decision.success();
+        }
     }
 
     @Autowired
@@ -126,8 +175,18 @@ class VardeSpringBootTest {
     }
 
     @Test
+    void pipelineHandlerBeansAreDiscovered() throws Exception {
+        varde.push(RemindersHandler.class, "r-1", "hello");
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < deadline && PIPELINED.isEmpty()) {
+            Thread.sleep(20);
+        }
+        assertThat(PIPELINED).containsExactly("hello!");
+    }
+
+    @Test
     void multiplePayloadCodecsBeansAllRegisterWithoutDroppingJackson() throws Exception {
-        varde.push(TaskDraft.of(CUSTOM, "c-1", new CustomPayload("hello")));
+        varde.push(TaskDraft.of(CustomCodecHandler.class, "c-1", new CustomPayload("hello")));
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && (PROCESSED_CUSTOM.isEmpty() || EXTENSION_ORDER.size() < 4)) {
             Thread.sleep(20);
@@ -161,7 +220,7 @@ class VardeSpringBootTest {
     }
 
     @SpringBootApplication
-    @Import(InvoiceService.class)
+    @Import({InvoiceService.class, VardeSpringBootTest.RemindersHandler.class})
     static class TestApp {
         @Bean(destroyMethod = "close")
         EmbeddedVardePostgres.TestDatabase testDatabase() {
@@ -228,7 +287,7 @@ class VardeSpringBootTest {
 
                 @Override
                 public boolean appliesTo(String topic, TopicOptions options) {
-                    return CUSTOM.name().equals(topic);
+                    return CUSTOM.equals(topic);
                 }
 
                 @Override
@@ -243,7 +302,7 @@ class VardeSpringBootTest {
 
                 @Override
                 public Map<String, String> diagnostics() {
-                    return Map.of(CUSTOM.name(), "READY");
+                    return Map.of(CUSTOM, "READY");
                 }
             };
         }
@@ -259,7 +318,7 @@ class VardeSpringBootTest {
 
                 @Override
                 public boolean appliesTo(String topic, TopicOptions options) {
-                    return CUSTOM.name().equals(topic);
+                    return CUSTOM.equals(topic);
                 }
 
                 @Override
@@ -294,23 +353,18 @@ class VardeSpringBootTest {
             }
             return BatchContextRegistration.<Ctx>builder("invoice-audit", (topic, tasks) -> new Ctx())
                 .bind(InvoiceAudit.class)
-                .topics(INVOICES)
+                .topics(InvoiceHandler.class)
                 .build();
         }
 
         @Bean
-        VardeConfigurer topics() {
-            return builder -> builder
-                .topic(INVOICES, TopicOptions.builder().pollInterval(Duration.ofMillis(30)).build(), task -> {
-                    HANDLER_HEADERS.add(task.headers());
-                    PROCESSED.add(task.payload());
-                    task.context(InvoiceAudit.class).record(task.payload().customerId());
-                    return Decision.success();
-                })
-                .topic(CUSTOM, TopicOptions.builder().pollInterval(Duration.ofMillis(30)).build(), task -> {
-                    PROCESSED_CUSTOM.add(task.payload());
-                    return Decision.success();
-                });
+        InvoiceHandler invoiceHandler() {
+            return new InvoiceHandler();
+        }
+
+        @Bean
+        CustomCodecHandler customCodecHandler() {
+            return new CustomCodecHandler();
         }
     }
 
@@ -324,12 +378,12 @@ class VardeSpringBootTest {
 
         @Transactional
         public void submit(String customerId, int year) {
-            varde.push(TaskDraft.of(INVOICES, customerId, new Invoice(customerId, year)));
+            varde.push(InvoiceHandler.class, customerId, new Invoice(customerId, year));
         }
 
         @Transactional
         public void submitAndFail(String customerId, int year) {
-            varde.push(TaskDraft.of(INVOICES, customerId, new Invoice(customerId, year)));
+            varde.push(InvoiceHandler.class, customerId, new Invoice(customerId, year));
             throw new IllegalStateException("rollback!");
         }
     }

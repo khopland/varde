@@ -5,20 +5,22 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.function.Predicate;
 
-/** One condition of {@link Flow#awaitAny(Wait...)}: a signal, a timer or a deadline. */
+import io.github.khopland.varde.SpecResolver;
+
+/** One condition of {@link Flow#awaitAny(Wait...)}: a signal, a timer, a deadline, or a child workflow. */
 public sealed interface Wait {
 
-    /** Any signal named by {@code ref}. */
-    static <S> Wait signal(SignalRef<S> ref) {
-        return new Signal<>(ref, _ -> true);
+    /** Any signal of {@code signalType}. */
+    static <S> Wait signal(Class<S> signalType) {
+        return new Signal<>(signalType, _ -> true);
     }
 
     /**
-     * A signal named by {@code ref} whose payload passes {@code predicate}; signals that do not pass stay in the inbox
+     * A signal of {@code signalType} whose payload passes {@code predicate}; signals that do not pass stay in the inbox
      * for a later wait. The predicate must be deterministic: it only decides which signal is taken the first time.
      */
-    static <S> Wait signalWhere(SignalRef<S> ref, Predicate<? super S> predicate) {
-        return new Signal<>(ref, predicate);
+    static <S> Wait signalWhere(Class<S> signalType, Predicate<? super S> predicate) {
+        return new Signal<>(signalType, predicate);
     }
 
     /** Times out {@code duration} after the wait was first reached. */
@@ -36,10 +38,15 @@ public sealed interface Wait {
         return new Child<>(handle);
     }
 
-    record Signal<S>(SignalRef<S> ref, Predicate<? super S> predicate) implements Wait {
+    record Signal<S>(Class<S> signalType, String signalName, Predicate<? super S> predicate) implements Wait {
         public Signal {
-            Objects.requireNonNull(ref, "ref");
+            Objects.requireNonNull(signalType, "signalType");
+            Objects.requireNonNull(signalName, "signalName");
             Objects.requireNonNull(predicate, "predicate");
+        }
+
+        public Signal(Class<S> signalType, Predicate<? super S> predicate) {
+            this(signalType, SpecResolver.resolveName(Objects.requireNonNull(signalType, "signalType")), predicate);
         }
     }
 

@@ -43,7 +43,8 @@ public interface PublishedFeed<E> {
      *
      * <ul>
      *   <li>In a task's handler, the event is appended when the task succeeds, in the transaction that
-     *       completes it. A task that retries or fails appends nothing.</li>
+     *       completes it. A task that retries or fails appends nothing. A task of another {@code Varde}
+     *       instance than this feed's doesn't count.</li>
      *   <li>In a transaction the engine joins, such as Spring's {@code @Transactional}, it commits with it.</li>
      *   <li>Anywhere else, it is appended at once. That includes threads the handler starts itself,
      *       where the task isn't known; use {@link #from(Task)} there.</li>

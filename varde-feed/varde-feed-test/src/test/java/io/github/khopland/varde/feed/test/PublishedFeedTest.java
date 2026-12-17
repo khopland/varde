@@ -7,12 +7,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
@@ -23,6 +25,8 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicScope;
+import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.feed.FeedContext;
@@ -81,6 +85,9 @@ final class PublishedFeedTest {
     private static final String RELAY_B = "order-events-to-b";
     private static final String RELAY_NEW = "order-events-to-new";
 
+    /** The transaction of the calling thread that the engine joins. */
+    private static final ScopedValue<CallersTransaction> TRANSACTION = ScopedValue.newInstance();
+
     private final RecordingSink a = new RecordingSink();
     private final RecordingSink b = new RecordingSink();
     private final RecordingSink onlyNew = new RecordingSink();
@@ -105,6 +112,7 @@ final class PublishedFeedTest {
         .configure(v -> {
             feeds.register(new InboundFeed());
             v.schema("orders_q").migrateSchema(true)
+                .transactionBinding(() -> TRANSACTION.isBound() ? Optional.of(TRANSACTION.get()) : Optional.empty())
                 .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
                 .configure(feeds)
                 .handler(new WorkHandler())
@@ -158,6 +166,37 @@ final class PublishedFeedTest {
         }
         poll(RELAY_B);
         assertThat(b.values()).containsExactly("committed");
+    }
+
+    @Test
+    void appendJoinsTheCallersTransactionAndReleasesItsConnection() throws Exception {
+        try (Connection conn = ext.dataSource().getConnection()) {
+            conn.setAutoCommit(false);
+            CallersTransaction transaction = new CallersTransaction(conn);
+            ScopedValue.where(TRANSACTION, transaction).run(() -> orderEvents.append(null, "rolled back"));
+            conn.rollback();
+            ScopedValue.where(TRANSACTION, transaction).run(() -> orderEvents.append(null, "committed"));
+            conn.commit();
+            assertThat(transaction.acquired).hasValue(2);
+            assertThat(transaction.released).hasValue(2);
+        }
+        poll(RELAY_B);
+        assertThat(b.values()).containsExactly("committed");
+    }
+
+    @Test
+    void aTaskOfAnotherEngineDoesNotCarryTheEvent() {
+        try (Varde other = Varde.builder(ext.dataSource()).build()) {
+            work.set(task -> {
+                TopicScope.run(other, task, () -> orderEvents.append(null, "at once"));
+                orderEvents.append(null, "with the task");
+                return Decision.deadLetter(new IllegalStateException("fails"));
+            });
+            ext.varde().push(WorkHandler.class, "t", "x");
+            ext.tester().drainOnly(WorkHandler.class);
+        }
+        poll(RELAY_B);
+        assertThat(b.values()).containsExactly("at once");
     }
 
     @Test
@@ -393,6 +432,31 @@ final class PublishedFeedTest {
 
     private @Nullable String errorOf(String sink) {
         return feeds.sink(OrderEvents.class, sink).status().getFirst().lastError();
+    }
+
+    /** Counts how often its connection is borrowed and given back. */
+    private static final class CallersTransaction implements TransactionBinding.ActiveTransaction {
+        private final Connection connection;
+        private final AtomicInteger acquired = new AtomicInteger();
+        private final AtomicInteger released = new AtomicInteger();
+
+        CallersTransaction(Connection connection) {
+            this.connection = connection;
+        }
+
+        @Override
+        public Optional<Connection> connection() {
+            acquired.incrementAndGet();
+            return Optional.of(connection);
+        }
+
+        @Override
+        public void release(Connection connection) {
+            released.incrementAndGet();
+        }
+
+        @Override
+        public void afterCommit(Runnable action) {}
     }
 
     final class WorkHandler implements TopicHandler<String> {

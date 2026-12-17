@@ -22,12 +22,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TransactionBinding;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
@@ -59,6 +61,7 @@ final class FeedLogs {
     private final Set<Class<?>> publishers = ConcurrentHashMap.newKeySet();
     private final BooleanSupplier running;
     private final Consumer<String> wakeRelay;
+    private final Supplier<@Nullable Varde> engine;
 
     private final Set<String> appendedTo = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakeScheduled = new AtomicBoolean();
@@ -66,10 +69,14 @@ final class FeedLogs {
     private volatile @Nullable Services services;
     private volatile @Nullable FeedLogStore store;
 
-    /** @param wakeRelay polls the relay feed of this name now, if it is healthy */
-    FeedLogs(BooleanSupplier running, Consumer<String> wakeRelay) {
+    /**
+     * @param wakeRelay polls the relay feed of this name now, if it is healthy
+     * @param engine    the engine these feeds belong to, once it starts
+     */
+    FeedLogs(BooleanSupplier running, Consumer<String> wakeRelay, Supplier<@Nullable Varde> engine) {
         this.running = running;
         this.wakeRelay = wakeRelay;
+        this.engine = engine;
     }
 
     <E> void register(FeedPublication<E> publication) {
@@ -151,7 +158,7 @@ final class FeedLogs {
 
     /** In the current task's completion, else in the caller's transaction, else at once. */
     void append(Class<?> feed, @Nullable String key, Object event) {
-        Task<?> task = TopicScope.current();
+        Task<?> task = currentTask();
         String refusal = TopicScope.stagingRefusal();
         if (refusal != null) {
             throw new IllegalStateException(feed.getSimpleName() + ".append(...) can't be called " + refusal
@@ -166,13 +173,24 @@ final class FeedLogs {
         if (active.isPresent()) {
             Connection conn = active.get().connection().orElseThrow(
                 () -> new VardeException("Active transaction is not bound to Varde's DataSource"));
-            insert(conn, encoded);
+            try {
+                insert(conn, encoded);
+            } finally {
+                active.get().release(conn);
+            }
             active.get().afterCommit(() -> wakeSoon(encoded.feed()));
             return;
         }
         store().append(encoded.feed(), encoded.id(), encoded.key(), encoded.contentType(), encoded.payload(),
             services().clock().instant());
         wakeSoon(encoded.feed());
+    }
+
+    /** The current task, unless another engine runs it: its completion may be in another database. */
+    @SuppressWarnings("ReferenceEquality") // the same engine, not an equal one
+    private @Nullable Task<?> currentTask() {
+        Varde owner = TopicScope.currentOwner();
+        return owner == null || owner == engine.get() ? TopicScope.current() : null;
     }
 
     void stage(Task<?> task, Class<?> feed, @Nullable String key, Object event) {

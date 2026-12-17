@@ -108,7 +108,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         this.keeper = new FeedPartitionKeeper(
             this::feeds, builder.keeperInterval, () -> !closed.get() && started.get(),
             this::requireVarde, this::requireStore, () -> this.clock, this::deleteOldEvents);
-        this.logs = new FeedLogs(this::isRunning, this::wakeRelay);
+        this.logs = new FeedLogs(this::isRunning, this::wakeRelay, () -> this.varde);
         for (FeedHandler<?> handler : builder.handlers) {
             register(handler);
         }

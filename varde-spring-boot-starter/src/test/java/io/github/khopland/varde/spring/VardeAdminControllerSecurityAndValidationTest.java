@@ -1,0 +1,237 @@
+package io.github.khopland.varde.spring;
+
+import java.time.Duration;
+import java.time.Instant;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Regression tests for {@link VardeAdminController}: prevents cross-topic IDOR on all 6
+ * {@code /topics/{topic}/...} mutation endpoints and verifies HTTP 400 (not 500 NPE) on invalid inputs.
+ */
+class VardeAdminControllerSecurityAndValidationTest {
+
+    @VardeName("sec.alpha")
+    static final class AlphaHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.retryPolicy(RetryPolicy.none());
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.deadLetter(new IllegalStateException("alpha-dlq"));
+        }
+    }
+
+    @VardeName("sec.beta")
+    static final class BetaHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.retryPolicy(RetryPolicy.none());
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.deadLetter(new IllegalStateException("beta-dlq"));
+        }
+    }
+
+    @Test
+    void topicScopedEndpointsRejectCrossTopicTaskIds() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+                .withBean(DataSource.class, db::dataSource)
+                .withBean(AlphaHandler.class, AlphaHandler::new)
+                .withBean(BetaHandler.class, BetaHandler::new)
+                .withPropertyValues(
+                    "varde.admin.enabled=true",
+                    "varde.dedicated-heartbeat-pool=false",
+                    "varde.processing.enabled=false"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    VardeAdmin admin = varde.admin();
+                    MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
+
+                    // 1. suspend & suspended/resume
+                    long alphaReady = varde.push(TaskDraft.of(AlphaHandler.class, "a-ready", "p")).taskId();
+                    long betaReady = varde.push(TaskDraft.of(BetaHandler.class, "b-ready", "p")).taskId();
+
+                    // Calling /topics/sec.alpha/suspend with beta's taskId must affect 0 tasks
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/suspend")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[" + betaReady + "],\"reason\":\"idor\"}"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.suspended").value(0));
+                    assertThat(admin.stats("sec.beta").ready()).isEqualTo(1L);
+                    assertThat(admin.stats("sec.beta").suspended()).isZero();
+
+                    // Suspend both via their own topics, then attempt cross-topic resume
+                    admin.suspend("sec.alpha", "ok", alphaReady);
+                    admin.suspend("sec.beta", "ok", betaReady);
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/suspended/resume")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[" + alphaReady + "," + betaReady + "]}"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.resumed").value(1));
+                    assertThat(admin.stats("sec.alpha").ready()).isEqualTo(1L);
+                    assertThat(admin.stats("sec.beta").suspended()).isEqualTo(1L);
+
+                    // 2. cancel
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/cancel")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[" + betaReady + "]}"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.cancelled").value(0));
+                    assertThat(admin.stats("sec.beta").suspended()).isEqualTo(1L);
+
+                    // 3. run-now
+                    long alphaSched = varde.push(TaskDraft.builder(AlphaHandler.class, "a-sched")
+                        .payload("p").delay(Duration.ofHours(1)).build()).taskId();
+                    long betaSched = varde.push(TaskDraft.builder(BetaHandler.class, "b-sched")
+                        .payload("p").delay(Duration.ofHours(1)).build()).taskId();
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/run-now")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[" + alphaSched + "," + betaSched + "]}"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.promoted").value(1));
+                    assertThat(admin.stats("sec.beta").scheduled()).isEqualTo(1L);
+                });
+        }
+    }
+
+    @Test
+    void deadLetterReviveAndDiscardRejectCrossTopicTaskIds() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+                .withBean(DataSource.class, db::dataSource)
+                .withBean(AlphaHandler.class, AlphaHandler::new)
+                .withBean(BetaHandler.class, BetaHandler::new)
+                .withPropertyValues(
+                    "varde.admin.enabled=true",
+                    "varde.dedicated-heartbeat-pool=false"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    VardeAdmin admin = varde.admin();
+                    MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
+
+                    long alphaDl1 = varde.push(TaskDraft.of(AlphaHandler.class, "a-dl-1", "p")).taskId();
+                    long betaDl1 = varde.push(TaskDraft.of(BetaHandler.class, "b-dl-1", "p")).taskId();
+                    long betaDl2 = varde.push(TaskDraft.of(BetaHandler.class, "b-dl-2", "p")).taskId();
+
+                    // Wait for all 3 to dead-letter
+                    Instant deadline = Instant.now().plusSeconds(10);
+                    while (admin.stats("sec.alpha").deadLetter() < 1 || admin.stats("sec.beta").deadLetter() < 2) {
+                        assertThat(Instant.now()).isBefore(deadline);
+                        Thread.sleep(20);
+                    }
+                    admin.pause("sec.alpha");
+                    admin.pause("sec.beta");
+
+                    // Cross-topic revive on /sec.alpha with beta's dead letter id -> 0 revived
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/dead-letters/revive")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[" + betaDl1 + "]}"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.revived").value(0));
+                    assertThat(admin.stats("sec.beta").deadLetter()).isEqualTo(2L);
+
+                    // Cross-topic discard on /sec.alpha with both alpha + beta ids -> only alpha discarded (1)
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/dead-letters/discard")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[" + alphaDl1 + "," + betaDl2 + "]}"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.discarded").value(1));
+                    assertThat(admin.stats("sec.alpha").deadLetter()).isZero();
+                    assertThat(admin.stats("sec.beta").deadLetter()).isEqualTo(2L);
+                });
+        }
+    }
+
+    @Test
+    void invalidInputsReturnHttp400InsteadOf500Npe() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+                .withBean(DataSource.class, db::dataSource)
+                .withPropertyValues(
+                    "varde.admin.enabled=true",
+                    "varde.dedicated-heartbeat-pool=false",
+                    "varde.processing.enabled=false"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
+
+                    // reschedule with null runAt -> 400
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/reschedule")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"limit\":10}"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").exists());
+
+                    // taskIds containing null -> 400
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/cancel")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[null]}"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").exists());
+
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/suspend")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"taskIds\":[1, null]}"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").exists());
+
+                    // pushRaw with null list element -> 400
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/tasks")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("[null]"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").exists());
+
+                    // pushRaw with null identifier -> 400
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/tasks")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("[{\"payload\":\"hi\"}]"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").exists());
+
+                    // pushRaw with null header value -> 400
+                    mvc.perform(post("/varde/admin/topics/sec.alpha/tasks")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("[{\"identifier\":\"k1\",\"headers\":{\"a\":null}}]"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").exists());
+                });
+        }
+    }
+}

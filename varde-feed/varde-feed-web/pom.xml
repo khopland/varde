@@ -14,6 +14,10 @@
   <name>Varde Feed Web</name>
   <description>Web and byte-log feed sources for Varde: Atom, RSS, JSON Feed, JSON-Seq, NDJSON, and SSE.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.feed.web</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

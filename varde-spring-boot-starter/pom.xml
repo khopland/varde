@@ -14,15 +14,12 @@
   <name>Varde Spring Boot 4 Starter</name>
   <description>Spring Boot 4 auto-configuration, @Transactional push binding, Jackson 3 codec wiring, and lifecycle for Varde.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.spring</varde.module.name>
+  </properties>
+
   <dependencyManagement>
     <dependencies>
-      <dependency>
-        <groupId>org.junit</groupId>
-        <artifactId>junit-bom</artifactId>
-        <version>${junit.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
       <dependency>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-dependencies</artifactId>
@@ -100,17 +97,12 @@
       <artifactId>spring-webmvc</artifactId>
       <optional>true</optional>
     </dependency>
-    <!-- The Micrometer integration's classes, without Micrometer itself: it stays optional, and the
-         auto-configurations only load them when the application has Micrometer on the classpath -->
+    <!-- Optional Micrometer integration: auto-configurations activate only when both varde-micrometer
+         and Micrometer are on the application's classpath -->
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-micrometer</artifactId>
-      <exclusions>
-        <exclusion>
-          <groupId>io.micrometer</groupId>
-          <artifactId>*</artifactId>
-        </exclusion>
-      </exclusions>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>io.micrometer</groupId>
@@ -160,4 +152,22 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <annotationProcessorPaths combine.children="append">
+            <path>
+              <groupId>org.springframework.boot</groupId>
+              <artifactId>spring-boot-configuration-processor</artifactId>
+              <version>${spring-boot.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
 </project>

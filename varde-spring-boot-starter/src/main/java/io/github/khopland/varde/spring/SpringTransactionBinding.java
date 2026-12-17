@@ -1,21 +1,29 @@
 package io.github.khopland.varde.spring;
 
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.TransactionBinding;
 
+import org.jspecify.annotations.Nullable;
+import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Joins active Spring {@code @Transactional} transactions on Varde's {@link DataSource}
- * and fires wake-up notifications only after the transaction commits.
+ * (including wrapped or JPA-managed DataSources such as {@code LazyConnectionDataSourceProxy},
+ * {@code DelegatingDataSource}, and {@code TransactionAwareDataSourceProxy}), properly releasing
+ * {@link DataSourceUtils} connection references and firing wake-up notifications only after commit.
  */
 public final class SpringTransactionBinding implements TransactionBinding {
 
@@ -31,51 +39,235 @@ public final class SpringTransactionBinding implements TransactionBinding {
             || !TransactionSynchronizationManager.isActualTransactionActive()) {
             return Optional.empty();
         }
-        return Optional.of(new ActiveTransaction() {
-            @Override
-            public Optional<Connection> connection() {
-                if (!TransactionSynchronizationManager.hasResource(dataSource)) {
-                    return Optional.empty();
-                }
-                return Optional.of(DataSourceUtils.getConnection(dataSource));
-            }
+        AfterCommitActions existing = findAfterCommitActions();
+        if (existing != null && existing.postCommit) {
+            // Already inside afterCommit/afterCompletion of this transaction; pushes must run on a fresh tx
+            return Optional.empty();
+        }
+        return Optional.of(new SpringActiveTransaction());
+    }
 
-            @Override
-            public void afterCommit(Runnable action) {
-                for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
-                    if (sync instanceof AfterCommitActions actions && actions.owner == SpringTransactionBinding.this) {
-                        actions.actions.add(action);
-                        return;
-                    }
-                }
-                AfterCommitActions actions = new AfterCommitActions(SpringTransactionBinding.this);
-                actions.actions.add(action);
-                TransactionSynchronizationManager.registerSynchronization(actions);
+    private @Nullable AfterCommitActions findAfterCommitActions() {
+        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+            if (sync instanceof AfterCommitActions actions && actions.owner == this) {
+                return actions;
             }
-        });
+        }
+        return null;
+    }
+
+    private AfterCommitActions getOrRegisterAfterCommitActions() {
+        AfterCommitActions existing = findAfterCommitActions();
+        if (existing != null) {
+            return existing;
+        }
+        AfterCommitActions created = new AfterCommitActions(this);
+        TransactionSynchronizationManager.registerSynchronization(created);
+        return created;
+    }
+
+    private @Nullable DataSource resolveTransactionalDataSource() {
+        List<DataSource> ownChain = unwrapChain(dataSource);
+        for (DataSource candidate : ownChain) {
+            if (hasConnectionHolder(candidate)) {
+                return candidate;
+            }
+        }
+        // Check resources bound to the current transaction for wrappers around the same underlying DataSource
+        DataSource ownRoot = ownChain.getLast();
+        for (Map.Entry<Object, Object> entry : TransactionSynchronizationManager.getResourceMap().entrySet()) {
+            if (!(entry.getKey() instanceof DataSource boundDs) || !(entry.getValue() instanceof ConnectionHolder)) {
+                continue;
+            }
+            if (sharesUnderlyingDataSource(boundDs, ownChain, ownRoot)) {
+                return boundDs;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasConnectionHolder(DataSource ds) {
+        return TransactionSynchronizationManager.getResource(ds) instanceof ConnectionHolder;
+    }
+
+    private static List<DataSource> unwrapChain(DataSource ds) {
+        List<DataSource> chain = new ArrayList<>(4);
+        DataSource current = ds;
+        while (current != null && !containsIdentity(chain, current)) {
+            chain.add(current);
+            if (current instanceof DelegatingDataSource delegating) {
+                current = delegating.getTargetDataSource();
+            } else {
+                current = null;
+            }
+        }
+        return chain;
+    }
+
+    @SuppressWarnings("ReferenceEquality") // Cycle protection by object identity
+    private static boolean containsIdentity(List<DataSource> list, DataSource target) {
+        for (DataSource item : list) {
+            if (item == target) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sharesUnderlyingDataSource(
+        DataSource boundDs,
+        List<DataSource> ownChain,
+        DataSource ownRoot
+    ) {
+        List<DataSource> boundChain = unwrapChain(boundDs);
+        for (DataSource b : boundChain) {
+            for (DataSource o : ownChain) {
+                if (b.equals(o)) {
+                    return true;
+                }
+            }
+        }
+        DataSource boundRoot = boundChain.getLast();
+        return jdbcWraps(boundRoot, ownRoot) || jdbcWraps(ownRoot, boundRoot);
+    }
+
+    private static boolean jdbcWraps(DataSource wrapper, DataSource target) {
+        if (wrapper.equals(target)) {
+            return true;
+        }
+        try {
+            Class<? extends DataSource> targetClass = target.getClass();
+            if (wrapper.isWrapperFor(targetClass)) {
+                DataSource unwrapped = wrapper.unwrap(targetClass);
+                return target.equals(unwrapped);
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // Not a wrapper for target
+        }
+        return false;
+    }
+
+    private final class SpringActiveTransaction implements ActiveTransaction {
+        private @Nullable DataSource acquiredDataSource;
+
+        @Override
+        public Optional<Connection> connection() {
+            DataSource txDs = resolveTransactionalDataSource();
+            if (txDs == null) {
+                return Optional.empty();
+            }
+            Connection conn = DataSourceUtils.getConnection(txDs);
+            if (!DataSourceUtils.isConnectionTransactional(conn, txDs)) {
+                DataSourceUtils.releaseConnection(conn, txDs);
+                return Optional.empty();
+            }
+            this.acquiredDataSource = txDs;
+            return Optional.of(conn);
+        }
+
+        @Override
+        public void release(Connection connection) {
+            Objects.requireNonNull(connection, "connection");
+            DataSource txDs = this.acquiredDataSource;
+            this.acquiredDataSource = null;
+            DataSourceUtils.releaseConnection(connection, txDs != null ? txDs : dataSource);
+        }
+
+        @Override
+        public void afterCommit(Runnable action) {
+            Objects.requireNonNull(action, "action");
+            getOrRegisterAfterCommitActions().addAfterCommit(action);
+        }
+
+        @Override
+        public void afterCompletion(Consumer<Boolean> action) {
+            Objects.requireNonNull(action, "action");
+            getOrRegisterAfterCommitActions().addAfterCompletion(action);
+        }
     }
 
     private static final class AfterCommitActions implements TransactionSynchronization {
         private final SpringTransactionBinding owner;
         private final List<Runnable> actions = new ArrayList<>();
+        private final List<Consumer<Boolean>> completionActions = new ArrayList<>();
+        private boolean postCommit;
+        private boolean commitFinished;
+        private boolean completionFinished;
+        private boolean committedOutcome;
 
         AfterCommitActions(SpringTransactionBinding owner) {
             this.owner = owner;
         }
 
+        void addAfterCommit(Runnable action) {
+            if (commitFinished) {
+                action.run();
+            } else {
+                actions.add(action);
+            }
+        }
+
+        void addAfterCompletion(Consumer<Boolean> action) {
+            if (completionFinished) {
+                action.accept(committedOutcome);
+            } else {
+                completionActions.add(action);
+            }
+        }
+
         @Override
         public void afterCommit() {
+            postCommit = true;
             RuntimeException failure = null;
-            for (Runnable action : actions) {
-                try {
-                    action.run();
-                } catch (RuntimeException e) {
-                    if (failure == null) {
-                        failure = e;
-                    } else {
-                        failure.addSuppressed(e);
+            try {
+                while (!actions.isEmpty()) {
+                    List<Runnable> snapshot = List.copyOf(actions);
+                    actions.clear();
+                    for (Runnable action : snapshot) {
+                        try {
+                            action.run();
+                        } catch (RuntimeException e) {
+                            if (failure == null) {
+                                failure = e;
+                            } else {
+                                failure.addSuppressed(e);
+                            }
+                        }
                     }
                 }
+            } finally {
+                commitFinished = true;
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+
+        @Override
+        public void afterCompletion(int status) {
+            postCommit = true;
+            commitFinished = true;
+            committedOutcome = status == STATUS_COMMITTED;
+            actions.clear();
+            RuntimeException failure = null;
+            try {
+                while (!completionActions.isEmpty()) {
+                    List<Consumer<Boolean>> snapshot = List.copyOf(completionActions);
+                    completionActions.clear();
+                    for (Consumer<Boolean> action : snapshot) {
+                        try {
+                            action.accept(committedOutcome);
+                        } catch (RuntimeException e) {
+                            if (failure == null) {
+                                failure = e;
+                            } else {
+                                failure.addSuppressed(e);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                completionFinished = true;
             }
             if (failure != null) {
                 throw failure;

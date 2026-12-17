@@ -443,7 +443,7 @@ final class DecisionCommitter<T> {
                     java.sql.Connection hookConn = SchemaJdbc.unwrap(conn);
                     for (ActiveTaskHandle<T> h : succeededHandles) {
                         for (CommitHook hook : h.commitHooks()) {
-                            TopicScope.run(h, () -> hook.onCommit(hookConn));
+                            TopicScope.run(engine, h, () -> hook.onCommit(hookConn));
                         }
                     }
                     for (CommitHook hook : contextHooks) {
@@ -549,6 +549,10 @@ final class DecisionCommitter<T> {
                     succeededHandles.get(i).truncateStaged(baseStagedCounts[i]);
                 }
             }
+        }
+
+        for (ActiveTaskHandle<T> h : succeededHandles) {
+            h.closeStagedPushes(null);
         }
 
         for (PushPath.PushOutcome pushed : committedPushes) {

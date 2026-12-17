@@ -18,7 +18,8 @@ import org.springframework.context.annotation.Bean;
     after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class},
     afterName = {
         "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
-        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"
+        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration"
     }
 )
 @ConditionalOnClass({MeterRegistry.class, VardeFeeds.class, VardeFeedMetrics.class})

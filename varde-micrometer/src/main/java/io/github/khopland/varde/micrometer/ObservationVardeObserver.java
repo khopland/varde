@@ -34,14 +34,50 @@ public final class ObservationVardeObserver implements VardeObserver {
     }
 
     @Override
-    public Map<String, String> captureSystemMeta(String topic) {
+    public PushScope openPushScope(String topic) {
         PushContext context = new PushContext(topic);
         Observation obs = Observation.createNotStarted(PUSH_OBSERVATION, () -> context, observations)
             .lowCardinalityKeyValue("topic", topic);
         obs.start();
-        obs.stop();
+        Observation.Scope scope = obs.openScope();
         Map<String, String> carrier = context.getCarrier();
-        return carrier == null || carrier.isEmpty() ? Map.of() : Collections.unmodifiableMap(carrier);
+        Map<String, String> meta = carrier == null || carrier.isEmpty()
+            ? Map.of()
+            : Collections.unmodifiableMap(new LinkedHashMap<>(carrier));
+        return new PushScope() {
+            private boolean scopeClosed;
+            private boolean stopped;
+
+            @Override
+            public Map<String, String> systemMeta() {
+                return meta;
+            }
+
+            @Override
+            public void detachScope() {
+                if (!scopeClosed) {
+                    scopeClosed = true;
+                    scope.close();
+                }
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                obs.error(error);
+            }
+
+            @Override
+            public void close() {
+                try {
+                    detachScope();
+                } finally {
+                    if (!stopped) {
+                        stopped = true;
+                        obs.stop();
+                    }
+                }
+            }
+        };
     }
 
     @Override

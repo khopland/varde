@@ -14,6 +14,10 @@
   <name>Varde Resilience</name>
   <description>Rate limiting and circuit breaking for Varde topics, as TopicExtensions.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.resilience</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

@@ -14,6 +14,10 @@
   <name>Varde Feed SQS</name>
   <description>Amazon SQS queue feed source for Varde via AckSource: messages are deleted only after Postgres commits.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.feed.sqs</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

@@ -64,6 +64,7 @@
     <hikari.version>7.1.0</hikari.version>
     <slf4j.version>2.0.20</slf4j.version>
     <jspecify.version>1.0.1</jspecify.version>
+    <checker-qual.version>3.52.0</checker-qual.version>
     <junit.version>6.1.3</junit.version>
     <assertj.version>3.27.7</assertj.version>
     <embedded-postgres.version>2.2.3</embedded-postgres.version>
@@ -203,6 +204,11 @@
         <version>${jspecify.version}</version>
       </dependency>
       <dependency>
+        <groupId>org.checkerframework</groupId>
+        <artifactId>checker-qual</artifactId>
+        <version>${checker-qual.version}</version>
+      </dependency>
+      <dependency>
         <groupId>org.postgresql</groupId>
         <artifactId>postgresql</artifactId>
         <version>${postgresql.version}</version>
@@ -262,6 +268,13 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-jar-plugin</artifactId>
           <version>3.5.0</version>
+          <configuration>
+            <archive>
+              <manifestEntries>
+                <Automatic-Module-Name>${varde.module.name}</Automatic-Module-Name>
+              </manifestEntries>
+            </archive>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>

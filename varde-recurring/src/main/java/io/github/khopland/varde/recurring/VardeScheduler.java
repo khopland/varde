@@ -64,6 +64,7 @@ public final class VardeScheduler implements AutoCloseable {
 
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final ReentrantLock fireLock = new ReentrantLock();
     private final ReentrantLock wakeLock = new ReentrantLock();
     private final Condition wakeCond = wakeLock.newCondition();
     private final AtomicLong wakeEpoch = new AtomicLong();
@@ -240,6 +241,15 @@ public final class VardeScheduler implements AutoCloseable {
      * backs off and never blocks healthy sibling schedules (M-5).
      */
     public int fireDueOnce() {
+        fireLock.lock();
+        try {
+            return fireDueOnceLocked();
+        } finally {
+            fireLock.unlock();
+        }
+    }
+
+    private int fireDueOnceLocked() {
         int fired = 0;
         Set<String> firedTopics = new LinkedHashSet<>();
         try (Connection conn = dataSource.getConnection()) {
@@ -357,44 +367,49 @@ public final class VardeScheduler implements AutoCloseable {
      */
     public int resetScheduleState() {
         int updated = 0;
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                Instant now = protocol.dbNow(conn);
-                try (PreparedStatement sel = conn.prepareStatement(
-                         "SELECT name, cron_expr, interval_ms, zone_id FROM varde.schedule FOR UPDATE");
-                     PreparedStatement upd = conn.prepareStatement(
-                         "UPDATE varde.schedule SET last_fired_at = NULL, next_fire_at = ?, updated_at = ? WHERE name = ?");
-                     ResultSet rs = sel.executeQuery()) {
-                    while (rs.next()) {
-                        String cronExpr = rs.getString(2);
-                        long intervalMs = rs.getLong(3);
-                        boolean hasInterval = !rs.wasNull();
-                        Instant nextFire = computeNextFire(
-                            cronExpr != null ? CronExpression.parse(cronExpr) : null,
-                            hasInterval ? Duration.ofMillis(intervalMs) : null,
-                            ZoneId.of(rs.getString(4)),
-                            now,
-                            null
-                        );
-                        upd.setTimestamp(1, Timestamp.from(nextFire));
-                        upd.setTimestamp(2, Timestamp.from(now));
-                        upd.setString(3, rs.getString(1));
-                        updated += upd.executeUpdate();
+        fireLock.lock();
+        try {
+            try (Connection conn = dataSource.getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                try {
+                    Instant now = protocol.dbNow(conn);
+                    try (PreparedStatement sel = conn.prepareStatement(
+                             "SELECT name, cron_expr, interval_ms, zone_id FROM varde.schedule FOR UPDATE");
+                         PreparedStatement upd = conn.prepareStatement(
+                             "UPDATE varde.schedule SET last_fired_at = NULL, next_fire_at = ?, updated_at = ? WHERE name = ?");
+                         ResultSet rs = sel.executeQuery()) {
+                        while (rs.next()) {
+                            String cronExpr = rs.getString(2);
+                            long intervalMs = rs.getLong(3);
+                            boolean hasInterval = !rs.wasNull();
+                            Instant nextFire = computeNextFire(
+                                cronExpr != null ? CronExpression.parse(cronExpr) : null,
+                                hasInterval ? Duration.ofMillis(intervalMs) : null,
+                                ZoneId.of(rs.getString(4)),
+                                now,
+                                null
+                            );
+                            upd.setTimestamp(1, Timestamp.from(nextFire));
+                            upd.setTimestamp(2, Timestamp.from(now));
+                            upd.setString(3, rs.getString(1));
+                            updated += upd.executeUpdate();
+                        }
+                    }
+                    conn.commit();
+                } catch (Throwable t) {
+                    rollbackQuietly(conn, t);
+                    throw t;
+                } finally {
+                    if (!conn.isClosed()) {
+                        conn.setAutoCommit(prevAuto);
                     }
                 }
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
+            } catch (SQLException e) {
+                throw new VardeException("Failed to reset recurring schedule state", e);
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to reset recurring schedule state", e);
+        } finally {
+            fireLock.unlock();
         }
         wake();
         return updated;

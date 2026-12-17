@@ -518,26 +518,62 @@ public final class VardeEngine implements Varde {
             return List.of();
         }
         drafts = pushes.interceptPush(drafts, PushInterceptor.PushContext.producer());
+        String topicName = drafts.getFirst().topicName();
         Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
         if (activeTx.isPresent()) {
-            TransactionBinding.ActiveTransaction tx = activeTx.get();
-            Optional<Connection> boundConn = tx.connection();
+            TransactionBinding.ActiveTransaction active = activeTx.get();
+            Optional<Connection> boundConn = active.connection();
             if (boundConn.isPresent()) {
-                PushPath.PushOutcome outcome = pushes.pushOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), drafts);
-                tx.afterCommit(() -> pushes.announceCommitted(outcome));
-                return outcome.results();
+                Connection conn = boundConn.get();
+                VardeObserver.PushScope pushScope = safeOpenPushScope(topicName);
+                boolean handedOff = false;
+                try {
+                    PushPath.PushOutcome outcome;
+                    try {
+                        outcome = pushes.pushOnConnection(SchemaJdbc.wrap(conn, schema), drafts, pushScope.systemMeta());
+                    } finally {
+                        active.release(conn);
+                    }
+                    pushScope.detachScope();
+                    active.afterCompletion(committed -> {
+                        try {
+                            if (!committed) {
+                                safeScopeError(pushScope, new VardeException("Push transaction rolled back"));
+                            }
+                        } finally {
+                            safeCloseScope(pushScope);
+                        }
+                    });
+                    handedOff = true;
+                    active.afterCommit(() -> pushes.announceCommitted(outcome));
+                    return outcome.results();
+                } catch (Throwable t) {
+                    if (!handedOff) {
+                        safeScopeError(pushScope, t);
+                        safeCloseScope(pushScope);
+                    }
+                    throw t;
+                }
             }
             // M12: Active transaction belongs to another DataSource/manager -> fail fast rather than silently splitting tx
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
-        PushPath.PreparedPush<T> prepared = pushes.preparePush(drafts, null, null, null);
-        boolean syncCommit = synchronousCommitFor(prepared.topicName());
-        PushPath.PushOutcome outcome = pushes.isSingleStatementPush(prepared)
-            // One statement is atomic on its own: skip the separate COMMIT round trip
-            ? tx.inAutoCommit(dataSource, conn -> pushes.executePush(conn, prepared, syncCommit))
-            : tx.inTransaction(dataSource, syncCommit, conn -> pushes.executePush(conn, prepared));
-        pushes.announceCommitted(outcome);
-        return outcome.results();
+        VardeObserver.PushScope pushScope = safeOpenPushScope(topicName);
+        try {
+            PushPath.PreparedPush<T> prepared = pushes.preparePush(drafts, null, null, pushScope.systemMeta());
+            boolean syncCommit = synchronousCommitFor(prepared.topicName());
+            PushPath.PushOutcome outcome = pushes.isSingleStatementPush(prepared)
+                // One statement is atomic on its own: skip the separate COMMIT round trip
+                ? tx.inAutoCommit(dataSource, conn -> pushes.executePush(conn, prepared, syncCommit))
+                : tx.inTransaction(dataSource, syncCommit, conn -> pushes.executePush(conn, prepared));
+            pushes.announceCommitted(outcome);
+            return outcome.results();
+        } catch (Throwable t) {
+            safeScopeError(pushScope, t);
+            throw t;
+        } finally {
+            safeCloseScope(pushScope);
+        }
     }
 
     @Override
@@ -546,9 +582,15 @@ public final class VardeEngine implements Varde {
         Objects.requireNonNull(identifier, "identifier");
         Optional<TransactionBinding.ActiveTransaction> activeTx = transactionBinding.current();
         if (activeTx.isPresent()) {
-            Optional<Connection> boundConn = activeTx.get().connection();
+            TransactionBinding.ActiveTransaction active = activeTx.get();
+            Optional<Connection> boundConn = active.connection();
             if (boundConn.isPresent()) {
-                return pushes.cancelPendingOnConnection(SchemaJdbc.wrap(boundConn.get(), schema), topicName, identifier);
+                Connection conn = boundConn.get();
+                try {
+                    return pushes.cancelPendingOnConnection(SchemaJdbc.wrap(conn, schema), topicName, identifier);
+                } finally {
+                    active.release(conn);
+                }
             }
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
@@ -573,15 +615,24 @@ public final class VardeEngine implements Varde {
                 if (drafts.isEmpty()) {
                     return List.of();
                 }
-                PushPath.PushOutcome outcome = pushes.pushOnConnection(
-                    connection, pushes.interceptPush(drafts, PushInterceptor.PushContext.producer()));
-                if (PushPath.isAutoCommit(connection)) {
-                    // Already committed: wake workers now, exactly like a push outside any transaction
-                    pushes.announceCommitted(outcome);
-                } else {
-                    pending.add(outcome);
+                List<TaskDraft<T>> intercepted = pushes.interceptPush(drafts, PushInterceptor.PushContext.producer());
+                String topicName = intercepted.getFirst().topicName();
+                VardeObserver.PushScope pushScope = safeOpenPushScope(topicName);
+                try {
+                    PushPath.PushOutcome outcome = pushes.pushOnConnection(connection, intercepted, pushScope.systemMeta());
+                    if (PushPath.isAutoCommit(connection)) {
+                        // Already committed: wake workers now, exactly like a push outside any transaction
+                        pushes.announceCommitted(outcome);
+                    } else {
+                        pending.add(outcome);
+                    }
+                    return outcome.results();
+                } catch (Throwable t) {
+                    safeScopeError(pushScope, t);
+                    throw t;
+                } finally {
+                    safeCloseScope(pushScope);
                 }
-                return outcome.results();
             }
 
             @Override
@@ -815,6 +866,43 @@ public final class VardeEngine implements Varde {
         } catch (RuntimeException e) {
             log.debug("Observer captureSystemMeta failed for topic {}: {}", topic, e.getMessage());
             return Map.of();
+        }
+    }
+
+    VardeObserver.PushScope safeOpenPushScope(String topic) {
+        if (isNoop(observer)) {
+            return VardeObserver.PushScope.NOOP;
+        }
+        try {
+            return observer.openPushScope(topic);
+        } catch (Throwable t) {
+            if (EngineSupport.isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.debug("Observer openPushScope failed for topic {}: {}", topic, t.getMessage());
+            return VardeObserver.PushScope.NOOP;
+        }
+    }
+
+    void safeScopeError(VardeObserver.Scope scope, Throwable error) {
+        try {
+            scope.onError(error);
+        } catch (Throwable t) {
+            if (EngineSupport.isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.debug("Observer scope.onError failed: {}", t.getMessage());
+        }
+    }
+
+    void safeCloseScope(VardeObserver.Scope scope) {
+        try {
+            scope.close();
+        } catch (Throwable t) {
+            if (EngineSupport.isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.debug("Observer scope.close failed: {}", t.getMessage());
         }
     }
 

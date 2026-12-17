@@ -14,6 +14,10 @@
   <name>Varde JUnit 6</name>
   <description>Zero-config embedded Postgres JUnit extension with movable database clock for Varde tests.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.junit</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

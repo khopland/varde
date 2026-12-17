@@ -7,6 +7,8 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.ui.VardeUiServer;
 
+import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -29,7 +31,14 @@ public class VardeUiAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public VardeUiServer vardeUiServer(Varde varde, DataSource dataSource, VardeProperties properties) {
+    public VardeUiServer vardeUiServer(
+        Varde varde,
+        BeanFactory beanFactory,
+        @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+        ObjectProvider<DataSource> defaultDataSource,
+        VardeProperties properties
+    ) {
+        DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         VardeProperties.Ui ui = properties.getUi();
         VardeUiServer.Builder builder = VardeUiServer.builder(varde, dataSource)
             .host(ui.getHost())

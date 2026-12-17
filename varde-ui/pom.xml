@@ -111,6 +111,7 @@
   </build>
 
   <properties>
+    <varde.module.name>io.github.khopland.varde.ui</varde.module.name>
     <skipFrontend>false</skipFrontend>
   </properties>
 </project>

@@ -14,6 +14,8 @@ import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.SchemaMigrator;
+import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
@@ -101,14 +103,27 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
             c.accept(builder);
         }
         Varde engine = builder.build();
-        clock.attach(engine);
-        VardeTester tester = VardeTester.of(List.of(engine), clock::advance, clock::reset);
-        if (manualProcessing) {
-            tester.setManualProcessing(true); // before start, so no worker claims anything unasked
+        try {
+            if (ownedDatabase != null && !"varde".equals(engine.schema())) {
+                SchemaMigrator.migrate(ds, SqlSchema.of(engine.schema()));
+            }
+            clock.attach(engine);
+            VardeTester tester = VardeTester.of(List.of(engine), clock::advance, clock::reset);
+            if (manualProcessing) {
+                tester.setManualProcessing(true); // before start, so no worker claims anything unasked
+            }
+            this.tester = tester;
+            engine.start();
+            this.varde = engine;
+        } catch (Throwable t) {
+            this.tester = null;
+            try {
+                engine.close();
+            } catch (Throwable suppressed) {
+                t.addSuppressed(suppressed);
+            }
+            throw t;
         }
-        this.tester = tester;
-        engine.start();
-        this.varde = engine;
     }
 
     @Override

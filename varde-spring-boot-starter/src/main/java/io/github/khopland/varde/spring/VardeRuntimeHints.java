@@ -4,8 +4,15 @@ import java.sql.Connection;
 import java.sql.Statement;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeHealth;
+
 import org.jspecify.annotations.Nullable;
 import org.springframework.aot.hint.MemberCategory;
+import org.springframework.aot.hint.ReflectionHints;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.RuntimeHintsRegistrar;
 import org.springframework.aot.hint.TypeReference;
@@ -13,10 +20,16 @@ import org.springframework.aot.hint.TypeReference;
 /**
  * Spring AOT / GraalVM Native Image hints for Varde: registers SQL schema and engine statement
  * scripts, admin UI static assets, reflective HikariCP getters used by {@code PoolInfo} and
- * {@link VardeHeartbeatPool}, and JDBC dynamic proxies used by {@code SchemaJdbc} for non-default
- * schemas.
+ * {@link VardeHeartbeatPool}, Actuator/Admin JSON DTO records, and JDBC dynamic proxies used by
+ * {@code SchemaJdbc} for non-default schemas.
  */
 public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
+
+    private static final MemberCategory[] DTO_CATEGORIES = {
+        MemberCategory.INVOKE_DECLARED_CONSTRUCTORS,
+        MemberCategory.INVOKE_PUBLIC_METHODS,
+        MemberCategory.ACCESS_DECLARED_FIELDS
+    };
 
     @Override
     public void registerHints(RuntimeHints hints, @Nullable ClassLoader classLoader) {
@@ -29,14 +42,76 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             .registerPattern("io/github/khopland/varde/flow/db/*")
             .registerPattern("io/github/khopland/varde/ui/**");
 
-        hints.reflection()
-            .registerType(
-                TypeReference.of("com.zaxxer.hikari.HikariDataSource"),
-                MemberCategory.INVOKE_PUBLIC_METHODS);
+        ReflectionHints reflection = hints.reflection();
+        reflection.registerType(
+            TypeReference.of("com.zaxxer.hikari.HikariDataSource"),
+            MemberCategory.INVOKE_PUBLIC_METHODS);
+
+        // Core DTOs serialized/deserialized by VardeActuatorEndpoint and VardeAdminController
+        registerDtoTypes(reflection,
+            VardeHealth.class,
+            VardeHealth.Status.class,
+            Retention.class,
+            Ordering.class,
+            Insertion.class,
+            VardeAdmin.TopicInfo.class,
+            VardeAdmin.TopicStats.class,
+            VardeAdmin.TopicQueueSnapshot.class,
+            VardeAdmin.NodeInfo.class,
+            VardeAdmin.ActiveTaskInfo.class,
+            VardeAdmin.QueuedTask.class,
+            VardeAdmin.QueueState.class,
+            VardeAdmin.DeadLetterTask.class,
+            VardeAdmin.CompletedTask.class,
+            VardeAdmin.Outcome.class,
+            VardeAdmin.OutcomeCursor.class,
+            VardeAdmin.OutcomeCounts.class,
+            VardeAdmin.TaskSummary.class,
+            VardeAdmin.RateLimitOverride.class,
+            VardeAdmin.SelectorScope.class,
+            VardeAdmin.ManualTask.class,
+            VardeAdmin.DeletedTopic.class,
+            VardeAdmin.ReplayResult.class,
+            VardeAdmin.AttemptError.class,
+            VardeAdmin.AttemptKind.class,
+            VardeAdmin.IndexStats.class
+        );
+
+        // Optional WebMVC / Feed Admin DTOs (registered by name so Native Image builds without optional jars)
+        registerOptionalDtoTypes(reflection,
+            "io.github.khopland.varde.spring.VardeAdminController$PauseRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$ManualTaskRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$SuspendRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$BulkActionRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$RescheduleRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$RateLimitRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$QueryRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$DryRunRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$DryRunResponse",
+            "io.github.khopland.varde.spring.VardeFeedAdminController$PauseRequest",
+            "io.github.khopland.varde.spring.VardeFeedAdminController$SeekRequest",
+            "io.github.khopland.varde.feed.FeedStatus",
+            "io.github.khopland.varde.feed.PartitionStatus",
+            "io.github.khopland.varde.feed.FeedHistoryEntry",
+            "io.github.khopland.varde.feed.ReplayStatus",
+            "io.github.khopland.varde.feed.PeekPage"
+        );
 
         hints.proxies()
             .registerJdkProxy(DataSource.class)
             .registerJdkProxy(Connection.class)
             .registerJdkProxy(Statement.class);
+    }
+
+    private static void registerDtoTypes(ReflectionHints reflection, Class<?>... types) {
+        for (Class<?> type : types) {
+            reflection.registerType(type, DTO_CATEGORIES);
+        }
+    }
+
+    private static void registerOptionalDtoTypes(ReflectionHints reflection, String... classNames) {
+        for (String name : classNames) {
+            reflection.registerType(TypeReference.of(name), DTO_CATEGORIES);
+        }
     }
 }

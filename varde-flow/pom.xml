@@ -14,6 +14,10 @@
   <name>Varde Flow</name>
   <description>Checkpointed tasks and durable workflows for Varde, stored in Postgres next to the task queue.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.flow</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
@@ -35,7 +39,6 @@
     <dependency>
       <groupId>org.checkerframework</groupId>
       <artifactId>checker-qual</artifactId>
-      <version>3.52.0</version>
       <scope>provided</scope>
     </dependency>
     <!-- FlowTester: used only by applications that have varde-junit on their test classpath -->

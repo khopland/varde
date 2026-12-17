@@ -17,6 +17,7 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -132,6 +133,14 @@ final class PushPath {
     // -----------------------------------------------------------------------
     <T> PushOutcome pushOnConnection(Connection conn, List<TaskDraft<T>> drafts) {
         return executePush(conn, preparePush(drafts, null, null, null));
+    }
+
+    <T> PushOutcome pushOnConnection(
+        Connection conn,
+        List<TaskDraft<T>> drafts,
+        @Nullable Map<String, String> preCapturedSystemMeta
+    ) {
+        return executePush(conn, preparePush(drafts, null, null, preCapturedSystemMeta));
     }
 
     /**
@@ -461,5 +470,51 @@ final class PushPath {
         Housekeeper.@Nullable NextDue nextDue
     ) {}
 
-    record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}
+    static final class StagedPush<C> {
+        private final List<TaskDraft<C>> drafts;
+        private final long parentId;
+        private final long rootId;
+        private final Map<String, String> systemMeta;
+        private final VardeObserver.PushScope pushScope;
+        private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+
+        StagedPush(
+            List<TaskDraft<C>> drafts,
+            long parentId,
+            long rootId,
+            Map<String, String> systemMeta,
+            VardeObserver.PushScope pushScope
+        ) {
+            this.drafts = drafts;
+            this.parentId = parentId;
+            this.rootId = rootId;
+            this.systemMeta = systemMeta;
+            this.pushScope = pushScope;
+        }
+
+        List<TaskDraft<C>> drafts() {
+            return drafts;
+        }
+
+        long parentId() {
+            return parentId;
+        }
+
+        long rootId() {
+            return rootId;
+        }
+
+        Map<String, String> systemMeta() {
+            return systemMeta;
+        }
+
+        void finish(VardeEngine engine, @Nullable Throwable error) {
+            if (closed.compareAndSet(false, true)) {
+                if (error != null) {
+                    engine.safeScopeError(pushScope, error);
+                }
+                engine.safeCloseScope(pushScope);
+            }
+        }
+    }
 }

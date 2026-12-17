@@ -218,6 +218,9 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     record Retry(Throwable cause, @Nullable Duration retryAfter, boolean counted) implements Decision {
         public Retry {
             Objects.requireNonNull(cause, "cause");
+            if (retryAfter != null && retryAfter.isNegative()) {
+                throw new IllegalArgumentException("retryAfter must be >= 0");
+            }
         }
     }
 
@@ -230,6 +233,9 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     record Later(Duration delay) implements Decision {
         public Later {
             Objects.requireNonNull(delay, "delay");
+            if (delay.isNegative()) {
+                throw new IllegalArgumentException("delay must be >= 0");
+            }
         }
     }
 

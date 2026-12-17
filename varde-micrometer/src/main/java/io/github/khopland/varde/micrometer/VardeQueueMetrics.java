@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.ToDoubleFunction;
+import java.util.regex.Pattern;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -47,6 +48,8 @@ public final class VardeQueueMetrics implements MeterBinder {
     public static final String INDEX_BLOAT_RATIO = "varde.index.bloat.ratio";
 
     private static final Logger log = LoggerFactory.getLogger(VardeQueueMetrics.class);
+    /** Transient index names created by PostgreSQL during {@code REINDEX INDEX CONCURRENTLY}. */
+    private static final Pattern TRANSIENT_REINDEX_SUFFIX = Pattern.compile("_cc(?:new|old)\\d*$");
     private static final Map<String, ToDoubleFunction<VardeAdmin.TopicQueueSnapshot>> STATES = Map.of(
         "ready", s -> (double) s.ready(),
         "active", s -> (double) s.active(),
@@ -128,6 +131,8 @@ public final class VardeQueueMetrics implements MeterBinder {
                     }
                 }
             } catch (RuntimeException e) {
+                lastRefreshNanos = System.nanoTime();
+                refreshedOnce = true;
                 log.debug("Failed to refresh Varde queue gauges: {}", e.getMessage());
             }
             return latest;
@@ -138,6 +143,9 @@ public final class VardeQueueMetrics implements MeterBinder {
         try {
             Map<String, VardeAdmin.IndexStats> byName = new HashMap<>();
             for (VardeAdmin.IndexStats i : varde.admin().indexStats()) {
+                if (TRANSIENT_REINDEX_SUFFIX.matcher(i.name()).find()) {
+                    continue;
+                }
                 byName.put(i.name(), i);
             }
             latestIndexes = Map.copyOf(byName);

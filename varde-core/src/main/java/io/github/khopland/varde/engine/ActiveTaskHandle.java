@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor;
 
@@ -187,8 +188,22 @@ final class ActiveTaskHandle<T> implements Task<T> {
     void truncateStaged(int count) {
         List<PushPath.StagedPush<?>> s = staged;
         if (s != null) {
+            VardeException rollback = null;
             while (s.size() > count) {
-                s.removeLast();
+                PushPath.StagedPush<?> dropped = s.removeLast();
+                if (rollback == null) {
+                    rollback = new VardeException("Staged push rolled back");
+                }
+                dropped.finish(engine, rollback);
+            }
+        }
+    }
+
+    void closeStagedPushes(@Nullable Throwable error) {
+        List<PushPath.StagedPush<?>> s = staged;
+        if (s != null) {
+            for (PushPath.StagedPush<?> pushed : s) {
+                pushed.finish(engine, error);
             }
         }
     }
@@ -325,8 +340,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
         Objects.requireNonNull(draft, "draft");
         long root = row.rootId() != null ? row.rootId() : row.taskId();
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(List.of(draft), new PushInterceptor.PushContext(row.taskId(), root));
-        Map<String, String> meta = engine.safeCaptureSystemMeta(draft.topicName());
-        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
+        VardeObserver.PushScope pushScope = engine.safeOpenPushScope(draft.topicName());
+        pushScope.detachScope();
+        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, pushScope.systemMeta(), pushScope));
     }
 
     @Override
@@ -344,7 +360,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
         }
         long root = row.rootId() != null ? row.rootId() : row.taskId();
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(copy, new PushInterceptor.PushContext(row.taskId(), root));
-        Map<String, String> meta = engine.safeCaptureSystemMeta(firstTopic);
-        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, meta));
+        VardeObserver.PushScope pushScope = engine.safeOpenPushScope(firstTopic);
+        pushScope.detachScope();
+        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, pushScope.systemMeta(), pushScope));
     }
 }

@@ -35,8 +35,7 @@ import org.jspecify.annotations.Nullable;
  * <p>Each task gets an id of its own unless {@link #withId} sets one. The {@code with...}
  * methods return a copy. The task records what a handler does to it: the hooks it registered with
  * {@link #onCommit}, which {@link #runCommitHooks} runs on a connection of the test's choosing,
- * the downstream tasks staged with {@link #push}, deadline extensions, and the last progress it
- * reported.
+ * the downstream tasks staged with {@link #push}, and deadline extensions.
  *
  * @param <T> payload type
  */

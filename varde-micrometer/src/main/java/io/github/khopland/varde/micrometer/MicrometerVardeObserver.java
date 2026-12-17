@@ -49,32 +49,34 @@ public final class MicrometerVardeObserver implements VardeObserver {
 
     @Override
     public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
-        return putMdc(task.topic(), Long.toString(task.id()), task.identifier(), null);
+        String prevTopic = MDC.get(MDC_TOPIC);
+        String prevId = MDC.get(MDC_TASK_ID);
+        String prevIdent = MDC.get(MDC_IDENTIFIER);
+        MDC.put(MDC_TOPIC, task.topic());
+        MDC.put(MDC_TASK_ID, Long.toString(task.id()));
+        MDC.put(MDC_IDENTIFIER, task.identifier());
+        return () -> {
+            restoreMdc(MDC_TOPIC, prevTopic);
+            restoreMdc(MDC_TASK_ID, prevId);
+            restoreMdc(MDC_IDENTIFIER, prevIdent);
+        };
     }
 
     /**
      * Puts the topic and batch size in the MDC for the whole batch call. Task id and identifier are
-     * left out (there is more than one); {@link Task#openScope()} adds them per task.
+     * left out (there is more than one); {@link Task#openScope()} adds them per task without
+     * clearing {@value #MDC_BATCH_SIZE}.
      */
     @Override
     public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
-        return putMdc(topic, null, null, Integer.toString(tasks.size()));
-    }
-
-    private static Scope putMdc(
-        String topic,
-        @Nullable String taskId,
-        @Nullable String identifier,
-        @Nullable String batchSize
-    ) {
         String prevTopic = MDC.get(MDC_TOPIC);
         String prevId = MDC.get(MDC_TASK_ID);
         String prevIdent = MDC.get(MDC_IDENTIFIER);
         String prevBatch = MDC.get(MDC_BATCH_SIZE);
         MDC.put(MDC_TOPIC, topic);
-        restoreMdc(MDC_TASK_ID, taskId);
-        restoreMdc(MDC_IDENTIFIER, identifier);
-        restoreMdc(MDC_BATCH_SIZE, batchSize);
+        MDC.remove(MDC_TASK_ID);
+        MDC.remove(MDC_IDENTIFIER);
+        MDC.put(MDC_BATCH_SIZE, Integer.toString(tasks.size()));
         return () -> {
             restoreMdc(MDC_TOPIC, prevTopic);
             restoreMdc(MDC_TASK_ID, prevId);
@@ -97,13 +99,17 @@ public final class MicrometerVardeObserver implements VardeObserver {
     }
 
     /**
-     * Forwards to the per-topic callbacks and also counts {@link TaskEvent.LostClaim} (a decision
-     * that never committed) under {@code outcome=lost_claim}, which has no per-topic callback.
+     * Forwards to the per-topic callbacks and also records {@link TaskEvent.LostClaim} under
+     * {@code outcome=lost_claim} and {@link TaskEvent.Cancelled} under {@code outcome=cancelled}.
      */
     @Override
     public void onEvent(TaskEvent event) {
         if (event instanceof TaskEvent.LostClaim lost) {
             recordOutcome(lost.topic(), "lost_claim", lost.handlerDuration());
+            return;
+        }
+        if (event instanceof TaskEvent.Cancelled cancelled) {
+            recordOutcome(cancelled.topic(), "cancelled", cancelled.handlerDuration());
             return;
         }
         if (event instanceof TaskEvent.Claimed claimed) {

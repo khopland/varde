@@ -14,6 +14,10 @@
   <name>Varde Crypto</name>
   <description>Envelope-level AES-256-GCM encryption, HMAC identifier tokenization, error PII scrubbing, and GDPR crypto-shredding for Varde.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.crypto</varde.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

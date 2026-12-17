@@ -6,5 +6,7 @@
  * registers handler beans itself). Runs are durable: each one replays its journal on every activation,
  * through the deterministic {@link io.github.khopland.varde.flow.Flow} context.
  */
-@org.jspecify.annotations.NullMarked
+@NullMarked
 package io.github.khopland.varde.flow;
+
+import org.jspecify.annotations.NullMarked;

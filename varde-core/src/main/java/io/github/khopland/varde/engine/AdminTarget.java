@@ -33,10 +33,10 @@ public final class AdminTarget {
     }
 
     private final long @Nullable [] taskIds;
-    private final short topicId;
+    private final @Nullable Short topicId;
     private final VardeAdmin.@Nullable Selector selector;
 
-    private AdminTarget(long @Nullable [] taskIds, short topicId, VardeAdmin.@Nullable Selector selector) {
+    private AdminTarget(long @Nullable [] taskIds, @Nullable Short topicId, VardeAdmin.@Nullable Selector selector) {
         this.taskIds = taskIds;
         this.topicId = topicId;
         this.selector = selector;
@@ -48,7 +48,16 @@ public final class AdminTarget {
         if (copy.length > 1) {
             Arrays.sort(copy);
         }
-        return new AdminTarget(copy, (short) 0, null);
+        return new AdminTarget(copy, null, null);
+    }
+
+    /** Explicit task ids scoped to {@code topicId}; ids belonging to any other topic are ignored. */
+    public static AdminTarget idsForTopic(short topicId, long... taskIds) {
+        long[] copy = Objects.requireNonNull(taskIds, "taskIds").clone();
+        if (copy.length > 1) {
+            Arrays.sort(copy);
+        }
+        return new AdminTarget(copy, topicId, null);
     }
 
     /** A bounded selection on the topic with id {@code topicId} (the selector's topic name is not re-resolved). */
@@ -106,12 +115,17 @@ public final class AdminTarget {
     String queueSql(Connection conn, String eligible, List<Object> eligibleParams, List<Object> params)
             throws SQLException {
         if (selector == null) {
+            if (topicId != null) {
+                params.add(topicId);
+                params.add(idArray(conn));
+                return "SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = ? AND q.task_id = ANY(CAST(? AS bigint[])) ORDER BY q.task_id ASC";
+            }
             params.add(idArray(conn));
             return "SELECT unnest(CAST(? AS bigint[])) AS task_id";
         }
         validate(selector, Kind.QUEUE, "q.state = 3".equals(eligible));
         StringBuilder sql = new StringBuilder("SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = ?");
-        params.add(topicId);
+        params.add(Objects.requireNonNull(topicId));
         if (selector.state() != null) {
             sql.append(" AND q.state = ?");
             params.add(selector.state().code());
@@ -128,12 +142,17 @@ public final class AdminTarget {
     /** Renders the {@code target} CTE body for {@code dead_letter} rows. */
     String deadLetterSql(Connection conn, List<Object> params) throws SQLException {
         if (selector == null) {
+            if (topicId != null) {
+                params.add(topicId);
+                params.add(idArray(conn));
+                return "SELECT d.task_id FROM varde.dead_letter d WHERE d.topic_id = ? AND d.task_id = ANY(CAST(? AS bigint[])) ORDER BY d.task_id ASC";
+            }
             params.add(idArray(conn));
             return "SELECT unnest(CAST(? AS bigint[])) AS task_id";
         }
         validate(selector, Kind.DEAD_LETTER);
         StringBuilder sql = new StringBuilder("SELECT d.task_id FROM varde.dead_letter d WHERE d.topic_id = ?");
-        params.add(topicId);
+        params.add(Objects.requireNonNull(topicId));
         appendCommon(sql, params, "d");
         range(sql, params, "d.dead_at", selector.deadAfter(), selector.deadBefore());
         errorFilter(sql, params, "d", "last_error");
@@ -156,7 +175,7 @@ public final class AdminTarget {
                    o.headers, o.system_meta, o.root_id
             FROM varde.task_outcome o
             WHERE o.topic_id = ?""");
-        params.add(topicId);
+        params.add(Objects.requireNonNull(topicId));
         appendCommon(sql, params, "o");
         range(sql, params, "o.completed_at", selector.completedAfter(), selector.completedBefore());
         if (selector.outcome() != null) {
@@ -187,7 +206,7 @@ public final class AdminTarget {
         switch (kind) {
             case QUEUE -> {
                 sql.append("SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = ?");
-                params.add(topicId);
+                params.add(Objects.requireNonNull(topicId));
                 if (selector.state() != null) {
                     sql.append(" AND q.state = ?");
                     params.add(selector.state().code());
@@ -201,7 +220,7 @@ public final class AdminTarget {
             }
             case DEAD_LETTER -> {
                 sql.append("SELECT d.task_id FROM varde.dead_letter d WHERE d.topic_id = ?");
-                params.add(topicId);
+                params.add(Objects.requireNonNull(topicId));
                 appendCommon(sql, params, "d");
                 range(sql, params, "d.dead_at", selector.deadAfter(), selector.deadBefore());
                 errorFilter(sql, params, "d", "last_error");
@@ -215,7 +234,7 @@ public final class AdminTarget {
                     SELECT o.task_id
                     FROM varde.task_outcome o
                     WHERE o.topic_id = ?""");
-                params.add(topicId);
+                params.add(Objects.requireNonNull(topicId));
                 appendCommon(sql, params, "o");
                 range(sql, params, "o.completed_at", selector.completedAfter(), selector.completedBefore());
                 if (selector.outcome() != null) {

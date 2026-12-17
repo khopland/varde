@@ -2,6 +2,7 @@ package io.github.khopland.varde;
 
 import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Proxy;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.util.ArrayList;
@@ -133,6 +134,11 @@ public final class SpecResolver {
                 return validateName(onHandler.value(), unwrapped);
             }
         }
+        if (Proxy.isProxyClass(canonical)) {
+            throw new IllegalArgumentException(
+                "JDK dynamic proxy " + canonical.getName()
+                    + " cannot be used to derive a name; implement a named spec interface or use class-based proxying");
+        }
         String simple = canonical.getSimpleName();
         if (simple.isEmpty()) {
             throw new IllegalArgumentException(
@@ -188,7 +194,7 @@ public final class SpecResolver {
         Class<?> current = Objects.requireNonNull(clazz, "clazz");
         while (isProxySubclass(current)) {
             Class<?> superClass = current.getSuperclass();
-            if (superClass == null || superClass == Object.class) {
+            if (superClass == null || superClass == Object.class || superClass == Proxy.class) {
                 break;
             }
             current = superClass;
@@ -197,7 +203,7 @@ public final class SpecResolver {
     }
 
     private static boolean isProxySubclass(Class<?> clazz) {
-        if (clazz.isInterface() || clazz.isPrimitive() || clazz.isArray()) {
+        if (clazz.isInterface() || clazz.isPrimitive() || clazz.isArray() || Proxy.isProxyClass(clazz)) {
             return false;
         }
         String name = clazz.getName();
@@ -375,7 +381,7 @@ public final class SpecResolver {
         }
         if (type instanceof GenericArrayType gat) {
             Type comp = substitute(gat.getGenericComponentType(), bindings);
-            return Objects.equals(comp, gat.getGenericComponentType()) ? gat : (GenericArrayType) () -> comp;
+            return Objects.equals(comp, gat.getGenericComponentType()) ? gat : new ResolvedGenericArrayType(comp);
         }
         return type;
     }
@@ -443,6 +449,30 @@ public final class SpecResolver {
                 sb.append(actualTypeArguments.get(i).getTypeName());
             }
             return sb.append('>').toString();
+        }
+    }
+
+    private record ResolvedGenericArrayType(Type genericComponentType) implements GenericArrayType {
+        @Override
+        public Type getGenericComponentType() {
+            return genericComponentType;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return this == o
+                || (o instanceof GenericArrayType other
+                    && Objects.equals(genericComponentType, other.getGenericComponentType()));
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(genericComponentType);
+        }
+
+        @Override
+        public String toString() {
+            return genericComponentType.getTypeName() + "[]";
         }
     }
 }

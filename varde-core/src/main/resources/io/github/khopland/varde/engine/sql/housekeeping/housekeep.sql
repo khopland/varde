@@ -3,7 +3,7 @@ WITH clk AS MATERIALIZED (
            (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS clock_now
 ),
 due AS (
-    SELECT q.ctid AS tid, q.task_id
+    SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.state = 2
       AND q.run_at <= (SELECT c.tx_now FROM clk c)
@@ -12,7 +12,7 @@ due AS (
     FOR UPDATE OF q SKIP LOCKED
 ),
 ttl AS (
-    SELECT q.ctid AS tid
+    SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.state IN (0, 2)
       AND q.expires_at IS NOT NULL
@@ -26,14 +26,14 @@ promoted AS (
     SET state      = 0,
         lane_shard = CASE WHEN t.ordering = 1 THEN (hashtext(q.identifier) & 63)::smallint ELSE NULL::smallint END
     FROM varde.topic t
-    WHERE q.ctid = ANY (ARRAY(SELECT d.tid FROM due d))
-      AND q.ctid <> ALL (ARRAY(SELECT x.tid FROM ttl x))
+    WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d))
+      AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x))
       AND t.id = q.topic_id
     RETURNING q.task_id, q.topic_id
 ),
 expired AS (
     DELETE FROM varde.run_queue q
-    WHERE q.ctid = ANY (ARRAY(SELECT x.tid FROM ttl x))
+    WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x))
       AND q.state IN (0, 2)
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
@@ -61,10 +61,10 @@ stopped AS (
       )
 ),
 misaligned_singular AS (
-    SELECT m.tid
+    SELECT m.task_id
     FROM varde.topic t
     CROSS JOIN LATERAL (
-        SELECT q.ctid AS tid
+        SELECT q.task_id
         FROM varde.run_queue q
         WHERE q.topic_id = t.id
           AND q.state = 0
@@ -78,10 +78,10 @@ misaligned_singular AS (
     LIMIT ?
 ),
 misaligned_fifo AS (
-    SELECT m.tid
+    SELECT m.task_id
     FROM varde.topic t
     CROSS JOIN LATERAL (
-        SELECT q.ctid AS tid
+        SELECT q.task_id
         FROM varde.run_queue q
         WHERE q.topic_id = t.id
           AND q.state = 0
@@ -97,7 +97,7 @@ misaligned_fifo AS (
 repaired_singular AS (
     UPDATE varde.run_queue q
     SET lane_shard = (hashtext(q.identifier) & 63)::smallint
-    WHERE q.ctid = ANY (ARRAY(SELECT m.tid FROM misaligned_singular m))
+    WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m))
       AND q.state = 0
       AND q.lane_shard IS NULL
     RETURNING q.topic_id
@@ -105,7 +105,7 @@ repaired_singular AS (
 repaired_fifo AS (
     UPDATE varde.run_queue q
     SET lane_shard = NULL
-    WHERE q.ctid = ANY (ARRAY(SELECT m.tid FROM misaligned_fifo m))
+    WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m))
       AND q.state = 0
       AND q.lane_shard IS NOT NULL
     RETURNING q.topic_id

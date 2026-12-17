@@ -23,7 +23,10 @@ renew_lock AS MATERIALIZED (
 renewed AS (
     UPDATE varde.singular_shard ss
     SET lease_until = (SELECT ts.wall_now FROM ts) + (?::int * interval '1 second'),
-        epoch       = ss.epoch + 1
+        -- The caller passes the epoch it trusts per shard (-1 for none). Extending such a lease activates
+        -- nothing, so it keeps the epoch and the node's own in-flight claims stay valid. Any other shard
+        -- may have a statement still running on it, which the new epoch fences.
+        epoch       = ss.epoch + CASE WHEN ss.epoch = (?::bigint[])[ss.lane_shard + 1] THEN 0 ELSE 1 END
     FROM renew_lock rl
     WHERE ss.topic_id = rl.topic_id
       AND ss.lane_shard = rl.lane_shard

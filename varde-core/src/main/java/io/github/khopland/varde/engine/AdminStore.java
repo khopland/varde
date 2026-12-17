@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
@@ -26,6 +27,8 @@ import org.jspecify.annotations.Nullable;
  * Read-only inspection lives in {@link AdminQueries}.
  */
 final class AdminStore {
+
+    private static final String SQLSTATE_UNIQUE_VIOLATION = "23505";
 
     private final DbClock clock;
 
@@ -233,11 +236,34 @@ final class AdminStore {
         if (target.isEmpty()) {
             return new TopicEffect(0, Set.of());
         }
+        Savepoint savepoint = conn.getAutoCommit() ? null : conn.setSavepoint();
+        TopicEffect resumed;
+        try {
+            resumed = resumeSuspended(conn, target, true);
+        } catch (SQLException e) {
+            if (!SQLSTATE_UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                throw e;
+            }
+            // A COALESCE push for one of the keys committed meanwhile: without merging nothing can conflict
+            if (savepoint != null) {
+                conn.rollback(savepoint);
+            }
+            resumed = resumeSuspended(conn, target, false);
+        }
+        if (savepoint != null) {
+            conn.releaseSavepoint(savepoint);
+        }
+        return resumed;
+    }
+
+    private TopicEffect resumeSuspended(Connection conn, AdminTarget target, boolean keepCoalescable)
+            throws SQLException {
         Timestamp ts = Timestamp.from(clock.txNow(conn));
         List<Object> params = new ArrayList<>();
         String targetSql = target.queueSql(conn, "q.state = 3", List.of(), params);
         String sql = Sql.load("admin/resume_suspended").formatted(targetSql);
         params.add(ts);
+        params.add(keepCoalescable);
         return executeTopicEffect(conn, sql, params);
     }
 

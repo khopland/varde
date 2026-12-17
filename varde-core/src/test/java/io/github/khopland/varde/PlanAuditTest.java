@@ -265,10 +265,11 @@ class PlanAuditTest {
             assertThat(tickPlan).contains("run_queue_active_node_idx");
             assertThat(tickPlan).doesNotContain("Seq Scan on run_queue");
 
-            // Fused housekeeping phase 1: every write is a Tid Scan; every probe seeks a partial index
+            // Fused housekeeping phase 1: every write seeks the primary key (a ctid would miss rows updated since
+            // the snapshot); every probe seeks a partial index
             String housekeepPlan = explain(conn, FusedBackgroundSql.HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500);
             assertThat(housekeepPlan)
-                .contains("Tid Scan on run_queue")
+                .contains("run_queue_pkey")
                 .contains("run_queue_sched_idx")
                 .contains("run_queue_ttl_idx")
                 .contains("run_queue_fifo_ready_idx")

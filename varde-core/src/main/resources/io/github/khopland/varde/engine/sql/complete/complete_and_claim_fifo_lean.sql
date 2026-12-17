@@ -56,14 +56,35 @@ picked AS (
     LIMIT ?
     FOR UPDATE SKIP LOCKED
 ),
-claimed AS (
+claimer AS (
+    SELECT ?::bigint AS node_id
+),
+claimed_in_place AS (
     UPDATE varde.run_queue q
     SET state   = 1,
-        node_id = ?,
+        node_id = (SELECT cr.node_id FROM claimer cr),
         claims  = q.claims + 1
     WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p))
     RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+),
+-- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see
+claimed_moved AS (
+    UPDATE varde.run_queue q
+    SET state   = 1,
+        node_id = (SELECT cr.node_id FROM claimer cr),
+        claims  = q.claims + 1
+    WHERE q.task_id = ANY (ARRAY(
+        SELECT p.task_id FROM picked p
+        WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp))
+    ))
+    RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+),
+claimed AS (
+    SELECT * FROM claimed_in_place
+    UNION ALL
+    SELECT * FROM claimed_moved
 )
 SELECT NULL::bigint AS task_id, NULL::timestamptz AS created_at, NULL::text AS identifier,
        NULL::int AS claims, NULL::int AS failures,

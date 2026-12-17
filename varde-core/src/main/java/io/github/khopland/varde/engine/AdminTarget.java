@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -283,6 +284,8 @@ public final class AdminTarget {
         for (int i = 0; i < params.size(); i++) {
             int idx = i + 1;
             switch (params.get(i)) {
+                case null -> ps.setNull(idx, Types.VARCHAR);
+                case Boolean v -> ps.setBoolean(idx, v);
                 case Short v -> ps.setShort(idx, v);
                 case Integer v -> ps.setInt(idx, v);
                 case Long v -> ps.setLong(idx, v);

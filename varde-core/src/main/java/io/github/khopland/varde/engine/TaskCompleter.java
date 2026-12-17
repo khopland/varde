@@ -174,7 +174,7 @@ final class TaskCompleter {
                 FROM unnest(?::bigint[], ?::int4[]) AS u(id, claims)
             ),
             done_locked AS MATERIALIZED (
-                SELECT q.task_id
+                SELECT q.ctid AS tid, q.task_id
                 FROM uniq u
                 JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
                 WHERE q.node_id = ?
@@ -191,8 +191,17 @@ final class TaskCompleter {
             del AS (
                 DELETE FROM varde.run_queue q
                 WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g)
-                  AND q.task_id = ANY (ARRAY(SELECT dl.task_id FROM done_locked dl))
+                  AND q.ctid = ANY (ARRAY(SELECT dl.tid FROM done_locked dl))
                 RETURNING q.task_id
+            ),
+            -- Rows updated after this statement's snapshot (a cancel request, say) have a ctid it cannot see
+            del_moved AS (
+                DELETE FROM varde.run_queue q
+                WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g)
+                  AND q.task_id = ANY (ARRAY(
+                      SELECT dl.task_id FROM done_locked dl
+                      WHERE dl.task_id <> ALL (ARRAY(SELECT d.task_id FROM del d))
+                  ))
             ),
             owned AS MATERIALIZED (
                 SELECT ss.lane_shard
@@ -225,58 +234,7 @@ final class TaskCompleter {
                       AND r.lane_shard IS NOT NULL
                 ) AS any_waiting
             ),
-            shard_candidates AS MATERIALIZED (
-                SELECT sc.task_id, sc.identifier, sc.priority
-                FROM owned o
-                CROSS JOIN LATERAL (
-                    SELECT q.task_id, q.identifier, q.priority
-                    FROM varde.run_queue q
-                    WHERE q.topic_id = ?
-                      AND q.lane_shard = o.lane_shard
-                      AND q.state = 0
-                      AND q.lane_shard IS NOT NULL
-                      AND NOT EXISTS (
-                          SELECT 1 FROM active_idents ai WHERE ai.identifier = q.identifier
-                      )
-                      AND (
-                          NOT (SELECT hw.any_waiting FROM has_waiting hw)
-                          OR NOT EXISTS (
-                              SELECT 1 FROM varde.run_queue r
-                              WHERE r.topic_id = ?
-                                AND r.identifier = q.identifier
-                                AND r.state = 2
-                                AND r.claims > 0
-                                AND r.lane_shard IS NOT NULL
-                                AND (r.priority > q.priority
-                                     OR (r.priority = q.priority AND r.task_id < q.task_id))
-                          )
-                      )
-                    ORDER BY q.priority DESC, q.task_id ASC
-                    LIMIT ?
-                ) sc
-            ),
-            picked AS (
-                SELECT q.task_id
-                FROM (
-                    SELECT DISTINCT ON (sc.identifier) sc.priority, sc.task_id
-                    FROM shard_candidates sc
-                    ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC
-                ) heads
-                JOIN varde.run_queue q ON q.task_id = heads.task_id
-                WHERE q.state = 0
-                ORDER BY heads.priority DESC, heads.task_id ASC
-                LIMIT ?
-                FOR UPDATE OF q SKIP LOCKED
-            ),
-            claimed AS (
-                UPDATE varde.run_queue q
-                SET state   = 1,
-                    node_id = ?,
-                    claims  = q.claims + 1
-                WHERE q.task_id = ANY (ARRAY(SELECT p.task_id FROM picked p))
-                RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
-                          q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
-            )
+            """ + TaskClaimer.SINGULAR_OWNED_PICK_AND_CLAIM + """
             SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
                    c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id,
                    0::bigint AS owned_mask, false AS can_claim,
@@ -593,6 +551,8 @@ final class TaskCompleter {
                 }
             }
 
+            // The statement finished. Unless it checked ownership below, it says nothing about the leases.
+            confirmedMask = checkout.mask();
             claimer.recordSucceededHint(topicId, recordSucceeded);
             if (actualOrdering == 0 || actualOrdering == 1) {
                 claimer.recordOrderingHint(topicId, actualOrdering);
@@ -601,8 +561,7 @@ final class TaskCompleter {
                 throw fencedException(expected, doneCount);
             }
             if (!leanOk) {
-                // Zero writes occurred; keep our shard checkout intact and fall back to transactional completeAndClaim
-                confirmedMask = checkout.mask();
+                // Zero writes occurred; caller falls back to transactional completeAndClaim
                 return null;
             }
             if (canClaim && actualOrdering == 1) {

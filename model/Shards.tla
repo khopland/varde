@@ -10,18 +10,20 @@
 (*    state IN (0,2)) and waits on a conflicting row lock or an open        *)
 (*    conflicting insert; an already-ready row is never demoted to waiting. *)
 (*  - shard leases (varde.singular_shard): 64 rows per topic carrying       *)
-(*    (node_id, lease_until, epoch). Every renewal, unleased/expired        *)
-(*    acquire, cross-node steal (acquire_singular_shards.sql), explicit-tx  *)
-(*    FOR UPDATE claim (lock_shards_*.sql, complete_and_lock_shards_*.sql), *)
-(*    and node release (unregister_node.sql) increments epoch under         *)
-(*    FOR UPDATE.                                                           *)
+(*    (node_id, lease_until, epoch). Every unleased/expired acquire,        *)
+(*    cross-node steal, re-acquire of an evicted lease                      *)
+(*    (acquire_singular_shards.sql), explicit-tx FOR UPDATE claim           *)
+(*    (lock_shards_*.sql, complete_and_lock_shards_*.sql), and node release *)
+(*    (unregister_node.sql) increments epoch under FOR UPDATE. Renewing a   *)
+(*    live lease the node still trusts only moves lease_until: with time    *)
+(*    abstract that is a stuttering step, so it has no action here.         *)
 (*  - 1-RTT auto-commit owned-shard claim (TaskClaimer                      *)
 (*    SQL_CLAIM_SINGULAR_OWNED_LEAN) and fused complete-and-claim           *)
 (*    (TaskCompleter SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN):           *)
 (*    the statement takes its READ COMMITTED MVCC snapshot BEFORE acquiring *)
 (*    FOR SHARE on varde.singular_shard. EvalPlanQual re-checks             *)
 (*    (node_id, lease_until, epoch) on the newest committed shard row; any  *)
-(*    intervening steal, renewal, or explicit-tx FOR UPDATE claim bumped    *)
+(*    intervening steal, re-acquire, or explicit-tx FOR UPDATE claim bumped *)
 (*    epoch and is rejected. Per-node busyMask serializes concurrent 1-RTT  *)
 (*    statements on the same node and shard.                                *)
 (*  - explicit-tx FOR UPDATE claim (TaskClaimer.claimSingularWithContext +  *)
@@ -279,7 +281,7 @@ PushCommit(p) ==
 -----------------------------------------------------------------------------
 (* Shard lease acquisition, renewal, steal, and expiry (varde.singular_shard) *)
 
-\* acquire_singular_shards.sql: locks singular_shard FOR UPDATE (must wait for any FOR SHARE
+\* acquire_singular_shards.sql, except for renewing a trusted lease (a stuttering step): locks singular_shard FOR UPDATE (must wait for any FOR SHARE
 \* or FOR UPDATE holders), updates (node_id, lease_until, epoch = epoch + 1), and caches
 \* (ownedMask, epochs[s]) on the node. Recovery after unleased/expired/crashed owner is always
 \* enabled so liveness never stalls at MaxEpoch.

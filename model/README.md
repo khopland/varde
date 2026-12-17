@@ -43,7 +43,7 @@ Each counterexample is replayed against Postgres in `TlaCounterexampleReplayTest
 - **1-RTT `FOR SHARE` snapshot-before-lock vs. `FOR UPDATE` on the same node**
   (`AutoCommitHotPathTest.singularOwnedForShareEpochFencesStaleSnapshotAgainstExplicitTxClaim`).
   Under `READ COMMITTED`, PostgreSQL takes the statement's MVCC snapshot before evaluating `FOR SHARE OF ss` on
-  `varde.singular_shard`. When an explicit-tx `FOR UPDATE` claim (or shard lease steal/renewal) ran concurrently on the
+  `varde.singular_shard`. When an explicit-tx `FOR UPDATE` claim (or shard lease steal) ran concurrently on the
   same node and committed before `FOR SHARE` unblocked, `EvalPlanQual` re-checked only `(node_id, lease_until)` and
   passed — allowing the 1-RTT claim to scan its stale pre-lock snapshot and activate a second task for the same key
   (`UseEpoch = FALSE` violates `Mutex` at depth 13). Adding a monotonically incremented `varde.singular_shard.epoch`

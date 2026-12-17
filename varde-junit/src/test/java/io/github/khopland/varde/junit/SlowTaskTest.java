@@ -107,6 +107,9 @@ class SlowTaskTest {
             started.put(task.payload(), true);
             if (task.payload().startsWith("slow")) {
                 release.await();
+                if (task.payload().equals("slow-poison")) {
+                    return Decision.deadLetter(new IllegalStateException("poison"));
+                }
             } else if (task.payload().startsWith("brief")) {
                 Thread.sleep(2);
             }
@@ -196,6 +199,24 @@ class SlowTaskTest {
         ext.awaitIdle(SingularTopic.class, WAIT);
         await(() -> batchFinished.get() == 22);
         assertThat(claimed).as("gate permits returned").hasValue(22);
+    }
+
+    @Test
+    void aFailingSlowTaskIsRecordedWithoutTheTasksClaimedWithIt() {
+        ext.varde().admin().pause("slow-fifo");
+        long poison = ext.varde().push(FifoTopic.class, "k-slow", "slow-poison").taskId();
+        for (int i = 0; i < 3; i++) {
+            ext.varde().push(FifoTopic.class, "k-" + i, "fast-" + i);
+        }
+        ext.varde().admin().resume("slow-fifo");
+        await(() -> finished.size() == 3 && stats("slow-fifo").active() == 1);
+
+        release.countDown();
+        ext.awaitIdle(FifoTopic.class, WAIT);
+
+        assertThat(ext.varde().admin().deadLetters("slow-fifo", 10))
+            .singleElement().satisfies(dead -> assertThat(dead.taskId()).isEqualTo(poison));
+        assertThat(finished).hasSize(3);
     }
 
     @Test

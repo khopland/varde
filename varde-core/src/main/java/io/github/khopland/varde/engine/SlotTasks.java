@@ -142,48 +142,25 @@ final class SlotTasks<T> {
     }
 
     private Batch<T> start(List<PostgresProtocol.ClaimedRow> rows) {
-        int n = rows.size();
-        Batch<T> batch = new Batch<>(rows, worker.emitClaimed(rows), engine.eventsEnabled);
         BatchDeadline deadline = new BatchDeadline(worker.options.batchDeadline(), InstantSource.system());
-        for (int i = 0; i < n; i++) {
-            PostgresProtocol.ClaimedRow row = rows.get(i);
-            Throwable injected = engine.injectedFailure(worker.topicName);
-            if (injected != null) {
-                // VardeTester.failNext: fail this execution as if the handler had thrown, without running it
-                batch.decisions[i] = Decision.retry(injected);
-                continue;
+        Batch<T> batch;
+        try {
+            batch = prepare(rows, deadline);
+        } catch (Throwable t) {
+            // Nothing runs yet: stop tracking the rows, so orphan reconciliation returns them to the queue
+            for (PostgresProtocol.ClaimedRow row : rows) {
+                engine.activeTasks.remove(row.taskId());
             }
-            try {
-                T payload = row.payload() != null ? worker.codec.decode(row.payload()) : null;
-                ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(engine, row, worker.topicName, payload, deadline, true);
-                batch.handles[i] = handle;
-                engine.activeTasks.put(row.taskId(), handle);
-            } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    for (PostgresProtocol.ClaimedRow r : rows) {
-                        engine.activeTasks.remove(r.taskId());
-                    }
-                    worker.untrackClaimed(rows);
-                    throw (Error) t;
-                }
-                batch.decisions[i] = Decision.deadLetter(t);
-            }
+            worker.untrackClaimed(rows);
+            throw t;
         }
-        batch.deadlineGuard = worker.armDeadline(deadline, batch.handles);
         lock.lock();
         try {
             running.add(batch);
-            for (int i = 0; i < n; i++) {
-                final int index = i;
-                final ActiveTaskHandle<T> handle = batch.handles[i];
-                if (handle != null) {
-                    batch.threads[i] = worker.handlerThreads.newThread(() -> run(batch, index, handle, deadline));
-                }
-            }
         } finally {
             lock.unlock();
         }
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < rows.size(); i++) {
             Thread thread = batch.threads[i];
             if (thread == null) {
                 finish(batch, i, null);
@@ -196,6 +173,36 @@ final class SlotTasks<T> {
                 finish(batch, i, EngineSupport.isFatalError(t) ? (Error) t : null);
             }
         }
+        return batch;
+    }
+
+    /** Decodes the claimed rows and creates a thread for each one that has something to run. */
+    private Batch<T> prepare(List<PostgresProtocol.ClaimedRow> rows, BatchDeadline deadline) {
+        int n = rows.size();
+        Batch<T> batch = new Batch<>(rows, worker.emitClaimed(rows), engine.eventsEnabled);
+        for (int i = 0; i < n; i++) {
+            PostgresProtocol.ClaimedRow row = rows.get(i);
+            Throwable injected = engine.injectedFailure(worker.topicName);
+            if (injected != null) {
+                // VardeTester.failNext: fail this execution as if the handler had thrown, without running it
+                batch.decisions[i] = Decision.retry(injected);
+                continue;
+            }
+            try {
+                T payload = row.payload() != null ? worker.codec.decode(row.payload()) : null;
+                ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(engine, row, worker.topicName, payload, deadline, true);
+                final int index = i;
+                batch.threads[i] = worker.handlerThreads.newThread(() -> run(batch, index, handle, deadline));
+                batch.handles[i] = handle;
+                engine.activeTasks.put(row.taskId(), handle);
+            } catch (Throwable t) {
+                if (EngineSupport.isFatalError(t)) {
+                    throw (Error) t;
+                }
+                batch.decisions[i] = Decision.deadLetter(t);
+            }
+        }
+        batch.deadlineGuard = worker.armDeadline(deadline, batch.handles);
         return batch;
     }
 

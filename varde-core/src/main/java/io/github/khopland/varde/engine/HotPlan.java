@@ -26,9 +26,12 @@ import java.util.stream.Collectors;
  *       5 s and stalled claims for a minute at a time, until the next vacuum.</li>
  * </ul>
  *
- * <p>JIT is off because Postgres decides on it by estimated cost. The generic plan cannot see the {@code LIMIT}, so
- * with a backlog on one {@code SINGULAR} key it looks expensive, and every execution spent 20-35 ms compiling a
- * statement that then ran in under a millisecond.
+ * <p>JIT is off because Postgres turns it on by estimated cost, not by how long a statement takes, and compiles again
+ * on every execution. When nearly all ready tasks share one {@code SINGULAR} key, the statistics hold a single
+ * identifier, so the planner expects the check for keys that are already running to rule out every row. It then
+ * prices a claim as a read of the shard's whole backlog, although the claim stops after a few rows. With 100k such
+ * tasks that estimate was four times the default {@code jit_above_cost}, and each claim spent 20-35 ms compiling for
+ * well under a millisecond of work. Pinned statements touch few rows, so they have nothing to gain from JIT.
  *
  * <p>The settings travel in the same pipeline as the statement, so pinning costs no round trip. They are made with
  * {@code set_config(..., true)}, local to the transaction, so they never reach a pooled connection:

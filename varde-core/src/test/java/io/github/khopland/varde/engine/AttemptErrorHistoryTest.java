@@ -18,10 +18,11 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.AttemptError;
 import io.github.khopland.varde.VardeAdmin.AttemptKind;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -58,12 +59,12 @@ class AttemptErrorHistoryTest {
         }
     }
 
-    private static <T> Varde engine(String node, TopicRef<T> topic, TopicOptions options, TaskHandler<T> handler) {
+    private static Varde engine(String node, String topic, TopicOptions options, TaskHandler<String> handler) {
         return Varde.builder(ds)
             .nodeName(node)
             .migrateSchema(false)
             .listenNotifications(false)
-            .topic(topic, options, handler)
+            .internalTopic(InternalTopic.of(topic, String.class, options, handler))
             .build();
     }
 
@@ -76,11 +77,11 @@ class AttemptErrorHistoryTest {
 
     @Test
     void everyFailedAttemptIsRecordedNewestFirstAndSurvivesTheDeadLetter() {
-        TopicRef<String> topic = TopicRef.of("ae-history", String.class);
+        String topic = "ae-history";
         TaskHandler<String> failing = t -> Decision.retry(new IllegalStateException("boom-" + t.failures()));
         try (Varde varde = engine("ae-history-node", topic, fastRetries(3), failing)) {
             varde.start();
-            long id = varde.push(TaskDraft.of(topic, "k", "x")).taskId();
+            long id = varde.push(TaskDraft.ofInternal(topic, TypeRef.of(String.class), "k", "x")).taskId();
             await(() -> !varde.admin().deadLetters(topic, 5).isEmpty());
 
             List<AttemptError> history = varde.admin().attemptErrors(id);
@@ -95,14 +96,14 @@ class AttemptErrorHistoryTest {
 
     @Test
     void successWritesNoHistoryAndDirectDeadLetterIsLabelled() {
-        TopicRef<String> topic = TopicRef.of("ae-kinds", String.class);
+        String topic = "ae-kinds";
         TaskHandler<String> handler = t -> t.identifier().equals("ok")
             ? Decision.success()
             : Decision.deadLetter(new IllegalArgumentException("poison"));
         try (Varde varde = engine("ae-kinds-node", topic, fastRetries(5), handler)) {
             varde.start();
-            long ok = varde.push(TaskDraft.of(topic, "ok", "x")).taskId();
-            long bad = varde.push(TaskDraft.of(topic, "bad", "x")).taskId();
+            long ok = varde.push(TaskDraft.ofInternal(topic, TypeRef.of(String.class), "ok", "x")).taskId();
+            long bad = varde.push(TaskDraft.ofInternal(topic, TypeRef.of(String.class), "bad", "x")).taskId();
             await(() -> !varde.admin().deadLetters(topic, 5).isEmpty() && varde.admin().find(ok).isEmpty());
 
             assertThat(varde.admin().attemptErrors(ok)).isEmpty();
@@ -117,14 +118,14 @@ class AttemptErrorHistoryTest {
 
     @Test
     void historyIsCappedAtTheLatestTwentyAttempts() {
-        TopicRef<String> topic = TopicRef.of("ae-cap", String.class);
+        String topic = "ae-cap";
         AtomicInteger runs = new AtomicInteger();
         TaskHandler<String> handler = t -> runs.incrementAndGet() <= 25
             ? Decision.retryUncounted(Duration.ZERO, new IllegalStateException("flaky-" + runs.get()))
             : Decision.success();
         try (Varde varde = engine("ae-cap-node", topic, fastRetries(5), handler)) {
             varde.start();
-            long id = varde.push(TaskDraft.of(topic, "k", "x")).taskId();
+            long id = varde.push(TaskDraft.ofInternal(topic, TypeRef.of(String.class), "k", "x")).taskId();
             await(() -> runs.get() > 25 && varde.admin().find(id).isEmpty());
 
             List<AttemptError> history = varde.admin().attemptErrors(id);
@@ -137,7 +138,7 @@ class AttemptErrorHistoryTest {
 
     @Test
     void pruneKeepsDeadLetteredHistoryAndDropsOldHistoryOfFinishedTasks() throws Exception {
-        TopicRef<String> topic = TopicRef.of("ae-prune", String.class);
+        String topic = "ae-prune";
         AtomicInteger runs = new AtomicInteger();
         TaskHandler<String> handler = t -> {
             if (t.identifier().equals("dead")) {
@@ -147,8 +148,8 @@ class AttemptErrorHistoryTest {
         };
         try (Varde varde = engine("ae-prune-node", topic, fastRetries(5), handler)) {
             varde.start();
-            long finished = varde.push(TaskDraft.of(topic, "fine", "x")).taskId();
-            long dead = varde.push(TaskDraft.of(topic, "dead", "x")).taskId();
+            long finished = varde.push(TaskDraft.ofInternal(topic, TypeRef.of(String.class), "fine", "x")).taskId();
+            long dead = varde.push(TaskDraft.ofInternal(topic, TypeRef.of(String.class), "dead", "x")).taskId();
             await(() -> !varde.admin().deadLetters(topic, 5).isEmpty() && varde.admin().find(finished).isEmpty());
             assertThat(varde.admin().attemptErrors(finished)).hasSize(1);
 
@@ -169,8 +170,8 @@ class AttemptErrorHistoryTest {
         try (Varde admin = Varde.builder(ds).migrateSchema(false)
             .listenNotifications(false).processingEnabled(false).build()) {
             admin.start();
-            assertThat(admin.admin().deleteTopic(topic.name())).isPresent();
-            assertThat(countRows(topic.name())).isZero();
+            assertThat(admin.admin().deleteTopic(topic)).isPresent();
+            assertThat(countRows(topic)).isZero();
         }
     }
 

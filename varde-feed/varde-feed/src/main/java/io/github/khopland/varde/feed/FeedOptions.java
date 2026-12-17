@@ -54,6 +54,15 @@ public record FeedOptions(
         return new Builder();
     }
 
+    public Builder toBuilder() {
+        return new Builder()
+            .pageSize(pageSize)
+            .pollInterval(pollInterval)
+            .concurrency(concurrency)
+            .poisonPolicy(poisonPolicy)
+            .startPaused(startPaused);
+    }
+
     public FeedOptions withPageSize(int pageSize) {
         return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused);
     }

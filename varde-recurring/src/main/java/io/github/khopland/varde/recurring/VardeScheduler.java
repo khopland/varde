@@ -125,7 +125,7 @@ public final class VardeScheduler implements AutoCloseable {
     /** Registers or updates a recurring schedule in {@code varde.schedule}, preserving headers (H-E). */
     public <T> void register(RecurringSchedule<T> schedule) {
         Objects.requireNonNull(schedule, "schedule");
-        PayloadCodec<T> codec = resolveCodec(schedule.topic().payloadType());
+        PayloadCodec<T> codec = resolveCodec(schedule.payloadType());
         byte[] payloadBytes = schedule.payload() != null ? codec.encode(schedule.payload()) : null;
         String headersJson = encodeHeadersJson(schedule.headers());
 
@@ -159,7 +159,7 @@ public final class VardeScheduler implements AutoCloseable {
                         updated_at   = EXCLUDED.updated_at
                     """)) {
                     ps.setString(1, schedule.name());
-                    ps.setString(2, schedule.topic().name());
+                    ps.setString(2, schedule.topicName());
                     ps.setString(3, schedule.identifier());
                     ps.setString(4, schedule.cron() != null ? schedule.cron().expression() : null);
                     if (schedule.interval() != null) {

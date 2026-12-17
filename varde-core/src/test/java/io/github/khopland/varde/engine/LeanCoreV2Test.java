@@ -21,10 +21,13 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
 
@@ -141,31 +144,44 @@ class LeanCoreV2Test {
         }
     }
 
+    @VardeName("plain-outcome-purge")
+    interface PlainOutcomePurge extends TopicSpec<String> {}
+    @VardeName("sync-off-inherited")
+    interface SyncOffInherited extends TopicSpec<String> {}
+    @VardeName("sync-on-override")
+    interface SyncOnOverride extends TopicSpec<String> {}
+
     @Test
     void plainTaskOutcomePurgeDeletesExpiredRowsPerOutcomeWithoutPartitions() throws Exception {
-        TopicRef<String> topic = TopicRef.of("plain-outcome-purge", String.class);
         AtomicReference<Duration> clockOffset = new AtomicReference<>(Duration.ZERO);
         CountDownLatch handled = new CountDownLatch(2);
+
+        class PurgeHandler implements PlainOutcomePurge, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.pollInterval(Duration.ofMillis(20))
+                    .retention(Retention.defaults()
+                        .withSucceeded(Duration.ofDays(1))
+                        .withFiltered(Duration.ofDays(5)));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
+                handled.countDown();
+                return task.identifier().equals("ok") ? Decision.success() : Decision.filtered("skip");
+            }
+        }
 
         Varde engine = Varde.builder(ds)
             .migrateSchema(false)
             .listenNotifications(false)
             .clockOffsetSupplier(clockOffset::get)
-            .topic(topic, TopicOptions.builder()
-                .pollInterval(Duration.ofMillis(20))
-                .retention(Retention.defaults()
-                    .withSucceeded(Duration.ofDays(1))
-                    .withFiltered(Duration.ofDays(5)))
-                .build(), task -> {
-                handled.countDown();
-                return task.identifier().equals("ok") ? Decision.success() : Decision.filtered("skip");
-            })
+            .handler(new PurgeHandler())
             .build();
         VardeEngine vardeEngine = (VardeEngine) engine;
         engine.start();
         try {
-            long okId = engine.push(TaskDraft.of(topic, "ok", "v1")).taskId();
-            long fltId = engine.push(TaskDraft.of(topic, "flt", "v2")).taskId();
+            long okId = engine.push(TaskDraft.of(PlainOutcomePurge.class, "ok", "v1")).taskId();
+            long fltId = engine.push(TaskDraft.of(PlainOutcomePurge.class, "flt", "v2")).taskId();
             assertThat(handled.await(5, TimeUnit.SECONDS)).isTrue();
             awaitTrue(() -> outcomeExists(okId) && outcomeExists(fltId));
 
@@ -263,33 +279,28 @@ class LeanCoreV2Test {
 
         try (HikariDataSource singlePool = new HikariDataSource(singleCfg)) {
             DataSource recording = recordingDataSource(singlePool, executedSql);
-            TopicRef<String> asyncTopic = TopicRef.of("sync-off-inherited", String.class);
-            TopicRef<String> syncOverride = TopicRef.of("sync-on-override", String.class);
 
             CountDownLatch done = new CountDownLatch(2);
+            class AsyncHandler implements SyncOffInherited, TopicHandler<String> {
+                @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
+                @Override public Decision handle(Task<String> task) { done.countDown(); return Decision.success(); }
+            }
+            class SyncOverrideHandler implements SyncOnOverride, TopicHandler<String> {
+                @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)).synchronousCommit(true); }
+                @Override public Decision handle(Task<String> task) { done.countDown(); return Decision.success(); }
+            }
             Varde engine = Varde.builder(recording)
                 .migrateSchema(false)
                 .listenNotifications(false)
                 .synchronousCommit(false)
-                .topic(asyncTopic, TopicOptions.builder()
-                    .pollInterval(Duration.ofMillis(20))
-                    .build(), _ -> {
-                    done.countDown();
-                    return Decision.success();
-                })
-                .topic(syncOverride, TopicOptions.builder()
-                    .pollInterval(Duration.ofMillis(20))
-                    .synchronousCommit(true)
-                    .build(), _ -> {
-                    done.countDown();
-                    return Decision.success();
-                })
+                .handler(new AsyncHandler())
+                .handler(new SyncOverrideHandler())
                 .build();
             engine.start();
             try {
                 // 1) Engine-wide synchronousCommit(false): autocommit push prepends set_config('synchronous_commit', 'off', true)
                 executedSql.clear();
-                engine.push(TaskDraft.of(asyncTopic, "a-1", "v1"));
+                engine.push(TaskDraft.of(SyncOffInherited.class, "a-1", "v1"));
                 assertThat(executedSql).anyMatch(sql -> sql.contains("set_config('synchronous_commit', 'off', true)"));
 
                 // Pooled connection must NOT retain synchronous_commit = off after the async push!
@@ -297,7 +308,7 @@ class LeanCoreV2Test {
 
                 // 2) Per-topic synchronousCommit(true) override: push must NOT apply synchronous_commit = off
                 executedSql.clear();
-                engine.push(TaskDraft.of(syncOverride, "s-1", "v2"));
+                engine.push(TaskDraft.of(SyncOnOverride.class, "s-1", "v2"));
                 assertThat(executedSql)
                     .filteredOn(sql -> sql.contains("INSERT INTO varde.run_queue"))
                     .isNotEmpty()
@@ -312,7 +323,7 @@ class LeanCoreV2Test {
                 try (Connection callerConn = recording.getConnection()) {
                     callerConn.setAutoCommit(false);
                     try {
-                        engine.on(callerConn).push(TaskDraft.of(asyncTopic, "caller-1", "v3"));
+                        engine.on(callerConn).push(TaskDraft.of(SyncOffInherited.class, "caller-1", "v3"));
                         try (Statement st = callerConn.createStatement();
                              ResultSet rs = st.executeQuery("SELECT current_setting('synchronous_commit')")) {
                             assertThat(rs.next()).isTrue();

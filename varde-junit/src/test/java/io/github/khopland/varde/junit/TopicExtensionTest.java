@@ -17,20 +17,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.InternalTopicRegistrar;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -48,11 +55,41 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class TopicExtensionTest {
 
+    @VardeName("ext-life-work")
+    interface ExtLifeWorkTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-life-producer")
+    interface ExtLifeProducerTopic extends TopicSpec<String> {}
+
+    @VardeName("ext-rate-limited")
+    interface ExtRateLimitedTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-rate-ungated")
+    interface ExtRateUngatedTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-cb-payments")
+    interface ExtCbPaymentsTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-gate-compose")
+    interface ExtGateComposeTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-int-single")
+    interface ExtIntSingleTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-int-batch")
+    interface ExtIntBatchTopic extends BatchTopicHandler<String> {}
+
+    @VardeName("ext-health")
+    interface ExtHealthTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-fanin-branch")
+    interface ExtFaninBranchTopic extends TopicHandler<String> {}
+
+    @VardeName("ext-fanin-join")
+    interface ExtFaninJoinTopic extends TopicHandler<String> {}
+
     @Test
     void lifecycleRunsInOrderDrainsBeforeCloseAndUnwindsOnStartupFailure() throws Exception {
-        TopicRef<String> work = TopicRef.of("ext-life-work", String.class);
-        TopicRef<String> producerOnly = TopicRef.of("ext-life-producer", String.class);
-
         List<String> events = new CopyOnWriteArrayList<>();
         CountDownLatch handlerEntered = new CountDownLatch(1);
         CountDownLatch releaseHandler = new CountDownLatch(1);
@@ -100,13 +137,21 @@ class TopicExtensionTest {
                 .shutdownDrainTimeout(Duration.ofSeconds(5))
                 .extension(ext1)
                 .extension(ext2)
-                .producerTopic(producerOnly)
-                .topic(work, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), _ -> {
-                    events.add("handler:enter");
-                    handlerEntered.countDown();
-                    releaseHandler.await(5, TimeUnit.SECONDS);
-                    events.add("handler:exit");
-                    return Decision.success();
+                .producerTopic(ExtLifeProducerTopic.class)
+                .handler(new ExtLifeWorkTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) throws Exception {
+                        events.add("handler:enter");
+                        handlerEntered.countDown();
+                        releaseHandler.await(5, TimeUnit.SECONDS);
+                        events.add("handler:exit");
+                        return Decision.success();
+                    }
                 })
                 .build();
 
@@ -115,10 +160,10 @@ class TopicExtensionTest {
             assertThat(ctx).isNotNull();
             assertThat(ctx.dataSource()).isSameAs(db.dataSource());
             assertThat(ctx.nodeId()).isPositive();
-            assertThat(ctx.workerTopics()).containsOnlyKeys(work.name());
-            assertThat(ctx.admin().stats(work)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(ctx.workerTopics()).containsOnlyKeys(SpecResolver.topicName(ExtLifeWorkTopic.class));
+            assertThat(ctx.admin().stats(ExtLifeWorkTopic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
 
-            varde.push(TaskDraft.of(work, "k1", "v1"));
+            varde.push(TaskDraft.of(ExtLifeWorkTopic.class, "k1", "v1"));
             assertThat(handlerEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
             Thread closer = Thread.ofVirtual().start(varde::close);
@@ -171,7 +216,7 @@ class TopicExtensionTest {
                         failEvents.add("close:boom");
                     }
                 })
-                .topic(work, TopicOptions.defaults(), _ -> Decision.success())
+                .handler((ExtLifeWorkTopic) _ -> Decision.success())
                 .build();
 
             assertThatThrownBy(failing::start)
@@ -183,35 +228,87 @@ class TopicExtensionTest {
     }
 
     @Test
-    void tokenBucketRateLimiterGatesClaimsRefundsUnusedPermitsAndDrainsOnVirtualClock() {
-        TopicRef<String> limited = TopicRef.of("ext-rate-limited", String.class);
-        TopicRef<String> ungated = TopicRef.of("ext-rate-ungated", String.class);
+    void onBeforeStartRegistersInternalTopicBeforeOnStartRuns() {
+        List<String> order = new CopyOnWriteArrayList<>();
+        List<String> handled = new CopyOnWriteArrayList<>();
+        String driverTopic = "ext-driver-topic";
 
-        TokenBucketExtension rateLimiter = new TokenBucketExtension(limited.name(), 2, Duration.ofSeconds(10));
+        TopicExtension driverExt = new TopicExtension() {
+            @Override
+            public String name() {
+                return "driver-ext";
+            }
+
+            @Override
+            public void onBeforeStart(InternalTopicRegistrar registrar) {
+                order.add("beforeStart");
+                registrar.register(InternalTopic.of(
+                    driverTopic,
+                    String.class,
+                    TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(),
+                    task -> {
+                        handled.add(task.identifier() + "=" + task.payload());
+                        return Decision.success();
+                    }
+                ));
+            }
+
+            @Override
+            public void onStart(ExtensionContext context) {
+                order.add("start:" + context.workerTopics().containsKey(driverTopic));
+            }
+        };
+
+        try (Harness h = Harness.start(b -> b.extension(driverExt))) {
+            assertThat(order).containsExactly("beforeStart", "start:true");
+            h.varde().push(TaskDraft.ofInternal(driverTopic, TypeRef.of(String.class), "d-1", "hello"));
+            h.tester().drain(driverTopic, Duration.ofSeconds(10));
+            assertThat(handled).containsExactly("d-1=hello");
+        }
+    }
+
+    @Test
+    void tokenBucketRateLimiterGatesClaimsRefundsUnusedPermitsAndDrainsOnVirtualClock() {
+        TokenBucketExtension rateLimiter = new TokenBucketExtension(
+            SpecResolver.topicName(ExtRateLimitedTopic.class), 2, Duration.ofSeconds(10));
         List<String> handled = new CopyOnWriteArrayList<>();
         List<String> ungatedHandled = new CopyOnWriteArrayList<>();
 
         try (Harness h = Harness.start(b -> b
             .extension(rateLimiter)
-            .topic(limited, TopicOptions.builder()
-                .concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20)).build(), task -> {
+            .handler(new ExtRateLimitedTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
                     handled.add(task.identifier());
                     return Decision.success();
-                })
-            .topic(ungated, TopicOptions.builder()
-                .concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20)).build(), task -> {
+                }
+            })
+            .handler(new ExtRateUngatedTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
                     ungatedHandled.add(task.identifier());
                     return Decision.success();
-                }))) {
+                }
+            }))) {
 
             // Push 5 tasks: bucket capacity 2 / 10s -> batches of <= 2, last batch claims 1 of 2 and refunds 1 token
             for (int i = 1; i <= 5; i++) {
-                h.varde().push(TaskDraft.of(limited, "t-" + i, "p-" + i));
+                h.varde().push(TaskDraft.of(ExtRateLimitedTopic.class, "t-" + i, "p-" + i));
             }
-            h.varde().push(TaskDraft.of(ungated, "u-1", "fast"));
+            h.varde().push(TaskDraft.of(ExtRateUngatedTopic.class, "u-1", "fast"));
 
             long t0 = System.nanoTime();
-            VardeAdmin.TopicStats stats = h.tester().drain(limited, Duration.ofSeconds(10));
+            VardeAdmin.TopicStats stats = h.tester().drain(ExtRateLimitedTopic.class, Duration.ofSeconds(10));
             h.tester().awaitIdle(Duration.ofSeconds(5));
             Duration wallElapsed = Duration.ofNanos(System.nanoTime() - t0);
 
@@ -228,42 +325,47 @@ class TopicExtensionTest {
 
     @Test
     void circuitBreakerOpensPausesClaimingProbesSingleTaskInHalfOpenAndRecovers() throws Exception {
-        TopicRef<String> payments = TopicRef.of("ext-cb-payments", String.class);
-
+        String paymentsName = SpecResolver.topicName(ExtCbPaymentsTopic.class);
         AtomicBoolean downstreamDown = new AtomicBoolean(true);
         List<String> succeeded = new CopyOnWriteArrayList<>();
 
         SimpleCircuitBreakerExtension cb = new SimpleCircuitBreakerExtension(
-            payments.name(),
+            paymentsName,
             2,
             Duration.ofSeconds(30)
         );
 
         try (Harness h = Harness.start(b -> b
             .extension(cb)
-            .topic(payments, TopicOptions.builder()
-                .concurrency(2)
-                .batchSize(1)
-                .pollInterval(Duration.ofMillis(20))
-                .retryPolicy(RetryPolicy.exponential(Duration.ofSeconds(5), Duration.ofSeconds(30))
-                    .attempts(5).withJitter(0.0))
-                .build(), task -> {
+            .handler(new ExtCbPaymentsTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(2)
+                        .batchSize(1)
+                        .pollInterval(Duration.ofMillis(20))
+                        .retryPolicy(RetryPolicy.exponential(Duration.ofSeconds(5), Duration.ofSeconds(30))
+                            .attempts(5).withJitter(0.0));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
                     if (downstreamDown.get()) {
                         return Decision.retry(new DownstreamOutageException("503 upstream"));
                     }
                     succeeded.add(task.identifier());
                     return Decision.success();
-                }))) {
+                }
+            }))) {
 
             // Push 5 tasks while downstream is down: first 2 fail -> CB trips OPEN, leaving remaining tasks ready
             for (int i = 1; i <= 5; i++) {
-                h.varde().push(TaskDraft.of(payments, "pay-" + i, "amt-" + i));
+                h.varde().push(TaskDraft.of(ExtCbPaymentsTopic.class, "pay-" + i, "amt-" + i));
             }
 
             h.tester().awaitIdle(Duration.ofSeconds(5));
 
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.OPEN);
-            VardeAdmin.TopicStats openStats = h.varde().admin().stats(payments);
+            VardeAdmin.TopicStats openStats = h.varde().admin().stats(ExtCbPaymentsTopic.class);
             // With concurrency(2) and threshold(2), up to 3 tasks may be claimed before the 2nd failure trips OPEN
             assertThat(openStats.ready()).isGreaterThanOrEqualTo(2);
             assertThat(openStats.active()).isZero();
@@ -272,12 +374,12 @@ class TopicExtensionTest {
             VardeHealth health = h.varde().health();
             assertThat(health.status()).isEqualTo(VardeHealth.Status.UP);
             assertThat(health.extensionDiagnostics())
-                .containsEntry("circuit-breaker", Map.of(payments.name(), "OPEN"));
+                .containsEntry("circuit-breaker", Map.of(paymentsName, "OPEN"));
 
             // Incoming pushes while OPEN must NOT spam beforeClaim() (gate-defer ignores normal push wake-ups)
             int checksBeforePush = cb.beforeClaimCalls();
             for (int i = 6; i <= 10; i++) {
-                h.varde().push(TaskDraft.of(payments, "pay-" + i, "amt-" + i));
+                h.varde().push(TaskDraft.of(ExtCbPaymentsTopic.class, "pay-" + i, "amt-" + i));
             }
             Thread.sleep(100);
             assertThat(cb.beforeClaimCalls()).isEqualTo(checksBeforePush);
@@ -285,7 +387,7 @@ class TopicExtensionTest {
             // Downstream recovers -> drain() advances virtual clock past 30s open window,
             // probes with 1 task in HALF_OPEN, closes circuit, wakes workers, and completes all 10 tasks
             downstreamDown.set(false);
-            VardeAdmin.TopicStats finalStats = h.tester().drain(payments, Duration.ofSeconds(10));
+            VardeAdmin.TopicStats finalStats = h.tester().drain(ExtCbPaymentsTopic.class, Duration.ofSeconds(10));
 
             assertThat(finalStats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.CLOSED);
@@ -293,14 +395,12 @@ class TopicExtensionTest {
             assertThat(cb.maxHalfOpenClaimLimit()).isEqualTo(1);
             assertThat(succeeded).hasSize(10);
             assertThat(h.varde().health().extensionDiagnostics())
-                .containsEntry("circuit-breaker", Map.of(payments.name(), "CLOSED"));
+                .containsEntry("circuit-breaker", Map.of(paymentsName, "CLOSED"));
         }
     }
 
     @Test
     void claimGateCompositionNarrowsMaxTasksAndUnwindsInReverseOnDefer() {
-        TopicRef<String> topic = TopicRef.of("ext-gate-compose", String.class);
-
         List<String> gateTrace = new CopyOnWriteArrayList<>();
         AtomicBoolean gate2ShouldDefer = new AtomicBoolean(true);
         AtomicInteger maxBatchSeenByGate2 = new AtomicInteger();
@@ -359,18 +459,25 @@ class TopicExtensionTest {
         try (Harness h = Harness.start(b -> b
             .extension(gateExt1)
             .extension(gateExt2)
-            .topic(topic, TopicOptions.builder()
-                .concurrency(10).batchSize(10).pollInterval(Duration.ofMillis(20)).build(), task -> {
+            .handler(new ExtGateComposeTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(10).batchSize(10).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
                     handled.add(task.identifier());
                     return Decision.success();
-                }))) {
+                }
+            }))) {
 
             h.varde().pushAll(List.of(
-                TaskDraft.of(topic, "a", "1"),
-                TaskDraft.of(topic, "b", "2")
+                TaskDraft.of(ExtGateComposeTopic.class, "a", "1"),
+                TaskDraft.of(ExtGateComposeTopic.class, "b", "2")
             ));
 
-            VardeAdmin.TopicStats stats = h.tester().drain(topic, Duration.ofSeconds(10));
+            VardeAdmin.TopicStats stats = h.tester().drain(ExtGateComposeTopic.class, Duration.ofSeconds(10));
             assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
             assertThat(handled).containsExactlyInAnyOrder("a", "b");
 
@@ -391,9 +498,6 @@ class TopicExtensionTest {
 
     @Test
     void taskAndBatchInterceptorsPreserveOrderRunInsideObserverScopeAndCanTransformDecisions() {
-        TopicRef<String> singleTopic = TopicRef.of("ext-int-single", String.class);
-        TopicRef<String> batchTopic = TopicRef.of("ext-int-batch", String.class);
-
         List<String> singleOrder = new CopyOnWriteArrayList<>();
         List<String> batchOrder = new CopyOnWriteArrayList<>();
         ThreadLocal<@Nullable String> activeScope = new ThreadLocal<>();
@@ -485,32 +589,47 @@ class TopicExtensionTest {
             .observer(scopeObserver)
             .extension(outer)
             .extension(inner)
-            .topic(singleTopic, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
-                int run = singleHandlerRuns.incrementAndGet();
-                singleOrder.add("handler:" + run);
-                if (run == 1) {
-                    throw new DownstreamOutageException("defer me");
+            .handler(new ExtIntSingleTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
                 }
-                failuresOnSecondRun.set(task.failures());
-                return Decision.success();
+
+                @Override
+                public Decision handle(Task<String> task) {
+                    int run = singleHandlerRuns.incrementAndGet();
+                    singleOrder.add("handler:" + run);
+                    if (run == 1) {
+                        throw new DownstreamOutageException("defer me");
+                    }
+                    failuresOnSecondRun.set(task.failures());
+                    return Decision.success();
+                }
             })
-            .topicBatch(batchTopic, TopicOptions.builder().concurrency(1).batchSize(5).pollInterval(Duration.ofMillis(20)).build(),
-                tasks -> {
-                    Map<Long, Decision> out = new java.util.LinkedHashMap<>();
+            .handler(new ExtIntBatchTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(1).batchSize(5).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Map<Long, Decision> handle(List<Task<String>> tasks) {
+                    Map<Long, Decision> out = new LinkedHashMap<>();
                     for (Task<String> t : tasks) {
                         out.put(t.id(), Decision.success());
                     }
                     return out;
-                }))) {
+                }
+            }))) {
 
-            h.varde().push(TaskDraft.of(singleTopic, "s-1", "hello"));
+            h.varde().push(TaskDraft.of(ExtIntSingleTopic.class, "s-1", "hello"));
             h.varde().pushAll(List.of(
-                TaskDraft.of(batchTopic, "keep-me", "ok"),
-                TaskDraft.of(batchTopic, "filter-me", "skip")
+                TaskDraft.of(ExtIntBatchTopic.class, "keep-me", "ok"),
+                TaskDraft.of(ExtIntBatchTopic.class, "filter-me", "skip")
             ));
 
-            h.tester().drain(singleTopic, Duration.ofSeconds(10));
-            h.tester().drain(batchTopic, Duration.ofSeconds(10));
+            h.tester().drain(ExtIntSingleTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(ExtIntBatchTopic.class, Duration.ofSeconds(10));
 
             assertThat(scopeSeenInInterceptor.get()).isEqualTo("trace-42");
             assertThat(failuresOnSecondRun.get()).isZero();
@@ -520,7 +639,7 @@ class TopicExtensionTest {
             );
 
             assertThat(batchOrder).containsExactly("outer:before:2", "inner:before", "inner:after", "outer:after");
-            List<VardeAdmin.CompletedTask> outcomes = h.varde().admin().recentOutcomes(batchTopic, 10);
+            List<VardeAdmin.CompletedTask> outcomes = h.varde().admin().recentOutcomes(ExtIntBatchTopic.class, 10);
             assertThat(outcomes).anySatisfy(o -> {
                 assertThat(o.identifier()).isEqualTo("filter-me");
                 assertThat(o.outcome()).isEqualTo(VardeAdmin.Outcome.FILTERED);
@@ -535,8 +654,6 @@ class TopicExtensionTest {
 
     @Test
     void healthDiagnosticsAreInformationalAndTolerateFaultyExtensions() {
-        TopicRef<String> topic = TopicRef.of("ext-health", String.class);
-
         try (Harness h = Harness.start(b -> b
             .extension(new TopicExtension() {
                 @Override
@@ -560,7 +677,7 @@ class TopicExtensionTest {
                     throw new RuntimeException("diagnostics exploded");
                 }
             })
-            .topic(topic, TopicOptions.defaults(), _ -> Decision.success()))) {
+            .handler((ExtHealthTopic) _ -> Decision.success()))) {
 
             VardeHealth health = h.varde().health();
             assertThat(health.status()).isEqualTo(VardeHealth.Status.UP);
@@ -572,36 +689,47 @@ class TopicExtensionTest {
 
     @Test
     void pushInsideOnCommitEnablesAtomicFanInAndSurvivesRollbackAndRedelivery() throws Exception {
-        TopicRef<String> branch = TopicRef.of("ext-fanin-branch", String.class);
-        TopicRef<String> join = TopicRef.of("ext-fanin-join", String.class);
-
         List<String> joinedPayloads = new CopyOnWriteArrayList<>();
         AtomicReference<@Nullable Long> joinParentId = new AtomicReference<>();
         AtomicReference<@Nullable Long> joinRootId = new AtomicReference<>();
 
         try (Harness h = Harness.start(b -> b
-            .topic(branch, TopicOptions.builder()
-                .concurrency(3).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
+            .handler(new ExtFaninBranchTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(3).batchSize(1).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
                     task.onCommit(conn -> {
                         try (PreparedStatement ps = conn.prepareStatement(
                             "UPDATE public.fanin_barrier SET remaining = remaining - 1 WHERE flow_id = ? RETURNING remaining")) {
                             ps.setString(1, task.payload());
                             try (ResultSet rs = ps.executeQuery()) {
                                 if (rs.next() && rs.getInt(1) == 0) {
-                                    task.push(join, task.payload(), "joined:" + task.payload());
+                                    task.push(ExtFaninJoinTopic.class, task.payload(), "joined:" + task.payload());
                                 }
                             }
                         }
                     });
                     return Decision.success();
-                })
-            .topic(join, TopicOptions.builder()
-                .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
+                }
+            })
+            .handler(new ExtFaninJoinTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
                     joinedPayloads.add(task.payload());
                     joinParentId.set(task.parentId());
                     joinRootId.set(task.rootId());
                     return Decision.success();
-                }))) {
+                }
+            }))) {
 
             try (var conn = h.dataSource().getConnection(); Statement st = conn.createStatement()) {
                 st.execute("CREATE TABLE public.fanin_barrier (flow_id text PRIMARY KEY, remaining int NOT NULL)");
@@ -609,21 +737,21 @@ class TopicExtensionTest {
             }
 
             // Simulate pre-commit crash on every branch's first completion to verify rollback-safe hook pushes
-            h.tester().deliverTwice(branch);
+            h.tester().deliverTwice(ExtFaninBranchTopic.class);
 
             h.varde().pushAll(List.of(
-                TaskDraft.of(branch, "b-1", "flow-1"),
-                TaskDraft.of(branch, "b-2", "flow-1"),
-                TaskDraft.of(branch, "b-3", "flow-1")
+                TaskDraft.of(ExtFaninBranchTopic.class, "b-1", "flow-1"),
+                TaskDraft.of(ExtFaninBranchTopic.class, "b-2", "flow-1"),
+                TaskDraft.of(ExtFaninBranchTopic.class, "b-3", "flow-1")
             ));
 
-            h.tester().drain(branch, Duration.ofSeconds(10));
-            h.tester().drain(join, Duration.ofSeconds(10));
+            h.tester().drain(ExtFaninBranchTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(ExtFaninJoinTopic.class, Duration.ofSeconds(10));
 
             assertThat(joinedPayloads).containsExactly("joined:flow-1");
             assertThat(joinParentId.get()).isNotNull();
             assertThat(joinRootId.get()).isEqualTo(joinParentId.get());
-            h.tester().assertPushed(join, 1);
+            h.tester().assertPushed(ExtFaninJoinTopic.class, 1);
 
             try (var conn = h.dataSource().getConnection();
                  PreparedStatement ps = conn.prepareStatement("SELECT remaining FROM public.fanin_barrier WHERE flow_id = 'flow-1'");

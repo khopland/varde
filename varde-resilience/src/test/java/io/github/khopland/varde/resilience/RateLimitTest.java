@@ -8,17 +8,20 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.junit.ExtensionHarness;
 import io.github.khopland.varde.junit.VardeExtension;
-import io.github.khopland.varde.resilience.RateLimit;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -28,6 +31,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RateLimitTest {
+
+    @VardeName("emails")
+    interface EmailsTopic extends TopicSpec<String> {}
+
+    @VardeName("rl-emails")
+    interface RlEmailsTopic extends TopicSpec<String> {}
+
+    @VardeName("rl-db-override")
+    interface RlDbOverrideTopic extends TopicSpec<String> {}
+
+    @VardeName("rl-across")
+    interface RlAcrossTopic extends TopicSpec<String> {}
+
+    @VardeName("rl-other")
+    interface RlOtherTopic extends TopicSpec<String> {}
 
     @Test
     void grantsUpToTheTokensThenDefersUntilTheNextOneIsDue() {
@@ -189,8 +207,7 @@ class RateLimitTest {
 
     @Test
     void topicsLimitsWhereItApplies() {
-        TopicRef<String> emails = TopicRef.of("emails", String.class);
-        RateLimit limit = RateLimit.builder(1, Duration.ofSeconds(1)).topics(emails).build();
+        RateLimit limit = RateLimit.builder(1, Duration.ofSeconds(1)).topics(EmailsTopic.class).build();
         try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").topic("sms").start()) {
             assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(1);
             assertThat(h.claim("sms", 10, 10).claimed()).isEqualTo(10);
@@ -279,10 +296,22 @@ class RateLimitTest {
     @Nested
     class OnTheEngine {
 
-        private final TopicRef<String> emails = TopicRef.of("rl-emails", String.class);
         private final List<Instant> sentAt = new CopyOnWriteArrayList<>();
-        private final RateLimit limit = RateLimit.builder(2, Duration.ofSeconds(10)).topics(emails).build();
+        private final RateLimit limit = RateLimit.builder(2, Duration.ofSeconds(10)).topics(RlEmailsTopic.class).build();
         private volatile InstantSource engineClock;
+
+        private final class RlEmailsHandler implements RlEmailsTopic, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20));
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                sentAt.add(engineClock.instant());
+                return Decision.success();
+            }
+        }
 
         @RegisterExtension
         final VardeExtension ext = VardeExtension.create().configure(b -> b
@@ -298,19 +327,15 @@ class RateLimitTest {
                 }
             })
             .extension(limit)
-            .topic(emails, TopicOptions.builder().concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20)).build(),
-                task -> {
-                    sentAt.add(engineClock.instant());
-                    return Decision.success();
-                }));
+            .handler(new RlEmailsHandler()));
 
         @Test
         void startsNoMoreThanTheRateAllows() {
             for (int i = 0; i < 6; i++) {
-                ext.varde().push(TaskDraft.of(emails, "e" + i, "x"));
+                ext.varde().push(TaskDraft.of(RlEmailsTopic.class, "e" + i, "x"));
             }
 
-            VardeAdmin.TopicStats stats = ext.tester().drain(emails, Duration.ofSeconds(20));
+            VardeAdmin.TopicStats stats = ext.tester().drain(RlEmailsTopic.class, Duration.ofSeconds(20));
 
             assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
             assertThat(sentAt).hasSize(6);
@@ -323,55 +348,84 @@ class RateLimitTest {
     @Nested
     class DatabaseOverridesOnTheEngine {
 
-        private final TopicRef<String> emails = TopicRef.of("rl-db-override", String.class);
         private final RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1))
-            .topics(emails)
+            .topics(RlDbOverrideTopic.class)
             .syncFromDatabase(Duration.ofMillis(50))
             .build();
+
+        private static final class RlDbOverrideHandler implements RlDbOverrideTopic, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.pollInterval(Duration.ofMillis(20));
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                return Decision.success();
+            }
+        }
 
         @RegisterExtension
         final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
             .extension(limit)
-            .topic(emails, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), _ -> Decision.success()));
+            .handler(new RlDbOverrideHandler()));
 
         @Test
         void persistsAndSyncsLiveOverridesFromPostgres() {
             VardeAdmin admin = ext.varde().admin();
+            String topicName = SpecResolver.topicName(RlDbOverrideTopic.class);
             assertThat(admin.rateLimits()).isEmpty();
-            assertThat(limit.hasOverride(emails.name())).isFalse();
+            assertThat(limit.hasOverride(topicName)).isFalse();
 
-            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(emails, 5, Duration.ofSeconds(2), 3);
-            assertThat(saved.topic()).isEqualTo(emails.name());
+            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(RlDbOverrideTopic.class, 5, Duration.ofSeconds(2), 3);
+            assertThat(saved.topic()).isEqualTo(topicName);
             assertThat(saved.permits()).isEqualTo(5);
             assertThat(saved.per()).isEqualTo(Duration.ofSeconds(2));
             assertThat(saved.burst()).isEqualTo(3);
             assertThat(admin.rateLimits()).containsExactly(saved);
 
             limit.refreshOverrides();
-            assertThat(limit.hasOverride(emails.name())).isTrue();
-            assertThat(limit.available(emails.name())).isEqualTo(3);
+            assertThat(limit.hasOverride(topicName)).isTrue();
+            assertThat(limit.available(topicName)).isEqualTo(3);
 
-            assertThat(admin.clearRateLimit(emails)).isTrue();
-            assertThat(admin.clearRateLimit(emails)).isFalse();
+            assertThat(admin.clearRateLimit(RlDbOverrideTopic.class)).isTrue();
+            assertThat(admin.clearRateLimit(RlDbOverrideTopic.class)).isFalse();
             assertThat(admin.rateLimits()).isEmpty();
 
             limit.refreshOverrides();
-            assertThat(limit.hasOverride(emails.name())).isFalse();
+            assertThat(limit.hasOverride(topicName)).isFalse();
         }
     }
 
     @Nested
     class AcrossNodesOnTheEngine {
 
-        private final TopicRef<String> emails = TopicRef.of("rl-across", String.class);
-        private final TopicRef<String> other = TopicRef.of("rl-other", String.class);
-        private final RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).topics(emails)
+        private final RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).topics(RlAcrossTopic.class)
             .acrossNodes(Duration.ofMillis(50)).build();
+
+        private static final class RlAcrossHandler implements RlAcrossTopic, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.pollInterval(Duration.ofMillis(20));
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                return Decision.success();
+            }
+        }
+
+        private static final class RlOtherHandler implements RlOtherTopic, TopicHandler<String> {
+            @Override
+            public Decision handle(Task<String> task) {
+                return Decision.success();
+            }
+        }
 
         @RegisterExtension
         final VardeExtension ext = VardeExtension.create().configure(b -> b
             .extension(limit)
-            .topic(emails, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(), _ -> Decision.success()));
+            .handler(new RlAcrossHandler()));
 
         @Test
         void countsTheProcessingNodesRegisteredInPostgres() throws Exception {
@@ -382,7 +436,7 @@ class RateLimitTest {
                 .processingEnabled(false).build()) {
                 pushOnly.start();
                 Varde second = Varde.builder(ext.dataSource()).nodeName("second").migrateSchema(false)
-                    .topic(other, TopicOptions.builder().build(), _ -> Decision.success()).build();
+                    .handler(new RlOtherHandler()).build();
                 second.start();
                 try {
                     awaitLiveNodes(2);

@@ -111,12 +111,23 @@ public final class BatchContextRegistration<C extends BatchContext> {
             return this;
         }
 
-        /** Restricts this context to the given topics (default: all worker topics). */
-        public Builder<C> topics(TopicRef<?>... topics) {
+        /** Restricts this context to the given topic specs (default: all worker topics). */
+        @SafeVarargs
+        public final Builder<C> topics(Class<? extends TopicSpec<?>>... topics) {
             Objects.requireNonNull(topics, "topics");
             Set<String> names = new HashSet<>();
-            for (TopicRef<?> topic : topics) {
-                names.add(Objects.requireNonNull(topic, "topic").name());
+            for (Class<? extends TopicSpec<?>> topic : topics) {
+                names.add(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+            }
+            return appliesTo((topic, options) -> names.contains(topic));
+        }
+
+        /** Restricts this context to the given topic names (default: all worker topics). */
+        public Builder<C> topicNames(String... topicNames) {
+            Objects.requireNonNull(topicNames, "topicNames");
+            Set<String> names = new HashSet<>();
+            for (String topicName : topicNames) {
+                names.add(Objects.requireNonNull(topicName, "topicName"));
             }
             return appliesTo((topic, options) -> names.contains(topic));
         }

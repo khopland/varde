@@ -2,10 +2,7 @@ package io.github.khopland.varde.junit;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -20,11 +17,11 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicFamily;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -36,15 +33,15 @@ import org.jspecify.annotations.Nullable;
  *
  * <ul>
  *   <li>{@link #awaitIdle()} waits until no unheld topic has ready or active work in flight.</li>
- *   <li>{@link #drain(TopicRef)} loops {@code awaitIdle} and advances the simulated DB clock past
+ *   <li>{@link #drain(Class)} loops {@code awaitIdle} and advances the simulated DB clock past
  *       delays and retry backoffs until nothing runnable remains on the topic.</li>
- *   <li>{@link #claimOnly(TopicRef)} and {@link #drainOnly(TopicRef)} hold back all other topics
+ *   <li>{@link #claimOnly(Class)} and {@link #drainOnly(Class)} hold back all other topics
  *       in memory so tests can verify one hop of a multi-topic pipeline in isolation.</li>
- *   <li>{@link #deliverTwice(TopicRef)} simulates a pre-commit crash (rolling back completion,
+ *   <li>{@link #deliverTwice(Class)} simulates a pre-commit crash (rolling back completion,
  *       {@code CommitHook}s, and staged pushes) to prove idempotency under at-least-once delivery.</li>
- *   <li>{@link #pushed(TopicRef)}, {@link #assertPushed(TopicRef, int)}, and
- *       {@link #assertNothingPushed(TopicRef)} assert on committed pushes (direct and staged).</li>
- *   <li>{@link #step(TopicRef)} runs exactly one claimed batch; {@link #failNext} fails the next
+ *   <li>{@link #pushed(Class)}, {@link #assertPushed(Class, int)}, and
+ *       {@link #assertNothingPushed(Class)} assert on committed pushes (direct and staged).</li>
+ *   <li>{@link #step(Class)} runs exactly one claimed batch; {@link #failNext} fails the next
  *       executions without touching the handler.</li>
  *   <li>{@link #assertSucceeded}, {@link #assertDeadLettered}, {@link #assertFiltered},
  *       {@link #assertNoDeadLetters()} and {@link #lineage(long)} assert on where tasks ended up.</li>
@@ -61,7 +58,7 @@ public final class VardeTester {
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
     /** One committed push captured by {@link VardeTester}. */
-    public record CapturedPush<T>(TopicRef<T> topic, TaskDraft<T> draft, PushResult result) {}
+    public record CapturedPush<T>(String topicName, TaskDraft<T> draft, PushResult result) {}
 
     private final List<VardeEngine> engines;
     private final @Nullable Consumer<Duration> clockAdvancer;
@@ -120,10 +117,14 @@ public final class VardeTester {
         return new VardeTester(concrete, clockAdvancer, clockResetter);
     }
 
+    private static String topicName(Class<? extends TopicSpec<?>> topic) {
+        return SpecResolver.topicName(Objects.requireNonNull(topic, "topic"));
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void capture(TopicRef<?> topic, List<? extends TaskDraft<?>> drafts, List<PushResult> results) {
+    private void capture(String topicName, List<? extends TaskDraft<?>> drafts, List<PushResult> results) {
         for (int i = 0; i < drafts.size(); i++) {
-            captured.add(new CapturedPush(topic, drafts.get(i), results.get(i)));
+            captured.add(new CapturedPush(topicName, drafts.get(i), results.get(i)));
         }
     }
 
@@ -153,42 +154,66 @@ public final class VardeTester {
         awaitIdleInternal(null, timeout);
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Draining & isolation
+    // ---------------------------------------------------------------------------------------------
+
     /**
      * Runs until nothing runnable remains on {@code topic}, advancing the simulated DB clock past
      * delays and retry backoffs when attached to {@link VardeExtension}. Dead letters and paused
      * topics stay as they are.
      */
-    public VardeAdmin.TopicStats drain(TopicRef<?> topic) {
-        return drain(topic, DEFAULT_TIMEOUT);
+    public VardeAdmin.TopicStats drain(Class<? extends TopicSpec<?>> topic) {
+        return drain(topicName(topic), DEFAULT_TIMEOUT);
     }
 
-    /** Like {@link #drain(TopicRef)} with a custom real-time timeout. */
-    public VardeAdmin.TopicStats drain(TopicRef<?> topic, Duration timeout) {
-        Objects.requireNonNull(topic, "topic");
-        return manualProcessing ? drainOnly(topic, timeout) : drainUnheld(topic, timeout);
+    /** Like {@link #drain(Class)} with a custom real-time timeout. */
+    public VardeAdmin.TopicStats drain(Class<? extends TopicSpec<?>> topic, Duration timeout) {
+        return drain(topicName(topic), timeout);
     }
 
-    private VardeAdmin.TopicStats drainUnheld(TopicRef<?> topic, Duration timeout) {
+    /** Convenience overload of {@link #drain(String)} for a bound {@link Topic} handle. */
+    public VardeAdmin.TopicStats drain(Topic<?> topic) {
+        return drain(Objects.requireNonNull(topic, "topic").name(), DEFAULT_TIMEOUT);
+    }
+
+    /** Convenience overload of {@link #drain(String, Duration)} for a bound {@link Topic} handle. */
+    public VardeAdmin.TopicStats drain(Topic<?> topic, Duration timeout) {
+        return drain(Objects.requireNonNull(topic, "topic").name(), timeout);
+    }
+
+    /** Drains the named topic until nothing runnable remains. */
+    public VardeAdmin.TopicStats drain(String topicName) {
+        return drain(topicName, DEFAULT_TIMEOUT);
+    }
+
+    /** Drains the named topic until nothing runnable remains, within {@code timeout}. */
+    public VardeAdmin.TopicStats drain(String topicName, Duration timeout) {
+        Objects.requireNonNull(topicName, "topicName");
+        return manualProcessing ? drainOnly(topicName, timeout) : drainUnheld(topicName, timeout);
+    }
+
+    private VardeAdmin.TopicStats drainUnheld(String topicName, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         VardeEngine primary = engines.getFirst();
         VardeAdmin admin = primary.admin();
 
         while (true) {
             long remainingNanos = Math.max(1L, deadline - System.nanoTime());
-            awaitIdleInternal(topic.name(), Duration.ofNanos(remainingNanos));
+            awaitIdleInternal(topicName, Duration.ofNanos(remainingNanos));
 
-            VardeAdmin.TopicStats stats = admin.stats(topic);
-            if (isPaused(admin, topic.name())) {
+            VardeAdmin.TopicStats stats = admin.stats(topicName);
+            if (isPaused(admin, topicName)) {
                 return stats;
             }
             if (stats.ready() == 0 && stats.active() == 0 && stats.scheduled() == 0) {
                 return stats;
             }
             if (stats.ready() > 0 && stats.active() == 0) {
-                Optional<Duration> gateDefer = earliestGateDeferDelay(topic.name());
+                Optional<Duration> gateDefer = earliestGateDeferDelay(topicName);
                 if (gateDefer.isPresent()) {
                     if (System.nanoTime() > deadline) {
-                        throw new AssertionError("Timed out draining claim-gated tasks on " + topic.name() + ": " + stats);
+                        throw new AssertionError("Timed out draining claim-gated tasks on " + topicName + ": " + stats);
                     }
                     Duration delta = gateDefer.get();
                     if (clockAdvancer != null) {
@@ -204,19 +229,19 @@ public final class VardeTester {
             }
             if (stats.ready() > 0 || stats.active() > 0) {
                 if (System.nanoTime() > deadline) {
-                    throw new AssertionError("Timed out draining " + topic.name() + ": " + stats);
+                    throw new AssertionError("Timed out draining " + topicName + ": " + stats);
                 }
                 primary.testHooks().wakeAllWorkers();
                 sleepQuietly(10);
                 continue;
             }
 
-            Optional<VardeEngine.NextScheduledRun> nextOpt = primary.testHooks().nextScheduledRun(topic.name());
+            Optional<VardeEngine.NextScheduledRun> nextOpt = primary.testHooks().nextScheduledRun(topicName);
             if (nextOpt.isEmpty()) {
                 continue;
             }
             if (System.nanoTime() > deadline) {
-                throw new AssertionError("Timed out draining scheduled tasks on " + topic.name() + ": " + stats);
+                throw new AssertionError("Timed out draining scheduled tasks on " + topicName + ": " + stats);
             }
             VardeEngine.NextScheduledRun next = nextOpt.get();
             Duration delta = Duration.between(next.dbNow(), next.nextRunAt());
@@ -233,15 +258,36 @@ public final class VardeTester {
     }
 
     /** Drains only {@code topic}, holding all other topics back in memory so downstream pushes remain queued. */
-    public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic) {
-        return drainOnly(topic, DEFAULT_TIMEOUT);
+    public VardeAdmin.TopicStats drainOnly(Class<? extends TopicSpec<?>> topic) {
+        return drainOnly(topicName(topic), DEFAULT_TIMEOUT);
     }
 
-    /** Like {@link #drainOnly(TopicRef)} with a custom real-time timeout. */
-    public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic, Duration timeout) {
+    /** Like {@link #drainOnly(Class)} with a custom real-time timeout. */
+    public VardeAdmin.TopicStats drainOnly(Class<? extends TopicSpec<?>> topic, Duration timeout) {
+        return drainOnly(topicName(topic), timeout);
+    }
+
+    /** Convenience overload of {@link #drainOnly(String)} for a bound {@link Topic} handle. */
+    public VardeAdmin.TopicStats drainOnly(Topic<?> topic) {
+        return drainOnly(Objects.requireNonNull(topic, "topic").name(), DEFAULT_TIMEOUT);
+    }
+
+    /** Convenience overload of {@link #drainOnly(String, Duration)} for a bound {@link Topic} handle. */
+    public VardeAdmin.TopicStats drainOnly(Topic<?> topic, Duration timeout) {
+        return drainOnly(Objects.requireNonNull(topic, "topic").name(), timeout);
+    }
+
+    /** Drains only the named topic, holding all other topics back in memory. */
+    public VardeAdmin.TopicStats drainOnly(String topicName) {
+        return drainOnly(topicName, DEFAULT_TIMEOUT);
+    }
+
+    /** Drains only the named topic within {@code timeout}, holding all other topics back in memory. */
+    public VardeAdmin.TopicStats drainOnly(String topicName, Duration timeout) {
+        Objects.requireNonNull(topicName, "topicName");
         long deadline = System.nanoTime() + timeout.toNanos();
-        try (Hold _ = claimOnly(topic, deadline, timeout)) {
-            return drainUnheld(topic, Duration.ofNanos(Math.max(1L, deadline - System.nanoTime())));
+        try (Hold _ = claimOnly(topicName, deadline, timeout)) {
+            return drainUnheld(topicName, Duration.ofNanos(Math.max(1L, deadline - System.nanoTime())));
         }
     }
 
@@ -249,12 +295,22 @@ public final class VardeTester {
      * Holds back every topic's workers except {@code topic} in memory until the returned
      * {@link Hold} is closed. Downstream tasks pushed by {@code topic} stay queued for assertions.
      */
-    public Hold claimOnly(TopicRef<?> topic) {
-        return claimOnly(Objects.requireNonNull(topic, "topic"),
+    public Hold claimOnly(Class<? extends TopicSpec<?>> topic) {
+        return claimOnly(topicName(topic));
+    }
+
+    /** Convenience overload of {@link #claimOnly(String)} for a bound {@link Topic} handle. */
+    public Hold claimOnly(Topic<?> topic) {
+        return claimOnly(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    /** Holds back every topic's workers except {@code topicName} in memory until closed. */
+    public Hold claimOnly(String topicName) {
+        return claimOnly(Objects.requireNonNull(topicName, "topicName"),
             System.nanoTime() + DEFAULT_TIMEOUT.toNanos(), DEFAULT_TIMEOUT);
     }
 
-    /** Handle releasing a {@link #claimOnly(TopicRef)} hold when closed. */
+    /** Handle releasing a {@link #claimOnly(Class)} hold when closed. */
     public static final class Hold implements AutoCloseable {
         private final Runnable release;
         private boolean closed;
@@ -272,16 +328,12 @@ public final class VardeTester {
         }
     }
 
-    private Hold claimOnly(TopicRef<?> topic, long deadline, Duration timeout) {
-        String allowed = topic.name();
+    private Hold claimOnly(String allowed, long deadline, Duration timeout) {
         Map<VardeEngine, @Nullable Predicate<String>> previous = new HashMap<>(engines.size() * 2);
         Hold hold = new Hold(() -> {
             for (VardeEngine engine : engines) {
                 engine.testHooks().setTopicHold(previous.get(engine));
             }
-            // A slot that passed its hold check while `allowed` was released may still be about to claim.
-            // Wait for it before returning, so nothing claims `allowed` after the hold is back in place
-            // (e.g. a retry that a later advanceClock makes due).
             if (isHeldEverywhere(allowed)) {
                 long releaseDeadline = System.nanoTime() + timeout.toNanos();
                 while (anyBusy(allowed)) {
@@ -293,7 +345,6 @@ public final class VardeTester {
             }
         });
         try {
-            // First hold every topic until any in-flight work on other topics finishes, then release allowed
             for (VardeEngine engine : engines) {
                 previous.put(engine, engine.testHooks().setTopicHold(_ -> true));
             }
@@ -313,33 +364,56 @@ public final class VardeTester {
         }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // At-least-once redelivery simulation
+    // ---------------------------------------------------------------------------------------------
+
     /**
      * Simulates a pre-commit crash on every task's first completion on {@code topic}: the handler
      * runs, {@code CommitHook}s and staged pushes execute, then the completion transaction is rolled
      * back and the task is immediately redelivered uncounted so the second execution commits.
      */
-    public void deliverTwice(TopicRef<?> topic) {
-        deliverTwiceTopics.add(Objects.requireNonNull(topic, "topic").name());
+    public void deliverTwice(Class<? extends TopicSpec<?>> topic) {
+        deliverTwice(topicName(topic));
+    }
+
+    /** Convenience overload of {@link #deliverTwice(String)} for a bound {@link Topic} handle. */
+    public void deliverTwice(Topic<?> topic) {
+        deliverTwice(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    /** Simulates a pre-commit crash on every task's first completion on the named topic. */
+    public void deliverTwice(String topicName) {
+        deliverTwiceTopics.add(Objects.requireNonNull(topicName, "topicName"));
         updateLoseCommitPredicate();
     }
 
-    /** Stops delivering {@code topic}'s tasks twice; see {@link #deliverTwice(TopicRef)}. */
-    public void deliverOnce(TopicRef<?> topic) {
-        deliverTwiceTopics.remove(Objects.requireNonNull(topic, "topic").name());
+    /** Stops delivering {@code topic}'s tasks twice; see {@link #deliverTwice(Class)}. */
+    public void deliverOnce(Class<? extends TopicSpec<?>> topic) {
+        deliverOnce(topicName(topic));
+    }
+
+    /** Convenience overload of {@link #deliverOnce(String)} for a bound {@link Topic} handle. */
+    public void deliverOnce(Topic<?> topic) {
+        deliverOnce(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    /** Stops delivering the named topic's tasks twice. */
+    public void deliverOnce(String topicName) {
+        deliverTwiceTopics.remove(Objects.requireNonNull(topicName, "topicName"));
         updateLoseCommitPredicate();
     }
 
-    /**
-     * Installs the crash simulation only while some topic delivers twice: an installed predicate makes
-     * every completion take the general transaction path, so tests would otherwise never exercise the
-     * production complete-and-claim fast path.
-     */
     private void updateLoseCommitPredicate() {
         BiPredicate<String, List<Long>> predicate = deliverTwiceTopics.isEmpty() ? null : this::shouldLoseCommit;
         for (VardeEngine engine : engines) {
             engine.testHooks().setLoseCommitPredicate(predicate);
         }
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Push capture & assertions
+    // ---------------------------------------------------------------------------------------------
 
     /** Every committed push captured so far across all topics, in commit order. */
     public List<CapturedPush<?>> captured() {
@@ -348,19 +422,54 @@ public final class VardeTester {
 
     /** Committed push drafts targeting {@code topic}, in commit order. */
     @SuppressWarnings("unchecked")
-    public <T> List<TaskDraft<T>> pushed(TopicRef<T> topic) {
-        Objects.requireNonNull(topic, "topic");
+    public <T> List<TaskDraft<T>> pushed(Class<? extends TopicSpec<T>> topic) {
+        String name = SpecResolver.topicName(Objects.requireNonNull(topic, "topic"));
         List<TaskDraft<T>> out = new ArrayList<>();
         for (CapturedPush<?> c : captured) {
-            if (c.topic().name().equals(topic.name())) {
+            if (c.topicName().equals(name)) {
                 out.add((TaskDraft<T>) c.draft());
             }
         }
         return List.copyOf(out);
     }
 
+    /** Committed push drafts targeting {@code topic}, in commit order. */
+    @SuppressWarnings("unchecked")
+    public <T> List<TaskDraft<T>> pushed(Topic<T> topic) {
+        String name = Objects.requireNonNull(topic, "topic").name();
+        List<TaskDraft<T>> out = new ArrayList<>();
+        for (CapturedPush<?> c : captured) {
+            if (c.topicName().equals(name)) {
+                out.add((TaskDraft<T>) c.draft());
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** Committed push drafts targeting the named topic, in commit order. */
+    public List<TaskDraft<?>> pushed(String topicName) {
+        Objects.requireNonNull(topicName, "topicName");
+        List<TaskDraft<?>> out = new ArrayList<>();
+        for (CapturedPush<?> c : captured) {
+            if (c.topicName().equals(topicName)) {
+                out.add(c.draft());
+            }
+        }
+        return List.copyOf(out);
+    }
+
     /** Committed payloads pushed to {@code topic}, in commit order. */
-    public <T> List<@Nullable T> pushedPayloads(TopicRef<T> topic) {
+    public <T> List<@Nullable T> pushedPayloads(Class<? extends TopicSpec<T>> topic) {
+        List<TaskDraft<T>> drafts = pushed(topic);
+        List<@Nullable T> out = new ArrayList<>(drafts.size());
+        for (TaskDraft<T> d : drafts) {
+            out.add(d.payload());
+        }
+        return out;
+    }
+
+    /** Committed payloads pushed to {@code topic}, in commit order. */
+    public <T> List<@Nullable T> pushedPayloads(Topic<T> topic) {
         List<TaskDraft<T>> drafts = pushed(topic);
         List<@Nullable T> out = new ArrayList<>(drafts.size());
         for (TaskDraft<T> d : drafts) {
@@ -370,22 +479,52 @@ public final class VardeTester {
     }
 
     /** Committed identifiers pushed to {@code topic}, in commit order. */
-    public List<String> pushedIdentifiers(TopicRef<?> topic) {
-        return pushed(topic).stream().map(TaskDraft::identifier).toList();
+    public List<String> pushedIdentifiers(Class<? extends TopicSpec<?>> topic) {
+        return pushedIdentifiers(topicName(topic));
+    }
+
+    /** Committed identifiers pushed to {@code topic}, in commit order. */
+    public List<String> pushedIdentifiers(Topic<?> topic) {
+        return pushedIdentifiers(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    /** Committed identifiers pushed to the named topic, in commit order. */
+    public List<String> pushedIdentifiers(String topicName) {
+        return pushed(topicName).stream().map(TaskDraft::identifier).toList();
     }
 
     /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code topic}. */
-    public void assertPushed(TopicRef<?> topic, int expectedCount) {
-        List<String> idents = pushedIdentifiers(topic);
+    public void assertPushed(Class<? extends TopicSpec<?>> topic, int expectedCount) {
+        assertPushed(topicName(topic), expectedCount);
+    }
+
+    /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code topic}. */
+    public void assertPushed(Topic<?> topic, int expectedCount) {
+        assertPushed(Objects.requireNonNull(topic, "topic").name(), expectedCount);
+    }
+
+    /** Asserts that exactly {@code expectedCount} committed pushes targeted the named topic. */
+    public void assertPushed(String topicName, int expectedCount) {
+        List<String> idents = pushedIdentifiers(topicName);
         if (idents.size() != expectedCount) {
-            throw new AssertionError("Expected " + expectedCount + " committed push(es) to '" + topic.name()
+            throw new AssertionError("Expected " + expectedCount + " committed push(es) to '" + topicName
                 + "', but got " + idents.size() + (idents.isEmpty() ? "" : " (identifiers: " + idents + ")"));
         }
     }
 
     /** Asserts that no committed push targeted {@code topic}. */
-    public void assertNothingPushed(TopicRef<?> topic) {
-        assertPushed(topic, 0);
+    public void assertNothingPushed(Class<? extends TopicSpec<?>> topic) {
+        assertPushed(topicName(topic), 0);
+    }
+
+    /** Asserts that no committed push targeted {@code topic}. */
+    public void assertNothingPushed(Topic<?> topic) {
+        assertPushed(Objects.requireNonNull(topic, "topic").name(), 0);
+    }
+
+    /** Asserts that no committed push targeted the named topic. */
+    public void assertNothingPushed(String topicName) {
+        assertPushed(topicName, 0);
     }
 
     /** Clears all captured push records. */
@@ -399,53 +538,93 @@ public final class VardeTester {
 
     /**
      * Fails the next {@code count} executions on {@code topic} with {@code failure}, as if the handler
-     * had thrown it, without running the handler. The failure goes through the topic's
-     * {@link io.github.khopland.varde.RetryPolicy} like a real one, so it can retry, back off or
-     * dead-letter. Use it to test retry, dead-letter and circuit-breaker behaviour without mocking
-     * production handlers. Calls add up; {@link #reset()} clears what is left.
+     * had thrown it, without running the handler.
      */
-    public VardeTester failNext(TopicRef<?> topic, int count, Throwable failure) {
-        Objects.requireNonNull(topic, "topic");
+    public VardeTester failNext(Class<? extends TopicSpec<?>> topic, int count, Throwable failure) {
+        return failNext(topicName(topic), count, failure);
+    }
+
+    /** {@link #failNext(Class, int, Throwable)} with a generic injected failure. */
+    public VardeTester failNext(Class<? extends TopicSpec<?>> topic, int count) {
+        return failNext(topicName(topic), count);
+    }
+
+    /** Convenience overload of {@link #failNext(String, int, Throwable)} for a bound {@link Topic} handle. */
+    public VardeTester failNext(Topic<?> topic, int count, Throwable failure) {
+        return failNext(Objects.requireNonNull(topic, "topic").name(), count, failure);
+    }
+
+    /** Convenience overload of {@link #failNext(String, int)} for a bound {@link Topic} handle. */
+    public VardeTester failNext(Topic<?> topic, int count) {
+        return failNext(Objects.requireNonNull(topic, "topic").name(), count);
+    }
+
+    /** Fails the next {@code count} executions on the named topic with {@code failure}. */
+    public VardeTester failNext(String topicName, int count, Throwable failure) {
+        Objects.requireNonNull(topicName, "topicName");
         Objects.requireNonNull(failure, "failure");
         if (count < 0) {
             throw new IllegalArgumentException("count must be >= 0");
         }
-        Queue<Throwable> queue = injectedFailures.computeIfAbsent(topic.name(), _ -> new ConcurrentLinkedQueue<>());
+        Queue<Throwable> queue = injectedFailures.computeIfAbsent(topicName, _ -> new ConcurrentLinkedQueue<>());
         for (int i = 0; i < count; i++) {
             queue.add(failure);
         }
         return this;
     }
 
-    /** {@link #failNext(TopicRef, int, Throwable)} with a generic injected failure. */
-    public VardeTester failNext(TopicRef<?> topic, int count) {
-        return failNext(topic, count, new IllegalStateException("failure injected by VardeTester.failNext"));
+    /** {@link #failNext(String, int, Throwable)} with a generic injected failure. */
+    public VardeTester failNext(String topicName, int count) {
+        return failNext(topicName, count, new IllegalStateException("failure injected by VardeTester.failNext"));
     }
 
     /** Injected failures not used yet on {@code topic}. */
-    public int pendingInjectedFailures(TopicRef<?> topic) {
-        Queue<Throwable> queue = injectedFailures.get(Objects.requireNonNull(topic, "topic").name());
+    public int pendingInjectedFailures(Class<? extends TopicSpec<?>> topic) {
+        return pendingInjectedFailures(topicName(topic));
+    }
+
+    /** Convenience overload of {@link #pendingInjectedFailures(String)} for a bound {@link Topic} handle. */
+    public int pendingInjectedFailures(Topic<?> topic) {
+        return pendingInjectedFailures(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    /** Injected failures not used yet on the named topic. */
+    public int pendingInjectedFailures(String topicName) {
+        Queue<Throwable> queue = injectedFailures.get(Objects.requireNonNull(topicName, "topicName"));
         return queue == null ? 0 : queue.size();
     }
 
-    /** {@link #step(TopicRef, Duration)} with a 30 s timeout. */
-    public int step(TopicRef<?> topic) {
-        return step(topic, DEFAULT_TIMEOUT);
+    /** {@link #step(Class, Duration)} with a 30 s timeout. */
+    public int step(Class<? extends TopicSpec<?>> topic) {
+        return step(topicName(topic), DEFAULT_TIMEOUT);
+    }
+
+    /** Claims and runs exactly one batch of ready tasks on {@code topic}, commits it, and returns claimed count. */
+    public int step(Class<? extends TopicSpec<?>> topic, Duration timeout) {
+        return step(topicName(topic), timeout);
+    }
+
+    /** Convenience overload of {@link #step(String)} for a bound {@link Topic} handle. */
+    public int step(Topic<?> topic) {
+        return step(Objects.requireNonNull(topic, "topic").name(), DEFAULT_TIMEOUT);
+    }
+
+    /** Convenience overload of {@link #step(String, Duration)} for a bound {@link Topic} handle. */
+    public int step(Topic<?> topic, Duration timeout) {
+        return step(Objects.requireNonNull(topic, "topic").name(), timeout);
+    }
+
+    /** {@link #step(String, Duration)} with a 30 s timeout. */
+    public int step(String topicName) {
+        return step(topicName, DEFAULT_TIMEOUT);
     }
 
     /**
-     * Claims and runs exactly one batch of ready tasks on {@code topic}, commits it, and returns how
-     * many tasks it claimed (0 when nothing was ready). A batch is what one worker claims at once:
-     * up to {@code batchSize} for a batch handler, up to {@code min(batchSize, concurrency)} for a
-     * task handler.
-     * Every other topic, and anything the batch pushes, stays queued. Delayed tasks and backoffs are
-     * not skipped; call {@link #advanceClock} first to make them due.
-     *
-     * <p>Waits for in-flight work on all topics to finish first. Workers keep their holds afterwards,
-     * so in {@link #setManualProcessing manual mode} nothing else runs between steps.
+     * Claims and runs exactly one batch of ready tasks on the named topic, commits it, and returns how
+     * many tasks it claimed (0 when nothing was ready).
      */
-    public int step(TopicRef<?> topic, Duration timeout) {
-        String name = Objects.requireNonNull(topic, "topic").name();
+    public int step(String name, Duration timeout) {
+        Objects.requireNonNull(name, "topicName");
         long deadline = System.nanoTime() + timeout.toNanos();
         VardeEngine runner = null;
         for (VardeEngine engine : engines) {
@@ -494,25 +673,43 @@ public final class VardeTester {
     // Outcome and lineage assertions
     // ---------------------------------------------------------------------------------------------
 
+    /** The most recent task with this identifier on {@code topic}. */
+    public VardeAdmin.TaskSummary task(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return task(topicName(topic), identifier);
+    }
+
+    /** Convenience overload of {@link #task(String, String)} for a bound {@link Topic} handle. */
+    public VardeAdmin.TaskSummary task(Topic<?> topic, String identifier) {
+        return task(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
     /**
-     * The most recent task with this identifier on {@code topic}, wherever it is now (queued, active,
-     * dead-lettered or finished). {@link VardeAdmin.TaskSummary#state()} is one of {@code ready},
-     * {@code active}, {@code scheduled}, {@code held}, {@code dead_letter}, {@code succeeded},
-     * {@code cancelled}, {@code expired}, {@code discarded} or {@code filtered}.
+     * The most recent task with this identifier on the named topic, wherever it is now (queued, active,
+     * dead-lettered or finished).
      *
      * @throws AssertionError if there is no such task
      */
-    public VardeAdmin.TaskSummary task(TopicRef<?> topic, String identifier) {
-        return findTask(topic, identifier).orElseThrow(() -> new AssertionError(
-            "No task '" + identifier + "' on topic '" + topic.name() + "'"));
+    public VardeAdmin.TaskSummary task(String topicName, String identifier) {
+        return findTask(topicName, identifier).orElseThrow(() -> new AssertionError(
+            "No task '" + identifier + "' on topic '" + topicName + "'"));
     }
 
-    /** Like {@link #task} but empty when there is no such task. */
-    public Optional<VardeAdmin.TaskSummary> findTask(TopicRef<?> topic, String identifier) {
-        Objects.requireNonNull(topic, "topic");
+    /** Like {@link #task(Class, String)} but empty when there is no such task. */
+    public Optional<VardeAdmin.TaskSummary> findTask(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return findTask(topicName(topic), identifier);
+    }
+
+    /** Convenience overload of {@link #findTask(String, String)} for a bound {@link Topic} handle. */
+    public Optional<VardeAdmin.TaskSummary> findTask(Topic<?> topic, String identifier) {
+        return findTask(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
+    /** Like {@link #task(String, String)} but empty when there is no such task. */
+    public Optional<VardeAdmin.TaskSummary> findTask(String topicName, String identifier) {
+        Objects.requireNonNull(topicName, "topicName");
         Objects.requireNonNull(identifier, "identifier");
         for (VardeAdmin.TaskSummary t : engines.getFirst().admin().searchByIdentifier(identifier, 1_000)) {
-            if (t.topic().equals(topic.name())) {
+            if (t.topic().equals(topicName)) {
                 return Optional.of(t);
             }
         }
@@ -520,71 +717,148 @@ public final class VardeTester {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
-    public VardeAdmin.TaskSummary assertSucceeded(TopicRef<?> topic, String identifier) {
-        return assertState(topic, identifier, "succeeded");
+    public VardeAdmin.TaskSummary assertSucceeded(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return assertSucceeded(topicName(topic), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
+    public VardeAdmin.TaskSummary assertSucceeded(Topic<?> topic, String identifier) {
+        return assertSucceeded(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic succeeded. */
+    public VardeAdmin.TaskSummary assertSucceeded(String topicName, String identifier) {
+        return assertState(topicName, identifier, "succeeded");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered. */
-    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier) {
-        return assertState(topic, identifier, "dead_letter");
+    public VardeAdmin.TaskSummary assertDeadLettered(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return assertDeadLettered(topicName(topic), identifier);
     }
 
-    /**
-     * Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a last
-     * error matching {@code error} (the error is stored as {@code ExceptionClass: message}).
-     */
-    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier, Predicate<String> error) {
+    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered. */
+    public VardeAdmin.TaskSummary assertDeadLettered(Topic<?> topic, String identifier) {
+        return assertDeadLettered(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic was dead-lettered. */
+    public VardeAdmin.TaskSummary assertDeadLettered(String topicName, String identifier) {
+        return assertState(topicName, identifier, "dead_letter");
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a matching error. */
+    public VardeAdmin.TaskSummary assertDeadLettered(Class<? extends TopicSpec<?>> topic, String identifier, Predicate<String> error) {
+        return assertDeadLettered(topicName(topic), identifier, error);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a matching error. */
+    public VardeAdmin.TaskSummary assertDeadLettered(Topic<?> topic, String identifier, Predicate<String> error) {
+        return assertDeadLettered(Objects.requireNonNull(topic, "topic").name(), identifier, error);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic was dead-lettered with a matching error. */
+    public VardeAdmin.TaskSummary assertDeadLettered(String topicName, String identifier, Predicate<String> error) {
         Objects.requireNonNull(error, "error");
-        VardeAdmin.TaskSummary t = assertDeadLettered(topic, identifier);
+        VardeAdmin.TaskSummary t = assertDeadLettered(topicName, identifier);
         String lastError = t.lastError();
         if (lastError == null || !error.test(lastError)) {
-            throw new AssertionError("Task '" + identifier + "' on '" + topic.name()
+            throw new AssertionError("Task '" + identifier + "' on '" + topicName
                 + "' was dead-lettered, but its error did not match: " + lastError);
         }
         return t;
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
-    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier) {
-        return assertState(topic, identifier, "filtered");
+    public VardeAdmin.TaskSummary assertFiltered(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return assertFiltered(topicName(topic), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
+    public VardeAdmin.TaskSummary assertFiltered(Topic<?> topic, String identifier) {
+        return assertFiltered(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic was filtered. */
+    public VardeAdmin.TaskSummary assertFiltered(String topicName, String identifier) {
+        return assertState(topicName, identifier, "filtered");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was filtered with this reason. */
-    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier, String reason) {
+    public VardeAdmin.TaskSummary assertFiltered(Class<? extends TopicSpec<?>> topic, String identifier, String reason) {
+        return assertFiltered(topicName(topic), identifier, reason);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered with {@code reason}. */
+    public VardeAdmin.TaskSummary assertFiltered(Topic<?> topic, String identifier, String reason) {
+        return assertFiltered(Objects.requireNonNull(topic, "topic").name(), identifier, reason);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic was filtered with {@code reason}. */
+    public VardeAdmin.TaskSummary assertFiltered(String topicName, String identifier, String reason) {
         Objects.requireNonNull(reason, "reason");
-        VardeAdmin.TaskSummary t = assertFiltered(topic, identifier);
+        VardeAdmin.TaskSummary t = assertFiltered(topicName, identifier);
         if (!reason.equals(t.lastError())) {
-            throw new AssertionError("Task '" + identifier + "' on '" + topic.name()
+            throw new AssertionError("Task '" + identifier + "' on '" + topicName
                 + "' was filtered with reason '" + t.lastError() + "', expected '" + reason + "'");
         }
         return t;
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
-    public VardeAdmin.TaskSummary assertCancelled(TopicRef<?> topic, String identifier) {
-        return assertState(topic, identifier, "cancelled");
+    public VardeAdmin.TaskSummary assertCancelled(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return assertCancelled(topicName(topic), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
+    public VardeAdmin.TaskSummary assertCancelled(Topic<?> topic, String identifier) {
+        return assertCancelled(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic was cancelled. */
+    public VardeAdmin.TaskSummary assertCancelled(String topicName, String identifier) {
+        return assertState(topicName, identifier, "cancelled");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} is suspended. */
-    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier) {
-        return assertState(topic, identifier, "suspended");
+    public VardeAdmin.TaskSummary assertSuspended(Class<? extends TopicSpec<?>> topic, String identifier) {
+        return assertSuspended(topicName(topic), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended. */
+    public VardeAdmin.TaskSummary assertSuspended(Topic<?> topic, String identifier) {
+        return assertSuspended(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic is suspended. */
+    public VardeAdmin.TaskSummary assertSuspended(String topicName, String identifier) {
+        return assertState(topicName, identifier, "suspended");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} is suspended with this reason. */
-    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier, String reason) {
+    public VardeAdmin.TaskSummary assertSuspended(Class<? extends TopicSpec<?>> topic, String identifier, String reason) {
+        return assertSuspended(topicName(topic), identifier, reason);
+    }
+
+    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended with {@code reason}. */
+    public VardeAdmin.TaskSummary assertSuspended(Topic<?> topic, String identifier, String reason) {
+        return assertSuspended(Objects.requireNonNull(topic, "topic").name(), identifier, reason);
+    }
+
+    /** Asserts that the latest task {@code identifier} on the named topic is suspended with {@code reason}. */
+    public VardeAdmin.TaskSummary assertSuspended(String topicName, String identifier, String reason) {
         Objects.requireNonNull(reason, "reason");
-        VardeAdmin.TaskSummary t = assertSuspended(topic, identifier);
+        VardeAdmin.TaskSummary t = assertSuspended(topicName, identifier);
         if (!reason.equals(t.lastError())) {
-            throw new AssertionError("Task '" + identifier + "' on '" + topic.name()
+            throw new AssertionError("Task '" + identifier + "' on '" + topicName
                 + "' is suspended with reason '" + t.lastError() + "', expected '" + reason + "'");
         }
         return t;
     }
 
-    private VardeAdmin.TaskSummary assertState(TopicRef<?> topic, String identifier, String expected) {
-        VardeAdmin.TaskSummary t = task(topic, identifier);
+    private VardeAdmin.TaskSummary assertState(String topicName, String identifier, String expected) {
+        VardeAdmin.TaskSummary t = task(topicName, identifier);
         if (!expected.equals(t.state())) {
-            throw new AssertionError("Expected task '" + identifier + "' on '" + topic.name() + "' to be " + expected
+            throw new AssertionError("Expected task '" + identifier + "' on '" + topicName + "' to be " + expected
                 + " but it is " + t.state() + " (failures=" + t.failures() + ", claims=" + t.claims()
                 + (t.lastError() != null ? ", lastError=" + t.lastError() : "") + ")");
         }
@@ -604,11 +878,21 @@ public final class VardeTester {
     }
 
     /** Asserts that {@code topic} has no dead-lettered tasks. */
-    public void assertNoDeadLetters(TopicRef<?> topic) {
+    public void assertNoDeadLetters(Class<? extends TopicSpec<?>> topic) {
+        assertNoDeadLetters(topicName(topic));
+    }
+
+    /** Asserts that {@code topic} has no dead-lettered tasks. */
+    public void assertNoDeadLetters(Topic<?> topic) {
+        assertNoDeadLetters(Objects.requireNonNull(topic, "topic").name());
+    }
+
+    /** Asserts that the named topic has no dead-lettered tasks. */
+    public void assertNoDeadLetters(String topicName) {
         List<String> found = new ArrayList<>();
-        collectDeadLetters(engines.getFirst().admin(), Objects.requireNonNull(topic, "topic").name(), found);
+        collectDeadLetters(engines.getFirst().admin(), Objects.requireNonNull(topicName, "topicName"), found);
         if (!found.isEmpty()) {
-            throw new AssertionError("Expected no dead letters on '" + topic.name() + "', but found: " + found);
+            throw new AssertionError("Expected no dead letters on '" + topicName + "', but found: " + found);
         }
     }
 
@@ -628,234 +912,23 @@ public final class VardeTester {
     }
 
     /** Convenience overload for {@link #lineage(long)} starting from the latest task {@code identifier} on {@code topic}. */
-    public List<VardeAdmin.TaskSummary> lineage(TopicRef<?> topic, String identifier) {
+    public List<VardeAdmin.TaskSummary> lineage(Class<? extends TopicSpec<?>> topic, String identifier) {
         return lineage(task(topic, identifier).taskId());
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // v2 Topic and TopicFamily handle overloads
-    // ---------------------------------------------------------------------------------------------
-
-    /** Convenience overload of {@link #drain(TopicRef)} for a bound {@link Topic} handle. */
-    public VardeAdmin.TopicStats drain(Topic<?> topic) {
-        return drain(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #drain(TopicRef, Duration)} for a bound {@link Topic} handle. */
-    public VardeAdmin.TopicStats drain(Topic<?> topic, Duration timeout) {
-        return drain(Objects.requireNonNull(topic, "topic").ref(), timeout);
-    }
-
-    /** Drains the topic for {@code key} in {@code family}. */
-    public <K> VardeAdmin.TopicStats drain(TopicFamily<K, ?> family, K key) {
-        return drain(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Drains the topic for {@code key} in {@code family} with a custom timeout. */
-    public <K> VardeAdmin.TopicStats drain(TopicFamily<K, ?> family, K key, Duration timeout) {
-        return drain(Objects.requireNonNull(family, "family").ref(key), timeout);
-    }
-
-    /** Drains every currently active key in {@code family}. */
-    public <K> Map<K, VardeAdmin.TopicStats> drainAll(TopicFamily<K, ?> family) {
-        return drainAll(family, DEFAULT_TIMEOUT);
-    }
-
-    /** Drains every currently active key in {@code family} within {@code timeout}. */
-    public <K> Map<K, VardeAdmin.TopicStats> drainAll(TopicFamily<K, ?> family, Duration timeout) {
-        Objects.requireNonNull(family, "family");
-        long deadline = System.nanoTime() + Objects.requireNonNull(timeout, "timeout").toNanos();
-        Map<K, VardeAdmin.TopicStats> stats = new LinkedHashMap<>();
-        for (K key : family.activeKeys()) {
-            long remaining = Math.max(1L, deadline - System.nanoTime());
-            stats.put(key, drain(family.ref(key), Duration.ofNanos(remaining)));
-        }
-        return Map.copyOf(stats);
-    }
-
-    /** Convenience overload of {@link #drainOnly(TopicRef)} for a bound {@link Topic} handle. */
-    public VardeAdmin.TopicStats drainOnly(Topic<?> topic) {
-        return drainOnly(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #drainOnly(TopicRef, Duration)} for a bound {@link Topic} handle. */
-    public VardeAdmin.TopicStats drainOnly(Topic<?> topic, Duration timeout) {
-        return drainOnly(Objects.requireNonNull(topic, "topic").ref(), timeout);
-    }
-
-    /** Convenience overload of {@link #claimOnly(TopicRef)} for a bound {@link Topic} handle. */
-    public Hold claimOnly(Topic<?> topic) {
-        return claimOnly(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #deliverTwice(TopicRef)} for a bound {@link Topic} handle. */
-    public void deliverTwice(Topic<?> topic) {
-        deliverTwice(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #deliverOnce(TopicRef)} for a bound {@link Topic} handle. */
-    public void deliverOnce(Topic<?> topic) {
-        deliverOnce(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Committed push drafts targeting {@code topic}, in commit order. */
-    public <T> List<TaskDraft<T>> pushed(Topic<T> topic) {
-        return pushed(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Committed push drafts targeting {@code key} in {@code family}, in commit order. */
-    public <K, T> List<TaskDraft<T>> pushed(TopicFamily<K, T> family, K key) {
-        return pushed(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Committed payloads pushed to {@code topic}, in commit order. */
-    public <T> List<@Nullable T> pushedPayloads(Topic<T> topic) {
-        return pushedPayloads(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Committed payloads pushed to {@code key} in {@code family}, in commit order. */
-    public <K, T> List<@Nullable T> pushedPayloads(TopicFamily<K, T> family, K key) {
-        return pushedPayloads(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Committed identifiers pushed to {@code topic}, in commit order. */
-    public List<String> pushedIdentifiers(Topic<?> topic) {
-        return pushedIdentifiers(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Committed identifiers pushed to {@code key} in {@code family}, in commit order. */
-    public <K> List<String> pushedIdentifiers(TopicFamily<K, ?> family, K key) {
-        return pushedIdentifiers(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code topic}. */
-    public void assertPushed(Topic<?> topic, int expectedCount) {
-        assertPushed(Objects.requireNonNull(topic, "topic").ref(), expectedCount);
-    }
-
-    /** Asserts that no committed push targeted {@code topic}. */
-    public void assertNothingPushed(Topic<?> topic) {
-        assertNothingPushed(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code key} in {@code family}. */
-    public <K> void assertPushed(TopicFamily<K, ?> family, K key, int expectedCount) {
-        assertPushed(Objects.requireNonNull(family, "family").ref(key), expectedCount);
-    }
-
-    /** Asserts that no committed push targeted {@code key} in {@code family}. */
-    public <K> void assertNothingPushed(TopicFamily<K, ?> family, K key) {
-        assertNothingPushed(Objects.requireNonNull(family, "family").ref(key));
-    }
-
-    /** Convenience overload of {@link #failNext(TopicRef, int, Throwable)} for a bound {@link Topic} handle. */
-    public VardeTester failNext(Topic<?> topic, int count, Throwable failure) {
-        return failNext(Objects.requireNonNull(topic, "topic").ref(), count, failure);
-    }
-
-    /** Convenience overload of {@link #failNext(TopicRef, int)} for a bound {@link Topic} handle. */
-    public VardeTester failNext(Topic<?> topic, int count) {
-        return failNext(Objects.requireNonNull(topic, "topic").ref(), count);
-    }
-
-    /** Convenience overload of {@link #pendingInjectedFailures(TopicRef)} for a bound {@link Topic} handle. */
-    public int pendingInjectedFailures(Topic<?> topic) {
-        return pendingInjectedFailures(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #step(TopicRef)} for a bound {@link Topic} handle. */
-    public int step(Topic<?> topic) {
-        return step(Objects.requireNonNull(topic, "topic").ref());
-    }
-
-    /** Convenience overload of {@link #step(TopicRef, Duration)} for a bound {@link Topic} handle. */
-    public int step(Topic<?> topic, Duration timeout) {
-        return step(Objects.requireNonNull(topic, "topic").ref(), timeout);
-    }
-
-    /** Convenience overload of {@link #task(TopicRef, String)} for a bound {@link Topic} handle. */
-    public VardeAdmin.TaskSummary task(Topic<?> topic, String identifier) {
-        return task(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Convenience overload of {@link #findTask(TopicRef, String)} for a bound {@link Topic} handle. */
-    public Optional<VardeAdmin.TaskSummary> findTask(Topic<?> topic, String identifier) {
-        return findTask(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
-    public VardeAdmin.TaskSummary assertSucceeded(Topic<?> topic, String identifier) {
-        return assertSucceeded(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code key} in {@code family} succeeded. */
-    public <K> VardeAdmin.TaskSummary assertSucceeded(TopicFamily<K, ?> family, K key, String identifier) {
-        return assertSucceeded(Objects.requireNonNull(family, "family").ref(key), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered. */
-    public VardeAdmin.TaskSummary assertDeadLettered(Topic<?> topic, String identifier) {
-        return assertDeadLettered(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a matching error. */
-    public VardeAdmin.TaskSummary assertDeadLettered(Topic<?> topic, String identifier, Predicate<String> error) {
-        return assertDeadLettered(Objects.requireNonNull(topic, "topic").ref(), identifier, error);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
-    public VardeAdmin.TaskSummary assertFiltered(Topic<?> topic, String identifier) {
-        return assertFiltered(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was filtered with {@code reason}. */
-    public VardeAdmin.TaskSummary assertFiltered(Topic<?> topic, String identifier, String reason) {
-        return assertFiltered(Objects.requireNonNull(topic, "topic").ref(), identifier, reason);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
-    public VardeAdmin.TaskSummary assertCancelled(Topic<?> topic, String identifier) {
-        return assertCancelled(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended. */
-    public VardeAdmin.TaskSummary assertSuspended(Topic<?> topic, String identifier) {
-        return assertSuspended(Objects.requireNonNull(topic, "topic").ref(), identifier);
-    }
-
-    /** Asserts that the latest task {@code identifier} on {@code topic} is suspended with {@code reason}. */
-    public VardeAdmin.TaskSummary assertSuspended(Topic<?> topic, String identifier, String reason) {
-        return assertSuspended(Objects.requireNonNull(topic, "topic").ref(), identifier, reason);
-    }
-
-    /** Asserts that {@code topic} has no dead-lettered tasks. */
-    public void assertNoDeadLetters(Topic<?> topic) {
-        assertNoDeadLetters(Objects.requireNonNull(topic, "topic").ref());
     }
 
     /** Convenience overload for {@link #lineage(long)} starting from {@code identifier} on {@code topic}. */
     public List<VardeAdmin.TaskSummary> lineage(Topic<?> topic, String identifier) {
-        return lineage(Objects.requireNonNull(topic, "topic").ref(), identifier);
+        return lineage(task(topic, identifier).taskId());
     }
 
-    /** Asserts that {@code family}'s currently active keys match {@code expectedKeys} exactly (order-independent). */
-    public <K> void assertActiveKeys(TopicFamily<K, ?> family, Collection<K> expectedKeys) {
-        Objects.requireNonNull(family, "family");
-        Objects.requireNonNull(expectedKeys, "expectedKeys");
-        Set<K> expected = new LinkedHashSet<>(expectedKeys);
-        Set<K> actual = family.activeKeys();
-        if (!actual.equals(expected)) {
-            throw new AssertionError("Expected active keys on family '" + family.name()
-                + "' to be " + expected + ", but got " + actual);
-        }
+    /** Convenience overload for {@link #lineage(long)} starting from {@code identifier} on the named topic. */
+    public List<VardeAdmin.TaskSummary> lineage(String topicName, String identifier) {
+        return lineage(task(topicName, identifier).taskId());
     }
 
-    /** Varargs overload of {@link #assertActiveKeys(TopicFamily, Collection)}. */
-    @SafeVarargs
-    @SuppressWarnings("varargs")
-    public final <K> void assertActiveKeys(TopicFamily<K, ?> family, K... expectedKeys) {
-        assertActiveKeys(family, List.of(Objects.requireNonNull(expectedKeys, "expectedKeys")));
-    }
+    // ---------------------------------------------------------------------------------------------
+    // Clock, manual processing, and reset
+    // ---------------------------------------------------------------------------------------------
 
     /**
      * Advances the simulated DB clock by {@code delta}, then runs housekeeping and wakes workers so
@@ -883,13 +956,7 @@ public final class VardeTester {
 
     /**
      * Runs {@code listener} every time this tester moves the simulated clock ({@link #advanceClock} and
-     * the clock jumps inside {@link #drain}), before due work is promoted. Use it to keep time-driven
-     * add-ons in step with the clock, for example a {@code VardeScheduler}:
-     *
-     * <pre>{@code
-     * tester.onClockMove(scheduler::fireDueOnce);
-     * tester.advanceClock(Duration.ofHours(1)); // fires the hourly schedule, no Thread.sleep
-     * }</pre>
+     * the clock jumps inside {@link #drain}), before due work is promoted.
      */
     public VardeTester onClockMove(Runnable listener) {
         clockListeners.add(Objects.requireNonNull(listener, "listener"));
@@ -912,13 +979,9 @@ public final class VardeTester {
 
     /**
      * Switches manual processing on or off. In manual mode every topic is held, so workers never pick
-     * up tasks on their own: work only runs inside {@link #drain(TopicRef)} (which then behaves like
-     * {@link #drainOnly(TopicRef)}), {@link #drainOnly(TopicRef)} or an open {@link #claimOnly(TopicRef)}
-     * hold, and every topic is held again when those return. State between two calls cannot change
-     * under the test, so "nothing ran" and "still queued" assertions are exact instead of timing-based.
-     *
-     * <p>Pushes, housekeeping (promoting due delayed tasks to ready) and admin actions still happen;
-     * only claiming is held. Switching it on waits until in-flight work has finished.
+     * up tasks on their own: work only runs inside {@link #drain(Class)} (which then behaves like
+     * {@link #drainOnly(Class)}), {@link #drainOnly(Class)} or an open {@link #claimOnly(Class)}
+     * hold, and every topic is held again when those return.
      */
     public VardeTester setManualProcessing(boolean enabled) {
         this.manualProcessing = enabled;
@@ -953,17 +1016,7 @@ public final class VardeTester {
     }
 
     /**
-     * Returns the engines and database to a clean state between tests without restarting anything:
-     *
-     * <ol>
-     *   <li>holds every topic and waits (up to {@code timeout}) until no worker is claiming,
-     *       executing or committing;</li>
-     *   <li>moves the simulated clock back to real time, shifting the live node lease with it;</li>
-     *   <li>runs reset hooks (such as recomputing recurring schedules);</li>
-     *   <li>deletes all queued, scheduled, active, dead-lettered and completed tasks and resumes
-     *       paused topics, keeping {@code varde.topic} and {@code varde.node} rows;</li>
-     *   <li>clears captured pushes, {@code deliverTwice} and {@code failNext} state, and releases every topic hold.</li>
-     * </ol>
+     * Returns the engines and database to a clean state between tests without restarting anything.
      */
     public void reset(Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();

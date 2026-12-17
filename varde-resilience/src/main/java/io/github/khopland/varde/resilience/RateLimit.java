@@ -14,13 +14,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
 
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
-import io.github.khopland.varde.extension.TopicRuntime;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -113,14 +113,6 @@ public final class RateLimit implements TopicExtension {
         this.dbOverrides = Map.of();
         // Buckets made before start used the system clock; start them full on the engine clock
         buckets.clear();
-    }
-
-    @Override
-    public void onTopicUnmounted(TopicRuntime topic) {
-        gatedTopics.remove(topic.name());
-        if (!shared) {
-            buckets.remove(topic.name());
-        }
     }
 
     @Override
@@ -453,10 +445,20 @@ public final class RateLimit implements TopicExtension {
         }
 
         /** Only these topics are limited (default: every topic this node processes). */
-        public Builder topics(TopicRef<?>... topics) {
+        @SafeVarargs
+        public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
             Set<String> names = new HashSet<>();
-            for (TopicRef<?> topic : topics) {
-                names.add(Objects.requireNonNull(topic, "topic").name());
+            for (Class<? extends TopicSpec<?>> topic : topics) {
+                names.add(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+            }
+            return appliesTo((topic, options) -> names.contains(topic));
+        }
+
+        /** Only these topic names are limited (default: every topic this node processes). */
+        public Builder topicNames(String... topicNames) {
+            Set<String> names = new HashSet<>();
+            for (String topic : topicNames) {
+                names.add(Objects.requireNonNull(topic, "topic"));
             }
             return appliesTo((topic, options) -> names.contains(topic));
         }

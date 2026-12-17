@@ -17,7 +17,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
@@ -25,25 +24,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * A {@link CursorSource} whose partitions change dynamically at runtime, either driven by a
- * {@link Supplier} of active partition keys or coupled directly to a {@link TopicFamily}.
- *
- * <p>When coupled to a {@link TopicFamily}, activating a key on the family automatically opens and
- * starts reading its feed partition, and deactivating the key stops reading and closes its child
- * source without duplicating key loops or restarting the feed.
- *
- * <pre>{@code
- * PartitionedSource<Year, InvoiceEvent, Long> source = PartitionedSource.dynamic(
- *     billingTopics,
- *     year -> invoiceFeedFor(year.minusYears(1))
- * ).onReset(year -> billingTopics.at(year).cancelPending(...));
- *
- * Feed<InvoiceEvent> feed = Feed.of("invoices", source)
- *     .dispatch((event, sink) -> {
- *         Year year = source.keyOf(sink.partition());
- *         sink.replace(billingTopics.at(year), event.accountId());
- *     });
- * }</pre>
+ * A {@link CursorSource} whose partitions change dynamically at runtime, driven by a
+ * {@link Supplier} of active partition keys.
  *
  * @param <K> dynamic key type (e.g. {@link java.time.Year} or {@link String})
  * @param <E> entry type
@@ -148,18 +130,15 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
     }
 
     /**
-     * Creates a dynamic partitioned source coupled directly to {@code family}: active partitions
-     * track {@link TopicFamily#activeKeys()} and react immediately to
-     * {@link TopicFamily#onActiveKeysChanged(Consumer)}.
+     * Creates a dynamic partitioned source for typed keys supplied by {@code keysSupplier}.
      */
-    public static <K, E, C> PartitionedSource<K, E, C> dynamic(
-        TopicFamily<K, ?> family,
+    public static <K, E, C> PartitionedSource<K, E, C> dynamicKeys(
+        Supplier<Set<K>> keysSupplier,
         Function<K, CursorSource<E, C>> sourceFactory
     ) {
-        Objects.requireNonNull(family, "family");
         return new PartitionedSource<>(
-            family::activeKeys,
-            family::onActiveKeysChanged,
+            Objects.requireNonNull(keysSupplier, "keysSupplier"),
+            null,
             null,
             Objects.requireNonNull(sourceFactory, "sourceFactory"),
             PartitionedSource::defaultPartitionName

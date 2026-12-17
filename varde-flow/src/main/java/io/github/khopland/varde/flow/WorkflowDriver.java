@@ -119,7 +119,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             try {
                 flow.verifyFullyReplayed();
                 stored = rt.values().encode("output of workflow '" + def.name() + "'", output,
-                    CheckpointValues.Declared.exact(def.ref().outputType().type()), rt.engineCodecs());
+                    CheckpointValues.Declared.exact(def.outputType().type()), rt.engineCodecs());
             } catch (CheckpointException e) {
                 thrown = e;
             }
@@ -238,7 +238,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
     private I decodeInput(FlowRuntime rt, FlowStore.Activation activation) {
         CheckpointValues.Stored stored = new CheckpointValues.Stored(null, activation.inputContentType(), activation.input());
         return (I) rt.values().decode("input of workflow '" + def.name() + "'", stored,
-            CheckpointValues.Declared.exact(def.ref().inputType().type()), rt.engineCodecs());
+            CheckpointValues.Declared.exact(def.inputType().type()), rt.engineCodecs());
     }
 
     /** Records how one activation ended and picks the driver task's decision. */

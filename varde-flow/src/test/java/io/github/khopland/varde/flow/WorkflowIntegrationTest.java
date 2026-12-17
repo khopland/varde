@@ -19,9 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.TopicRef;
-import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -51,26 +50,39 @@ class WorkflowIntegrationTest {
         List<Parcel> pick(String orderId);
     }
 
-    static final WorkflowRef<Order, Receipt> ORDERS = WorkflowRef.of("orders", Order.class, Receipt.class);
-    static final WorkflowRef<Order, Receipt> SHORT_LIVED = WorkflowRef.of("short-lived", Order.class, Receipt.class);
-    static final StateKey<String> STAGE = StateKey.of("stage", String.class);
-    static final StateKey<Map<String, Integer>> COUNTS = StateKey.of("counts", new TypeRef<Map<String, Integer>>() {});
-    static final TopicRef<String> DRIVER = TopicRef.of("flow.orders", String.class);
+    @VardeName("orders")
+    @FunctionalInterface
+    interface OrdersWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("short-lived")
+    @FunctionalInterface
+    interface ShortLivedWorkflow extends WorkflowHandler<Order, Receipt> {}
+
+    @VardeName("nope")
+    interface UnknownWorkflow extends WorkflowSpec<Order, Receipt> {}
+
+    @VardeName("orders")
+    interface MismatchedOrdersWorkflow extends WorkflowSpec<Order, String> {}
+
+    record Stage(String name) {}
+
+    record Counts(Map<String, Integer> values) {}
+
+    record Note(String text) {}
+
+    static final String DRIVER_TOPIC = "flow.orders";
 
     private final AtomicReference<WorkflowHandler<Order, Receipt>> body =
         new AtomicReference<>((flow, order) -> new Receipt(order.id(), "none", 0));
 
     private final VardeFlows flows = VardeFlows.builder()
-        .workflow(ORDERS,
-            WorkflowOptions.builder()
-                .retryPolicy(RetryPolicy.exponential(Duration.ofSeconds(1), Duration.ofSeconds(1))
-                    .attempts(3)
-                    .deadLetterAt(IllegalArgumentException.class))
-                .build(),
-            (flow, order) -> body.get().run(flow, order))
-        .workflow(SHORT_LIVED,
-            WorkflowOptions.builder().retention(Duration.ofHours(2)).build(),
-            (flow, order) -> body.get().run(flow, order))
+        .handler((OrdersWorkflow) (flow, order) -> body.get().run(flow, order))
+        .overrideWorkflowOptions(OrdersWorkflow.class, o -> o
+            .retryPolicy(RetryPolicy.exponential(Duration.ofSeconds(1), Duration.ofSeconds(1))
+                .attempts(3)
+                .deadLetterAt(IllegalArgumentException.class)))
+        .handler((ShortLivedWorkflow) (flow, order) -> body.get().run(flow, order))
+        .overrideWorkflowOptions(ShortLivedWorkflow.class, o -> o.retention(Duration.ofHours(2)))
         .build();
 
     @RegisterExtension
@@ -120,7 +132,7 @@ class WorkflowIntegrationTest {
             return new Receipt(order.id(), charge.id(), parcels.size());
         });
 
-        RunHandle<Receipt> run = tester.start(ORDERS, "order-1", new Order("order-1", 1200));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "order-1", new Order("order-1", 1200));
         assertThat(run.created()).isTrue();
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
         assertThat(run.outcome()).isEmpty();
@@ -152,7 +164,7 @@ class WorkflowIntegrationTest {
             flow.sleepUntil(due);
             return new Receipt(order.id(), flow.now().isBefore(due) ? "early" : "on-time", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "until", new Order("until", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "until", new Order("until", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
         tester.advance(Duration.ofDays(1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
@@ -161,29 +173,29 @@ class WorkflowIntegrationTest {
 
     @Test
     void publishedStateIsQueryableAndRecordedOnce() throws Exception {
-        List<Optional<String>> seen = new CopyOnWriteArrayList<>();
+        List<Optional<Stage>> seen = new CopyOnWriteArrayList<>();
         AtomicReference<RunHandle<Receipt>> handle = new AtomicReference<>();
         body.set((flow, order) -> {
-            flow.publish(STAGE, "CHARGING");
-            flow.publish(COUNTS, Map.of("parcels", 2));
+            flow.publish(new Stage("CHARGING"));
+            flow.publish(new Counts(Map.of("parcels", 2)));
             flow.sleep(Duration.ofMinutes(5));
-            seen.add(handle.get().query(STAGE));
-            flow.publish(STAGE, "DONE");
-            flow.publish(COUNTS, null);
+            seen.add(handle.get().query(Stage.class));
+            flow.publish(new Stage("DONE"));
+            flow.clearState(Counts.class);
             return new Receipt(order.id(), "c", 2);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "state", new Order("state", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "state", new Order("state", 1));
         handle.set(run);
-        assertThat(run.query(STAGE)).isEmpty();
+        assertThat(run.query(Stage.class)).isEmpty();
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
-        assertThat(run.query(STAGE)).contains("CHARGING");
-        assertThat(run.query(COUNTS)).contains(Map.of("parcels", 2));
+        assertThat(run.query(Stage.class)).contains(new Stage("CHARGING"));
+        assertThat(run.query(Counts.class)).contains(new Counts(Map.of("parcels", 2)));
 
         tester.runToEnd(run);
         // The replayed publish("CHARGING") did not overwrite the newer value while the run caught up.
-        assertThat(seen).containsExactly(Optional.of("CHARGING"));
-        assertThat(run.query(STAGE)).contains("DONE");
-        assertThat(run.query(COUNTS)).isEmpty();
+        assertThat(seen).containsExactly(Optional.of(new Stage("CHARGING")));
+        assertThat(run.query(Stage.class)).contains(new Stage("DONE"));
+        assertThat(run.query(Counts.class)).isEmpty();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -213,7 +225,7 @@ class WorkflowIntegrationTest {
             flow.sleep(Duration.ofMinutes(1));
             return new Receipt(order.id(), "tx", inserted);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "tx-1", new Order("tx-1", 500));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "tx-1", new Order("tx-1", 500));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.RUNNING); // first attempt failed, retry backing off
         assertThat(count("SELECT count(*) FROM public.ledger")).isZero();
         assertThat(journal(run.id())).isEmpty();
@@ -238,7 +250,7 @@ class WorkflowIntegrationTest {
         };
         body.set((flow, order) -> {
             activations.incrementAndGet();
-            flow.publish(STAGE, "START");
+            flow.publish(new Stage("START"));
             Instant started = flow.now();
             Charge charge = flow.use(payments).charge(order.id(), order.cents());
             flow.transactVoid("book", conn -> {
@@ -250,11 +262,11 @@ class WorkflowIntegrationTest {
             });
             flow.sleep(Duration.ofHours(2));
             UUID shipment = flow.uuid();
-            flow.publish(STAGE, "DONE");
+            flow.publish(new Stage("DONE"));
             return new Receipt(order.id(), charge.id() + "@" + started.getEpochSecond() + "/" + shipment, 1);
         });
 
-        Receipt receipt = tester.crashAfterEachStep(ORDERS, "crashy", new Order("crashy", 900));
+        Receipt receipt = tester.crashAfterEachStep(OrdersWorkflow.class, "crashy", new Order("crashy", 900));
 
         assertThat(receipt).isNotNull();
         assertThat(receipt.chargeId()).startsWith("ch-1@");
@@ -262,7 +274,7 @@ class WorkflowIntegrationTest {
         assertThat(count("SELECT count(*) FROM public.ledger WHERE order_id = 'crashy'")).isEqualTo(1);
         // 7 entries, each recorded by its own activation, plus the timer's wake-up and the final activation
         assertThat(activations.get()).isGreaterThanOrEqualTo(9);
-        assertThat(flows.run(ORDERS, "crashy").orElseThrow().query(STAGE)).contains("DONE");
+        assertThat(flows.run(OrdersWorkflow.class, "crashy").orElseThrow().query(Stage.class)).contains(new Stage("DONE"));
     }
 
     @Test
@@ -271,7 +283,7 @@ class WorkflowIntegrationTest {
             flow.step("first-" + UUID.randomUUID(), () -> 1);
             return new Receipt(order.id(), "x", 0);
         });
-        assertThatThrownBy(() -> tester.crashAfterEachStep(ORDERS, "flaky", new Order("flaky", 1)))
+        assertThatThrownBy(() -> tester.crashAfterEachStep(OrdersWorkflow.class, "flaky", new Order("flaky", 1)))
             .isInstanceOf(AssertionError.class)
             .hasMessageContaining("stuck")
             .hasMessageContaining(NonDeterminismException.class.getName());
@@ -295,9 +307,9 @@ class WorkflowIntegrationTest {
             flow.transactVoid("never", conn -> transacts.incrementAndGet());
             return new Receipt(order.id(), "x", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "fenced", new Order("fenced", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "fenced", new Order("fenced", 1));
 
-        CompletableFuture<Integer> stale = CompletableFuture.supplyAsync(() -> ext.tester().step(DRIVER));
+        CompletableFuture<Integer> stale = CompletableFuture.supplyAsync(() -> ext.tester().step(DRIVER_TOPIC));
         assertThat(inStep.await(10, TimeUnit.SECONDS)).isTrue();
         // Split brain: another node activates the run while this activation is paused inside a step.
         sql("UPDATE varde.flow_run SET activation = activation + 1 WHERE id = '" + run.id() + "'");
@@ -307,7 +319,7 @@ class WorkflowIntegrationTest {
         assertThat(journal(run.id())).isEmpty();
         assertThat(transacts).hasValue(0);
         assertThat(run.status()).isEqualTo(RunStatus.RUNNING);
-        ext.tester().assertSucceeded(DRIVER, run.id().toString()); // the stale driver task stops quietly
+        ext.tester().assertSucceeded(DRIVER_TOPIC, run.id().toString()); // the stale driver task stops quietly
     }
 
     @Test
@@ -322,8 +334,8 @@ class WorkflowIntegrationTest {
             flow.transactVoid("book", conn -> transacts.incrementAndGet());
             return new Receipt(order.id(), "x", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "fenced-tx", new Order("fenced-tx", 1));
-        CompletableFuture<Integer> stale = CompletableFuture.supplyAsync(() -> ext.tester().step(DRIVER));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "fenced-tx", new Order("fenced-tx", 1));
+        CompletableFuture<Integer> stale = CompletableFuture.supplyAsync(() -> ext.tester().step(DRIVER_TOPIC));
         assertThat(inStep.await(10, TimeUnit.SECONDS)).isTrue();
         // Bump the fence after the preceding step commits and before transactVoid enters its transaction.
         sql("UPDATE varde.flow_run SET activation = activation + 1 WHERE id = '" + run.id() + "'");
@@ -345,7 +357,7 @@ class WorkflowIntegrationTest {
             return new Receipt(order.id(), charge, 0);
         };
         body.set(original);
-        RunHandle<Receipt> run = tester.start(ORDERS, "drift", new Order("drift", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "drift", new Order("drift", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
 
         body.set((flow, order) -> {
@@ -354,7 +366,7 @@ class WorkflowIntegrationTest {
         });
         tester.advance(Duration.ofHours(2));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.STUCK);
-        VardeAdmin.TaskSummary dead = ext.tester().assertDeadLettered(DRIVER, run.id().toString(),
+        VardeAdmin.TaskSummary dead = ext.tester().assertDeadLettered(DRIVER_TOPIC, run.id().toString(),
             error -> error.contains("NonDeterminismException") && error.contains("step 'charge'"));
         assertThat(run.outcome()).isEmpty();
 
@@ -371,7 +383,7 @@ class WorkflowIntegrationTest {
             flow.sleep(Duration.ofMinutes(1));
             return new Receipt(order.id(), "x", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "shrunk", new Order("shrunk", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "shrunk", new Order("shrunk", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
         body.set((flow, order) -> {
             flow.step("a", () -> 1);
@@ -379,7 +391,7 @@ class WorkflowIntegrationTest {
         });
         tester.advance(Duration.ofMinutes(2));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.STUCK);
-        ext.tester().assertDeadLettered(DRIVER, run.id().toString(),
+        ext.tester().assertDeadLettered(DRIVER_TOPIC, run.id().toString(),
             error -> error.contains("returned after 1 journal entries, but its journal has 2"));
     }
 
@@ -390,7 +402,7 @@ class WorkflowIntegrationTest {
             flow.sleep(Duration.ofMinutes(1));
             return new Receipt(order.id(), "x", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "swallow", new Order("swallow", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "swallow", new Order("swallow", 1));
         tester.drive(run);
         body.set((flow, order) -> {
             try {
@@ -418,7 +430,7 @@ class WorkflowIntegrationTest {
             attempts.incrementAndGet();
             throw new IllegalStateException("carrier down");
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "fails", new Order("fails", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "fails", new Order("fails", 1));
         RunOutcome<Receipt> outcome = tester.runToEnd(run);
 
         assertThat(outcome).isInstanceOfSatisfying(RunOutcome.Failed.class, failed -> {
@@ -429,7 +441,7 @@ class WorkflowIntegrationTest {
         assertThat(attempts).hasValue(3);
         assertThat(charges).hasValue(1);
         assertThat(run.status()).isEqualTo(RunStatus.FAILED);
-        ext.tester().assertSucceeded(DRIVER, run.id().toString());
+        ext.tester().assertSucceeded(DRIVER_TOPIC, run.id().toString());
         assertThatThrownBy(() -> run.await(Duration.ofSeconds(1)))
             .isInstanceOf(FlowFailedException.class)
             .hasMessageContaining("carrier down")
@@ -452,7 +464,7 @@ class WorkflowIntegrationTest {
             }
             return new Receipt(order.id(), "ok", 4);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "flaky-steps", new Order("flaky-steps", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "flaky-steps", new Order("flaky-steps", 1));
         assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>(new Receipt("flaky-steps", "ok", 4)));
         assertThat(attempts).hasValue(12);
     }
@@ -464,7 +476,7 @@ class WorkflowIntegrationTest {
             attempts.incrementAndGet();
             throw new IllegalArgumentException("invalid order");
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "invalid", new Order("invalid", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "invalid", new Order("invalid", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.FAILED);
         assertThat(attempts).hasValue(1);
     }
@@ -475,7 +487,7 @@ class WorkflowIntegrationTest {
             flow.step("outer", flow::now);
             return new Receipt(order.id(), "x", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "nested", new Order("nested", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "nested", new Order("nested", 1));
         assertThat(tester.runToEnd(run)).isInstanceOfSatisfying(RunOutcome.Failed.class, failed ->
             assertThat(failed.error().message()).contains("made inside a step"));
     }
@@ -486,9 +498,9 @@ class WorkflowIntegrationTest {
             flow.step("parcels", () -> new ArrayList<>(List.of(new Parcel("a"))));
             return new Receipt(order.id(), "x", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "raw", new Order("raw", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "raw", new Order("raw", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.STUCK);
-        ext.tester().assertDeadLettered(DRIVER, run.id().toString(),
+        ext.tester().assertDeadLettered(DRIVER_TOPIC, run.id().toString(),
             error -> error.contains("without element type information"));
     }
 
@@ -498,12 +510,12 @@ class WorkflowIntegrationTest {
 
     @Test
     void foreverUniquenessReturnsTheExistingRun() throws Exception {
-        RunHandle<Receipt> first = tester.start(ORDERS, "k", new Order("k", 1));
-        RunHandle<Receipt> again = tester.start(ORDERS, "k", new Order("k", 2));
+        RunHandle<Receipt> first = tester.start(OrdersWorkflow.class, "k", new Order("k", 1));
+        RunHandle<Receipt> again = tester.start(OrdersWorkflow.class, "k", new Order("k", 2));
         assertThat(again.created()).isFalse();
         assertThat(again.id()).isEqualTo(first.id());
         tester.runToEnd(first);
-        RunHandle<Receipt> after = tester.start(ORDERS, "k", new Order("k", 3));
+        RunHandle<Receipt> after = tester.start(OrdersWorkflow.class, "k", new Order("k", 3));
         assertThat(after.created()).isFalse();
         assertThat(after.id()).isEqualTo(first.id());
         assertThat(count("SELECT count(*) FROM varde.flow_run")).isEqualTo(1);
@@ -512,13 +524,13 @@ class WorkflowIntegrationTest {
     @Test
     void whileOpenUniquenessAllowsANewRunOnceTheOldOneFinished() {
         StartOptions whileOpen = StartOptions.builder().keyUniqueness(KeyUniqueness.WHILE_OPEN).build();
-        RunHandle<Receipt> first = flows.start(ORDERS, "w", new Order("w", 1), whileOpen);
-        assertThat(flows.start(ORDERS, "w", new Order("w", 1), whileOpen).id()).isEqualTo(first.id());
+        RunHandle<Receipt> first = flows.start(OrdersWorkflow.class, "w", new Order("w", 1), whileOpen);
+        assertThat(flows.start(OrdersWorkflow.class, "w", new Order("w", 1), whileOpen).id()).isEqualTo(first.id());
         tester.runToEnd(first);
-        RunHandle<Receipt> second = flows.start(ORDERS, "w", new Order("w", 2), whileOpen);
+        RunHandle<Receipt> second = flows.start(OrdersWorkflow.class, "w", new Order("w", 2), whileOpen);
         assertThat(second.created()).isTrue();
         assertThat(second.id()).isNotEqualTo(first.id());
-        assertThat(flows.run(ORDERS, "w").orElseThrow().id()).isEqualTo(second.id());
+        assertThat(flows.run(OrdersWorkflow.class, "w").orElseThrow().id()).isEqualTo(second.id());
     }
 
     @Test
@@ -526,17 +538,17 @@ class WorkflowIntegrationTest {
         StartOptions window = StartOptions.builder()
             .keyUniqueness(KeyUniqueness.forDuration(Duration.ofHours(1)))
             .build();
-        RunHandle<Receipt> first = flows.start(ORDERS, "d", new Order("d", 1), window);
+        RunHandle<Receipt> first = flows.start(OrdersWorkflow.class, "d", new Order("d", 1), window);
         tester.runToEnd(first);
-        assertThat(flows.start(ORDERS, "d", new Order("d", 1), window).id()).isEqualTo(first.id());
+        assertThat(flows.start(OrdersWorkflow.class, "d", new Order("d", 1), window).id()).isEqualTo(first.id());
         tester.advance(Duration.ofMinutes(61));
-        RunHandle<Receipt> second = flows.start(ORDERS, "d", new Order("d", 1), window);
+        RunHandle<Receipt> second = flows.start(OrdersWorkflow.class, "d", new Order("d", 1), window);
         assertThat(second.created()).isTrue();
     }
 
     @Test
     void delayedStartWaitsForItsTime() {
-        RunHandle<Receipt> run = flows.start(ORDERS, "later", new Order("later", 1),
+        RunHandle<Receipt> run = flows.start(OrdersWorkflow.class, "later", new Order("later", 1),
             StartOptions.builder().delay(Duration.ofMinutes(10)).build());
         assertThat(tester.drive(run)).isEqualTo(RunStatus.RUNNING);
         tester.advance(Duration.ofMinutes(11));
@@ -548,29 +560,32 @@ class WorkflowIntegrationTest {
         try (Connection conn = ext.dataSource().getConnection()) {
             conn.setAutoCommit(false);
             VardeFlows.TxClient client = flows.on(conn);
-            client.start(ORDERS, "rolled-back", new Order("rolled-back", 1));
+            client.start(OrdersWorkflow.class, "rolled-back", new Order("rolled-back", 1));
             conn.rollback();
-            RunHandle<Receipt> kept = client.start(ORDERS, "committed", new Order("committed", 1));
+            RunHandle<Receipt> kept = client.start(OrdersWorkflow.class, "committed", new Order("committed", 1));
             conn.commit();
             client.afterCommit();
             assertThat(kept.created()).isTrue();
         }
-        assertThat(flows.run(ORDERS, "rolled-back")).isEmpty();
-        RunHandle<Receipt> run = flows.run(ORDERS, "committed").orElseThrow();
+        assertThat(flows.run(OrdersWorkflow.class, "rolled-back")).isEmpty();
+        RunHandle<Receipt> run = flows.run(OrdersWorkflow.class, "committed").orElseThrow();
         assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Completed.class);
-        assertThat(flows.run(ORDERS, run.id())).isPresent();
-        assertThat(flows.run(ORDERS, UUID.randomUUID())).isEmpty();
+        assertThat(flows.run(OrdersWorkflow.class, run.id())).isPresent();
+        assertThat(flows.run(OrdersWorkflow.class, UUID.randomUUID())).isEmpty();
     }
 
     @Test
     void unknownOrMismatchedWorkflowsAreRejected() {
-        assertThatThrownBy(() -> flows.start(WorkflowRef.of("nope", Order.class, Receipt.class), "k", null))
+        assertThatThrownBy(() -> flows.start(UnknownWorkflow.class, "k", null))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("not registered");
-        assertThatThrownBy(() -> flows.start(WorkflowRef.of("orders", Order.class, String.class), "k", null))
+        assertThatThrownBy(() -> flows.start(MismatchedOrdersWorkflow.class, "k", null))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("registered as");
-        assertThatThrownBy(() -> VardeFlows.builder().workflow(ORDERS, (f, o) -> null).workflow(ORDERS, (f, o) -> null))
+        assertThatThrownBy(() -> VardeFlows.builder()
+            .handler((OrdersWorkflow) (f, o) -> null)
+            .handler((OrdersWorkflow) (f, o) -> null)
+            .build())
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("already registered");
     }
@@ -590,9 +605,8 @@ class WorkflowIntegrationTest {
 
     @Test
     void pruneExpiredRunsDeletesExpiredTerminalRunsAndCascadesWhileKeepingActiveAndFreshRuns() throws Exception {
-        SignalRef<String> note = SignalRef.of("note", String.class);
         body.set((flow, order) -> {
-            flow.publish(STAGE, "RUNNING");
+            flow.publish(new Stage("RUNNING"));
             flow.step("work", () -> order.id());
             if (order.id().equals("open")) {
                 flow.sleep(Duration.ofHours(10));
@@ -600,15 +614,15 @@ class WorkflowIntegrationTest {
             return new Receipt(order.id(), "done", 1);
         });
 
-        RunHandle<Receipt> expired = tester.start(SHORT_LIVED, "expired", new Order("expired", 1));
-        expired.signal(note, "hello");
+        RunHandle<Receipt> expired = tester.start(ShortLivedWorkflow.class, "expired", new Order("expired", 1));
+        expired.signal(new Note("hello"));
         assertThat(tester.runToEnd(expired)).isInstanceOf(RunOutcome.Completed.class);
 
         tester.advance(Duration.ofHours(1));
-        RunHandle<Receipt> fresh = tester.start(SHORT_LIVED, "fresh", new Order("fresh", 2));
+        RunHandle<Receipt> fresh = tester.start(ShortLivedWorkflow.class, "fresh", new Order("fresh", 2));
         assertThat(tester.runToEnd(fresh)).isInstanceOf(RunOutcome.Completed.class);
 
-        RunHandle<Receipt> open = tester.start(SHORT_LIVED, "open", new Order("open", 3));
+        RunHandle<Receipt> open = tester.start(ShortLivedWorkflow.class, "open", new Order("open", 3));
         assertThat(tester.drive(open)).isEqualTo(RunStatus.WAITING);
 
         // Now at T+2h10m: 'expired' passed its 2h retention, 'fresh' expires at T+3h, 'open' has no expires_at.
@@ -616,20 +630,20 @@ class WorkflowIntegrationTest {
         assertThat(flows.pruneExpiredRuns()).isEqualTo(1);
         assertThat(flows.pruneExpiredRuns()).isZero();
 
-        assertThat(flows.run(SHORT_LIVED, expired.id())).isEmpty();
+        assertThat(flows.run(ShortLivedWorkflow.class, expired.id())).isEmpty();
         assertThat(count("SELECT count(*) FROM varde.flow_event WHERE run_id = '" + expired.id() + "'")).isZero();
         assertThat(count("SELECT count(*) FROM varde.flow_signal WHERE run_id = '" + expired.id() + "'")).isZero();
         assertThat(count("SELECT count(*) FROM varde.flow_state WHERE run_id = '" + expired.id() + "'")).isZero();
 
-        assertThat(flows.run(SHORT_LIVED, fresh.id())).isPresent();
-        assertThat(flows.run(SHORT_LIVED, open.id())).isPresent();
+        assertThat(flows.run(ShortLivedWorkflow.class, fresh.id())).isPresent();
+        assertThat(flows.run(ShortLivedWorkflow.class, open.id())).isPresent();
 
         // Advance past 'fresh' retention (T+3h20m) and trigger a new activation to verify opportunistic pruning.
         tester.advance(Duration.ofMinutes(70));
-        RunHandle<Receipt> trigger = tester.start(SHORT_LIVED, "trigger", new Order("trigger", 4));
+        RunHandle<Receipt> trigger = tester.start(ShortLivedWorkflow.class, "trigger", new Order("trigger", 4));
         assertThat(tester.runToEnd(trigger)).isInstanceOf(RunOutcome.Completed.class);
-        assertThat(flows.run(SHORT_LIVED, fresh.id())).isEmpty();
-        assertThat(flows.run(SHORT_LIVED, open.id())).isPresent();
+        assertThat(flows.run(ShortLivedWorkflow.class, fresh.id())).isEmpty();
+        assertThat(flows.run(ShortLivedWorkflow.class, open.id())).isPresent();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -644,7 +658,7 @@ class WorkflowIntegrationTest {
             flow.sleep(Duration.ofHours(1));
             return new Receipt(order.id(), step, v);
         });
-        RunHandle<Receipt> inFlight = tester.start(ORDERS, "ver-1", new Order("ver-1", 10));
+        RunHandle<Receipt> inFlight = tester.start(OrdersWorkflow.class, "ver-1", new Order("ver-1", 10));
         assertThat(tester.drive(inFlight)).isEqualTo(RunStatus.WAITING);
 
         // Deploy V2 supporting [1, 2]: in-flight run replays v1, new run records v2.
@@ -657,7 +671,7 @@ class WorkflowIntegrationTest {
             return new Receipt(order.id(), step, v);
         });
 
-        RunHandle<Receipt> fresh = tester.start(ORDERS, "ver-2", new Order("ver-2", 20));
+        RunHandle<Receipt> fresh = tester.start(OrdersWorkflow.class, "ver-2", new Order("ver-2", 20));
         assertThat(tester.runToEnd(fresh)).isEqualTo(new RunOutcome.Completed<>(new Receipt("ver-2", "v2-ver-2", 2)));
 
         assertThat(tester.runToEnd(inFlight)).isEqualTo(new RunOutcome.Completed<>(new Receipt("ver-1", "v1-ver-1", 1)));
@@ -672,7 +686,7 @@ class WorkflowIntegrationTest {
             flow.sleep(Duration.ofHours(1));
             return new Receipt(order.id(), "v1", 1);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "ver-old", new Order("ver-old", 10));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "ver-old", new Order("ver-old", 10));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
 
         // Drop v1 support
@@ -683,7 +697,7 @@ class WorkflowIntegrationTest {
         });
         tester.advance(Duration.ofHours(2));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.STUCK);
-        ext.tester().assertDeadLettered(DRIVER, run.id().toString(),
+        ext.tester().assertDeadLettered(DRIVER_TOPIC, run.id().toString(),
             error -> error.contains("NonDeterminismException") && error.contains("recorded version 1")
                 && error.contains("[2, 3]"));
     }
@@ -694,7 +708,7 @@ class WorkflowIntegrationTest {
             flow.version("pricing", 3, 2);
             return new Receipt(order.id(), "never", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "ver-bad", new Order("ver-bad", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "ver-bad", new Order("ver-bad", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.FAILED);
         assertThat(run.outcome()).isPresent().get().isInstanceOfSatisfying(RunOutcome.Failed.class, failed ->
             assertThat(failed.error().message()).contains("minSupported (3) must be <= maxSupported (2)"));
@@ -711,7 +725,7 @@ class WorkflowIntegrationTest {
             flow.sleep(Duration.ofHours(24));
             return new Receipt(order.id(), "never", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "cancel-wait", new Order("cancel-wait", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "cancel-wait", new Order("cancel-wait", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
 
         assertThat(run.cancel("customer withdrew")).isTrue();
@@ -743,7 +757,7 @@ class WorkflowIntegrationTest {
             flow.sleep(Duration.ofHours(1));
             return new Receipt(order.id(), "never", 0);
         });
-        RunHandle<Receipt> run = tester.start(ORDERS, "cancel-coop", new Order("cancel-coop", 1));
+        RunHandle<Receipt> run = tester.start(OrdersWorkflow.class, "cancel-coop", new Order("cancel-coop", 1));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.CANCELLED);
         assertThat(observed).containsExactly(false, true);
         assertThat(reason.get()).contains("mid-flight");

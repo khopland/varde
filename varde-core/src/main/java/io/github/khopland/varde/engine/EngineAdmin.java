@@ -13,7 +13,8 @@ import java.util.Set;
 
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin;
 
 import org.jspecify.annotations.Nullable;
@@ -30,11 +31,6 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public TopicStats stats(TopicRef<?> topic) {
-        return stats(topic.name());
-    }
-
-    @Override
     public TopicStats stats(String topic) {
         return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
@@ -46,11 +42,6 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public List<DeadLetterTask> deadLetters(TopicRef<?> topic, int limit) {
-        return deadLetters(topic.name(), limit);
-    }
-
-    @Override
     public List<DeadLetterTask> deadLetters(String topic, int limit) {
         return engine.tx.inAutoCommit(engine.dataSource, conn -> {
             Short tid = engine.protocol.findTopicId(conn, topic);
@@ -59,11 +50,6 @@ final class EngineAdmin implements VardeAdmin {
             }
             return engine.protocol.deadLetters(conn, tid, topic, limit);
         });
-    }
-
-    @Override
-    public List<DeadLetterTask> deadLetters(TopicRef<?> topic, long afterTaskId, int limit) {
-        return deadLetters(Objects.requireNonNull(topic, "topic").name(), afterTaskId, limit);
     }
 
     @Override
@@ -331,13 +317,13 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public <T> Optional<Long> reviveWithPayload(TopicRef<T> topic, long taskId, @Nullable T newPayload) {
-        Objects.requireNonNull(topic, "topic");
-        PayloadCodec<T> codec = engine.pushes.resolveCodec(topic.payloadType());
+    public <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload) {
+        SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
+        PayloadCodec<T> codec = engine.pushes.resolveCodec(desc.payloadType());
         byte[] encoded = newPayload != null ? codec.encode(newPayload) : null;
         if (engine.maxPayloadBytes > 0 && encoded != null && encoded.length > engine.maxPayloadBytes) {
             throw new IllegalArgumentException(
-                "Encoded payload for topic '" + topic.name() + "' is " + encoded.length
+                "Encoded payload for topic '" + desc.name() + "' is " + encoded.length
                     + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
         }
         if (encoded != null) {
@@ -345,7 +331,7 @@ final class EngineAdmin implements VardeAdmin {
             codec.decode(encoded);
         }
         Optional<PostgresProtocol.NewTask> revived = engine.tx.inTransaction(engine.dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic.name());
+            Short tid = engine.protocol.findTopicId(conn, desc.name());
             if (tid == null) {
                 return Optional.empty();
             }
@@ -387,11 +373,6 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public boolean pause(TopicRef<?> topic) {
-        return pause(Objects.requireNonNull(topic, "topic").name(), null, null);
-    }
-
-    @Override
     public boolean pause(String topic) {
         return pause(topic, null, null);
     }
@@ -406,11 +387,6 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public boolean resume(TopicRef<?> topic) {
-        return resume(Objects.requireNonNull(topic, "topic").name());
-    }
-
-    @Override
     public boolean resume(String topic) {
         Objects.requireNonNull(topic, "topic");
         Optional<Short> resumed = engine.tx.inTransaction(engine.dataSource, conn -> {
@@ -419,11 +395,6 @@ final class EngineAdmin implements VardeAdmin {
         });
         resumed.ifPresent(engine::announceTopic);
         return resumed.isPresent();
-    }
-
-    @Override
-    public Optional<DeletedTopic> deleteTopic(TopicRef<?> topic) {
-        return deleteTopic(Objects.requireNonNull(topic, "topic").name());
     }
 
     @Override
@@ -465,11 +436,6 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit) {
-        return recentOutcomes(Objects.requireNonNull(topic, "topic").name(), limit);
-    }
-
-    @Override
     public List<CompletedTask> recentOutcomes(String topic, int limit) {
         Objects.requireNonNull(topic, "topic");
         return engine.tx.inAutoCommit(engine.dataSource, conn -> {
@@ -479,18 +445,6 @@ final class EngineAdmin implements VardeAdmin {
             }
             return engine.protocol.recentOutcomes(conn, tid, topic, limit);
         });
-    }
-
-    @Override
-    public List<CompletedTask> outcomes(
-        TopicRef<?> topic,
-        Instant from,
-        Instant to,
-        @Nullable Outcome outcome,
-        @Nullable OutcomeCursor before,
-        int limit
-    ) {
-        return outcomes(Objects.requireNonNull(topic, "topic").name(), from, to, outcome, before, limit);
     }
 
     @Override
@@ -514,11 +468,6 @@ final class EngineAdmin implements VardeAdmin {
             }
             return engine.protocol.outcomes(conn, tid, topic, from, to, outcome, before, limit);
         });
-    }
-
-    @Override
-    public OutcomeCounts outcomeCounts(TopicRef<?> topic, Instant from, Instant to) {
-        return outcomeCounts(Objects.requireNonNull(topic, "topic").name(), from, to);
     }
 
     @Override
@@ -579,11 +528,6 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public List<ActiveTaskInfo> activeTasks(TopicRef<?> topic, int limit) {
-        return activeTasks(Objects.requireNonNull(topic, "topic").name(), limit);
-    }
-
-    @Override
     public List<ActiveTaskInfo> activeTasks(String topic, int limit) {
         Objects.requireNonNull(topic, "topic");
         if (limit < 1) {
@@ -596,11 +540,6 @@ final class EngineAdmin implements VardeAdmin {
             }
             return engine.protocol.activeTasks(conn, tid, topic, limit);
         });
-    }
-
-    @Override
-    public List<QueuedTask> queuedTasks(TopicRef<?> topic, @Nullable QueueState state, long afterTaskId, int limit) {
-        return queuedTasks(Objects.requireNonNull(topic, "topic").name(), state, afterTaskId, limit);
     }
 
     @Override

@@ -21,10 +21,12 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
-import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -141,27 +143,35 @@ class SchemaIsolationTest {
         }
     }
 
+    @VardeName("iso-hook") interface IsoHook extends TopicSpec<String> {}
+    @VardeName("iso-restricted") interface IsoRestricted extends TopicSpec<String> {}
+    @VardeName("iso-fifo") interface IsoFifo extends TopicSpec<String> {}
+    @VardeName("iso-singular") interface IsoSingular extends TopicSpec<String> {}
+    @VardeName("iso-done") interface IsoDone extends TopicSpec<String> {}
+
     @Test
     void commitHookReceivesUnwrappedConnectionSoUserSqlIsNotRewritten() {
-        TopicRef<String> topic = TopicRef.of("iso-hook", String.class);
         AtomicReference<String> hookLiteral = new AtomicReference<>();
-        TopicOptions fast = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build();
+        class HookHandler implements IsoHook, TopicHandler<String> {
+            @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
+            @Override public Decision handle(Task<String> task) {
+                task.onCommit(conn -> {
+                    try (PreparedStatement ps = conn.prepareStatement("SELECT 'varde'");
+                         ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        hookLiteral.set(rs.getString(1));
+                    }
+                });
+                return Decision.success();
+            }
+        }
         try (Varde varde = Varde.builder(ds)
                 .schema("iso_commit_hook")
                 .nodeName("iso-hook-node")
-                .topic(topic, fast, task -> {
-                    task.onCommit(conn -> {
-                        try (PreparedStatement ps = conn.prepareStatement("SELECT 'varde'");
-                             ResultSet rs = ps.executeQuery()) {
-                            rs.next();
-                            hookLiteral.set(rs.getString(1));
-                        }
-                    });
-                    return Decision.success();
-                })
+                .handler(new HookHandler())
                 .build()) {
             varde.start();
-            varde.push(TaskDraft.of(topic, "k1", "hello"));
+            varde.push(IsoHook.class, "k1", "hello");
             await(() -> hookLiteral.get() != null);
             assertThat(hookLiteral.get()).isEqualTo("varde");
         }
@@ -182,18 +192,20 @@ class SchemaIsolationTest {
         cfg.setUsername("varde_restricted");
         cfg.setPassword("secret");
         cfg.setMaximumPoolSize(4);
-        TopicRef<String> topic = TopicRef.of("iso-restricted", String.class);
         List<String> seen = new CopyOnWriteArrayList<>();
-        TopicOptions fast = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build();
+        class RestrictedHandler implements IsoRestricted, TopicHandler<String> {
+            @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
+            @Override public Decision handle(Task<String> task) { return record(seen, task.topic(), task.payload()); }
+        }
         try (HikariDataSource restrictedDs = new HikariDataSource(cfg);
              Varde varde = Varde.builder(restrictedDs)
                  .schema("iso_precreated")
                  .migrateSchema(true)
                  .nodeName("iso-restricted-node")
-                 .topic(topic, fast, task -> record(seen, task.topic(), task.payload()))
+                 .handler(new RestrictedHandler())
                  .build()) {
             varde.start();
-            varde.push(TaskDraft.of(topic, "k1", "ok"));
+            varde.push(IsoRestricted.class, "k1", "ok");
             await(() -> seen.size() == 1);
             assertThat(seen).containsExactly("iso-restricted:ok");
         }
@@ -201,22 +213,19 @@ class SchemaIsolationTest {
 
     @Test
     void twoSchemasInOneDatabaseRunSideBySideWithoutSeeingEachOther() {
-        TopicRef<String> fifo = TopicRef.of("iso-fifo", String.class);
-        TopicRef<String> singular = TopicRef.of("iso-singular", String.class);
-        TopicRef<String> done = TopicRef.of("iso-done", String.class);
         List<String> seenA = new CopyOnWriteArrayList<>();
         List<String> seenB = new CopyOnWriteArrayList<>();
-        try (Varde a = engine("iso_tenant_a", fifo, singular, done, seenA);
-             Varde b = engine("iso_tenant_b", fifo, singular, done, seenB)) {
+        try (Varde a = engine("iso_tenant_a", seenA);
+             Varde b = engine("iso_tenant_b", seenB)) {
             a.start();
             b.start();
             for (int i = 0; i < 20; i++) {
-                a.push(TaskDraft.of(fifo, "a-" + i, "a"));
-                b.push(TaskDraft.of(fifo, "b-" + i, "b"));
-                a.push(TaskDraft.of(singular, "k" + (i % 3), "a"));
-                b.push(TaskDraft.of(singular, "k" + (i % 3), "b"));
+                a.push(IsoFifo.class, "a-" + i, "a");
+                b.push(IsoFifo.class, "b-" + i, "b");
+                a.push(IsoSingular.class, "k" + (i % 3), "a");
+                b.push(IsoSingular.class, "k" + (i % 3), "b");
             }
-            a.push(TaskDraft.of(done, "cb", "a"));
+            a.push(IsoDone.class, "cb", "a");
 
             await(() -> seenA.size() == 41 && seenB.size() == 40);
             assertThat(seenA).allMatch(s -> s.endsWith(":a"));
@@ -233,17 +242,26 @@ class SchemaIsolationTest {
         }
     }
 
-    private static Varde engine(String schema, TopicRef<String> fifo, TopicRef<String> singular, TopicRef<String> done,
-                                List<String> seen) {
+    private static Varde engine(String schema, List<String> seen) {
         Retention keepAll = Retention.allOutcomes(Duration.ofDays(7));
-        TopicOptions fast = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).retention(keepAll).build();
-        TopicOptions lanes = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).ordering(Ordering.SINGULAR).retention(keepAll).build();
+        class FifoHandler implements IsoFifo, TopicHandler<String> {
+            @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)).retention(keepAll); }
+            @Override public Decision handle(Task<String> t) { return record(seen, t.topic(), t.payload()); }
+        }
+        class SingularHandler implements IsoSingular, TopicHandler<String> {
+            @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)).ordering(Ordering.SINGULAR).retention(keepAll); }
+            @Override public Decision handle(Task<String> t) { return record(seen, t.topic(), t.payload()); }
+        }
+        class DoneHandler implements IsoDone, TopicHandler<String> {
+            @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)).retention(keepAll); }
+            @Override public Decision handle(Task<String> t) { return record(seen, t.topic(), t.payload()); }
+        }
         return Varde.builder(ds)
             .schema(schema)
             .nodeName(schema + "-node")
-            .topic(fifo, fast, t -> record(seen, t.topic(), t.payload()))
-            .topic(singular, lanes, t -> record(seen, t.topic(), t.payload()))
-            .topic(done, fast, t -> record(seen, t.topic(), t.payload()))
+            .handler(new FifoHandler())
+            .handler(new SingularHandler())
+            .handler(new DoneHandler())
             .build();
     }
 

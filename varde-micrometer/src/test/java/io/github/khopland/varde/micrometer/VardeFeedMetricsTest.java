@@ -4,12 +4,15 @@ import java.time.Duration;
 import java.util.List;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
-import io.github.khopland.varde.feed.Feed;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.junit.VardeExtension;
@@ -22,18 +25,37 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class VardeFeedMetricsTest {
 
-    private static final TopicRef<String> OUT = TopicRef.of("metrics-out", String.class);
+    @VardeName("metrics-out")
+    static final class OutHandler implements TopicHandler<String> {
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @VardeName("lagging")
+    static final class LaggingFeed implements FeedHandler<String> {
+        @Override
+        public FeedSource source() {
+            return new LaggingSource();
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(OutHandler.class, entry, entry);
+        }
+    }
 
     private final VardeFeeds feeds = VardeFeeds.builder()
         .autoStart(false)
-        .feed(Feed.of("lagging", new LaggingSource()).to(OUT, e -> e))
+        .handler(new LaggingFeed())
         .build();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
         .manualProcessing()
         .configure(b -> b.configure(feeds)
-            .topic(OUT, TopicOptions.defaults(), task -> Decision.success()));
+            .handler(new OutHandler()));
 
     @Test
     void partitionGaugesAppearOnceFeedsStartAfterBinding() {

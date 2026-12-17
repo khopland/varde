@@ -3,20 +3,24 @@ package io.github.khopland.varde.flow;
 import java.time.Instant;
 import java.util.Objects;
 
+import io.github.khopland.varde.SpecResolver;
+
 import org.jspecify.annotations.Nullable;
 
 /** How {@link Flow#awaitAny(Wait...)} ended, for exhaustive pattern matching. */
 public sealed interface WaitResult {
 
     /** A signal arrived. */
-    record Signalled(SignalRef<?> ref, @Nullable Object rawPayload) implements WaitResult {
+    record Signalled(Class<?> signalType, String signalName, @Nullable Object rawPayload) implements WaitResult {
         public Signalled {
-            Objects.requireNonNull(ref, "ref");
+            Objects.requireNonNull(signalType, "signalType");
+            Objects.requireNonNull(signalName, "signalName");
         }
 
-        /** True if the signal is {@code expected}. */
-        public boolean is(SignalRef<?> expected) {
-            return ref.equals(Objects.requireNonNull(expected, "expected"));
+        /** True if the signal matches {@code expected}. */
+        public boolean is(Class<?> expected) {
+            Objects.requireNonNull(expected, "expected");
+            return signalType.equals(expected) || signalName.equals(SpecResolver.resolveName(expected));
         }
 
         /**
@@ -25,9 +29,10 @@ public sealed interface WaitResult {
          * @throws IllegalArgumentException if the signal is not {@code expected}
          */
         @SuppressWarnings("unchecked")
-        public <S> @Nullable S payload(SignalRef<S> expected) {
+        public <S> @Nullable S payload(Class<S> expected) {
             if (!is(expected)) {
-                throw new IllegalArgumentException("Expected signal '" + expected.name() + "' but got '" + ref.name() + "'");
+                throw new IllegalArgumentException(
+                    "Expected signal '" + SpecResolver.resolveName(expected) + "' but got '" + signalName + "'");
             }
             return (S) rawPayload;
         }

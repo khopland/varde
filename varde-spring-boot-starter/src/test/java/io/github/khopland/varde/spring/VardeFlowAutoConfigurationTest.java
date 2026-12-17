@@ -5,9 +5,9 @@ import java.time.Duration;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.flow.Flow;
 import io.github.khopland.varde.flow.VardeFlows;
-import io.github.khopland.varde.flow.WorkflowRef;
-import io.github.khopland.varde.flow.WorkflowRegistration;
+import io.github.khopland.varde.flow.WorkflowHandler;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -17,10 +17,17 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeFlowAutoConfigurationTest {
 
-    static final WorkflowRef<String, String> GREET = WorkflowRef.of("greet", String.class, String.class);
+    /** Named {@code greet} by convention: the {@code Workflow} suffix is stripped. */
+    static class GreetWorkflow implements WorkflowHandler<String, String> {
+        @Override
+        public String run(Flow flow, String name) {
+            return "hello " + name;
+        }
+    }
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(
@@ -38,6 +45,10 @@ class VardeFlowAutoConfigurationTest {
             assertThat(ctx).hasSingleBean(VardeFlows.class);
             assertThat(ctx).hasBean("vardeFlowsConfigurer");
             assertThat(ctx).hasSingleBean(Varde.class);
+            // Already registered from the GreetWorkflow bean, so a second registration is a duplicate
+            assertThatThrownBy(() -> ctx.getBean(VardeFlows.class).register(new GreetWorkflow()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("greet");
 
             VardeProperties.Flow props = ctx.getBean(VardeProperties.class).getFlow();
             assertThat(props.isEnabled()).isTrue();
@@ -82,8 +93,8 @@ class VardeFlowAutoConfigurationTest {
     @Configuration
     static class WorkflowConfig {
         @Bean
-        WorkflowRegistration<String, String> greetWorkflow() {
-            return WorkflowRegistration.of(GREET, (flow, name) -> "hello " + name);
+        GreetWorkflow greetWorkflow() {
+            return new GreetWorkflow();
         }
     }
 }

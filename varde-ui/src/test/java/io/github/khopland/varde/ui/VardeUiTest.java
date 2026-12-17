@@ -8,7 +8,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.Year;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,12 +16,12 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeBinding;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -33,14 +32,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeUiTest {
 
-    private static final TopicRef<String> UI_TOPIC = TopicRef.of("ui+orders", String.class);
+    private static final String UI_TOPIC = "ui+orders";
+    private static final TypeRef<String> STRING_TYPE = TypeRef.of(String.class);
+
+    @VardeName("ui-retired")
+    interface UiRetiredTopic extends TopicSpec<String> {}
 
     private final AtomicBoolean failOnce = new AtomicBoolean(true);
     private final List<String> handled = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
-        .topic(UI_TOPIC, TopicOptions.builder()
+        .internalTopic(InternalTopic.of(UI_TOPIC, STRING_TYPE, TopicOptions.builder()
             .retryPolicy(RetryPolicy.none())
             .concurrency(1)
             .batchSize(1)
@@ -51,7 +54,7 @@ class VardeUiTest {
             }
             handled.add(task.payload());
             return Decision.success();
-        })
+        }))
     );
 
     @Test
@@ -138,7 +141,7 @@ class VardeUiTest {
             assertThat(badPath.statusCode()).isEqualTo(404);
 
             // 4) Push failing task on topic with literal '+' -> appears in single-query /api/topics & dead-letters
-            PushResult pushed = ext.varde().push(TaskDraft.of(UI_TOPIC, "ord-1", "payload-1"));
+            PushResult pushed = ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "ord-1", "payload-1"));
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
             while (System.nanoTime() < deadline && ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty()) {
                 Thread.sleep(20);
@@ -228,7 +231,7 @@ class VardeUiTest {
             HttpClient client = HttpClient.newHttpClient();
 
             // Dead letter -> discard over HTTP records a DISCARDED outcome
-            PushResult poisoned = ext.varde().push(TaskDraft.of(UI_TOPIC, "dl-1", "poison"));
+            PushResult poisoned = ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "dl-1", "poison"));
             awaitTrue(() -> !ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty());
             HttpResponse<String> discarded = post(client, base + "/api/dead-letters/" + poisoned.taskId() + "/discard");
             assertThat(discarded.statusCode()).isEqualTo(200);
@@ -256,7 +259,7 @@ class VardeUiTest {
 
             // Bulk dead-letter actions by topic, optionally narrowed to one identifier, in bounded batches
             for (String ident : List.of("bulk-a", "bulk-a", "bulk-b")) {
-                ext.varde().push(TaskDraft.of(UI_TOPIC, ident, "bulk-poison"));
+                ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, ident, "bulk-poison"));
             }
             awaitTrue(() -> ext.varde().admin().stats(UI_TOPIC).deadLetter() == 3);
             assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a&limit=1").body())
@@ -273,9 +276,9 @@ class VardeUiTest {
             // Pause, then queue one delayed and two ready tasks; nothing is claimed while paused
             assertThat(post(client, base + "/api/topics/ui+orders/pause").body()).contains("\"paused\":true");
             assertThat(get(client, base + "/api/topics").body()).contains("\"paused\":true");
-            PushResult delayed = ext.varde().push(TaskDraft.builder(UI_TOPIC, "later-1").payload("later").delay(Duration.ofHours(1)).build());
-            PushResult ready1 = ext.varde().push(TaskDraft.of(UI_TOPIC, "ready-1", "r1"));
-            PushResult ready2 = ext.varde().push(TaskDraft.of(UI_TOPIC, "ready-2", "r2"));
+            PushResult delayed = ext.varde().push(TaskDraft.builderInternal(UI_TOPIC, STRING_TYPE, "later-1").payload("later").delay(Duration.ofHours(1)).build());
+            PushResult ready1 = ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "ready-1", "r1"));
+            PushResult ready2 = ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "ready-2", "r2"));
 
             // Keyset paging over queued tasks, with and without a state filter
             String page1 = get(client, base + "/api/topics/ui+orders/tasks?after=0&limit=2").body();
@@ -318,8 +321,7 @@ class VardeUiTest {
             assertThat(registered.body()).contains("registered on this node");
 
             // A producer-only topic with a queued task is refused until the task is cancelled
-            TopicRef<String> retired = TopicRef.of("ui-retired", String.class);
-            PushResult queued = ext.varde().push(TaskDraft.of(retired, "r-1", "x"));
+            PushResult queued = ext.varde().push(TaskDraft.of(UiRetiredTopic.class, "r-1", "x"));
             assertThat(post(client, base + "/api/topics/ui-retired/delete").statusCode()).isEqualTo(409);
             assertThat(ext.varde().admin().cancel(queued.taskId())).isEqualTo(1);
 
@@ -332,70 +334,8 @@ class VardeUiTest {
     }
 
     @Test
-    void exposesRuntimeMountedTopicsAndTopicFamiliesWithActivationEndpoints() throws Exception {
-        Topic<Void> runtimeTopic = ext.varde().keyTopic("ui-runtime-topic", TopicOptions.builder()
-            .concurrency(1)
-            .pollInterval(Duration.ofMillis(20))
-            .build());
-        TopicFamily<Year, Void> yearly = ext.varde().yearlyKeyTopic("ui-billing")
-            .options(TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build())
-            .keys(Year.of(2025));
-        List<String> processed = new CopyOnWriteArrayList<>();
-
-        try (VardeBinding _ = VardeBinding.of(
-            runtimeTopic.handleKey(id -> Decision.success()),
-            yearly.handle((year, task) -> {
-                processed.add(year + ":" + task.identifier());
-                return Decision.success();
-            })
-        );
-             VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
-                 .port(0)
-                 .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
-                 .build()) {
-            ui.start();
-            String base = "http://127.0.0.1:" + ui.port();
-            HttpClient client = HttpClient.newHttpClient();
-
-            // 1) Runtime-mounted topic and family member topic appear in GET /api/topics
-            HttpResponse<String> topics = get(client, base + "/api/topics");
-            assertThat(topics.statusCode()).isEqualTo(200);
-            assertThat(topics.body())
-                .contains("\"name\":\"ui-runtime-topic\"")
-                .contains("\"name\":\"ui-billing-2025\"");
-
-            // 2) GET /api/families lists the family and its active key
-            HttpResponse<String> families = get(client, base + "/api/families");
-            assertThat(families.statusCode()).isEqualTo(200);
-            assertThat(families.body())
-                .contains("\"name\":\"ui-billing\"")
-                .contains("\"activeKeys\":[\"2025\"]");
-
-            // 3) POST activate mounts 2026 live on the engine and processes tasks pushed to it
-            HttpResponse<String> activated = post(client, base + "/api/families/ui-billing/keys/2026/activate");
-            assertThat(activated.statusCode()).isEqualTo(200);
-            assertThat(activated.body()).contains("\"activated\":true");
-            assertThat(yearly.activeKeys()).containsExactlyInAnyOrder(Year.of(2025), Year.of(2026));
-
-            yearly.at(Year.of(2026)).push("acct-2026");
-            awaitTrue(() -> processed.contains("2026:acct-2026"));
-
-            // 4) POST deactivate removes 2025 from activeKeys and updates GET /api/families
-            HttpResponse<String> deactivated = post(client, base + "/api/families/ui-billing/keys/2025/deactivate");
-            assertThat(deactivated.statusCode()).isEqualTo(200);
-            assertThat(deactivated.body()).contains("\"deactivated\":true");
-            assertThat(yearly.activeKeys()).containsExactly(Year.of(2026));
-
-            HttpResponse<String> afterDeactivate = get(client, base + "/api/families");
-            assertThat(afterDeactivate.body())
-                .contains("\"activeKeys\":[\"2026\"]")
-                .contains("\"key\":\"2025\",\"active\":false");
-        }
-    }
-
-    @Test
     void servesSpaFallbackAndNewAdminEndpoints() throws Exception {
-        PushResult pushed = ext.varde().push(TaskDraft.builder(UI_TOPIC, "detail-key-1")
+        PushResult pushed = ext.varde().push(TaskDraft.builderInternal(UI_TOPIC, STRING_TYPE, "detail-key-1")
             .payload("detail-payload")
             .delay(Duration.ofHours(1))
             .build());
@@ -442,7 +382,7 @@ class VardeUiTest {
             assertThat(lineage.body()).contains(String.valueOf(pushed.taskId()));
 
             // Bulk preview returns matching count + samples without mutating
-            String encodedTopic = URLEncoder.encode(UI_TOPIC.name(), StandardCharsets.UTF_8);
+            String encodedTopic = URLEncoder.encode(UI_TOPIC, StandardCharsets.UTF_8);
             HttpResponse<String> preview = get(client, base + "/api/topics/" + encodedTopic + "/preview?scope=QUEUE&state=SCHEDULED");
             assertThat(preview.statusCode()).isEqualTo(200);
             assertThat(preview.body()).contains("\"count\":").contains(String.valueOf(pushed.taskId()));

@@ -12,9 +12,10 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -28,10 +29,38 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ConcurrentRaceStressTest {
 
-    private static final TopicRef<String> PAUSE_FIFO = TopicRef.of("race-pause-fifo", String.class);
-    private static final TopicRef<String> PAUSE_SINGULAR = TopicRef.of("race-pause-singular", String.class);
-    private static final TopicRef<String> CLOCK_DELAYED = TopicRef.of("race-clock-delayed", String.class);
-    private static final TopicRef<String> CANCEL_RACE = TopicRef.of("race-cancel", String.class);
+    @VardeName("race-pause-fifo")
+    interface PauseFifoTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(10));
+        }
+    }
+
+    @VardeName("race-pause-singular")
+    interface PauseSingularTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.ordering(Ordering.SINGULAR)
+                .concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(10));
+        }
+    }
+
+    @VardeName("race-clock-delayed")
+    interface ClockDelayedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(2).batchSize(2).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("race-cancel")
+    interface CancelRaceTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(10));
+        }
+    }
 
     private final Set<String> fifoHandled = ConcurrentHashMap.newKeySet();
     private final Set<String> singularHandled = ConcurrentHashMap.newKeySet();
@@ -42,24 +71,19 @@ class ConcurrentRaceStressTest {
     final VardeExtension ext = VardeExtension.create().configure(b -> b
         .heartbeatInterval(Duration.ofMillis(100))
         .nodeLease(Duration.ofSeconds(2))
-        .topic(PAUSE_FIFO, TopicOptions.builder()
-            .concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(10)).build(), task -> {
+        .handler((PauseFifoTopic) task -> {
             fifoHandled.add(task.identifier());
             return Decision.success();
         })
-        .topic(PAUSE_SINGULAR, TopicOptions.builder()
-            .ordering(Ordering.SINGULAR)
-            .concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(10)).build(), task -> {
+        .handler((PauseSingularTopic) task -> {
             singularHandled.add(task.identifier());
             return Decision.success();
         })
-        .topic(CLOCK_DELAYED, TopicOptions.builder()
-            .concurrency(2).batchSize(2).pollInterval(Duration.ofMillis(20)).build(), task -> {
+        .handler((ClockDelayedTopic) task -> {
             delayedHandled.add(task.identifier());
             return Decision.success();
         })
-        .topic(CANCEL_RACE, TopicOptions.builder()
-            .concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(10)).build(), task -> {
+        .handler((CancelRaceTopic) task -> {
             cancelHandled.add(task.identifier());
             return Decision.success();
         })
@@ -69,23 +93,23 @@ class ConcurrentRaceStressTest {
     void pauseThenPushNeverClaimsTaskUnderActivePolling() throws Exception {
         for (int i = 0; i < 15; i++) {
             String fifoId = "pf-" + i;
-            ext.varde().admin().pause(PAUSE_FIFO);
-            ext.varde().push(TaskDraft.of(PAUSE_FIFO, fifoId, "v"));
+            ext.varde().admin().pause(PauseFifoTopic.class);
+            ext.varde().push(TaskDraft.of(PauseFifoTopic.class, fifoId, "v"));
             Thread.sleep(15);
             assertThat(fifoHandled).doesNotContain(fifoId);
-            assertThat(ext.varde().admin().stats(PAUSE_FIFO).ready()).isEqualTo(1);
-            ext.varde().admin().resume(PAUSE_FIFO);
-            ext.awaitIdle(PAUSE_FIFO, Duration.ofSeconds(5));
+            assertThat(ext.varde().admin().stats(PauseFifoTopic.class).ready()).isEqualTo(1);
+            ext.varde().admin().resume(PauseFifoTopic.class);
+            ext.awaitIdle(PauseFifoTopic.class, Duration.ofSeconds(5));
             assertThat(fifoHandled).contains(fifoId);
 
             String singId = "ps-" + i;
-            ext.varde().admin().pause(PAUSE_SINGULAR);
-            ext.varde().push(TaskDraft.of(PAUSE_SINGULAR, singId, "v"));
+            ext.varde().admin().pause(PauseSingularTopic.class);
+            ext.varde().push(TaskDraft.of(PauseSingularTopic.class, singId, "v"));
             Thread.sleep(15);
             assertThat(singularHandled).doesNotContain(singId);
-            assertThat(ext.varde().admin().stats(PAUSE_SINGULAR).ready()).isEqualTo(1);
-            ext.varde().admin().resume(PAUSE_SINGULAR);
-            ext.awaitIdle(PAUSE_SINGULAR, Duration.ofSeconds(5));
+            assertThat(ext.varde().admin().stats(PauseSingularTopic.class).ready()).isEqualTo(1);
+            ext.varde().admin().resume(PauseSingularTopic.class);
+            ext.awaitIdle(PauseSingularTopic.class, Duration.ofSeconds(5));
             assertThat(singularHandled).contains(singId);
         }
     }
@@ -94,16 +118,16 @@ class ConcurrentRaceStressTest {
     void rapidAdvanceClockNeverFencesNodeOrDropsDueTasks() {
         for (int i = 0; i < 20; i++) {
             String id = "clk-" + i;
-            ext.varde().push(TaskDraft.builder(CLOCK_DELAYED, id)
+            ext.varde().push(TaskDraft.builder(ClockDelayedTopic.class, id)
                 .payload("v")
                 .delay(Duration.ofMinutes(5))
                 .build());
             ext.advanceClock(Duration.ofMinutes(6));
-            ext.awaitIdle(CLOCK_DELAYED, Duration.ofSeconds(5));
+            ext.awaitIdle(ClockDelayedTopic.class, Duration.ofSeconds(5));
             assertThat(ext.varde().isHealthy()).isTrue();
             assertThat(delayedHandled).contains(id);
         }
-        assertThat(ext.varde().admin().stats(CLOCK_DELAYED))
+        assertThat(ext.varde().admin().stats(ClockDelayedTopic.class))
             .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
     }
 
@@ -121,12 +145,12 @@ class ConcurrentRaceStressTest {
                 return;
             }
             for (int i = 0; i < total; i += 2) {
-                ext.varde().cancelPending(CANCEL_RACE, "c-" + i);
+                ext.varde().cancelPending(CancelRaceTopic.class, "c-" + i);
             }
         });
 
         for (int i = 0; i < total; i++) {
-            PushResult res = ext.varde().push(TaskDraft.of(CANCEL_RACE, "c-" + i, "v"));
+            PushResult res = ext.varde().push(TaskDraft.of(CancelRaceTopic.class, "c-" + i, "v"));
             ids.add(res.taskId());
             if (i == 0) {
                 startCancel.countDown();
@@ -135,12 +159,12 @@ class ConcurrentRaceStressTest {
         canceller.join(10_000);
         assertThat(canceller.isAlive()).isFalse();
 
-        ext.awaitIdle(CANCEL_RACE, Duration.ofSeconds(10));
-        assertThat(ext.varde().admin().stats(CANCEL_RACE))
+        ext.awaitIdle(CancelRaceTopic.class, Duration.ofSeconds(10));
+        assertThat(ext.varde().admin().stats(CancelRaceTopic.class))
             .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
-        assertThat(ext.varde().admin().deadLetters(CANCEL_RACE, 10)).isEmpty();
+        assertThat(ext.varde().admin().deadLetters(CancelRaceTopic.class, 10)).isEmpty();
 
-        List<VardeAdmin.CompletedTask> outcomes = ext.varde().admin().recentOutcomes(CANCEL_RACE, total + 10);
+        List<VardeAdmin.CompletedTask> outcomes = ext.varde().admin().recentOutcomes(CancelRaceTopic.class, total + 10);
         assertThat(outcomes).hasSize(total);
         assertThat(outcomes).allSatisfy(o ->
             assertThat(o.outcome()).isIn(VardeAdmin.Outcome.SUCCEEDED, VardeAdmin.Outcome.CANCELLED));

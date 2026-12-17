@@ -19,8 +19,9 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.InternalTopic;
 
 /**
  * The {@code singular-sweep} scenario: what a SINGULAR claim costs as the number of running tasks and the number of
@@ -42,6 +43,8 @@ import io.github.khopland.varde.Varde;
  * plus {@code k<K>.growth.<metric>}: the largest active count's value over the smallest's.
  */
 final class SweepScenario {
+
+    private static final TypeRef<byte[]> BYTES = TypeRef.of(byte[].class);
 
     private SweepScenario() {}
 
@@ -173,7 +176,7 @@ final class SweepScenario {
     private static Cell cell(
         VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int keys, int active
     ) throws Exception {
-        TopicRef<byte[]> topic = TopicRef.of("sweep-k" + keys + "-a" + active, byte[].class);
+        String topic = "sweep-k" + keys + "-a" + active;
         CountDownLatch release = new CountDownLatch(1);
         AtomicLong holding = new AtomicLong();
         AtomicLong measuredOnHolder = new AtomicLong();
@@ -184,7 +187,7 @@ final class SweepScenario {
         // that got a partial batch of tasks that never finish would leave its other slots empty for good.
         List<TaskDraft<byte[]>> holders = new ArrayList<>(active);
         for (int i = 0; i < active; i++) {
-            holders.add(TaskDraft.of(topic, "h-" + i, payload));
+            holders.add(TaskDraft.ofInternal(topic, BYTES, "h-" + i, payload));
         }
         push(producer, holders);
         Varde holder = node(db, "bench-sweep-holder", topic, TopicOptions.builder()
@@ -206,11 +209,11 @@ final class SweepScenario {
         holder.start();
         Varde measurer = null;
         try {
-            await("holders of " + topic.name(), holding, active, Duration.ofMinutes(10));
+            await("holders of " + topic, holding, active, Duration.ofMinutes(10));
 
             List<TaskDraft<byte[]>> measured = new ArrayList<>(opt.tasks());
             for (int i = 0; i < opt.tasks(); i++) {
-                measured.add(TaskDraft.of(topic, "m-" + (i % keys), payload));
+                measured.add(TaskDraft.ofInternal(topic, BYTES, "m-" + (i % keys), payload));
             }
             push(producer, measured);
             // Every cell starts from the same state: no dead rows left by earlier cells, and statistics that know
@@ -229,12 +232,12 @@ final class SweepScenario {
             CostProbe.Mark before = probe.mark();
             long t0 = System.nanoTime();
             measurer.start();
-            await("measured tasks of " + topic.name(), executed, opt.tasks(), Duration.ofMinutes(30));
+            await("measured tasks of " + topic, executed, opt.tasks(), Duration.ofMinutes(30));
             double seconds = (System.nanoTime() - t0) / 1e9;
             CostProbe.Mark after = probe.mark();
             if (measuredOnHolder.get() > 0) {
                 System.out.printf(Locale.ROOT, "  note: the holder node ran %d measured tasks in %s%n",
-                    measuredOnHolder.get(), topic.name());
+                    measuredOnHolder.get(), topic);
             }
             long done = executed.get();
             return new Cell(keys, active, done, seconds, done / Math.max(seconds, 1e-9),
@@ -256,7 +259,7 @@ final class SweepScenario {
     }
 
     private static Varde node(
-        VardeBenchmark.BenchDb db, String name, TopicRef<byte[]> topic, TopicOptions options,
+        VardeBenchmark.BenchDb db, String name, String topic, TopicOptions options,
         io.github.khopland.varde.TaskHandler<byte[]> handler, int concurrency
     ) {
         return Varde.builder(db.dataSource())
@@ -267,7 +270,7 @@ final class SweepScenario {
             .heartbeatInterval(Duration.ofSeconds(30))
             .nodeLease(Duration.ofSeconds(90))
             .maxDbInFlight(Math.max(16, Math.min(concurrency, 64)))
-            .topic(topic, options, handler)
+            .internalTopic(InternalTopic.of(topic, BYTES, options, handler))
             .build();
     }
 

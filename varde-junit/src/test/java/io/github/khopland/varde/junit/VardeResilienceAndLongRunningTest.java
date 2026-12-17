@@ -12,10 +12,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -34,8 +37,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class VardeResilienceAndLongRunningTest {
 
-    private static final TopicRef<String> LONG_JOB = TopicRef.of("long-job", String.class);
-    private static final TopicRef<String> RETRY_CANCEL = TopicRef.of("retry-cancel", String.class);
+    @VardeName("long-job")
+    interface LongJobTopic extends TopicHandler<String> {}
+
+    @VardeName("retry-cancel")
+    interface RetryCancelTopic extends TopicHandler<String> {}
 
     private final CountDownLatch jobStarted = new CountDownLatch(1);
     private final CountDownLatch cancelObserved = new CountDownLatch(1);
@@ -50,30 +56,46 @@ class VardeResilienceAndLongRunningTest {
     final VardeExtension ext = VardeExtension.create().configure(b -> b
         .heartbeatInterval(Duration.ofMillis(100))
         .nodeLease(Duration.ofSeconds(2))
-        .topic(LONG_JOB, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
-            jobStarted.countDown();
-            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (System.nanoTime() < deadline && !task.isCancelRequested()) {
-                try {
-                    Thread.sleep(15);
-                } catch (InterruptedException ignored) {
-                    // Cancel request also interrupts the handler's virtual thread
-                    break;
+        .handler(new LongJobTopic() {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                jobStarted.countDown();
+                long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (System.nanoTime() < deadline && !task.isCancelRequested()) {
+                    try {
+                        Thread.sleep(15);
+                    } catch (InterruptedException ignored) {
+                        // Cancel request also interrupts the handler's virtual thread
+                        break;
+                    }
                 }
+                handlerSawCancel.set(task.isCancelRequested());
+                cancelObserved.countDown();
+                return Decision.success();
             }
-            handlerSawCancel.set(task.isCancelRequested());
-            cancelObserved.countDown();
-            return Decision.success();
         })
-        .topic(RETRY_CANCEL, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
-            int attempt = retryAttempts.incrementAndGet();
-            if (attempt == 1) {
-                retryFirstStarted.countDown();
-                proceedRetry.await(5, TimeUnit.SECONDS);
-                return Decision.retryAfter(Duration.ZERO, new RuntimeException("transient"));
+        .handler(new RetryCancelTopic() {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
             }
-            secondAttemptSawCancel.set(task.isCancelRequested());
-            return Decision.success();
+
+            @Override
+            public Decision handle(Task<String> task) throws Exception {
+                int attempt = retryAttempts.incrementAndGet();
+                if (attempt == 1) {
+                    retryFirstStarted.countDown();
+                    proceedRetry.await(5, TimeUnit.SECONDS);
+                    return Decision.retryAfter(Duration.ZERO, new RuntimeException("transient"));
+                }
+                secondAttemptSawCancel.set(task.isCancelRequested());
+                return Decision.success();
+            }
         })
     );
 
@@ -122,7 +144,7 @@ class VardeResilienceAndLongRunningTest {
 
     @Test
     void longRunningTaskReceivesCooperativeCancel() throws Exception {
-        PushResult res = ext.varde().push(TaskDraft.of(LONG_JOB, "job-1", "payload"));
+        PushResult res = ext.varde().push(TaskDraft.of(LongJobTopic.class, "job-1", "payload"));
         assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Request cancellation while running -> delivered on next nodeTick
@@ -133,16 +155,16 @@ class VardeResilienceAndLongRunningTest {
 
     @Test
     void failOnCancelRequestedTaskHonorsCancellationInsteadOfRetrying() throws Exception {
-        PushResult res = ext.varde().push(TaskDraft.of(RETRY_CANCEL, "rc-1", "x"));
+        PushResult res = ext.varde().push(TaskDraft.of(RetryCancelTopic.class, "rc-1", "x"));
         assertThat(retryFirstStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Mark cancel_requested_at on the active task, then let attempt 1 fail -> M4 honors cancellation!
         assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
         proceedRetry.countDown();
 
-        ext.awaitIdle(RETRY_CANCEL, Duration.ofSeconds(5));
+        ext.awaitIdle(RetryCancelTopic.class, Duration.ofSeconds(5));
         assertThat(retryAttempts.get()).isEqualTo(1);
-        var outcomes = ext.varde().admin().recentOutcomes(RETRY_CANCEL, 5);
+        var outcomes = ext.varde().admin().recentOutcomes(RetryCancelTopic.class, 5);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(io.github.khopland.varde.VardeAdmin.Outcome.CANCELLED);
     }
@@ -152,7 +174,7 @@ class VardeResilienceAndLongRunningTest {
         short topicId;
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
-            ps.setString(1, LONG_JOB.name());
+            ps.setString(1, SpecResolver.topicName(LongJobTopic.class));
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
                 topicId = rs.getShort(1);

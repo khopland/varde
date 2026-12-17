@@ -1,10 +1,14 @@
 package io.github.khopland.varde.spring;
 
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.Feed;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.micrometer.VardeFeedMetrics;
 
@@ -51,12 +55,14 @@ class VardeFeedAutoConfigurationTest {
         });
     }
 
-    @Configuration
-    static class FeedConfig {
-        @Bean
-        Feed<String> sampleFeed() {
-            TopicRef<String> target = TopicRef.of("sample-target", String.class);
-            CursorSource<String, Long> empty = new CursorSource<>() {
+    @VardeName("sample-target")
+    interface SampleTarget extends TopicSpec<String> {}
+
+    /** Named {@code sample} by convention: the {@code Feed} suffix is stripped. */
+    static class SampleFeed implements FeedHandler<String> {
+        @Override
+        public FeedSource source() {
+            return new CursorSource<String, Long>() {
                 @Override
                 public CursorCodec<Long> cursors() {
                     return CursorCodec.number();
@@ -72,7 +78,19 @@ class VardeFeedAutoConfigurationTest {
                     return Page.empty(cursor);
                 }
             };
-            return Feed.of("sample", empty).to(target, s -> s);
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(SampleTarget.class, entry, entry);
+        }
+    }
+
+    @Configuration
+    static class FeedConfig {
+        @Bean
+        SampleFeed sampleFeed() {
+            return new SampleFeed();
         }
     }
 }

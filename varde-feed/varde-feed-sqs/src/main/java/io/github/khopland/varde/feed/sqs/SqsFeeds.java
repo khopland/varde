@@ -11,8 +11,15 @@ import tools.jackson.databind.json.JsonMapper;
  * Discoverable one-line factories for {@link SqsSource}.
  *
  * <pre>{@code
- * Feed<Order> orders = Feed.of("orders", SqsFeeds.json(sqs, queueUrl, Order.class))
- *     .to(ORDERS, Order::id);
+ * public class OrdersFeed implements FeedHandler<Order> {
+ *     @Override public FeedSource source() {
+ *         return SqsFeeds.json(sqs, queueUrl, Order.class);
+ *     }
+ *
+ *     @Override public void onEntry(Order order, FeedContext ctx) {
+ *         ctx.push(OrdersHandler.class, order.id(), order);
+ *     }
+ * }
  * }</pre>
  */
 public final class SqsFeeds {

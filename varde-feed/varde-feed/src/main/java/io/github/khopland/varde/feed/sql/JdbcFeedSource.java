@@ -35,9 +35,15 @@ import org.jspecify.annotations.Nullable;
  * avoids the problem altogether.
  *
  * <pre>{@code
- * Feed<JdbcRow<String>> outbox = Feed.of("legacy-outbox",
- *         SqlFeeds.table(dataSource, "legacy_events", "id", rs -> rs.getString("payload")))
- *     .to(EVENTS, row -> Long.toString(row.cursor()), JdbcRow::value);
+ * public class LegacyOutboxFeed implements FeedHandler<JdbcRow<String>> {
+ *     @Override public FeedSource source() {
+ *         return SqlFeeds.table(dataSource, "legacy_events", "id", rs -> rs.getString("payload"));
+ *     }
+ *
+ *     @Override public void onEntry(JdbcRow<String> row, FeedContext ctx) {
+ *         ctx.push(EventsHandler.class, Long.toString(row.cursor()), row.value());
+ *     }
+ * }
  * }</pre>
  */
 public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, Bounded<JdbcRow<E>, Long>,

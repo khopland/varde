@@ -115,10 +115,23 @@ class BatchContextTest {
         }
     }
 
+    @VardeName("bc-orders")
+    interface BcOrders extends TopicSpec<String> {}
+    @VardeName("bc-unscoped")
+    interface BcUnscoped extends TopicSpec<String> {}
+    @VardeName("bc-override-src")
+    interface BcOverrideSrc extends TopicSpec<String> {}
+    @VardeName("bc-override-dst")
+    interface BcOverrideDst extends TopicSpec<String> {}
+    @VardeName("bc-retry")
+    interface BcRetry extends TopicSpec<String> {}
+    @VardeName("bc-dup")
+    interface BcDup extends TopicSpec<String> {}
+    @VardeName("bc-oncommit")
+    interface BcOnCommit extends TopicSpec<String> {}
+
     @Test
     void normalTaskHandlerSharesPerBatchContextAndFlushesSucceededOnly() throws Exception {
-        TopicRef<String> orders = TopicRef.of("bc-orders", String.class);
-        TopicRef<String> unscoped = TopicRef.of("bc-unscoped", String.class);
         List<List<String>> flushed = new CopyOnWriteArrayList<>();
         List<String> lifecycle = new CopyOnWriteArrayList<>();
         CountDownLatch unscopedDone = new CountDownLatch(1);
@@ -128,50 +141,60 @@ class BatchContextTest {
                 "dual", (topic, tasks) -> new DualContext(tasks, flushed, lifecycle))
             .bind(LookupProducer.class)
             .bind(AuditConsumer.class)
-            .topics(orders)
+            .topics(BcOrders.class)
             .build();
 
-        Varde engine = Varde.builder(ds)
-            .nodeName("bc-normal-node")
-            .migrateSchema(false)
-            .listenNotifications(false)
-            .batchContext(reg)
-            .topic(orders, TopicOptions.builder()
-                .ordering(Ordering.FIFO)
-                .concurrency(4)
-                .batchSize(4)
-                .pollInterval(Duration.ofMillis(20))
-                .build(), task -> {
+        class OrdersHandler implements BcOrders, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.ordering(Ordering.FIFO).concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
                 String val = TopicScope.requireCurrent().context(LookupProducer.class).lookup(task.identifier());
                 task.context(AuditConsumer.class).stage(task, val);
                 if ("k-skip".equals(task.identifier())) {
                     return Decision.filtered("not applicable");
                 }
                 return Decision.success();
-            })
-            .topic(unscoped, TopicOptions.builder()
-                .pollInterval(Duration.ofMillis(20))
-                .build(), task -> {
+            }
+        }
+        class UnscopedHandler implements BcUnscoped, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.pollInterval(Duration.ofMillis(20));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
                 unscopedHadContext.add(task.findContext(AuditConsumer.class).isPresent());
                 unscopedDone.countDown();
                 return Decision.success();
-            })
+            }
+        }
+
+        Varde engine = Varde.builder(ds)
+            .nodeName("bc-normal-node")
+            .migrateSchema(false)
+            .listenNotifications(false)
+            .batchContext(reg)
+            .handler(new OrdersHandler())
+            .handler(new UnscopedHandler())
             .build();
 
         engine.start();
         try {
-            engine.admin().pause(orders);
+            engine.admin().pause(BcOrders.class);
             engine.pushAll(List.of(
-                TaskDraft.of(orders, "k-1", "a"),
-                TaskDraft.of(orders, "k-skip", "b"),
-                TaskDraft.of(orders, "k-2", "c"),
-                TaskDraft.of(orders, "k-3", "d")
+                TaskDraft.of(BcOrders.class, "k-1", "a"),
+                TaskDraft.of(BcOrders.class, "k-skip", "b"),
+                TaskDraft.of(BcOrders.class, "k-2", "c"),
+                TaskDraft.of(BcOrders.class, "k-3", "d")
             ));
-            engine.admin().resume(orders);
-            engine.push(TaskDraft.of(unscoped, "u-1", "x"));
+            engine.admin().resume(BcOrders.class);
+            engine.push(BcUnscoped.class, "u-1", "x");
 
             assertThat(unscopedDone.await(10, TimeUnit.SECONDS)).isTrue();
-            awaitEmpty(orders.name());
+            awaitEmpty("bc-orders");
         } finally {
             engine.close();
         }
@@ -185,8 +208,6 @@ class BatchContextTest {
 
     @Test
     void applyOverridesDecisionsAndStagesAtomicDownstreamPushesAndCommitHooks() throws Exception {
-        TopicRef<String> source = TopicRef.of("bc-override-src", String.class);
-        TopicRef<String> downstream = TopicRef.of("bc-override-dst", String.class);
         AtomicInteger commitHookCalls = new AtomicInteger();
 
         interface Stager {
@@ -209,10 +230,22 @@ class BatchContextTest {
                         overrides.put(task.id(), Decision.deadLetter(new IllegalArgumentException("rejected in flush")));
                     } else if (marked.containsKey(task.id())) {
                         task.onCommit(_ -> commitHookCalls.incrementAndGet());
-                        task.push(downstream, "child-" + task.identifier(), "ok");
+                        task.push(BcOverrideDst.class, "child-" + task.identifier(), "ok");
                     }
                 }
                 return overrides;
+            }
+        }
+
+        class SrcHandler implements BcOverrideSrc, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.concurrency(2).batchSize(2).pollInterval(Duration.ofMillis(20));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
+                task.context(Stager.class).mark(task);
+                return Decision.success();
             }
         }
 
@@ -221,33 +254,26 @@ class BatchContextTest {
             .migrateSchema(false)
             .listenNotifications(false)
             .batchContext(BatchContextRegistration.of(Stager.class, (t, tasks) -> new OverrideContext()))
-            .topic(source, TopicOptions.builder()
-                .concurrency(2)
-                .batchSize(2)
-                .pollInterval(Duration.ofMillis(20))
-                .build(), task -> {
-                task.context(Stager.class).mark(task);
-                return Decision.success();
-            })
-            .producerTopic(downstream, TopicOptions.defaults())
+            .handler(new SrcHandler())
+            .producerTopic(BcOverrideDst.class, _ -> {})
             .build();
 
         engine.start();
         try {
-            engine.admin().pause(source);
+            engine.admin().pause(BcOverrideSrc.class);
             engine.pushAll(List.of(
-                TaskDraft.of(source, "good", "1"),
-                TaskDraft.of(source, "bad", "2")
+                TaskDraft.of(BcOverrideSrc.class, "good", "1"),
+                TaskDraft.of(BcOverrideSrc.class, "bad", "2")
             ));
-            engine.admin().resume(source);
+            engine.admin().resume(BcOverrideSrc.class);
 
-            awaitEmpty(source.name());
-            assertThat(engine.admin().deadLetters(source, 10))
+            awaitEmpty("bc-override-src");
+            assertThat(engine.admin().deadLetters(BcOverrideSrc.class, 10))
                 .singleElement()
                 .extracting(VardeAdmin.DeadLetterTask::identifier)
                 .isEqualTo("bad");
             assertThat(commitHookCalls.get()).isEqualTo(1);
-            assertThat(queuedCount(downstream.name())).isEqualTo(1);
+            assertThat(queuedCount("bc-override-dst")).isEqualTo(1);
         } finally {
             engine.close();
         }
@@ -255,7 +281,6 @@ class BatchContextTest {
 
     @Test
     void applyFailureRetriesBatchAndClosesAllContextsInReverseOrder() throws Exception {
-        TopicRef<String> topic = TopicRef.of("bc-retry", String.class);
         List<String> events = new CopyOnWriteArrayList<>();
         AtomicInteger attempts = new AtomicInteger();
 
@@ -291,24 +316,33 @@ class BatchContextTest {
             }
         }
 
+        class RetryHandler implements BcRetry, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.concurrency(1)
+                    .batchSize(1)
+                    .pollInterval(Duration.ofMillis(20))
+                    .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(10), Duration.ofMillis(10)).attempts(3).withJitter(0.0));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
+                return Decision.success();
+            }
+        }
+
         Varde engine = Varde.builder(ds)
             .nodeName("bc-retry-node")
             .migrateSchema(false)
             .listenNotifications(false)
             .batchContext(BatchContextRegistration.of(First.class, (t, tasks) -> new FirstCtx()))
             .batchContext(BatchContextRegistration.of(Second.class, (t, tasks) -> new SecondCtx()))
-            .topic(topic, TopicOptions.builder()
-                .concurrency(1)
-                .batchSize(1)
-                .pollInterval(Duration.ofMillis(20))
-                .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(10), Duration.ofMillis(10)).attempts(3).withJitter(0.0))
-                .build(), task -> Decision.success())
+            .handler(new RetryHandler())
             .build();
 
         engine.start();
         try {
-            engine.push(TaskDraft.of(topic, "r-1", "v"));
-            awaitEmpty(topic.name());
+            engine.push(BcRetry.class, "r-1", "v");
+            awaitEmpty("bc-retry");
         } finally {
             engine.close();
         }
@@ -323,14 +357,16 @@ class BatchContextTest {
 
     @Test
     void duplicateContextTypeBindingForSameTopicFailsFastOnStart() {
-        TopicRef<String> topic = TopicRef.of("bc-dup", String.class);
+        class DupHandler implements BcDup, TopicHandler<String> {
+            @Override public Decision handle(Task<String> task) { return Decision.success(); }
+        }
         Varde engine = Varde.builder(ds)
             .nodeName("bc-dup-node")
             .migrateSchema(false)
             .listenNotifications(false)
             .batchContext(BatchContextRegistration.of(AuditConsumer.class, (t, tasks) -> new DualContext(tasks, List.of(), new ArrayList<>())))
             .batchContext(BatchContextRegistration.of(AuditConsumer.class, (t, tasks) -> new DualContext(tasks, List.of(), new ArrayList<>())))
-            .topic(topic, TopicOptions.defaults(), task -> Decision.success())
+            .handler(new DupHandler())
             .build();
 
         assertThatThrownBy(engine::start)
@@ -348,7 +384,6 @@ class BatchContextTest {
             st.execute("TRUNCATE public.bc_outbox");
         }
 
-        TopicRef<String> topic = TopicRef.of("bc-oncommit", String.class);
         AtomicInteger onCommitCalls = new AtomicInteger();
 
         interface Outbox {
@@ -388,31 +423,36 @@ class BatchContextTest {
             }
         }
 
+        class OnCommitHandler implements BcOnCommit, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.concurrency(3).batchSize(3).pollInterval(Duration.ofMillis(20));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
+                task.context(Outbox.class).stage(task, task.identifier());
+                return "skip".equals(task.identifier()) ? Decision.filtered("ignored") : Decision.success();
+            }
+        }
+
         Varde engine = Varde.builder(ds)
             .nodeName("bc-oncommit-node")
             .migrateSchema(false)
             .listenNotifications(false)
             .batchContext(BatchContextRegistration.of(Outbox.class, (t, tasks) -> new JdbcOutboxContext()))
-            .topic(topic, TopicOptions.builder()
-                .concurrency(3)
-                .batchSize(3)
-                .pollInterval(Duration.ofMillis(20))
-                .build(), task -> {
-                task.context(Outbox.class).stage(task, task.identifier());
-                return "skip".equals(task.identifier()) ? Decision.filtered("ignored") : Decision.success();
-            })
+            .handler(new OnCommitHandler())
             .build();
 
         engine.start();
         try {
-            engine.admin().pause(topic);
+            engine.admin().pause(BcOnCommit.class);
             engine.pushAll(List.of(
-                TaskDraft.of(topic, "row-1", "a"),
-                TaskDraft.of(topic, "skip", "b"),
-                TaskDraft.of(topic, "row-2", "c")
+                TaskDraft.of(BcOnCommit.class, "row-1", "a"),
+                TaskDraft.of(BcOnCommit.class, "skip", "b"),
+                TaskDraft.of(BcOnCommit.class, "row-2", "c")
             ));
-            engine.admin().resume(topic);
-            awaitEmpty(topic.name());
+            engine.admin().resume(BcOnCommit.class);
+            awaitEmpty("bc-oncommit");
         } finally {
             engine.close();
         }

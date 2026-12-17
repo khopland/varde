@@ -9,6 +9,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -21,12 +22,15 @@ class WorkflowContinueAsNewTest {
 
     record CounterState(int count, int target, List<String> seen) {}
 
-    private static final SignalRef<String> EVENT = SignalRef.of("event", String.class);
-    private static final WorkflowRef<CounterState, List<String>> ENTITY =
-        WorkflowRef.of("entity", io.github.khopland.varde.TypeRef.of(CounterState.class),
-            new io.github.khopland.varde.TypeRef<List<String>>() {});
-    private static final WorkflowRef<Integer, Integer> LOOP =
-        WorkflowRef.of("loop", Integer.class, Integer.class);
+    record Event(String value) {}
+
+    @VardeName("entity")
+    @FunctionalInterface
+    interface EntityWorkflow extends WorkflowHandler<CounterState, List<String>> {}
+
+    @VardeName("loop")
+    @FunctionalInterface
+    interface LoopWorkflow extends WorkflowHandler<Integer, Integer> {}
 
     private final AtomicReference<WorkflowHandler<CounterState, List<String>>> entityBody =
         new AtomicReference<>((flow, in) -> in.seen());
@@ -34,10 +38,9 @@ class WorkflowContinueAsNewTest {
         new AtomicReference<>((flow, in) -> in);
 
     private final VardeFlows flows = VardeFlows.builder()
-        .workflow(ENTITY, WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            (flow, in) -> entityBody.get().run(flow, in))
-        .workflow(LOOP, WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            (flow, in) -> loopBody.get().run(flow, in))
+        .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
+        .handler((EntityWorkflow) (flow, in) -> entityBody.get().run(flow, in))
+        .handler((LoopWorkflow) (flow, in) -> loopBody.get().run(flow, in))
         .build();
 
     @RegisterExtension
@@ -66,7 +69,7 @@ class WorkflowContinueAsNewTest {
             return next;
         });
 
-        RunHandle<Integer> run = flows.start(LOOP, "counter-1", 0);
+        RunHandle<Integer> run = flows.start(LoopWorkflow.class, "counter-1", 0);
         RunOutcome<Integer> outcome = tester.runToEnd(run);
 
         assertThat(outcome).isEqualTo(new RunOutcome.Completed<>(4));
@@ -85,20 +88,20 @@ class WorkflowContinueAsNewTest {
             if (state.count() >= state.target()) {
                 return state.seen();
             }
-            String sig = flow.await(EVENT);
+            String sig = flow.await(Event.class).value();
             List<String> updated = new ArrayList<>(state.seen());
             updated.add(sig);
             flow.continueAsNew(new CounterState(state.count() + 1, state.target(), updated));
             return updated;
         });
 
-        RunHandle<List<String>> run = flows.start(ENTITY, "ent-1", new CounterState(0, 3, List.of()));
+        RunHandle<List<String>> run = flows.start(EntityWorkflow.class, "ent-1", new CounterState(0, 3, List.of()));
         tester.drive(run);
 
         // Send all 3 signals before driving again; each generation consumes one and carries the rest over!
-        flows.signal(run.id(), EVENT, "a");
-        flows.signal(run.id(), EVENT, "b");
-        flows.signal(run.id(), EVENT, "c");
+        flows.signal(run.id(), new Event("a"));
+        flows.signal(run.id(), new Event("b"));
+        flows.signal(run.id(), new Event("c"));
 
         RunOutcome<List<String>> outcome = tester.runToEnd(run);
         assertThat(outcome).isEqualTo(new RunOutcome.Completed<>(List.of("a", "b", "c")));
@@ -115,7 +118,7 @@ class WorkflowContinueAsNewTest {
             return n;
         });
 
-        RunHandle<Integer> run = flows.start(LOOP, "bad-parallel", 0);
+        RunHandle<Integer> run = flows.start(LoopWorkflow.class, "bad-parallel", 0);
         RunOutcome<Integer> outcome = tester.runToEnd(run);
 
         assertThat(outcome).isInstanceOf(RunOutcome.Failed.class);

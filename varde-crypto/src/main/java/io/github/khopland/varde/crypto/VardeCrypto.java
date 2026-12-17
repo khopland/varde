@@ -16,12 +16,17 @@ import io.github.khopland.varde.ForwardingTask;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.extension.InternalTopic;
+
 
 import org.jspecify.annotations.Nullable;
 
@@ -82,9 +87,12 @@ public final class VardeCrypto {
         this.errorScrubber = Objects.requireNonNull(errorScrubber, "errorScrubber");
     }
 
-    /** Returns the raw binary {@link TopicRef} used on the wire for an encrypted logical topic. */
-    public static TopicRef<byte[]> wireTopic(TopicRef<?> logicalTopic) {
-        return TopicRef.of(logicalTopic.name(), byte[].class);
+    /** Resolves the logical topic name and payload type for an encrypted topic spec/handler class. */
+    public static <T> SpecResolver.TopicDescriptor<T> resolveEncryptedTopic(Class<? extends EncryptedTopicSpec<T>> topic) {
+        return new SpecResolver.TopicDescriptor<>(
+            SpecResolver.topicName(topic),
+            SpecResolver.resolveTypeRef(topic, EncryptedTopicSpec.class, 0)
+        );
     }
 
     /**
@@ -96,9 +104,22 @@ public final class VardeCrypto {
         return EnvelopeCrypto.tokenizeIdentifier(tokKey, rawIdentifier);
     }
 
+    /** Enqueues an encrypted task directly on {@code varde}. */
+    public <T> PushResult push(
+        Varde varde,
+        Class<? extends EncryptedTopicSpec<T>> logicalTopic,
+        String subjectId,
+        String rawIdentifier,
+        @Nullable T payload,
+        Map<String, String> sensitiveHeaders
+    ) {
+        Objects.requireNonNull(varde, "varde");
+        return varde.push(encryptDraft(logicalTopic, subjectId, rawIdentifier, payload, sensitiveHeaders));
+    }
+
     /** Creates an encrypted {@link TaskDraft} containing zero plaintext PII in identifier, headers, or payload. */
     public <T> TaskDraft<byte[]> encryptDraft(
-        TopicRef<T> logicalTopic,
+        Class<? extends EncryptedTopicSpec<T>> logicalTopic,
         String subjectId,
         String rawIdentifier,
         @Nullable T payload,
@@ -108,7 +129,7 @@ public final class VardeCrypto {
     }
 
     public <T> TaskDraft<byte[]> encryptDraft(
-        TopicRef<T> logicalTopic,
+        Class<? extends EncryptedTopicSpec<T>> logicalTopic,
         String subjectId,
         String rawIdentifier,
         @Nullable T payload,
@@ -116,21 +137,22 @@ public final class VardeCrypto {
         Insertion insertion,
         @Nullable Duration delay
     ) {
-        PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
+        SpecResolver.TopicDescriptor<T> desc = resolveEncryptedTopic(logicalTopic);
+        PayloadCodec<T> codec = resolveCodec(desc.payloadType());
         byte[] plainPayload = payload != null ? codec.encode(payload) : null;
         KeyProvider.SubjectKey subjectKey = keyProvider.activeKeyFor(subjectId);
         String token = tokenizeIdentifier(subjectId, rawIdentifier);
         byte[] sealed = EnvelopeCrypto.seal(
             subjectKey,
             subjectId,
-            logicalTopic.name(),
+            desc.name(),
             token,
             rawIdentifier,
             sensitiveHeaders,
             plainPayload
         );
 
-        TaskDraft.Builder<byte[]> b = TaskDraft.builder(wireTopic(logicalTopic), token)
+        TaskDraft.Builder<byte[]> b = TaskDraft.builderInternal(desc.name(), TypeRef.of(byte[].class), token)
             .payload(sealed)
             .insertion(insertion);
         if (delay != null) {
@@ -139,10 +161,71 @@ public final class VardeCrypto {
         return b.build();
     }
 
+    /**
+     * Wraps an opt-in {@link EncryptedTopicHandler} or {@link EncryptedBatchTopicHandler} into an
+     * {@link InternalTopic} for registration on {@link Varde}.
+     */
+    @SuppressWarnings("unchecked")
+    public <T> InternalTopic<byte[]> wrap(EncryptedTopicSpec<T> handler) {
+        Objects.requireNonNull(handler, "handler");
+        boolean isSingle = handler instanceof EncryptedTopicHandler<?>;
+        boolean isBatch = handler instanceof EncryptedBatchTopicHandler<?>;
+        if (isSingle && isBatch) {
+            throw new IllegalArgumentException(
+                handler.getClass().getName() + " cannot implement both EncryptedTopicHandler and EncryptedBatchTopicHandler");
+        }
+        if (handler instanceof EncryptedTopicHandler<?> single) {
+            EncryptedTopicHandler<T> typed = (EncryptedTopicHandler<T>) single;
+            SpecResolver.TopicDescriptor<T> desc =
+                resolveEncryptedTopic((Class<? extends EncryptedTopicSpec<T>>) handler.getClass());
+            return InternalTopic.configured(
+                desc.name(),
+                TypeRef.of(byte[].class),
+                typed::configure,
+                decryptingHandler(desc, typed::handle)
+            );
+        }
+        if (handler instanceof EncryptedBatchTopicHandler<?> batch) {
+            EncryptedBatchTopicHandler<T> typed = (EncryptedBatchTopicHandler<T>) batch;
+            SpecResolver.TopicDescriptor<T> desc =
+                resolveEncryptedTopic((Class<? extends EncryptedTopicSpec<T>>) handler.getClass());
+            return InternalTopic.configuredBatch(
+                desc.name(),
+                TypeRef.of(byte[].class),
+                typed::configure,
+                decryptingBatchHandler(desc, typed::handle)
+            );
+        }
+        throw new IllegalArgumentException(
+            handler.getClass().getName() + " must implement EncryptedTopicHandler or EncryptedBatchTopicHandler");
+    }
+
+    /**
+     * Wraps a {@link TaskHandler} for an encrypted topic so it receives a decrypted {@link Task} view
+     * with transparent envelope decryption and error scrubbing.
+     */
+    public <T> InternalTopic<byte[]> wrapTaskHandler(
+        Class<? extends EncryptedTopicSpec<T>> logicalTopic,
+        TopicOptions options,
+        TaskHandler<T> handler
+    ) {
+        SpecResolver.TopicDescriptor<T> desc = resolveEncryptedTopic(logicalTopic);
+        return InternalTopic.of(
+            desc.name(),
+            TypeRef.of(byte[].class),
+            Objects.requireNonNull(options, "options"),
+            decryptingTaskHandler(desc, handler)
+        );
+    }
+
     /** Wraps a logical handler with transparent envelope decryption, shredded-key handling, and full error scrubbing. */
-    public <T> TaskHandler<byte[]> decryptingHandler(TopicRef<T> logicalTopic, DecryptedHandler<T> handler) {
-        PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
-        return wireTask -> switch (open(logicalTopic, codec, wireTask)) {
+    public <T> TaskHandler<byte[]> decryptingHandler(Class<? extends EncryptedTopicSpec<T>> logicalTopic, DecryptedHandler<T> handler) {
+        return decryptingHandler(resolveEncryptedTopic(logicalTopic), handler);
+    }
+
+    private <T> TaskHandler<byte[]> decryptingHandler(SpecResolver.TopicDescriptor<T> desc, DecryptedHandler<T> handler) {
+        PayloadCodec<T> codec = resolveCodec(desc.payloadType());
+        return wireTask -> switch (open(desc.name(), codec, wireTask)) {
             case Opening.Rejected<T>(Decision rejection) -> rejection;
             case Opening.Opened<T>(DecryptedTask<T> decrypted) -> handleOne(handler, decrypted);
         };
@@ -150,15 +233,16 @@ public final class VardeCrypto {
 
     /**
      * Like {@link #decryptingHandler}, but hands a plain {@link TaskHandler} a {@link Task} view of the decrypted
-     * task, so handler wrappers written against {@code Task<T>} (such as {@code VardeFlows.checkpointed(...)}) run
-     * unchanged on the encrypted topic. The view carries the decoded payload and forwards everything else, including
-     * {@link Task#onCommit completion hooks} and child pushes, to the wire task; {@link #decrypted(Task)} returns its
-     * subject, raw identifier and sensitive headers. Decisions are scrubbed exactly as in {@link #decryptingHandler}.
+     * task, so code written against {@code Task<T>} runs unchanged on the encrypted topic.
      */
-    public <T> TaskHandler<byte[]> decryptingTaskHandler(TopicRef<T> logicalTopic, TaskHandler<T> handler) {
+    public <T> TaskHandler<byte[]> decryptingTaskHandler(Class<? extends EncryptedTopicSpec<T>> logicalTopic, TaskHandler<T> handler) {
+        return decryptingTaskHandler(resolveEncryptedTopic(logicalTopic), handler);
+    }
+
+    private <T> TaskHandler<byte[]> decryptingTaskHandler(SpecResolver.TopicDescriptor<T> desc, TaskHandler<T> handler) {
         Objects.requireNonNull(handler, "handler");
-        PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
-        return wireTask -> switch (open(logicalTopic, codec, wireTask)) {
+        PayloadCodec<T> codec = resolveCodec(desc.payloadType());
+        return wireTask -> switch (open(desc.name(), codec, wireTask)) {
             case Opening.Rejected<T>(Decision rejection) -> rejection;
             case Opening.Opened<T>(DecryptedTask<T> decrypted) ->
                 handleOne(task -> handler.handle(new DecryptedView<>(task)), decrypted);
@@ -168,12 +252,11 @@ public final class VardeCrypto {
     /**
      * Payload codecs that encrypt with {@code subjectId}'s key: each value is encoded by the inner codecs and then
      * sealed in the same AES-256-GCM envelope as task payloads, bound to {@code context} as associated data (use a
-     * value that names where the bytes are stored, such as {@code "flow_checkpoint:" + task.id()}, so a ciphertext
+     * value that names where the bytes are stored, such as {@code "invoice_draft:" + task.id()}, so a ciphertext
      * cannot be moved to another row). Decoding needs the same subject and context. Once the subject is
      * {@linkplain KeyProvider#shred(String) shredded}, encoding and decoding throw {@link SubjectShreddedException}.
      *
-     * <p>Companion modules that persist task-derived data (for example {@code varde-flow} checkpoints) use this to
-     * keep that data under the subject's key, so crypto-shredding the subject also makes it unreadable.
+     * <p>Use this for task-derived data you store yourself, so crypto-shredding the subject also makes it unreadable.
      */
     public PayloadCodecs sealingCodecs(String subjectId, String context) {
         Objects.requireNonNull(subjectId, "subjectId");
@@ -233,13 +316,17 @@ public final class VardeCrypto {
      * redacted. If the handler
      * throws or returns {@code null}, every task it was given retries with a scrubbed error.
      */
-    public <T> BatchHandler<byte[]> decryptingBatchHandler(TopicRef<T> logicalTopic, BatchHandler<T> handler) {
-        PayloadCodec<T> codec = resolveCodec(logicalTopic.payloadType());
+    public <T> BatchHandler<byte[]> decryptingBatchHandler(Class<? extends EncryptedTopicSpec<T>> logicalTopic, BatchHandler<T> handler) {
+        return decryptingBatchHandler(resolveEncryptedTopic(logicalTopic), handler);
+    }
+
+    private <T> BatchHandler<byte[]> decryptingBatchHandler(SpecResolver.TopicDescriptor<T> desc, BatchHandler<T> handler) {
+        PayloadCodec<T> codec = resolveCodec(desc.payloadType());
         return batch -> {
             Map<Long, Decision> decisions = new LinkedHashMap<>(batch.size());
             List<Task<T>> opened = new ArrayList<>(batch.size());
             for (Task<byte[]> wireTask : batch) {
-                switch (open(logicalTopic, codec, wireTask)) {
+                switch (open(desc.name(), codec, wireTask)) {
                     case Opening.Opened<T>(DecryptedTask<T> task) -> opened.add(new DecryptedView<>(task));
                     case Opening.Rejected<T>(Decision rejection) -> decisions.put(wireTask.id(), rejection);
                 }
@@ -287,14 +374,14 @@ public final class VardeCrypto {
     }
 
     /** Decrypts and decodes one wire task, or decides it when that is impossible. */
-    private <T> Opening<T> open(TopicRef<T> logicalTopic, PayloadCodec<T> codec, Task<byte[]> wireTask) {
+    private <T> Opening<T> open(String topicName, PayloadCodec<T> codec, Task<byte[]> wireTask) {
         byte[] envelope = wireTask.payload();
         if (envelope == null) {
             return new Opening.Rejected<>(Decision.deadLetter(new RedactedException("Missing encrypted envelope")));
         }
         EnvelopeCrypto.DecryptedInner inner;
         try {
-            inner = EnvelopeCrypto.open(keyProvider, logicalTopic.name(), wireTask.identifier(), envelope);
+            inner = EnvelopeCrypto.open(keyProvider, topicName, wireTask.identifier(), envelope);
         } catch (SubjectShreddedException e) {
             return new Opening.Rejected<>(switch (onShredded) {
                 case CANCEL -> Decision.cancelled();

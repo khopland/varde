@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Gauge, Layers, Pause, Play, Plus, Search, Trash2 } from 'lucide-react';
+import { Gauge, Pause, Play, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import type { RateLimitEntry } from '@/api/types';
@@ -30,7 +30,6 @@ export function TopicsPage() {
   const [editingTopic, setEditingTopic] = React.useState<string | null>(null);
   const [ratePerSec, setRatePerSec] = React.useState('25');
   const [burst, setBurst] = React.useState('50');
-  const [newKeyByFamily, setNewKeyByFamily] = React.useState<Record<string, string>>({});
 
   const { data: capabilities } = useQuery({
     queryKey: ['capabilities'],
@@ -47,25 +46,6 @@ export function TopicsPage() {
     queryKey: ['rate-limits'],
     queryFn: api.rateLimits,
     refetchInterval: refreshMs > 0 ? Math.max(refreshMs * 2, 5000) : false,
-  });
-
-  const { data: families = [] } = useQuery({
-    queryKey: ['families'],
-    queryFn: api.families,
-    refetchInterval: refreshMs > 0 ? Math.max(refreshMs * 2, 5000) : false,
-  });
-
-  const toggleFamilyKey = useMutation({
-    mutationFn: async ({ family, key, active }: { family: string; key: string; active: boolean }) => {
-      if (active) await api.deactivateFamilyKey(family, key);
-      else await api.activateFamilyKey(family, key);
-    },
-    onSuccess: (_res, vars) => {
-      toast.success(vars.active ? `Deactivated ${vars.family}-${vars.key}` : `Activated ${vars.family}-${vars.key}`);
-      void queryClient.invalidateQueries({ queryKey: ['families'] });
-      void queryClient.invalidateQueries({ queryKey: ['overview'] });
-    },
-    onError: (err: Error) => toast.error(err.message),
   });
 
   const deleteTopic = useMutation({
@@ -250,82 +230,6 @@ export function TopicsPage() {
           </Table>
         </CardContent>
       </Card>
-
-      {families.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-primary" />
-              Topic families ({families.length})
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {families.map((fam) => {
-              const draftKey = newKeyByFamily[fam.name] ?? '';
-              return (
-                <div key={fam.name} className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="font-mono text-xs font-semibold">{fam.name}</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {fam.activeKeys.length} active key(s)
-                      </div>
-                    </div>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const k = draftKey.trim();
-                        if (!k) return;
-                        toggleFamilyKey.mutate({ family: fam.name, key: k, active: false });
-                        setNewKeyByFamily((prev) => ({ ...prev, [fam.name]: '' }));
-                      }}
-                      className="flex items-center gap-1.5"
-                    >
-                      <Input
-                        value={draftKey}
-                        onChange={(e) => setNewKeyByFamily((prev) => ({ ...prev, [fam.name]: e.target.value }))}
-                        placeholder="New key (e.g. 2027)"
-                        className="h-7 w-40 font-mono text-xs"
-                        disabled={!canMutate}
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        variant="outline"
-                        className="h-7"
-                        disabled={!canMutate || !draftKey.trim() || toggleFamilyKey.isPending}
-                      >
-                        <Plus className="h-3 w-3" />
-                        Activate
-                      </Button>
-                    </form>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {fam.keys.map((k) => (
-                      <div
-                        key={k.key}
-                        className="flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1 text-xs"
-                      >
-                        <span className="font-mono font-medium">{k.key}</span>
-                        <StatusBadge state={k.active ? 'ACTIVE' : 'PAUSED'} showDot={false} />
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-[11px]"
-                          disabled={!canMutate || toggleFamilyKey.isPending}
-                          onClick={() => toggleFamilyKey.mutate({ family: fam.name, key: k.key, active: k.active })}
-                        >
-                          {k.active ? 'Deactivate' : 'Activate'}
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      )}
 
       <Dialog open={editingTopic != null} onOpenChange={(open) => !open && setEditingTopic(null)}>
         <DialogContent>

@@ -1,16 +1,18 @@
 package io.github.khopland.varde.feed;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
+import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Page;
@@ -18,10 +20,19 @@ import io.github.khopland.varde.feed.source.Page;
 /** Executes bounded range-replay poll steps for {@link VardeFeeds}. */
 final class FeedReplayRunner {
 
+    private final Supplier<Varde> vardeSupplier;
+    private final Supplier<DataSource> dataSourceSupplier;
     private final Supplier<FeedStore> storeSupplier;
     private final Supplier<InstantSource> clockSupplier;
 
-    FeedReplayRunner(Supplier<FeedStore> storeSupplier, Supplier<InstantSource> clockSupplier) {
+    FeedReplayRunner(
+        Supplier<Varde> vardeSupplier,
+        Supplier<DataSource> dataSourceSupplier,
+        Supplier<FeedStore> storeSupplier,
+        Supplier<InstantSource> clockSupplier
+    ) {
+        this.vardeSupplier = vardeSupplier;
+        this.dataSourceSupplier = dataSourceSupplier;
         this.storeSupplier = storeSupplier;
         this.clockSupplier = clockSupplier;
     }
@@ -62,48 +73,58 @@ final class FeedReplayRunner {
             }
         }
 
-        // Without hitting the end, every entry of the page is in bounds, so the replay moves to the
-        // page's next cursor (which can move past skipped records, such as Kafka transaction
-        // markers, even on an empty page), capped at the end of the range.
         C nextCursor = hitEnd || bounded.compare(row.partition(), page.next(), to) >= 0 ? to : page.next();
         boolean progressed = bounded.compare(row.partition(), nextCursor, current) > 0;
 
-        // An empty read is not the end of the range: a source can return nothing for a while
-        // (a slow first fetch, say). Finish early only when the source is caught up, so the range
-        // reaches past what the source holds.
         boolean finished = bounded.compare(row.partition(), nextCursor, to) >= 0
             || (!progressed && FeedCursors.caughtUp(source, row.partition(), current, page));
 
         String nextText = FeedCursors.encodeChecked(source.cursors(), nextCursor);
         List<E> accepted = feed.applyFilter(inBounds);
 
-        for (TaskDraft<?> draft : feed.routeEntries(row.partition(), accepted)) {
-            task.push(tagReplayDraft(draft, replayId));
+        final long expectedVersion = row.version();
+        Varde engine = vardeSupplier.get();
+        DataSource ds = dataSourceSupplier.get();
+        try (Connection conn = ds.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            Varde.Pusher pusher = engine.on(conn);
+            try {
+                if (!accepted.isEmpty()) {
+                    List<TaskDraft<?>> drafts = new ArrayList<>();
+                    FeedContext ctx = new FeedContext(row.partition(), conn, drafts);
+                    feed.processPage(accepted, ctx);
+                    for (TaskDraft<?> draft : drafts) {
+                        pusher.push(tagReplayDraft(draft, replayId));
+                    }
+                }
+                if (!store.advanceReplay(conn, replayId, expectedVersion, nextText, accepted.size(), finished, clock.instant())) {
+                    throw new FeedChangedException("Replay changed concurrently: " + replayId);
+                }
+                conn.commit();
+                pusher.afterCommit();
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                throw t;
+            } finally {
+                if (!conn.isClosed()) {
+                    conn.setAutoCommit(prevAuto);
+                }
+            }
         }
+
         if (!finished) {
-            TaskDraft.Builder<String> nextReplay = TaskDraft.builder(feed.topic(), VardeFeeds.REPLAY_LANE_PREFIX + replayId).coalesce();
+            TaskDraft.Builder<String> nextReplay = TaskDraft.builderInternal(
+                feed.topicName(), FeedPoller.STRING_TYPE, VardeFeeds.REPLAY_LANE_PREFIX + replayId).coalesce();
             if (!progressed) {
                 nextReplay.delay(feed.pollInterval());
             }
             task.push(nextReplay.build());
         }
-
-        final long expectedVersion = row.version();
-        final int acceptedCount = accepted.size();
-        task.onCommit(conn -> {
-            if (!accepted.isEmpty() && feed.hasWriters()) {
-                try {
-                    feed.writeDirect(accepted, conn);
-                } catch (SQLException e) {
-                    throw e;
-                } catch (Exception e) {
-                    throw new VardeException("Direct feed writer failed during replay " + replayId, e);
-                }
-            }
-            if (!store.advanceReplay(conn, replayId, expectedVersion, nextText, acceptedCount, finished, clock.instant())) {
-                throw new FeedChangedException("Replay changed concurrently: " + replayId);
-            }
-        });
         return Decision.success();
     }
 

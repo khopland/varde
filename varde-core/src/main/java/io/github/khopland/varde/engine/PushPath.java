@@ -15,7 +15,6 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.extension.PushInterceptor;
@@ -77,7 +76,7 @@ final class PushPath {
         List<TaskDraft<T>> out = null;
         for (int i = 0; i < drafts.size(); i++) {
             TaskDraft<T> draft = Objects.requireNonNull(drafts.get(i), "draft");
-            List<PushInterceptor> chain = pushInterceptors(draft.topic().name());
+            List<PushInterceptor> chain = pushInterceptors(draft.topicName());
             if (chain.isEmpty()) {
                 if (out != null) {
                     out.add(draft);
@@ -92,11 +91,11 @@ final class PushPath {
             for (PushInterceptor interceptor : chain) {
                 TaskDraft<?> next = Objects.requireNonNull(
                     interceptor.beforePush(current, context), "PushInterceptor returned null");
-                if (!next.topic().equals(current.topic())) {
+                if (!next.sameTopic(current)) {
                     throw new IllegalStateException("PushInterceptor must not change a draft's topic ("
-                        + current.topic().name() + " -> " + next.topic().name() + ")");
+                        + current.topicName() + " -> " + next.topicName() + ")");
                 }
-                @SuppressWarnings("unchecked") // same TopicRef, so same payload type
+                @SuppressWarnings("unchecked") // same topicName & payloadType
                 TaskDraft<T> typed = (TaskDraft<T>) next;
                 current = typed;
             }
@@ -137,26 +136,27 @@ final class PushPath {
         @Nullable Long rootId,
         @Nullable Map<String, String> preCapturedSystemMeta
     ) {
-        TopicRef<T> topic = drafts.getFirst().topic();
+        String topicName = drafts.getFirst().topicName();
+        TypeRef<T> payloadType = drafts.getFirst().payloadType();
         for (int i = 1; i < drafts.size(); i++) {
-            if (!drafts.get(i).topic().name().equals(topic.name())) {
+            if (!drafts.get(i).topicName().equals(topicName)) {
                 throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
             }
         }
-        PayloadCodec<T> codec = resolveCodec(topic.payloadType());
+        PayloadCodec<T> codec = resolveCodec(payloadType);
         @Nullable String systemMetaJson = HeadersJson.encodeNullable(
-            preCapturedSystemMeta != null ? preCapturedSystemMeta : engine.safeCaptureSystemMeta(topic.name())
+            preCapturedSystemMeta != null ? preCapturedSystemMeta : engine.safeCaptureSystemMeta(topicName)
         );
         boolean hasReady = false;
         boolean hasScheduled = false;
         List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(drafts.size());
         for (TaskDraft<T> draft : drafts) {
-            EncodedDraft ed = encodeDraft(topic.name(), codec, draft, parentId, rootId, systemMetaJson);
+            EncodedDraft ed = encodeDraft(topicName, codec, draft, parentId, rootId, systemMetaJson);
             hasReady |= ed.ready();
             hasScheduled |= ed.scheduled();
             encoded.add(ed.encoded());
         }
-        return new PreparedPush<>(topic, drafts, encoded, hasReady, hasScheduled);
+        return new PreparedPush<>(topicName, drafts, encoded, hasReady, hasScheduled);
     }
 
     /**
@@ -165,7 +165,7 @@ final class PushPath {
      */
     boolean isSingleStatementPush(PreparedPush<?> prepared) {
         return prepared.encoded().size() <= VardeEngine.PUSH_CHUNK_SIZE
-            && engine.topicIds.containsKey(prepared.topic().name())
+            && engine.topicIds.containsKey(prepared.topicName())
             && TaskPusher.isSingleStatement(prepared.encoded());
     }
 
@@ -176,22 +176,22 @@ final class PushPath {
     <T> PushOutcome executePush(
         Connection conn, PreparedPush<T> prepared, boolean allowCacheTopicId, boolean synchronousCommit
     ) {
-        TopicRef<T> topic = prepared.topic();
+        String topicName = prepared.topicName();
         List<PostgresProtocol.EncodedPush> encoded = prepared.encoded();
         try {
-            short topicId = resolveOrCreateTopicId(conn, topic.name(), allowCacheTopicId);
+            short topicId = resolveOrCreateTopicId(conn, topicName, allowCacheTopicId);
             List<PushResult> results = new ArrayList<>(encoded.size());
             for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
                 int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
                 results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), synchronousCommit));
             }
 
-            emitPushed(topic.name(), encoded, results);
+            emitPushed(topicName, encoded, results);
             return new PushOutcome(
-                topic, topicId, List.copyOf(prepared.drafts()), results, prepared.hasReady(), prepared.hasScheduled()
+                topicName, topicId, List.copyOf(prepared.drafts()), results, prepared.hasReady(), prepared.hasScheduled()
             );
         } catch (SQLException e) {
-            throw new VardeException("Failed to push tasks to topic " + topic.name(), e);
+            throw new VardeException("Failed to push tasks to topic " + topicName, e);
         }
     }
 
@@ -277,7 +277,7 @@ final class PushPath {
                 byTopic = new LinkedHashMap<>();
             }
             for (StagedPush<?> staged : stagedList) {
-                String targetTopic = staged.drafts().getFirst().topic().name();
+                String targetTopic = staged.drafts().getFirst().topicName();
                 byTopic.computeIfAbsent(targetTopic, _ -> new ArrayList<>()).add(staged);
             }
         }
@@ -303,17 +303,12 @@ final class PushPath {
         try {
             short topicId = resolveOrCreateTopicId(conn, topicName, false);
             int totalDrafts = 0;
-            TopicRef<?> firstRef = group.getFirst().drafts().getFirst().topic();
-            boolean sameTopicRef = true;
             for (StagedPush<?> staged : group) {
                 totalDrafts += staged.drafts().size();
-                if (!firstRef.equals(staged.drafts().getFirst().topic())) {
-                    sameTopicRef = false;
-                }
             }
 
             List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(totalDrafts);
-            List<TaskDraft<?>> allDrafts = sameTopicRef ? new ArrayList<>(totalDrafts) : List.of();
+            List<TaskDraft<?>> allDrafts = new ArrayList<>(totalDrafts);
             boolean hasReady = false;
             boolean hasScheduled = false;
 
@@ -321,9 +316,7 @@ final class PushPath {
                 boolean[] flags = encodeStagedEntry(topicName, staged, encoded);
                 hasReady |= flags[0];
                 hasScheduled |= flags[1];
-                if (sameTopicRef) {
-                    allDrafts.addAll(staged.drafts());
-                }
+                allDrafts.addAll(staged.drafts());
             }
 
             List<PushResult> results = new ArrayList<>(encoded.size());
@@ -333,28 +326,9 @@ final class PushPath {
             }
 
             emitPushed(topicName, encoded, results);
-
-            if (sameTopicRef) {
-                committedPushes.add(new PushOutcome(
-                    firstRef, topicId, List.copyOf(allDrafts), results, hasReady, hasScheduled
-                ));
-            } else {
-                int offset = 0;
-                for (int i = 0; i < group.size(); i++) {
-                    StagedPush<?> staged = group.get(i);
-                    int count = staged.drafts().size();
-                    TopicRef<?> ref = staged.drafts().getFirst().topic();
-                    committedPushes.add(new PushOutcome(
-                        ref,
-                        topicId,
-                        staged.drafts(),
-                        List.copyOf(results.subList(offset, offset + count)),
-                        i == 0 && hasReady,
-                        i == 0 && hasScheduled
-                    ));
-                    offset += count;
-                }
-            }
+            committedPushes.add(new PushOutcome(
+                topicName, topicId, List.copyOf(allDrafts), results, hasReady, hasScheduled
+            ));
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topicName, e);
         }
@@ -365,8 +339,8 @@ final class PushPath {
         StagedPush<C> staged,
         List<PostgresProtocol.EncodedPush> out
     ) {
-        TopicRef<C> ref = staged.drafts().getFirst().topic();
-        PayloadCodec<C> codec = resolveCodec(ref.payloadType());
+        TypeRef<C> payloadType = staged.drafts().getFirst().payloadType();
+        PayloadCodec<C> codec = resolveCodec(payloadType);
         boolean hasReady = false;
         boolean hasScheduled = false;
         @Nullable String systemMetaJson = HeadersJson.encodeNullable(staged.systemMeta());
@@ -396,7 +370,7 @@ final class PushPath {
     void notifyAfterPush(PushOutcome outcome) {
         if (!engine.pushCaptureListeners.isEmpty()) {
             for (VardeEngine.PushCaptureListener listener : engine.pushCaptureListeners) {
-                listener.onCommittedPush(outcome.topicRef(), outcome.drafts(), outcome.results());
+                listener.onCommittedPush(outcome.topicName(), outcome.drafts(), outcome.results());
             }
         }
         if (outcome.hasReady() && engine.wakeUpBus != null) {
@@ -432,7 +406,7 @@ final class PushPath {
     }
 
     record PreparedPush<T>(
-        TopicRef<T> topic,
+        String topicName,
         List<TaskDraft<T>> drafts,
         List<PostgresProtocol.EncodedPush> encoded,
         boolean hasReady,
@@ -442,17 +416,13 @@ final class PushPath {
     record EncodedDraft(PostgresProtocol.EncodedPush encoded, boolean ready, boolean scheduled) {}
 
     record PushOutcome(
-        TopicRef<?> topicRef,
+        String topicName,
         short topicId,
         List<? extends TaskDraft<?>> drafts,
         List<PushResult> results,
         boolean hasReady,
         boolean hasScheduled
-    ) {
-        String topicName() {
-            return topicRef.name();
-        }
-    }
+    ) {}
 
     record StagedPush<C>(List<TaskDraft<C>> drafts, long parentId, long rootId, Map<String, String> systemMeta) {}
 }

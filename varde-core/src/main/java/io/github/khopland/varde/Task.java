@@ -90,14 +90,44 @@ public interface Task<T> {
     /** Stages a batch of downstream tasks targeting the same topic; see {@link #push(TaskDraft)}. */
     <C> void pushAll(List<TaskDraft<C>> drafts);
 
-    /** Convenience overload for {@link #push(TaskDraft)} with {@link Insertion#APPEND}. */
-    default <C> void push(TopicRef<C> topic, String identifier, @Nullable C payload) {
+    /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND}. */
+    default <C> void push(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
         push(TaskDraft.of(topic, identifier, payload));
     }
 
-    /** Convenience overload for {@link #push(TaskDraft)} with {@link Insertion#COALESCE}. */
-    default <C> void coalesce(TopicRef<C> topic, String identifier, @Nullable C payload) {
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#APPEND}. */
+    default void push(Class<? extends KeyTopicSpec> topic, String identifier) {
+        push(TaskDraft.of(topic, identifier));
+    }
+
+    /** Stages a downstream task on {@code topic} with {@link Insertion#REPLACE}. */
+    default <C> void replace(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
+        push(TaskDraft.builder(topic, identifier).payload(payload).replace().build());
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#REPLACE}. */
+    default void replace(Class<? extends KeyTopicSpec> topic, String identifier) {
+        push(TaskDraft.builder(topic, identifier).replace().build());
+    }
+
+    /** Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}. */
+    default <C> void coalesce(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
         push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */
+    default void coalesce(Class<? extends KeyTopicSpec> topic, String identifier) {
+        push(TaskDraft.builder(topic, identifier).coalesce().build());
+    }
+
+    /** Stages a downstream task on {@code topic} reusing this task's {@link #identifier()}. */
+    default <C> void sameKey(Class<? extends TopicSpec<C>> topic, @Nullable C payload) {
+        push(TaskDraft.of(topic, identifier(), payload));
+    }
+
+    /** Stages a downstream key-only task on {@code topic} reusing this task's {@link #identifier()}. */
+    default void sameKey(Class<? extends KeyTopicSpec> topic) {
+        push(TaskDraft.of(topic, identifier()));
     }
 
     /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND} (explicit escape hatch for {@link TopicScope}). */

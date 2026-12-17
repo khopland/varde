@@ -4,22 +4,31 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.crypto.EncryptedTopicHandler;
+import io.github.khopland.varde.crypto.EncryptedTopicSpec;
 import io.github.khopland.varde.crypto.KeyProvider;
 import io.github.khopland.varde.crypto.KeyWrapper;
 import io.github.khopland.varde.crypto.PostgresKeyStore;
 import io.github.khopland.varde.crypto.VardeCrypto;
+import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.TestTask;
 
@@ -35,7 +44,36 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class VardeCryptoAutoConfigTest {
 
-    static final TopicRef<String> NOTES = TopicRef.of("crypto-notes", String.class);
+    @VardeName("crypto-notes")
+    interface NotesTopic extends EncryptedTopicSpec<String> {}
+
+    @VardeName("crypto-bin")
+    interface BinTopic extends EncryptedTopicSpec<byte[]> {}
+
+    @VardeName("crypto-void")
+    interface VoidTopic extends EncryptedTopicSpec<Void> {}
+
+    @VardeName("crypto-json")
+    interface JsonTopic extends EncryptedTopicSpec<SampleRecord> {}
+
+    @VardeName("crypto-auto-notes")
+    static final class AutoNotesHandler implements EncryptedTopicHandler<String> {
+        private final List<VardeCrypto.DecryptedTask<String>> seen = new CopyOnWriteArrayList<>();
+        private final CountDownLatch latch = new CountDownLatch(1);
+
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(20));
+        }
+
+        @Override
+        public Decision handle(VardeCrypto.DecryptedTask<String> task) {
+            seen.add(task);
+            latch.countDown();
+            return Decision.success();
+        }
+    }
+
     static final String KEK_A = key(32, 1);
     static final String KEK_B = key(32, 2);
     static final String SUBJECT_HASH_KEY = key(32, 3);
@@ -82,34 +120,30 @@ class VardeCryptoAutoConfigTest {
                 VardeCrypto crypto = ctx.getBean(VardeCrypto.class);
 
                 // Built-in codecs (String, byte[], Void) work even though JacksonPayloadCodecs defers byte[] and Void
-                TopicRef<byte[]> binTopic = TopicRef.of("crypto-bin", byte[].class);
-                TopicRef<Void> voidTopic = TopicRef.of("crypto-void", Void.class);
-                TopicRef<SampleRecord> jsonTopic = TopicRef.of("crypto-json", SampleRecord.class);
-
-                TaskDraft<byte[]> strDraft = crypto.encryptDraft(NOTES, "subj-all", "raw-s", "plain-text", Map.of());
-                TaskDraft<byte[]> binDraft = crypto.encryptDraft(binTopic, "subj-all", "raw-b", new byte[] {9, 8, 7}, Map.of());
-                TaskDraft<byte[]> voidDraft = crypto.encryptDraft(voidTopic, "subj-all", "raw-v", null, Map.of());
-                TaskDraft<byte[]> jsonDraft = crypto.encryptDraft(jsonTopic, "subj-all", "raw-j", new SampleRecord("ok", 42), Map.of());
+                TaskDraft<byte[]> strDraft = crypto.encryptDraft(NotesTopic.class, "subj-all", "raw-s", "plain-text", Map.of());
+                TaskDraft<byte[]> binDraft = crypto.encryptDraft(BinTopic.class, "subj-all", "raw-b", new byte[] {9, 8, 7}, Map.of());
+                TaskDraft<byte[]> voidDraft = crypto.encryptDraft(VoidTopic.class, "subj-all", "raw-v", null, Map.of());
+                TaskDraft<byte[]> jsonDraft = crypto.encryptDraft(JsonTopic.class, "subj-all", "raw-j", new SampleRecord("ok", 42), Map.of());
 
                 List<Object> decoded = new ArrayList<>();
-                assertThat(crypto.decryptingHandler(NOTES, t -> {
+                assertThat(crypto.decryptingHandler(NotesTopic.class, t -> {
                     decoded.add(t.payload());
                     return Decision.success();
                 }).handle(wireTask(strDraft))).isEqualTo(Decision.success());
-                assertThat(crypto.decryptingHandler(binTopic, t -> {
+                assertThat(crypto.decryptingHandler(BinTopic.class, t -> {
                     decoded.add(t.payload());
                     return Decision.success();
-                }).handle(TestTask.of(VardeCrypto.wireTopic(binTopic), binDraft.identifier(), binDraft.payload())))
+                }).handle(wireTask(binDraft)))
                     .isEqualTo(Decision.success());
-                assertThat(crypto.decryptingHandler(voidTopic, t -> {
+                assertThat(crypto.decryptingHandler(VoidTopic.class, t -> {
                     decoded.add(t.payload());
                     return Decision.success();
-                }).handle(TestTask.of(VardeCrypto.wireTopic(voidTopic), voidDraft.identifier(), voidDraft.payload())))
+                }).handle(wireTask(voidDraft)))
                     .isEqualTo(Decision.success());
-                assertThat(crypto.decryptingHandler(jsonTopic, t -> {
+                assertThat(crypto.decryptingHandler(JsonTopic.class, t -> {
                     decoded.add(t.payload());
                     return Decision.success();
-                }).handle(TestTask.of(VardeCrypto.wireTopic(jsonTopic), jsonDraft.identifier(), jsonDraft.payload())))
+                }).handle(wireTask(jsonDraft)))
                     .isEqualTo(Decision.success());
 
                 assertThat(decoded.get(0)).isEqualTo("plain-text");
@@ -137,9 +171,9 @@ class VardeCryptoAutoConfigTest {
 
                 VardeCrypto crypto = ctx.getBean(VardeCrypto.class);
                 KeyProvider keys = ctx.getBean(KeyProvider.class);
-                TaskDraft<byte[]> draft = crypto.encryptDraft(NOTES, "subj-1", "raw-1", "hello", Map.of("email", "a@b.c"));
+                TaskDraft<byte[]> draft = crypto.encryptDraft(NotesTopic.class, "subj-1", "raw-1", "hello", Map.of("email", "a@b.c"));
                 List<VardeCrypto.DecryptedTask<String>> seen = new ArrayList<>();
-                var handler = crypto.decryptingHandler(NOTES, task -> {
+                var handler = crypto.decryptingHandler(NotesTopic.class, task -> {
                     seen.add(task);
                     return Decision.success();
                 });
@@ -257,8 +291,40 @@ class VardeCryptoAutoConfigTest {
         }
     }
 
+    @Test
+    void autoRegistersEncryptedTopicHandlerBeansWhenCryptoIsConfigured() {
+        AutoNotesHandler handler = new AutoNotesHandler();
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeCryptoAutoConfiguration.class))
+            .withBean(DataSource.class, () -> new DelegatingDataSource(dataSource()))
+            .withBean(AutoNotesHandler.class, () -> handler)
+            .withPropertyValues(
+                "varde.heartbeat-interval=200ms",
+                "varde.node-lease=2s",
+                "varde.defaults.concurrency=3",
+                "varde.crypto.keks.kek-a=" + KEK_A,
+                "varde.crypto.subject-hash-key=" + SUBJECT_HASH_KEY)
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                Varde varde = ctx.getBean(Varde.class);
+                VardeCrypto crypto = ctx.getBean(VardeCrypto.class);
+                // Encrypted handlers inherit varde.defaults.* like any other handler
+                assertThat(((VardeEngine) varde).registeredTopicOptions(SpecResolver.topicName(AutoNotesHandler.class)))
+                    .extracting(TopicOptions::concurrency).isEqualTo(3);
+
+                crypto.push(varde, AutoNotesHandler.class, "subj-auto", "raw-auto-1", "secret-msg", Map.of("ssn", "123"));
+                assertThat(handler.latch.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(handler.seen).singleElement().satisfies(task -> {
+                    assertThat(task.subjectId()).isEqualTo("subj-auto");
+                    assertThat(task.rawIdentifier()).isEqualTo("raw-auto-1");
+                    assertThat(task.payload()).isEqualTo("secret-msg");
+                    assertThat(task.sensitiveHeaders()).containsEntry("ssn", "123");
+                });
+            });
+    }
+
     private static TestTask<byte[]> wireTask(TaskDraft<byte[]> draft) {
-        return TestTask.of(VardeCrypto.wireTopic(NOTES), draft.identifier(), draft.payload());
+        return TestTask.of(draft.identifier(), draft.payload()).withTopic(draft.topicName());
     }
 
     private static boolean tableExists(DataSource dataSource, String table) throws SQLException {

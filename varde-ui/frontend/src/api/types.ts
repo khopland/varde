@@ -2,18 +2,6 @@ export type TaskState = 'READY' | 'RUNNING' | 'RETRY' | 'FAILED' | 'DONE' | 'CAN
 
 export type BulkAction = 'retry' | 'cancel' | 'delete';
 
-export interface TopicFamilyKey {
-  key: string;
-  active: boolean;
-  updatedAt: string;
-}
-
-export interface TopicFamily {
-  name: string;
-  activeKeys: string[];
-  keys: TopicFamilyKey[];
-}
-
 export interface Capabilities {
   flows: boolean;
   flowAdmin?: boolean;

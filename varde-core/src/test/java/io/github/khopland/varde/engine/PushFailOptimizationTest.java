@@ -22,15 +22,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
@@ -482,9 +486,15 @@ class PushFailOptimizationTest {
         }
     }
 
+    @VardeName("opt-engine-delay-ttl")
+    interface OptEngineDelayTtl extends TopicSpec<String> {}
+    @VardeName("opt-staged-parent")
+    interface OptStagedParent extends TopicSpec<String> {}
+    @VardeName("opt-staged-child")
+    interface OptStagedChild extends TopicSpec<String> {}
+
     @Test
     void delayedAndTtlPushThroughEngineUsesOneSqlRttWithoutDbNow() throws Exception {
-        TopicRef<String> topic = TopicRef.of("opt-engine-delay-ttl", String.class);
         AtomicInteger executeCalls = new AtomicInteger();
         DataSource countingDs = countingDataSource(ds, executeCalls);
 
@@ -493,13 +503,13 @@ class PushFailOptimizationTest {
             .migrateSchema(false)
             .listenNotifications(false)
             .processingEnabled(false)
-            .producerTopic(topic, TopicOptions.defaults())
+            .producerTopic(OptEngineDelayTtl.class, _ -> {})
             .build();
         engine.start();
         try {
             // Single delayed + TTL push: strictly 1 SQL statement (no SELECT now() RTT!)
             executeCalls.set(0);
-            PushResult single = engine.push(TaskDraft.builder(topic, "d-1")
+            PushResult single = engine.push(TaskDraft.builder(OptEngineDelayTtl.class, "d-1")
                 .payload("p1")
                 .delay(Duration.ofSeconds(30))
                 .ttl(Duration.ofMinutes(5))
@@ -510,8 +520,8 @@ class PushFailOptimizationTest {
             // Batch delayed + TTL push: strictly 1 SQL statement (no SELECT now() RTT!)
             executeCalls.set(0);
             List<PushResult> batch = engine.pushAll(List.of(
-                TaskDraft.builder(topic, "d-2").payload("p2").delay(Duration.ofSeconds(15)).ttl(Duration.ofMinutes(2)).build(),
-                TaskDraft.builder(topic, "d-3").payload("p3").ttl(Duration.ofMinutes(3)).build()
+                TaskDraft.builder(OptEngineDelayTtl.class, "d-2").payload("p2").delay(Duration.ofSeconds(15)).ttl(Duration.ofMinutes(2)).build(),
+                TaskDraft.builder(OptEngineDelayTtl.class, "d-3").payload("p3").ttl(Duration.ofMinutes(3)).build()
             ));
             assertThat(batch).hasSize(2).allMatch(r -> r.status() == PushResult.Status.ENQUEUED);
             assertThat(executeCalls.get()).isEqualTo(1);
@@ -522,8 +532,6 @@ class PushFailOptimizationTest {
 
     @Test
     void stagedChildPushesAcrossBatchAreGroupedByTargetTopicWithDistinctLineageAndMeta() throws Exception {
-        TopicRef<String> parentTopic = TopicRef.of("opt-staged-parent", String.class);
-        TopicRef<String> childTopic = TopicRef.of("opt-staged-child", String.class);
         int batchCount = 20;
 
         AtomicInteger childPushSqlCount = new AtomicInteger();
@@ -541,7 +549,7 @@ class PushFailOptimizationTest {
         VardeObserver observer = new VardeObserver() {
             @Override
             public void onPush(String topic, PushResult.Status status) {
-                if (topic.equals(childTopic.name())) {
+                if (topic.equals("opt-staged-child")) {
                     observedChildPushes.incrementAndGet();
                 }
             }
@@ -552,36 +560,47 @@ class PushFailOptimizationTest {
             }
         };
 
+        class ParentBatchHandler implements OptStagedParent, BatchTopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.concurrency(batchCount).batchSize(batchCount).pollInterval(Duration.ofMillis(20));
+            }
+            @Override
+            public Map<Long, Decision> handle(List<Task<String>> tasks) {
+                Map<Long, Decision> out = new HashMap<>();
+                for (var task : tasks) {
+                    task.push(OptStagedChild.class, "child-" + task.identifier(), "from-" + task.identifier());
+                    out.put(task.id(), Decision.success());
+                }
+                return out;
+            }
+        }
+        class ChildHandler implements OptStagedChild, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.concurrency(batchCount)
+                    .batchSize(batchCount)
+                    .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
+                    .pollInterval(Duration.ofMillis(20));
+            }
+            @Override
+            public Decision handle(Task<String> task) {
+                allChildrenDone.countDown();
+                return Decision.success();
+            }
+        }
+
         Varde engine = Varde.builder(spyDs)
             .nodeName("staged-group-node")
             .migrateSchema(false)
             .listenNotifications(false)
             .observer(observer)
-            .topicBatch(parentTopic, TopicOptions.builder()
-                .concurrency(batchCount)
-                .batchSize(batchCount)
-                .pollInterval(Duration.ofMillis(20))
-                .build(), tasks -> {
-                Map<Long, Decision> out = new HashMap<>();
-                for (var task : tasks) {
-                    task.push(TaskDraft.of(childTopic, "child-" + task.identifier(), "from-" + task.identifier()));
-                    out.put(task.id(), Decision.success());
-                }
-                return out;
-            })
-            .topic(childTopic, TopicOptions.builder()
-                .concurrency(batchCount)
-                .batchSize(batchCount)
-                .retention(io.github.khopland.varde.Retention.allOutcomes(Duration.ofDays(7)))
-                .pollInterval(Duration.ofMillis(20))
-                .build(), task -> {
-                allChildrenDone.countDown();
-                return Decision.success();
-            })
+            .handler(new ParentBatchHandler())
+            .handler(new ChildHandler())
             .build();
 
-        ((VardeEngine) engine).testHooks().addPushCaptureListener((topicRef, drafts, results) -> {
-            if (topicRef.name().equals(childTopic.name())) {
+        ((VardeEngine) engine).testHooks().addPushCaptureListener((topicName, drafts, results) -> {
+            if (topicName.equals("opt-staged-child")) {
                 for (PushResult r : results) {
                     capturedChildIds.add(r.taskId());
                 }
@@ -591,10 +610,10 @@ class PushFailOptimizationTest {
         engine.start();
         try {
             // Pause parent topic while pushing all 20 parents so a single batch claims all 20 together
-            engine.admin().pause(parentTopic);
+            engine.admin().pause(OptStagedParent.class);
             List<TaskDraft<String>> parentDrafts = new ArrayList<>(batchCount);
             for (int i = 0; i < batchCount; i++) {
-                parentDrafts.add(TaskDraft.of(parentTopic, "p-" + i, "v-" + i));
+                parentDrafts.add(TaskDraft.of(OptStagedParent.class, "p-" + i, "v-" + i));
             }
             List<PushResult> parentRes = engine.pushAll(parentDrafts);
             for (int i = 0; i < batchCount; i++) {
@@ -603,7 +622,7 @@ class PushFailOptimizationTest {
 
             // Reset push SQL counter before resuming parent workers
             childPushSqlCount.set(0);
-            engine.admin().resume(parentTopic);
+            engine.admin().resume(OptStagedParent.class);
 
             assertThat(allChildrenDone.await(10, TimeUnit.SECONDS)).isTrue();
             // All 20 staged child pushes from the single parent batch must have used 1 grouped push CTE (not 20!)
@@ -629,7 +648,7 @@ class PushFailOptimizationTest {
                             long expectedParent = parentIdByKey.get(ident);
                             assertThat(rs.getLong(2)).isEqualTo(expectedParent);
                             assertThat(rs.getLong(3)).isEqualTo(expectedParent);
-                            assertThat(rs.getString(4)).contains(childTopic.name());
+                            assertThat(rs.getString(4)).contains("opt-staged-child");
                             verified++;
                         }
                     }

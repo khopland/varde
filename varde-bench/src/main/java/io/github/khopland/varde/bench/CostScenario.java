@@ -19,8 +19,9 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.InternalTopic;
 
 import org.jspecify.annotations.Nullable;
 
@@ -41,6 +42,8 @@ import org.jspecify.annotations.Nullable;
  * </ul>
  */
 final class CostScenario {
+
+    private static final TypeRef<byte[]> BYTES = TypeRef.of(byte[].class);
 
     private CostScenario() {}
 
@@ -149,10 +152,10 @@ final class CostScenario {
         String name, VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count,
         boolean failOnce
     ) throws Exception {
-        TopicRef<byte[]> topic = TopicRef.of("cost-" + name, byte[].class);
+        String topic = "cost-" + name;
         List<TaskDraft<byte[]>> drafts = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            drafts.add(TaskDraft.of(topic, name + "-" + i, payload));
+            drafts.add(TaskDraft.ofInternal(topic, BYTES, name + "-" + i, payload));
         }
         AtomicLong executed = new AtomicLong();
         TaskHandler<byte[]> handler = task -> {
@@ -163,41 +166,44 @@ final class CostScenario {
             return Decision.success();
         };
         return measure(name, db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
-            b -> b.topic(topic, topicOptions(opt, Ordering.FIFO), handler), executed);
+            b -> b.internalTopic(InternalTopic.of(topic, BYTES, topicOptions(opt, Ordering.FIFO), handler)), executed);
     }
 
     private static Phase singularPhase(
         VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count
     ) throws Exception {
-        TopicRef<byte[]> topic = TopicRef.of("cost-singular", byte[].class);
+        String topic = "cost-singular";
         int keys = Math.max(1, count / 6);
         List<TaskDraft<byte[]>> drafts = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            drafts.add(TaskDraft.of(topic, "s-" + (i % keys), payload));
+            drafts.add(TaskDraft.ofInternal(topic, BYTES, "s-" + (i % keys), payload));
         }
         AtomicLong executed = new AtomicLong();
         return measure("singular", db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
-            b -> b.topic(topic, topicOptions(opt, Ordering.SINGULAR), task -> {
+            b -> b.internalTopic(InternalTopic.of(topic, BYTES, topicOptions(opt, Ordering.SINGULAR), task -> {
                 executed.incrementAndGet();
                 return Decision.success();
-            }), executed);
+            })), executed);
     }
 
     private static Phase coalescePhase(
         VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count
     ) throws Exception {
-        TopicRef<byte[]> topic = TopicRef.of("cost-coalesce", byte[].class);
+        String topic = "cost-coalesce";
         int keys = Math.max(1, count / 20);
         List<TaskDraft<byte[]>> drafts = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            drafts.add(TaskDraft.builder(topic, "c-" + (i % keys)).payload(payload).insertion(Insertion.COALESCE).build());
+            drafts.add(TaskDraft.builderInternal(topic, BYTES, "c-" + (i % keys))
+                .payload(payload)
+                .insertion(Insertion.COALESCE)
+                .build());
         }
         AtomicLong executed = new AtomicLong();
         return measure("coalesce", db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
-            b -> b.topic(topic, topicOptions(opt, Ordering.SINGULAR), task -> {
+            b -> b.internalTopic(InternalTopic.of(topic, BYTES, topicOptions(opt, Ordering.SINGULAR), task -> {
                 executed.incrementAndGet();
                 return Decision.success();
-            }), executed);
+            })), executed);
     }
 
     @FunctionalInterface

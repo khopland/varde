@@ -10,6 +10,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
@@ -23,14 +25,14 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
     private static final long FALLBACK_POLL_MS = 1_000;
 
     private final VardeFlows flows;
-    private final WorkflowRef<?, O> workflow;
+    private final WorkflowDescriptor<?, O> descriptor;
     private final UUID id;
     private final String businessKey;
     private final boolean created;
 
-    DefaultRunHandle(VardeFlows flows, WorkflowRef<?, O> workflow, UUID id, String businessKey, boolean created) {
+    DefaultRunHandle(VardeFlows flows, WorkflowDescriptor<?, O> descriptor, UUID id, String businessKey, boolean created) {
         this.flows = flows;
-        this.workflow = workflow;
+        this.descriptor = descriptor;
         this.id = id;
         this.businessKey = businessKey;
         this.created = created;
@@ -42,8 +44,13 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
     }
 
     @Override
-    public WorkflowRef<?, O> workflow() {
-        return workflow;
+    public String workflowName() {
+        return descriptor.name();
+    }
+
+    @Override
+    public TypeRef<O> outputType() {
+        return descriptor.outputType();
     }
 
     @Override
@@ -67,20 +74,22 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
     }
 
     @Override
-    public <V> Optional<V> query(StateKey<V> key) {
+    public <V> Optional<V> query(Class<V> stateType) {
+        Objects.requireNonNull(stateType, "stateType");
+        String stateName = SpecResolver.resolveName(stateType);
         FlowRuntime rt = flows.runtime();
         CheckpointValues.Stored stored;
         try {
-            stored = rt.flowStore().readState(id, key.name());
+            stored = rt.flowStore().readState(id, stateName);
         } catch (SQLException e) {
-            throw new VardeException("Failed to read state '" + key.name() + "' of run " + id, e);
+            throw new VardeException("Failed to read state '" + stateName + "' of run " + id, e);
         }
         if (stored == null) {
             return Optional.empty();
         }
         @SuppressWarnings("unchecked")
-        V value = (V) rt.values().decode("state '" + key.name() + "'", stored,
-            CheckpointValues.Declared.exact(key.valueType().type()), rt.engineCodecs());
+        V value = (V) rt.values().decode("state '" + stateName + "'", stored,
+            CheckpointValues.Declared.exact(stateType), rt.engineCodecs());
         return Optional.ofNullable(value);
     }
 
@@ -90,13 +99,13 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
         return switch (outcome) {
             case RunOutcome.Completed<O> completed -> completed.output();
             case RunOutcome.Failed<O> failed ->
-                throw new FlowFailedException("Run " + id + " of workflow '" + workflow.name() + "' failed: "
+                throw new FlowFailedException("Run " + id + " of workflow '" + descriptor.name() + "' failed: "
                     + failed.error(), outcome);
             case RunOutcome.Cancelled<O> cancelled ->
-                throw new FlowFailedException("Run " + id + " of workflow '" + workflow.name() + "' was cancelled"
+                throw new FlowFailedException("Run " + id + " of workflow '" + descriptor.name() + "' was cancelled"
                     + (cancelled.reason() != null ? ": " + cancelled.reason() : ""), outcome);
             case RunOutcome.Terminated<O> terminated ->
-                throw new FlowFailedException("Run " + id + " of workflow '" + workflow.name() + "' was terminated"
+                throw new FlowFailedException("Run " + id + " of workflow '" + descriptor.name() + "' was terminated"
                     + (terminated.reason() != null ? ": " + terminated.reason() : ""), outcome);
         };
     }
@@ -106,7 +115,6 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
         long deadline = System.nanoTime() + timeout.toNanos();
         RunWatcher watcher = flows.runtime().watcher();
         while (true) {
-            // Register before reading, so a finish between the read and the wait is not missed.
             CompletableFuture<Void> finished = watcher.register(id);
             try {
                 RunOutcome<O> outcome = outcomeOf(read());
@@ -115,7 +123,7 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
                 }
                 long leftMs = (deadline - System.nanoTime()) / 1_000_000L;
                 if (leftMs <= 0) {
-                    throw new TimeoutException("Run " + id + " of workflow '" + workflow.name()
+                    throw new TimeoutException("Run " + id + " of workflow '" + descriptor.name()
                         + "' did not finish within " + timeout + " (status " + status() + ")");
                 }
                 try {
@@ -130,13 +138,18 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
     }
 
     @Override
-    public <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload) {
-        return flows.signal(id, signal, payload, null);
+    public SignalDelivery signal(Object payload) {
+        return flows.signal(id, payload);
     }
 
     @Override
-    public <S> SignalDelivery signal(SignalRef<S> signal, @Nullable S payload, String dedupKey) {
-        return flows.signal(id, signal, payload, Objects.requireNonNull(dedupKey, "dedupKey"));
+    public <S> SignalDelivery signal(Class<S> signalType, @Nullable S payload) {
+        return flows.signal(id, signalType, payload, null);
+    }
+
+    @Override
+    public <S> SignalDelivery signal(Class<S> signalType, @Nullable S payload, @Nullable String dedupKey) {
+        return flows.signal(id, signalType, payload, dedupKey);
     }
 
     @Override
@@ -148,7 +161,7 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
         try {
             FlowStore.Result result = flows.runtime().flowStore().readResult(id);
             if (result == null) {
-                throw new VardeException("Run " + id + " of workflow '" + workflow.name() + "' does not exist (it may"
+                throw new VardeException("Run " + id + " of workflow '" + descriptor.name() + "' does not exist (it may"
                     + " have been pruned after its retention)");
             }
             return result;
@@ -177,13 +190,13 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
             return null;
         }
         FlowRuntime rt = flows.runtime();
-        return (O) rt.values().decode("output of workflow '" + workflow.name() + "'",
+        return (O) rt.values().decode("output of workflow '" + descriptor.name() + "'",
             new CheckpointValues.Stored(null, contentType, output),
-            CheckpointValues.Declared.exact(workflow.outputType().type()), rt.engineCodecs());
+            CheckpointValues.Declared.exact(descriptor.outputType().type()), rt.engineCodecs());
     }
 
     @Override
     public String toString() {
-        return "RunHandle[" + workflow.name() + "/" + businessKey + " " + id + "]";
+        return "RunHandle[" + descriptor.name() + "/" + businessKey + " " + id + "]";
     }
 }

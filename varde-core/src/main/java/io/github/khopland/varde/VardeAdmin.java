@@ -13,7 +13,7 @@ import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Administrative and inspection operations with typed {@link TopicRef} overloads.
+ * Administrative and inspection operations with typed {@link TopicSpec} and {@link String} overloads.
  *
  * <p>Every mutation comes in two forms: by explicit task ids, and by a bounded {@link Selector} (one topic plus
  * optional filters and a required {@link Selector#limit() limit}). A selector call is one SQL statement that
@@ -27,11 +27,15 @@ import org.jspecify.annotations.Nullable;
  */
 public interface VardeAdmin {
 
-    TopicStats stats(TopicRef<?> topic);
+    default TopicStats stats(Class<? extends TopicSpec<?>> topic) {
+        return stats(SpecResolver.topicName(topic));
+    }
 
     TopicStats stats(String topic);
 
-    List<DeadLetterTask> deadLetters(TopicRef<?> topic, int limit);
+    default List<DeadLetterTask> deadLetters(Class<? extends TopicSpec<?>> topic, int limit) {
+        return deadLetters(SpecResolver.topicName(topic), limit);
+    }
 
     List<DeadLetterTask> deadLetters(String topic, int limit);
 
@@ -39,7 +43,9 @@ public interface VardeAdmin {
      * Lists one page of a topic's dead letters in ascending task-id order. Pass {@code 0} as {@code afterTaskId}
      * for the first page, then the last returned {@link DeadLetterTask#taskId()} for the next.
      */
-    List<DeadLetterTask> deadLetters(TopicRef<?> topic, long afterTaskId, int limit);
+    default List<DeadLetterTask> deadLetters(Class<? extends TopicSpec<?>> topic, long afterTaskId, int limit) {
+        return deadLetters(SpecResolver.topicName(topic), afterTaskId, limit);
+    }
 
     List<DeadLetterTask> deadLetters(String topic, long afterTaskId, int limit);
 
@@ -63,7 +69,7 @@ public interface VardeAdmin {
      *
      * @return the new task id, or empty if {@code taskId} is not a dead letter of {@code topic}
      */
-    <T> Optional<Long> reviveWithPayload(TopicRef<T> topic, long taskId, @Nullable T newPayload);
+    <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload);
 
     /**
      * Discards dead letters into {@code varde.task_outcome} with outcome {@link Outcome#DISCARDED}, keeping
@@ -140,7 +146,9 @@ public interface VardeAdmin {
     int reprioritize(Selector selector, int priority);
 
     /** Pauses claiming for a topic cluster-wide; returns false if already paused or unknown. */
-    boolean pause(TopicRef<?> topic);
+    default boolean pause(Class<? extends TopicSpec<?>> topic) {
+        return pause(SpecResolver.topicName(topic));
+    }
 
     boolean pause(String topic);
 
@@ -148,8 +156,8 @@ public interface VardeAdmin {
      * Pauses claiming for a topic cluster-wide with optional operator metadata; returns false if already
      * paused or unknown.
      */
-    default boolean pause(TopicRef<?> topic, @Nullable String reason, @Nullable String pausedBy) {
-        return pause(Objects.requireNonNull(topic, "topic").name(), reason, pausedBy);
+    default boolean pause(Class<? extends TopicSpec<?>> topic, @Nullable String reason, @Nullable String pausedBy) {
+        return pause(SpecResolver.topicName(topic), reason, pausedBy);
     }
 
     default boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy) {
@@ -157,7 +165,9 @@ public interface VardeAdmin {
     }
 
     /** Resumes claiming for a paused topic cluster-wide and wakes workers; returns false if not paused. */
-    boolean resume(TopicRef<?> topic);
+    default boolean resume(Class<? extends TopicSpec<?>> topic) {
+        return resume(SpecResolver.topicName(topic));
+    }
 
     boolean resume(String topic);
 
@@ -188,7 +198,7 @@ public interface VardeAdmin {
     }
 
     /** Lists one page of a topic's suspended tasks in ascending task-id order. */
-    default List<QueuedTask> suspendedTasks(TopicRef<?> topic, long afterTaskId, int limit) {
+    default List<QueuedTask> suspendedTasks(Class<? extends TopicSpec<?>> topic, long afterTaskId, int limit) {
         return queuedTasks(topic, QueueState.SUSPENDED, afterTaskId, limit);
     }
 
@@ -234,7 +244,9 @@ public interface VardeAdmin {
      * @return what was deleted, or empty if no topic has this name
      * @throws TopicInUseException if the topic is still in use
      */
-    Optional<DeletedTopic> deleteTopic(TopicRef<?> topic);
+    default Optional<DeletedTopic> deleteTopic(Class<? extends TopicSpec<?>> topic) {
+        return deleteTopic(SpecResolver.topicName(topic));
+    }
 
     Optional<DeletedTopic> deleteTopic(String topic);
 
@@ -257,7 +269,9 @@ public interface VardeAdmin {
      */
     ReplayResult replay(Selector selector);
 
-    List<CompletedTask> recentOutcomes(TopicRef<?> topic, int limit);
+    default List<CompletedTask> recentOutcomes(Class<? extends TopicSpec<?>> topic, int limit) {
+        return recentOutcomes(SpecResolver.topicName(topic), limit);
+    }
 
     List<CompletedTask> recentOutcomes(String topic, int limit);
 
@@ -270,14 +284,16 @@ public interface VardeAdmin {
      *
      * @throws IllegalArgumentException if {@code from} is after {@code to} or {@code limit < 1}
      */
-    List<CompletedTask> outcomes(
-        TopicRef<?> topic,
+    default List<CompletedTask> outcomes(
+        Class<? extends TopicSpec<?>> topic,
         Instant from,
         Instant to,
         @Nullable Outcome outcome,
         @Nullable OutcomeCursor before,
         int limit
-    );
+    ) {
+        return outcomes(SpecResolver.topicName(topic), from, to, outcome, before, limit);
+    }
 
     List<CompletedTask> outcomes(
         String topic,
@@ -292,7 +308,9 @@ public interface VardeAdmin {
      * Counts a topic's finished tasks by outcome with {@code from <= completedAt < to}. Every {@link Outcome} is
      * present in the result, with zero when none occurred. An unknown topic counts as all zero.
      */
-    OutcomeCounts outcomeCounts(TopicRef<?> topic, Instant from, Instant to);
+    default OutcomeCounts outcomeCounts(Class<? extends TopicSpec<?>> topic, Instant from, Instant to) {
+        return outcomeCounts(SpecResolver.topicName(topic), from, to);
+    }
 
     OutcomeCounts outcomeCounts(String topic, Instant from, Instant to);
 
@@ -347,7 +365,9 @@ public interface VardeAdmin {
     List<NodeInfo> nodes();
 
     /** Lists currently active tasks on a topic, including progress and cancel-request state. */
-    List<ActiveTaskInfo> activeTasks(TopicRef<?> topic, int limit);
+    default List<ActiveTaskInfo> activeTasks(Class<? extends TopicSpec<?>> topic, int limit) {
+        return activeTasks(SpecResolver.topicName(topic), limit);
+    }
 
     List<ActiveTaskInfo> activeTasks(String topic, int limit);
 
@@ -356,7 +376,14 @@ public interface VardeAdmin {
      * Pass {@code 0} as {@code afterTaskId} for the first page, then the last returned
      * {@link QueuedTask#taskId()} for the next. A {@code null} state lists every state.
      */
-    List<QueuedTask> queuedTasks(TopicRef<?> topic, @Nullable QueueState state, long afterTaskId, int limit);
+    default List<QueuedTask> queuedTasks(
+        Class<? extends TopicSpec<?>> topic,
+        @Nullable QueueState state,
+        long afterTaskId,
+        int limit
+    ) {
+        return queuedTasks(SpecResolver.topicName(topic), state, afterTaskId, limit);
+    }
 
     List<QueuedTask> queuedTasks(String topic, @Nullable QueueState state, long afterTaskId, int limit);
 
@@ -380,8 +407,8 @@ public interface VardeAdmin {
      * Sets or updates a cluster-wide live rate-limit override for {@code topic} (or a shared {@code RateLimit}
      * name). Nodes running a {@code RateLimit} with {@code syncFromDatabase()} pick up the override automatically.
      */
-    default RateLimitOverride setRateLimit(TopicRef<?> topic, int permits, Duration per, int burst) {
-        return setRateLimit(Objects.requireNonNull(topic, "topic").name(), permits, per, burst);
+    default RateLimitOverride setRateLimit(Class<? extends TopicSpec<?>> topic, int permits, Duration per, int burst) {
+        return setRateLimit(SpecResolver.topicName(topic), permits, per, burst);
     }
 
     default RateLimitOverride setRateLimit(String topic, int permits, Duration per, int burst) {
@@ -396,14 +423,14 @@ public interface VardeAdmin {
      *                         throws {@link RateLimitConflictException} on mismatch
      */
     default RateLimitOverride setRateLimit(
-        TopicRef<?> topic,
+        Class<? extends TopicSpec<?>> topic,
         int permits,
         Duration per,
         int burst,
         @Nullable String updatedBy,
         @Nullable Long expectedRevision
     ) {
-        return setRateLimit(Objects.requireNonNull(topic, "topic").name(), permits, per, burst, updatedBy, expectedRevision);
+        return setRateLimit(SpecResolver.topicName(topic), permits, per, burst, updatedBy, expectedRevision);
     }
 
     default RateLimitOverride setRateLimit(
@@ -418,16 +445,16 @@ public interface VardeAdmin {
     }
 
     /** Clears the live rate-limit override for {@code topic}, reverting nodes to their code-configured default. */
-    default boolean clearRateLimit(TopicRef<?> topic) {
-        return clearRateLimit(Objects.requireNonNull(topic, "topic").name(), null);
+    default boolean clearRateLimit(Class<? extends TopicSpec<?>> topic) {
+        return clearRateLimit(SpecResolver.topicName(topic), null);
     }
 
     default boolean clearRateLimit(String topic) {
         return clearRateLimit(topic, null);
     }
 
-    default boolean clearRateLimit(TopicRef<?> topic, @Nullable Long expectedRevision) {
-        return clearRateLimit(Objects.requireNonNull(topic, "topic").name(), expectedRevision);
+    default boolean clearRateLimit(Class<? extends TopicSpec<?>> topic, @Nullable Long expectedRevision) {
+        return clearRateLimit(SpecResolver.topicName(topic), expectedRevision);
     }
 
     default boolean clearRateLimit(String topic, @Nullable Long expectedRevision) {
@@ -672,8 +699,8 @@ public interface VardeAdmin {
             return new Builder(java.util.Objects.requireNonNull(topic, "topic"));
         }
 
-        public static Builder builder(TopicRef<?> topic) {
-            return builder(java.util.Objects.requireNonNull(topic, "topic").name());
+        public static Builder builder(Class<? extends TopicSpec<?>> topic) {
+            return builder(SpecResolver.topicName(topic));
         }
 
         /** This selector with a new {@link #afterTaskId()} cursor. */

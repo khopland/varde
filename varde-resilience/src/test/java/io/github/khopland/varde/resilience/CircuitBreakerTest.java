@@ -12,15 +12,16 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.ExtensionHarness;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.resilience.CircuitBreaker.State;
-import io.github.khopland.varde.resilience.CircuitBreaker;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CircuitBreakerTest {
 
     private static final String API = "cb-api";
+
+    @VardeName(API)
+    interface ApiTopic extends TopicSpec<String> {}
+
+    @VardeName("cb-payments")
+    interface PaymentsTopic extends TopicSpec<String> {}
 
     private static CircuitBreaker breaker() {
         return CircuitBreaker.builder()
@@ -160,7 +167,7 @@ class CircuitBreakerTest {
 
     @Test
     void eachTopicHasItsOwnCircuitAndTopicsLimitsWhereItApplies() {
-        CircuitBreaker cb = CircuitBreaker.builder().failureThreshold(1).topics(TopicRef.of(API, String.class)).build();
+        CircuitBreaker cb = CircuitBreaker.builder().failureThreshold(1).topics(ApiTopic.class).build();
         try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).topic("other").start()) {
             h.run(API, TestTask.of("a", "x"), CircuitBreakerTest::fail);
             h.run("other", TestTask.of("b", "x"), CircuitBreakerTest::fail);
@@ -175,7 +182,6 @@ class CircuitBreakerTest {
     @Nested
     class OnTheEngine {
 
-        private final TopicRef<String> payments = TopicRef.of("cb-payments", String.class);
         private final AtomicBoolean down = new AtomicBoolean(true);
         private final List<String> paid = new CopyOnWriteArrayList<>();
         private final CircuitBreaker cb = CircuitBreaker.builder()
@@ -184,41 +190,51 @@ class CircuitBreakerTest {
             .failureWhen(e -> e instanceof IOException)
             .build();
 
+        private final class PaymentsHandler implements PaymentsTopic, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.concurrency(1)
+                    .batchSize(1)
+                    .pollInterval(Duration.ofMillis(20))
+                    .retryPolicy(RetryPolicy.exponential(Duration.ofSeconds(5), Duration.ofSeconds(5)).attempts(10).withJitter(0.0));
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                if (down.get()) {
+                    return Decision.retry(new IOException("503"));
+                }
+                paid.add(task.identifier());
+                return Decision.success();
+            }
+        }
+
         @RegisterExtension
         final VardeExtension ext = VardeExtension.create().configure(b -> b
             .extension(cb)
-            .topic(payments, TopicOptions.builder()
-                .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-                .retryPolicy(RetryPolicy.exponential(Duration.ofSeconds(5), Duration.ofSeconds(5)).attempts(10).withJitter(0.0))
-                .build(), task -> {
-                    if (down.get()) {
-                        return Decision.retry(new IOException("503"));
-                    }
-                    paid.add(task.identifier());
-                    return Decision.success();
-                }));
+            .handler(new PaymentsHandler()));
 
         @Test
         void stopsClaimingWhileOpenAndDrainsOnceTheDownstreamRecovers() {
             for (int i = 1; i <= 5; i++) {
-                ext.varde().push(TaskDraft.of(payments, "pay-" + i, "x"));
+                ext.varde().push(TaskDraft.of(PaymentsTopic.class, "pay-" + i, "x"));
             }
 
             ext.tester().awaitIdle(Duration.ofSeconds(10));
 
-            assertThat(cb.state(payments)).isEqualTo(State.OPEN);
-            VardeAdmin.TopicStats open = ext.varde().admin().stats(payments);
+            assertThat(cb.state(PaymentsTopic.class)).isEqualTo(State.OPEN);
+            VardeAdmin.TopicStats open = ext.varde().admin().stats(PaymentsTopic.class);
             assertThat(open.active()).isZero();
             assertThat(open.ready()).isGreaterThanOrEqualTo(3);
             assertThat(ext.varde().health().status()).isEqualTo(VardeHealth.Status.UP);
             assertThat(ext.varde().health().extensionDiagnostics().get("circuit-breaker"))
-                .containsKey(payments.name());
+                .containsKey("cb-payments");
 
             down.set(false);
-            VardeAdmin.TopicStats done = ext.tester().drain(payments, Duration.ofSeconds(20));
+            VardeAdmin.TopicStats done = ext.tester().drain(PaymentsTopic.class, Duration.ofSeconds(20));
 
             assertThat(done).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
-            assertThat(cb.state(payments)).isEqualTo(State.CLOSED);
+            assertThat(cb.state(PaymentsTopic.class)).isEqualTo(State.CLOSED);
             assertThat(paid).hasSize(5);
         }
     }

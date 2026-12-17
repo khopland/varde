@@ -9,9 +9,11 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
 
+import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.flow.FlowFn.ThrowingBiFunction;
 import io.github.khopland.varde.flow.FlowFn.ThrowingConsumer;
@@ -36,7 +38,7 @@ import org.jspecify.annotations.Nullable;
  *       {@link RunStatus#STUCK} and its driver task is dead-lettered with the journal kept.</li>
  *   <li>Put everything that may differ between activations behind the context: other systems in steps
  *       ({@link #use}, {@link #step}, {@link #call}, {@link #transact}), the time in {@link #now()}, random values
- *       in {@link #uuid()} and {@link #randomLong()}, waiting in {@link #sleep} and {@link #await(SignalRef)}.</li>
+ *       in {@link #uuid()} and {@link #randomLong()}, waiting in {@link #sleep} and {@link #await(Class)}.</li>
  *   <li>Call the context from the workflow's thread only, one call at a time: calls cannot be nested inside a
  *       step.</li>
  *   <li>A step runs at least once: if the process dies after the side effect but before the step was recorded, it
@@ -203,34 +205,35 @@ public interface Flow {
     // -------------------------------------------------------------------------
 
     /**
-     * Waits for the next {@code signal} and returns its payload. Signals queue in the run's inbox
+     * Waits for the next signal of {@code signalType} and returns its payload. Signals queue in the run's inbox
      * ({@code varde.flow_signal}) in the order they arrived, so a signal sent before the run reached this call is
      * received at once. While none is there the run parks, holding no thread or connection, until one arrives.
      */
-    <S> @Nullable S await(SignalRef<S> signal);
+    <S> @Nullable S await(Class<S> signalType);
 
     /**
-     * Waits up to {@code timeout} (counted from the first time this call was reached) for the next {@code signal}.
-     * Empty when the timeout passed, and also when the signal's payload is {@code null}: use {@link #awaitAny} to tell
-     * the two apart.
+     * Waits up to {@code timeout} (counted from the first time this call was reached) for the next signal of
+     * {@code signalType}. Empty when the timeout passed, and also when the signal's payload is {@code null}:
+     * use {@link #awaitAny} to tell the two apart.
      */
-    <S> Optional<S> await(SignalRef<S> signal, Duration timeout);
+    <S> Optional<S> await(Class<S> signalType, Duration timeout);
 
     /**
-     * Like {@link #await(SignalRef, Duration)}, taking only a signal whose payload passes {@code filter}; others stay
+     * Like {@link #await(Class, Duration)}, taking only a signal whose payload passes {@code filter}; others stay
      * in the inbox for later waits.
      */
-    <S> Optional<S> await(SignalRef<S> signal, Predicate<? super S> filter, Duration timeout);
+    <S> Optional<S> await(Class<S> signalType, Predicate<? super S> filter, Duration timeout);
 
     /**
      * Waits until the first of {@code waits} happens: a matching signal arrives ({@link WaitResult.Signalled}, taking
      * the oldest matching signal in the inbox) or a timer or deadline passes ({@link WaitResult.TimedOut}).
      *
      * <pre>{@code
-     * switch (flow.awaitAny(Wait.signal(APPROVAL), Wait.signal(CANCEL), Wait.timer(Duration.ofHours(24)))) {
-     *     case WaitResult.Signalled s when s.is(APPROVAL) -> approve(s.payload(APPROVAL));
+     * switch (flow.awaitAny(Wait.signal(Approval.class), Wait.signal(Cancel.class), Wait.timer(Duration.ofHours(24)))) {
+     *     case WaitResult.Signalled s when s.is(Approval.class) -> approve(s.payload(Approval.class));
      *     case WaitResult.Signalled s -> cancel();
      *     case WaitResult.TimedOut t -> expire();
+     *     case WaitResult.ChildFinished c -> ...
      * }
      * }</pre>
      */
@@ -244,14 +247,47 @@ public interface Flow {
     // -------------------------------------------------------------------------
 
     /**
-     * Records {@code value} as the run's current {@code key} state, readable with {@link RunHandle#query(StateKey)}
-     * while the run is in progress; {@code null} removes it. Stored with the engine's codecs.
+     * Records a non-null {@code value} as the run's current state for {@code value.getClass()}, readable with
+     * {@link RunHandle#query(Class)} while the run is in progress.
      */
-    <V> void publish(StateKey<V> key, @Nullable V value);
+    @SuppressWarnings("unchecked")
+    default void publish(Object value) {
+        Objects.requireNonNull(value, "value");
+        publish((Class<Object>) value.getClass(), value);
+    }
+
+    /**
+     * Records {@code value} as the run's current {@code stateType} state, readable with
+     * {@link RunHandle#query(Class)} while the run is in progress; {@code null} removes it.
+     */
+    <V> void publish(Class<V> stateType, @Nullable V value);
+
+    /** Removes the run's current {@code stateType} state. */
+    default void clearState(Class<?> stateType) {
+        publish(stateType, null);
+    }
 
     // -------------------------------------------------------------------------
     // Task dispatch (Flow -> Task bridge)
     // -------------------------------------------------------------------------
+
+    /** Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, journaled for replay. */
+    <T> PushResult push(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload);
+
+    /** Enqueues a key-only task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, journaled for replay. */
+    PushResult push(Class<? extends KeyTopicSpec> topic, String identifier);
+
+    /** Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, journaled for replay. */
+    <T> PushResult replace(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload);
+
+    /** Enqueues a key-only task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, journaled for replay. */
+    PushResult replace(Class<? extends KeyTopicSpec> topic, String identifier);
+
+    /** Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE}, journaled for replay. */
+    <T> PushResult coalesce(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload);
+
+    /** Enqueues a key-only task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE}, journaled for replay. */
+    PushResult coalesce(Class<? extends KeyTopicSpec> topic, String identifier);
 
     /**
      * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, committed atomically
@@ -333,16 +369,14 @@ public interface Flow {
 
     /** Starts a child workflow run linked to this parent run with default {@link ChildOptions}. */
     default <I, O> ChildHandle<O> startChild(Workflow<I, O> child, @Nullable I input) {
-        return startChild(Objects.requireNonNull(child, "child").ref(), input, ChildOptions.defaults());
+        return startChild(Objects.requireNonNull(child, "child"), input, ChildOptions.defaults());
     }
 
     /** Starts a child workflow run linked to this parent run with {@code options}. */
-    default <I, O> ChildHandle<O> startChild(Workflow<I, O> child, @Nullable I input, ChildOptions options) {
-        return startChild(Objects.requireNonNull(child, "child").ref(), input, options);
-    }
+    <I, O> ChildHandle<O> startChild(Workflow<I, O> child, @Nullable I input, ChildOptions options);
 
     /** Starts a child workflow run linked to this parent run with default {@link ChildOptions}. */
-    default <I, O> ChildHandle<O> startChild(WorkflowRef<I, O> child, @Nullable I input) {
+    default <I, O> ChildHandle<O> startChild(Class<? extends WorkflowSpec<I, O>> child, @Nullable I input) {
         return startChild(child, input, ChildOptions.defaults());
     }
 
@@ -350,7 +384,7 @@ public interface Flow {
      * Starts a child workflow run atomically with a journal entry so replays return the same {@link ChildHandle}
      * without starting a second child.
      */
-    <I, O> ChildHandle<O> startChild(WorkflowRef<I, O> child, @Nullable I input, ChildOptions options);
+    <I, O> ChildHandle<O> startChild(Class<? extends WorkflowSpec<I, O>> child, @Nullable I input, ChildOptions options);
 
     /**
      * Waits until {@code child} reaches a terminal state and returns its {@link RunOutcome}, recording the outcome
@@ -375,12 +409,12 @@ public interface Flow {
     }
 
     /** Convenience for {@code awaitChild(startChild(child, input))}. */
-    default <I, O> @Nullable O runChild(WorkflowRef<I, O> child, @Nullable I input) {
+    default <I, O> @Nullable O runChild(Class<? extends WorkflowSpec<I, O>> child, @Nullable I input) {
         return awaitChild(startChild(child, input));
     }
 
     /** Convenience for {@code awaitChild(startChild(child, input, options))}. */
-    default <I, O> @Nullable O runChild(WorkflowRef<I, O> child, @Nullable I input, ChildOptions options) {
+    default <I, O> @Nullable O runChild(Class<? extends WorkflowSpec<I, O>> child, @Nullable I input, ChildOptions options) {
         return awaitChild(startChild(child, input, options));
     }
 

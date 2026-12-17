@@ -26,7 +26,7 @@ import org.jspecify.annotations.Nullable;
  * partition drops, so keep the high-volume outcome (usually {@code succeeded}) at the longest
  * retention, or accept that cost.
  *
- * @param succeeded how long {@link Decision#success()} outcomes are kept (default 7 days)
+ * @param succeeded how long {@link Decision#success()} outcomes are kept (default {@link Duration#ZERO}: not recorded)
  * @param filtered how long {@link Decision#filtered} outcomes are kept (default 7 days)
  * @param cancelled how long cancelled tasks are kept (default 7 days)
  * @param expired how long tasks whose TTL ran out before they ran are kept (default 7 days)

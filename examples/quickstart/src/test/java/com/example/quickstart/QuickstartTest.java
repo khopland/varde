@@ -5,10 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.time.Year;
 
-import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicFamily;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -38,22 +35,10 @@ class QuickstartTest {
     OrderService orderService;
 
     @Autowired
-    OrderHandlers orderHandlers;
+    OrderNotificationHandler notificationHandler;
 
     @Autowired
-    QuickstartConfig config;
-
-    @Autowired
-    Topic<Topics.OrderPlaced> orderFulfillment;
-
-    @Autowired
-    Topic<Void> orderNotification;
-
-    @Autowired
-    TopicFamily<Year, Void> yearlyArchive;
-
-    @Autowired
-    Topic<String> orderDigest;
+    OrderDigestHandler digestHandler;
 
     @Autowired
     JdbcTemplate jdbc;
@@ -83,35 +68,33 @@ class QuickstartTest {
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM demo_orders WHERE id = 'ord-rollback'", Integer.class))
             .isZero();
-        varde.assertNothingPushed(orderFulfillment);
+        varde.assertNothingPushed(OrderFulfillmentHandler.class);
     }
 
     @Test
     void committedOrderIsFulfilledAndChainsDownstreamTopicsAtomically() {
         orderService.placeOrder("ord-42", "ada@example.com", 4200, false);
-        varde.assertPushed(orderFulfillment, 1);
+        varde.assertPushed(OrderFulfillmentHandler.class, 1);
 
-        varde.drain(orderFulfillment);
-        varde.drain(orderNotification);
-        varde.drainAll(yearlyArchive);
+        varde.drain(OrderFulfillmentHandler.class);
+        varde.drain(OrderNotificationHandler.class);
 
         assertThat(jdbc.queryForObject("SELECT status FROM demo_orders WHERE id = 'ord-42'", String.class))
             .isEqualTo("FULFILLED");
-        assertThat(orderHandlers.notificationsSent()).contains("ord-42");
-        assertThat(orderHandlers.archivedOrders()).contains(Year.now() + ":ord-42");
-        assertThat(varde.lineage(orderFulfillment, "ord-42")).hasSize(3);
+        assertThat(notificationHandler.notificationsSent()).contains("ord-42");
+        assertThat(varde.lineage(OrderFulfillmentHandler.class, "ord-42")).hasSize(2);
     }
 
     @Test
     void recurringDigestFiresWhenTheClockMoves() {
         varde.advanceClock(Duration.ofMinutes(5).plusSeconds(1));
-        varde.drain(orderDigest);
+        varde.drain(OrderDigestHandler.class);
 
-        assertThat(config.digestsSent()).contains("send-digest");
+        assertThat(digestHandler.digestsSent()).contains("send-digest");
     }
 
     @Test
-    void adminUiReportsUpAndExposesTopicFamiliesWithBearerToken() throws Exception {
+    void adminUiReportsUpAndListsTopicsWithBearerToken() throws Exception {
         HttpClient client = HttpClient.newHttpClient();
         HttpResponse<String> health = client.send(
             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/health"))
@@ -122,15 +105,16 @@ class QuickstartTest {
         assertThat(health.statusCode()).isEqualTo(200);
         assertThat(health.body()).contains("\"status\":\"UP\"");
 
-        HttpResponse<String> families = client.send(
-            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/families"))
+        HttpResponse<String> topics = client.send(
+            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/topics"))
                 .header("Authorization", "Bearer quickstart-secret")
                 .GET().build(),
             HttpResponse.BodyHandlers.ofString()
         );
-        assertThat(families.statusCode()).isEqualTo(200);
-        assertThat(families.body())
-            .contains("\"name\":\"order-archive\"")
-            .contains("\"" + Year.now() + "\"");
+        assertThat(topics.statusCode()).isEqualTo(200);
+        assertThat(topics.body())
+            .contains("\"name\":\"order-fulfillment\"")
+            .contains("\"name\":\"order-notification\"")
+            .contains("\"name\":\"order-digest\"");
     }
 }

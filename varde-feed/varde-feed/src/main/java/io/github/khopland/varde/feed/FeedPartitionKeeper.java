@@ -162,7 +162,7 @@ final class FeedPartitionKeeper {
         }
         FeedStore.PartitionRow row = store.findPartition(feed.name(), partition).orElse(null);
         if (row != null && !row.paused() && !row.completed() && !queued.contains(partition)) {
-            engine.push(TaskDraft.builder(feed.topic(), partition).coalesce().build());
+            engine.push(TaskDraft.builderInternal(feed.topicName(), FeedPoller.STRING_TYPE, partition).coalesce().build());
         }
     }
 
@@ -194,7 +194,7 @@ final class FeedPartitionKeeper {
         Set<String> identifiers = new HashSet<>();
         long after = 0;
         while (true) {
-            List<VardeAdmin.QueuedTask> page = engine.admin().queuedTasks(feed.topic(), null, after, QUEUED_PAGE);
+            List<VardeAdmin.QueuedTask> page = engine.admin().queuedTasks(feed.topicName(), null, after, QUEUED_PAGE);
             for (VardeAdmin.QueuedTask t : page) {
                 identifiers.add(t.identifier());
             }

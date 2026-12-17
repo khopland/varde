@@ -16,10 +16,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.CommitHook;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 
 import org.jspecify.annotations.Nullable;
 
@@ -101,8 +102,8 @@ public final class TestTask<T> implements Task<T> {
     }
 
     /** A task on this topic. */
-    public static <T> TestTask<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {
-        return of(identifier, payload).withTopic(Objects.requireNonNull(topic, "topic").name());
+    public static <T> TestTask<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        return of(identifier, payload).withTopic(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
     }
 
     public TestTask<T> withId(long id) {
@@ -188,12 +189,24 @@ public final class TestTask<T> implements Task<T> {
 
     /** Downstream task drafts staged for the given topic, in order. */
     @SuppressWarnings("unchecked")
-    public <C> List<TaskDraft<C>> stagedPushes(TopicRef<C> targetTopic) {
-        Objects.requireNonNull(targetTopic, "targetTopic");
+    public <C> List<TaskDraft<C>> stagedPushes(Class<? extends TopicSpec<C>> targetTopic) {
+        String topicName = SpecResolver.topicName(Objects.requireNonNull(targetTopic, "targetTopic"));
         List<TaskDraft<C>> matching = new ArrayList<>();
         for (TaskDraft<?> draft : stagedPushes) {
-            if (draft.topic().name().equals(targetTopic.name())) {
+            if (draft.topicName().equals(topicName)) {
                 matching.add((TaskDraft<C>) draft);
+            }
+        }
+        return List.copyOf(matching);
+    }
+
+    /** Downstream task drafts staged for the named topic, in order. */
+    public List<TaskDraft<?>> stagedPushes(String targetTopicName) {
+        Objects.requireNonNull(targetTopicName, "targetTopicName");
+        List<TaskDraft<?>> matching = new ArrayList<>();
+        for (TaskDraft<?> draft : stagedPushes) {
+            if (draft.topicName().equals(targetTopicName)) {
+                matching.add(draft);
             }
         }
         return List.copyOf(matching);
@@ -293,9 +306,9 @@ public final class TestTask<T> implements Task<T> {
             return;
         }
         List<TaskDraft<C>> copy = List.copyOf(drafts);
-        String firstTopic = copy.getFirst().topic().name();
+        String firstTopic = copy.getFirst().topicName();
         for (int i = 1; i < copy.size(); i++) {
-            if (!copy.get(i).topic().name().equals(firstTopic)) {
+            if (!copy.get(i).topicName().equals(firstTopic)) {
                 throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
             }
         }

@@ -28,6 +28,42 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     /**
      * Stages a follow-up task on {@code topic} reusing the current {@link TopicScope} task's
      * identifier and returns {@link #success()}.
+     */
+    static <T> Decision next(Class<? extends TopicSpec<T>> topic, @Nullable T payload) {
+        TopicScope.requireCurrent().sameKey(topic, payload);
+        return SUCCESS;
+    }
+
+    /**
+     * Stages a follow-up task on {@code topic} with {@code identifier} on the current
+     * {@link TopicScope} task and returns {@link #success()}.
+     */
+    static <T> Decision next(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        TopicScope.requireCurrent().push(topic, identifier, payload);
+        return SUCCESS;
+    }
+
+    /**
+     * Stages a key-only follow-up task on {@code topic} reusing the current {@link TopicScope}
+     * task's identifier and returns {@link #success()}.
+     */
+    static Decision next(Class<? extends KeyTopicSpec> topic) {
+        TopicScope.requireCurrent().sameKey(topic);
+        return SUCCESS;
+    }
+
+    /**
+     * Stages a key-only follow-up task on {@code topic} with {@code identifier} on the current
+     * {@link TopicScope} task and returns {@link #success()}.
+     */
+    static Decision next(Class<? extends KeyTopicSpec> topic, String identifier) {
+        TopicScope.requireCurrent().push(topic, identifier);
+        return SUCCESS;
+    }
+
+    /**
+     * Stages a follow-up task on {@code topic} reusing the current {@link TopicScope} task's
+     * identifier and returns {@link #success()}.
      *
      * @throws IllegalStateException if called outside an active {@link TopicScope}
      */

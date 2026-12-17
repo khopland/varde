@@ -24,9 +24,11 @@ import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
@@ -160,28 +162,38 @@ class AutoCommitHotPathTest {
     // Engine level: round trips and COMMITs
     // -----------------------------------------------------------------------
 
+    @VardeName("ac-push")
+    interface AcPush extends TopicSpec<String> {}
+    @VardeName("ac-worker-fifo")
+    interface AcWorkerFifo extends TopicSpec<String> {}
+    @VardeName("ac-worker-singular")
+    interface AcWorkerSingular extends TopicSpec<String> {}
+    @VardeName("ac-later")
+    interface AcLater extends TopicSpec<String> {}
+    @VardeName("ac-meta")
+    interface AcMeta extends TopicSpec<String> {}
+
     @Test
     void singleStatementPushesAutoCommitAndMultiStatementPushesUseOneTransaction() throws Exception {
-        TopicRef<String> topic = TopicRef.of("ac-push", String.class);
         SqlLog log = new SqlLog();
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-push-node")
             .migrateSchema(false)
             .listenNotifications(false)
             .processingEnabled(false)
-            .producerTopic(topic, TopicOptions.defaults())
+            .producerTopic(AcPush.class, _ -> {})
             .build();
         engine.start();
         try {
             log.reset();
-            engine.push(TaskDraft.of(topic, "p1", "v"));
+            engine.push(TaskDraft.of(AcPush.class, "p1", "v"));
             assertThat(log.autoCommitted()).hasSize(1);
             assertThat(log.commits()).isZero();
 
             log.reset();
             List<TaskDraft<String>> appends = new ArrayList<>();
             for (int i = 0; i < 50; i++) {
-                appends.add(TaskDraft.of(topic, "batch-" + i, "v"));
+                appends.add(TaskDraft.of(AcPush.class, "batch-" + i, "v"));
             }
             assertThat(engine.pushAll(appends)).hasSize(50);
             assertThat(log.autoCommitted()).hasSize(1);
@@ -189,8 +201,8 @@ class AutoCommitHotPathTest {
 
             log.reset();
             List<PushResult> dedup = engine.pushAll(List.of(
-                TaskDraft.builder(topic, "d1").payload("v").dedupKey("ac-dk-1").build(),
-                TaskDraft.builder(topic, "d2").payload("v").dedupKey("ac-dk-1").build()
+                TaskDraft.builder(AcPush.class, "d1").payload("v").dedupKey("ac-dk-1").build(),
+                TaskDraft.builder(AcPush.class, "d2").payload("v").dedupKey("ac-dk-1").build()
             ));
             assertThat(dedup).extracting(PushResult::status)
                 .containsExactly(PushResult.Status.ENQUEUED, PushResult.Status.DEDUPLICATED);
@@ -199,8 +211,8 @@ class AutoCommitHotPathTest {
 
             log.reset();
             engine.pushAll(List.of(
-                TaskDraft.builder(topic, "c1").payload("v").insertion(Insertion.COALESCE).build(),
-                TaskDraft.builder(topic, "c1").payload("w").insertion(Insertion.COALESCE).build()
+                TaskDraft.builder(AcPush.class, "c1").payload("v").insertion(Insertion.COALESCE).build(),
+                TaskDraft.builder(AcPush.class, "c1").payload("w").insertion(Insertion.COALESCE).build()
             ));
             assertThat(log.autoCommitted()).hasSize(1);
             assertThat(log.commits()).isZero();
@@ -208,8 +220,8 @@ class AutoCommitHotPathTest {
             // Mixed kinds take two statements: they stay atomic in one explicit transaction
             log.reset();
             engine.pushAll(List.of(
-                TaskDraft.of(topic, "m1", "v"),
-                TaskDraft.builder(topic, "m2").payload("v").dedupKey("ac-dk-2").build()
+                TaskDraft.of(AcPush.class, "m1", "v"),
+                TaskDraft.builder(AcPush.class, "m2").payload("v").dedupKey("ac-dk-2").build()
             ));
             assertThat(log.autoCommitted()).isEmpty();
             assertThat(log.committedTxs()).hasSize(1);
@@ -219,7 +231,7 @@ class AutoCommitHotPathTest {
             log.reset();
             try (Connection caller = ds.getConnection()) {
                 caller.setAutoCommit(false);
-                engine.on(caller).push(TaskDraft.of(topic, "caller-1", "v"));
+                engine.on(caller).push(TaskDraft.of(AcPush.class, "caller-1", "v"));
                 caller.rollback();
                 caller.setAutoCommit(true);
             }
@@ -232,39 +244,41 @@ class AutoCommitHotPathTest {
 
     @Test
     void fifoWorkerClaimsAndCompletesPartialBatchesWithoutExplicitCommits() throws Exception {
-        TopicRef<String> topic = TopicRef.of("ac-worker-fifo", String.class);
         SqlLog log = new SqlLog();
         AtomicInteger handled = new AtomicInteger();
+        class FifoWorkerHandler implements AcWorkerFifo, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.ordering(Ordering.FIFO).concurrency(1).batchSize(10).pollInterval(Duration.ofMillis(25));
+            }
+            @Override
+            public Decision handle(io.github.khopland.varde.Task<String> task) {
+                handled.incrementAndGet();
+                return Decision.success();
+            }
+        }
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-worker-node")
             .migrateSchema(false)
             .listenNotifications(false)
-            .topic(topic, TopicOptions.builder()
-                .ordering(Ordering.FIFO)
-                .concurrency(1)
-                .batchSize(10)
-                .pollInterval(Duration.ofMillis(25))
-                .build(), task -> {
-                handled.incrementAndGet();
-                return Decision.success();
-            })
+            .handler(new FifoWorkerHandler())
             .build();
         engine.start();
         try {
             // Hold claims while pushing so the worker sees one partial batch of 5 (< batchSize 10)
-            engine.admin().pause(topic);
+            engine.admin().pause(AcWorkerFifo.class);
             List<TaskDraft<String>> drafts = new ArrayList<>();
             for (int i = 0; i < 5; i++) {
-                drafts.add(TaskDraft.of(topic, "w-" + i, "v"));
+                drafts.add(TaskDraft.of(AcWorkerFifo.class, "w-" + i, "v"));
             }
             engine.pushAll(drafts);
             log.reset();
-            engine.admin().resume(topic);
+            engine.admin().resume(AcWorkerFifo.class);
 
             awaitCondition(() -> handled.get() == 5 && countRows("SELECT count(*) FROM varde.run_queue q "
-                + "JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic.name() + "'") == 0);
+                + "JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = 'ac-worker-fifo'") == 0);
             assertThat(countRows("SELECT count(*) FROM varde.task_outcome o "
-                + "JOIN varde.topic t ON t.id = o.topic_id WHERE t.name = '" + topic.name() + "'")).isZero();
+                + "JOIN varde.topic t ON t.id = o.topic_id WHERE t.name = 'ac-worker-fifo'")).isZero();
         } finally {
             engine.close();
         }
@@ -326,36 +340,38 @@ class AutoCommitHotPathTest {
 
     @Test
     void singularWorkerRunsAutoCommitClaimAndCompleteWithoutExplicitCommits() throws Exception {
-        TopicRef<String> topic = TopicRef.of("ac-worker-singular", String.class);
         SqlLog log = new SqlLog();
         AtomicInteger handled = new AtomicInteger();
+        class SingularWorkerHandler implements AcWorkerSingular, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.ordering(Ordering.SINGULAR).concurrency(1).batchSize(5).pollInterval(Duration.ofMillis(25));
+            }
+            @Override
+            public Decision handle(io.github.khopland.varde.Task<String> task) {
+                handled.incrementAndGet();
+                return Decision.success();
+            }
+        }
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-worker-sing-node")
             .migrateSchema(false)
             .listenNotifications(false)
-            .topic(topic, TopicOptions.builder()
-                .ordering(Ordering.SINGULAR)
-                .concurrency(1)
-                .batchSize(5)
-                .pollInterval(Duration.ofMillis(25))
-                .build(), task -> {
-                handled.incrementAndGet();
-                return Decision.success();
-            })
+            .handler(new SingularWorkerHandler())
             .build();
         engine.start();
         try {
-            engine.admin().pause(topic);
+            engine.admin().pause(AcWorkerSingular.class);
             List<TaskDraft<String>> drafts = new ArrayList<>();
             for (int i = 0; i < 15; i++) {
-                drafts.add(TaskDraft.of(topic, "sk-" + i, "v"));
+                drafts.add(TaskDraft.of(AcWorkerSingular.class, "sk-" + i, "v"));
             }
             engine.pushAll(drafts);
             log.reset();
-            engine.admin().resume(topic);
+            engine.admin().resume(AcWorkerSingular.class);
 
             awaitCondition(() -> handled.get() == 15 && countRows("SELECT count(*) FROM varde.run_queue q "
-                + "JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic.name() + "'") == 0);
+                + "JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = 'ac-worker-singular'") == 0);
         } finally {
             engine.close();
         }
@@ -400,27 +416,29 @@ class AutoCommitHotPathTest {
 
     @Test
     void decisionLaterRunsInOneStatementWithoutDbNow() throws Exception {
-        TopicRef<String> topic = TopicRef.of("ac-later", String.class);
         SqlLog log = new SqlLog();
         CountDownLatch ran = new CountDownLatch(1);
+        class LaterHandler implements AcLater, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.ordering(Ordering.FIFO).concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(25));
+            }
+            @Override
+            public Decision handle(io.github.khopland.varde.Task<String> task) {
+                ran.countDown();
+                return Decision.later(Duration.ofHours(1));
+            }
+        }
         Varde engine = Varde.builder(log.wrap(ds))
             .nodeName("ac-later-node")
             .migrateSchema(false)
             .listenNotifications(false)
-            .topic(topic, TopicOptions.builder()
-                .ordering(Ordering.FIFO)
-                .concurrency(1)
-                .batchSize(1)
-                .pollInterval(Duration.ofMillis(25))
-                .build(), task -> {
-                ran.countDown();
-                return Decision.later(Duration.ofHours(1));
-            })
+            .handler(new LaterHandler())
             .build();
         engine.start();
         long taskId;
         try {
-            taskId = engine.push(TaskDraft.of(topic, "later-1", "v")).taskId();
+            taskId = engine.push(TaskDraft.of(AcLater.class, "later-1", "v")).taskId();
             assertThat(ran.await(10, TimeUnit.SECONDS)).isTrue();
             awaitCondition(() -> countRows("SELECT count(*) FROM varde.run_queue WHERE state = 2 AND task_id = " + taskId) == 1);
         } finally {
@@ -453,7 +471,6 @@ class AutoCommitHotPathTest {
 
     @Test
     void systemMetaIsCapturedOncePerPushAllBatch() throws Exception {
-        TopicRef<String> topic = TopicRef.of("ac-meta", String.class);
         AtomicInteger captures = new AtomicInteger();
         VardeObserver observer = new VardeObserver() {
             @Override
@@ -468,22 +485,22 @@ class AutoCommitHotPathTest {
             .listenNotifications(false)
             .processingEnabled(false)
             .observer(observer)
-            .producerTopic(topic, TopicOptions.defaults())
+            .producerTopic(AcMeta.class, _ -> {})
             .build();
         engine.start();
         try {
             captures.set(0);
             List<TaskDraft<String>> drafts = new ArrayList<>();
             for (int i = 0; i < 40; i++) {
-                drafts.add(TaskDraft.of(topic, "meta-" + i, "v"));
+                drafts.add(TaskDraft.of(AcMeta.class, "meta-" + i, "v"));
             }
             List<PushResult> res = engine.pushAll(drafts);
             assertThat(captures.get()).isEqualTo(1);
 
             // A mixed-kind (two statement) batch also captures once
             engine.pushAll(List.of(
-                TaskDraft.of(topic, "meta-mixed-1", "v"),
-                TaskDraft.builder(topic, "meta-mixed-2").payload("v").dedupKey("ac-meta-dk").build()
+                TaskDraft.of(AcMeta.class, "meta-mixed-1", "v"),
+                TaskDraft.builder(AcMeta.class, "meta-mixed-2").payload("v").dedupKey("ac-meta-dk").build()
             ));
             assertThat(captures.get()).isEqualTo(2);
 

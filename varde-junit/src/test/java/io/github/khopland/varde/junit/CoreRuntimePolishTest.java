@@ -13,15 +13,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -41,17 +42,123 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class CoreRuntimePolishTest {
 
-    private static final TopicRef<String> CLASSIFIED = TopicRef.of("classified", String.class);
-    private static final TopicRef<String> CLASSIFIED_PIPELINE = TopicRef.of("classified-pipeline", String.class);
-    private static final TopicRef<String> UNCOUNTED = TopicRef.of("uncounted", String.class);
-    private static final TopicRef<String> HOP_1 = TopicRef.of("hop-1", String.class);
-    private static final TopicRef<String> HOP_2 = TopicRef.of("hop-2", String.class);
-    private static final TopicRef<String> HOP_3 = TopicRef.of("hop-3", String.class);
-    private static final TopicRef<String> ABORTED_PUSH = TopicRef.of("aborted-push", String.class);
-    private static final TopicRef<String> DEADLINE_EXCEED = TopicRef.of("deadline-exceed", String.class);
-    private static final TopicRef<String> DEADLINE_EXTEND = TopicRef.of("deadline-extend", String.class);
-    private static final TopicRef<String> DEADLINE_BATCH = TopicRef.of("deadline-batch", String.class);
-    private static final TopicRef<String> CANCEL_INTERRUPT = TopicRef.of("cancel-interrupt", String.class);
+    @VardeName("classified")
+    interface ClassifiedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retryPolicy(RetryPolicy.standard()
+                    .attempts(5)
+                    .withBackoff(Duration.ofMillis(10), Duration.ofMillis(20))
+                    .deadLetterAt(IllegalArgumentException.class)
+                    .deadLetterWhen(t -> t instanceof IllegalStateException && "400".equals(t.getMessage())));
+        }
+    }
+
+    @VardeName("classified-pipeline")
+    interface ClassifiedPipelineTopic extends BatchTopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(2).pollInterval(Duration.ofMillis(20))
+                .retryPolicy(RetryPolicy.standard()
+                    .attempts(5)
+                    .withBackoff(Duration.ofMillis(10), Duration.ofMillis(20))
+                    .deadLetterAt(IllegalArgumentException.class));
+        }
+    }
+
+    @VardeName("uncounted")
+    interface UncountedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .retryPolicy(RetryPolicy.standard()
+                    .attempts(1)
+                    .withBackoff(Duration.ofMillis(15), Duration.ofMillis(15))
+                    .withJitter(0.0)
+                    .notCounting(SocketTimeoutException.class)
+                    .notCountingWhen(t -> t instanceof IOException && "429".equals(t.getMessage())));
+        }
+    }
+
+    @VardeName("hop-1")
+    interface Hop1Topic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    // Long pollInterval (10s) on HOP_2 & HOP_3 proves staged task.push(...) wakes downstream immediately!
+    @VardeName("hop-2")
+    interface Hop2Topic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofSeconds(10));
+        }
+    }
+
+    @VardeName("hop-3")
+    interface Hop3Topic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofSeconds(10));
+        }
+    }
+
+    @VardeName("aborted-push")
+    interface AbortedPushTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("deadline-exceed")
+    interface DeadlineExceedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .batchDeadline(Duration.ofMillis(120))
+                .retryPolicy(RetryPolicy.none());
+        }
+    }
+
+    @VardeName("deadline-extend")
+    interface DeadlineExtendTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+                .batchDeadline(Duration.ofMillis(500))
+                .retryPolicy(RetryPolicy.none());
+        }
+    }
+
+    @VardeName("deadline-batch")
+    interface DeadlineBatchTopic extends BatchTopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(2).pollInterval(Duration.ofMillis(20))
+                .batchDeadline(Duration.ofMillis(120))
+                .retryPolicy(RetryPolicy.none());
+        }
+    }
+
+    @VardeName("cancel-interrupt")
+    interface CancelInterruptTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("direct-listen-ping")
+    interface DirectListenPingTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
 
     private final AtomicInteger classifiedAttempts = new AtomicInteger();
     private final AtomicInteger pipelineAttempts = new AtomicInteger();
@@ -75,137 +182,101 @@ class CoreRuntimePolishTest {
         .heartbeatInterval(Duration.ofMillis(100))
         .nodeLease(Duration.ofSeconds(2))
         .maxPayloadBytes(64)
-        .topic(CLASSIFIED, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .retryPolicy(RetryPolicy.standard()
-                .attempts(5)
-                .withBackoff(Duration.ofMillis(10), Duration.ofMillis(20))
-                .deadLetterAt(IllegalArgumentException.class)
-                .deadLetterWhen(t -> t instanceof IllegalStateException && "400".equals(t.getMessage())))
-            .build(), task -> {
-                classifiedAttempts.incrementAndGet();
-                if ("bad-arg".equals(task.payload())) {
-                    throw new IllegalArgumentException("malformed payload");
-                }
-                throw new IllegalStateException("400");
-            })
-        .topicBatch(CLASSIFIED_PIPELINE, TopicOptions.builder()
-            .concurrency(1).batchSize(2).pollInterval(Duration.ofMillis(20))
-            .retryPolicy(RetryPolicy.standard()
-                .attempts(5)
-                .withBackoff(Duration.ofMillis(10), Duration.ofMillis(20))
-                .deadLetterAt(IllegalArgumentException.class))
-            .build(), tasks -> {
-                pipelineAttempts.incrementAndGet();
-                throw new IllegalArgumentException("batch bad input");
-            })
-        .topic(UNCOUNTED, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .retryPolicy(RetryPolicy.standard()
-                .attempts(1)
-                .withBackoff(Duration.ofMillis(15), Duration.ofMillis(15))
-                .withJitter(0.0)
-                .notCounting(SocketTimeoutException.class)
-                .notCountingWhen(t -> t instanceof IOException && "429".equals(t.getMessage())))
-            .build(), task -> {
-                int attempt = uncountedAttempts.incrementAndGet();
-                uncountedSeenFailures.add(task.failures());
-                uncountedIdempotencyKeys.add(task.idempotencyKey());
-                if (attempt == 1) {
-                    throw new SocketTimeoutException("downstream timeout");
-                }
-                if (attempt == 2) {
-                    throw new IOException("429");
-                }
-                return Decision.success();
-            })
-        // Long pollInterval (10s) on HOP_2 & HOP_3 proves staged task.push(...) wakes downstream immediately!
-        .topic(HOP_1, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
+        .handler((ClassifiedTopic) task -> {
+            classifiedAttempts.incrementAndGet();
+            if ("bad-arg".equals(task.payload())) {
+                throw new IllegalArgumentException("malformed payload");
+            }
+            throw new IllegalStateException("400");
+        })
+        .handler((ClassifiedPipelineTopic) _ -> {
+            pipelineAttempts.incrementAndGet();
+            throw new IllegalArgumentException("batch bad input");
+        })
+        .handler((UncountedTopic) task -> {
+            int attempt = uncountedAttempts.incrementAndGet();
+            uncountedSeenFailures.add(task.failures());
+            uncountedIdempotencyKeys.add(task.idempotencyKey());
+            if (attempt == 1) {
+                throw new SocketTimeoutException("downstream timeout");
+            }
+            if (attempt == 2) {
+                throw new IOException("429");
+            }
+            return Decision.success();
+        })
+        .handler((Hop1Topic) task -> {
             hop1Seen.set(new LineageRecord(task.id(), task.parentId(), task.rootId()));
-            task.push(HOP_2, task.identifier(), "from-1");
+            task.push(Hop2Topic.class, task.identifier(), "from-1");
             return Decision.success();
         })
-        .topic(HOP_2, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofSeconds(10)).build(), task -> {
+        .handler((Hop2Topic) task -> {
             hop2Seen.set(new LineageRecord(task.id(), task.parentId(), task.rootId()));
-            task.coalesce(HOP_3, task.identifier(), "from-2");
+            task.coalesce(Hop3Topic.class, task.identifier(), "from-2");
             return Decision.success();
         })
-        .topic(HOP_3, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofSeconds(10)).build(), task -> {
+        .handler((Hop3Topic) task -> {
             hop3Seen.set(new LineageRecord(task.id(), task.parentId(), task.rootId()));
             hop3Done.countDown();
             return Decision.success();
         })
-        .topic(ABORTED_PUSH, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
-            task.push(HOP_3, "should-never-exist", "nope");
+        .handler((AbortedPushTopic) task -> {
+            task.push(Hop3Topic.class, "should-never-exist", "nope");
             return Decision.filtered("not applicable");
         })
-        .topic(DEADLINE_EXCEED, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .batchDeadline(Duration.ofMillis(120))
-            .retryPolicy(RetryPolicy.none())
-            .build(), _ -> {
+        .handler((DeadlineExceedTopic) _ -> {
+            Thread.sleep(10_000);
+            return Decision.success();
+        })
+        .handler((DeadlineExtendTopic) task -> {
+            Instant initial = task.deadline();
+            Instant extended = task.extendDeadline(Duration.ofSeconds(5));
+            assertThat(extended).isAfter(initial);
+            Thread.sleep(650);
+            extendSucceeded.set(true);
+            return Decision.success();
+        })
+        .handler((DeadlineBatchTopic) batch -> {
+            Thread.sleep(10_000);
+            return Map.of(batch.getFirst().id(), Decision.success());
+        })
+        .handler((CancelInterruptTopic) _ -> {
+            cancelBlockedStarted.countDown();
+            try {
                 Thread.sleep(10_000);
                 return Decision.success();
-            })
-        .topic(DEADLINE_EXTEND, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .batchDeadline(Duration.ofMillis(500))
-            .retryPolicy(RetryPolicy.none())
-            .build(), task -> {
-                Instant initial = task.deadline();
-                Instant extended = task.extendDeadline(Duration.ofSeconds(5));
-                assertThat(extended).isAfter(initial);
-                Thread.sleep(650);
-                extendSucceeded.set(true);
-                return Decision.success();
-            })
-        .topicBatch(DEADLINE_BATCH, TopicOptions.builder()
-            .concurrency(1).batchSize(2).pollInterval(Duration.ofMillis(20))
-            .batchDeadline(Duration.ofMillis(120))
-            .retryPolicy(RetryPolicy.none())
-            .build(), batch -> {
-                Thread.sleep(10_000);
-                return Map.of(batch.getFirst().id(), Decision.success());
-            })
-        .topic(CANCEL_INTERRUPT, TopicOptions.builder()
-            .concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .build(), _ -> {
-                cancelBlockedStarted.countDown();
-                try {
-                    Thread.sleep(10_000);
-                    return Decision.success();
-                } catch (InterruptedException e) {
-                    cancelSawInterrupt.set(true);
-                    throw e;
-                }
-            })
+            } catch (InterruptedException e) {
+                cancelSawInterrupt.set(true);
+                throw e;
+            }
+        })
     );
 
     @Test
     void retryPolicyClassifiesDeadLetterExceptionsInSingleAndPipelineHandlers() {
-        ext.varde().push(TaskDraft.of(CLASSIFIED, "k1", "bad-arg"));
-        ext.varde().push(TaskDraft.of(CLASSIFIED, "k2", "http-400"));
-        ext.varde().push(TaskDraft.of(CLASSIFIED_PIPELINE, "p1", "bad"));
+        ext.varde().push(TaskDraft.of(ClassifiedTopic.class, "k1", "bad-arg"));
+        ext.varde().push(TaskDraft.of(ClassifiedTopic.class, "k2", "http-400"));
+        ext.varde().push(TaskDraft.of(ClassifiedPipelineTopic.class, "p1", "bad"));
 
-        ext.awaitIdle(CLASSIFIED, Duration.ofSeconds(5));
-        ext.awaitIdle(CLASSIFIED_PIPELINE, Duration.ofSeconds(5));
+        ext.awaitIdle(ClassifiedTopic.class, Duration.ofSeconds(5));
+        ext.awaitIdle(ClassifiedPipelineTopic.class, Duration.ofSeconds(5));
 
         assertThat(classifiedAttempts.get()).isEqualTo(2);
-        assertThat(ext.varde().admin().deadLetters(CLASSIFIED, 10)).hasSize(2);
+        assertThat(ext.varde().admin().deadLetters(ClassifiedTopic.class, 10)).hasSize(2);
 
         assertThat(pipelineAttempts.get()).isEqualTo(1);
-        assertThat(ext.varde().admin().deadLetters(CLASSIFIED_PIPELINE, 10)).hasSize(1);
+        assertThat(ext.varde().admin().deadLetters(ClassifiedPipelineTopic.class, 10)).hasSize(1);
     }
 
     @Test
     void uncountedExceptionsDoNotConsumeAttemptsAndKeepStableIdempotencyKey() throws Exception {
-        PushResult pushed = ext.varde().push(TaskDraft.of(UNCOUNTED, "u1", "ok"));
+        PushResult pushed = ext.varde().push(TaskDraft.of(UncountedTopic.class, "u1", "ok"));
 
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && uncountedAttempts.get() < 3) {
             Thread.sleep(20);
         }
-        ext.awaitIdle(UNCOUNTED, Duration.ofSeconds(5));
+        ext.awaitIdle(UncountedTopic.class, Duration.ofSeconds(5));
 
         assertThat(uncountedAttempts.get()).isEqualTo(3);
         assertThat(uncountedSeenFailures).containsExactly(0, 0, 0);
@@ -214,8 +285,8 @@ class CoreRuntimePolishTest {
             "uncounted:" + pushed.taskId(),
             "uncounted:" + pushed.taskId()
         );
-        assertThat(ext.varde().admin().deadLetters(UNCOUNTED, 10)).isEmpty();
-        assertThat(ext.varde().admin().recentOutcomes(UNCOUNTED, 10))
+        assertThat(ext.varde().admin().deadLetters(UncountedTopic.class, 10)).isEmpty();
+        assertThat(ext.varde().admin().recentOutcomes(UncountedTopic.class, 10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -223,7 +294,7 @@ class CoreRuntimePolishTest {
     @Test
     void stagedDownstreamPushWakesWorkersImmediatelyAndThreadsLineage() throws Exception {
         long t0 = System.nanoTime();
-        PushResult root = ext.varde().push(TaskDraft.of(HOP_1, "order-42", "start"));
+        PushResult root = ext.varde().push(TaskDraft.of(Hop1Topic.class, "order-42", "start"));
 
         // Must complete far faster than the 10s pollInterval on HOP_2 and HOP_3
         assertThat(hop3Done.await(7, TimeUnit.SECONDS)).isTrue();
@@ -242,55 +313,55 @@ class CoreRuntimePolishTest {
 
     @Test
     void stagedDownstreamPushIsDiscardedWhenTaskDoesNotSucceed() {
-        ext.varde().push(TaskDraft.of(ABORTED_PUSH, "a1", "x"));
-        ext.awaitIdle(ABORTED_PUSH, Duration.ofSeconds(5));
+        ext.varde().push(TaskDraft.of(AbortedPushTopic.class, "a1", "x"));
+        ext.awaitIdle(AbortedPushTopic.class, Duration.ofSeconds(5));
 
-        assertThat(ext.varde().admin().stats(HOP_3)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
-        assertThat(ext.varde().admin().recentOutcomes(HOP_3, 10)).isEmpty();
+        assertThat(ext.varde().admin().stats(Hop3Topic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+        assertThat(ext.varde().admin().recentOutcomes(Hop3Topic.class, 10)).isEmpty();
     }
 
     @Test
     void batchDeadlineInterruptsHungSingleAndBatchHandlers() {
-        ext.varde().push(TaskDraft.of(DEADLINE_EXCEED, "hung-1", "x"));
-        ext.varde().push(TaskDraft.of(DEADLINE_BATCH, "hung-b", "x"));
+        ext.varde().push(TaskDraft.of(DeadlineExceedTopic.class, "hung-1", "x"));
+        ext.varde().push(TaskDraft.of(DeadlineBatchTopic.class, "hung-b", "x"));
 
-        ext.awaitIdle(DEADLINE_EXCEED, Duration.ofSeconds(5));
-        ext.awaitIdle(DEADLINE_BATCH, Duration.ofSeconds(5));
+        ext.awaitIdle(DeadlineExceedTopic.class, Duration.ofSeconds(5));
+        ext.awaitIdle(DeadlineBatchTopic.class, Duration.ofSeconds(5));
 
-        List<VardeAdmin.DeadLetterTask> singleDl = ext.varde().admin().deadLetters(DEADLINE_EXCEED, 5);
+        List<VardeAdmin.DeadLetterTask> singleDl = ext.varde().admin().deadLetters(DeadlineExceedTopic.class, 5);
         assertThat(singleDl).hasSize(1);
         assertThat(singleDl.getFirst().lastError()).contains("Batch deadline of PT0.12S exceeded");
 
-        List<VardeAdmin.DeadLetterTask> batchDl = ext.varde().admin().deadLetters(DEADLINE_BATCH, 5);
+        List<VardeAdmin.DeadLetterTask> batchDl = ext.varde().admin().deadLetters(DeadlineBatchTopic.class, 5);
         assertThat(batchDl).hasSize(1);
         assertThat(batchDl.getFirst().lastError()).contains("Batch deadline of PT0.12S exceeded");
     }
 
     @Test
     void extendDeadlineAllowsLongRunningHandlerToFinish() {
-        ext.varde().push(TaskDraft.of(DEADLINE_EXTEND, "ext-1", "x"));
-        ext.awaitIdle(DEADLINE_EXTEND, Duration.ofSeconds(5));
+        ext.varde().push(TaskDraft.of(DeadlineExtendTopic.class, "ext-1", "x"));
+        ext.awaitIdle(DeadlineExtendTopic.class, Duration.ofSeconds(5));
 
         assertThat(extendSucceeded.get()).isTrue();
-        assertThat(ext.varde().admin().deadLetters(DEADLINE_EXTEND, 5)).isEmpty();
-        assertThat(ext.varde().admin().recentOutcomes(DEADLINE_EXTEND, 5))
+        assertThat(ext.varde().admin().deadLetters(DeadlineExtendTopic.class, 5)).isEmpty();
+        assertThat(ext.varde().admin().recentOutcomes(DeadlineExtendTopic.class, 5))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }
 
     @Test
     void cancelRequestInterruptsBlockedHandlerAndRecordsCancelled() throws Exception {
-        PushResult res = ext.varde().push(TaskDraft.of(CANCEL_INTERRUPT, "c1", "x"));
+        PushResult res = ext.varde().push(TaskDraft.of(CancelInterruptTopic.class, "c1", "x"));
         assertThat(cancelBlockedStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
         long t0 = System.nanoTime();
         assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
-        ext.awaitIdle(CANCEL_INTERRUPT, Duration.ofSeconds(7));
+        ext.awaitIdle(CancelInterruptTopic.class, Duration.ofSeconds(7));
         Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
 
         assertThat(elapsed).isLessThan(Duration.ofSeconds(8));
         assertThat(cancelSawInterrupt.get()).isTrue();
-        assertThat(ext.varde().admin().recentOutcomes(CANCEL_INTERRUPT, 5))
+        assertThat(ext.varde().admin().recentOutcomes(CancelInterruptTopic.class, 5))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.CANCELLED);
     }
@@ -300,16 +371,15 @@ class CoreRuntimePolishTest {
         String ok = "a".repeat(50);
         String tooBig = "a".repeat(80);
 
-        assertThat(ext.varde().push(TaskDraft.of(HOP_3, "small", ok)).status())
+        assertThat(ext.varde().push(TaskDraft.of(Hop3Topic.class, "small", ok)).status())
             .isEqualTo(PushResult.Status.ENQUEUED);
-        assertThatThrownBy(() -> ext.varde().push(TaskDraft.of(HOP_3, "big", tooBig)))
+        assertThatThrownBy(() -> ext.varde().push(TaskDraft.of(Hop3Topic.class, "big", tooBig)))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("exceeding maxPayloadBytes=64");
     }
 
     @Test
     void listenLoopBypassesHikariPoolSoSingleConnectionPoolStillWorks() throws Exception {
-        TopicRef<String> ping = TopicRef.of("direct-listen-ping", String.class);
         CountDownLatch handled = new CountDownLatch(1);
 
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
@@ -321,17 +391,16 @@ class CoreRuntimePolishTest {
                 .migrateSchema(false)
                 .listenNotifications(true)
                 .maxDbInFlight(1)
-                .topic(ping, TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build(),
-                    _ -> {
-                        handled.countDown();
-                        return Decision.success();
-                    })
+                .handler((DirectListenPingTopic) _ -> {
+                    handled.countDown();
+                    return Decision.success();
+                })
                 .build();
             engine.start();
             try {
                 assertThat(((VardeEngine) engine).usesDirectListenConnection()).isTrue();
                 // If LISTEN had taken the lone Hikari connection, push + claim would deadlock!
-                engine.push(TaskDraft.of(ping, "p1", "hello"));
+                engine.push(TaskDraft.of(DirectListenPingTopic.class, "p1", "hello"));
                 assertThat(handled.await(5, TimeUnit.SECONDS)).isTrue();
             } finally {
                 engine.close();
@@ -341,19 +410,19 @@ class CoreRuntimePolishTest {
 
     @Test
     void testTaskCapturesStagedPushesLineageAndDeadlineExtensions() {
-        TestTask<String> task = TestTask.of(HOP_1, "id-1", "payload")
+        TestTask<String> task = TestTask.of(Hop1Topic.class, "id-1", "payload")
             .withLineage(10L, 1L);
         assertThat(task.parentId()).isEqualTo(10L);
         assertThat(task.rootId()).isEqualTo(1L);
         assertThat(task.idempotencyKey()).isEqualTo("hop-1:" + task.id());
 
-        task.push(HOP_2, "child-1", "v1");
-        task.coalesce(HOP_3, "child-2", "v2");
+        task.push(Hop2Topic.class, "child-1", "v1");
+        task.coalesce(Hop3Topic.class, "child-2", "v2");
 
         assertThat(task.stagedPushes()).hasSize(2);
-        assertThat(task.stagedPushes(HOP_2)).hasSize(1);
-        assertThat(task.stagedPushes(HOP_2).getFirst().payload()).isEqualTo("v1");
-        assertThat(task.stagedPushes(HOP_3)).hasSize(1);
+        assertThat(task.stagedPushes(Hop2Topic.class)).hasSize(1);
+        assertThat(task.stagedPushes(Hop2Topic.class).getFirst().payload()).isEqualTo("v1");
+        assertThat(task.stagedPushes(Hop3Topic.class)).hasSize(1);
 
         Instant extended = task.extendDeadline(Duration.ofHours(2));
         assertThat(task.deadline()).isEqualTo(extended);

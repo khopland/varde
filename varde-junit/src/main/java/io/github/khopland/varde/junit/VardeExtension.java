@@ -9,8 +9,9 @@ import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -181,18 +182,24 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         }
     }
 
-    /** Convenience overload of {@link #awaitIdle(TopicRef, Duration)} for a bound {@link Topic} handle. */
+    /** Convenience overload of {@link #awaitIdle(String, Duration)} for a bound {@link Topic} handle. */
     public void awaitIdle(Topic<?> topic, Duration timeout) {
-        awaitIdle(Objects.requireNonNull(topic, "topic").ref(), timeout);
+        awaitIdle(Objects.requireNonNull(topic, "topic").name(), timeout);
     }
 
     /** Waits until no tasks remain ready or active on the given topic. */
-    public void awaitIdle(TopicRef<?> topic, Duration timeout) {
+    public void awaitIdle(Class<? extends TopicSpec<?>> topic, Duration timeout) {
+        awaitIdle(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), timeout);
+    }
+
+    /** Waits until no tasks remain ready or active on the named topic. */
+    public void awaitIdle(String topicName, Duration timeout) {
+        Objects.requireNonNull(topicName, "topicName");
         long deadline = System.nanoTime() + timeout.toNanos();
         VardeAdmin admin = varde().admin();
         while (System.nanoTime() < deadline) {
-            VardeAdmin.TopicStats stats = admin.stats(topic);
-            boolean inFlight = varde instanceof VardeEngine engine && engine.testHooks().hasInFlightWorkers(topic.name());
+            VardeAdmin.TopicStats stats = admin.stats(topicName);
+            boolean inFlight = varde instanceof VardeEngine engine && engine.testHooks().hasInFlightWorkers(topicName);
             if (stats.ready() == 0 && stats.active() == 0 && !inFlight) {
                 return;
             }
@@ -200,10 +207,10 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
                 Thread.sleep(15);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted waiting for topic " + topic.name() + " to become idle", e);
+                throw new AssertionError("Interrupted waiting for topic " + topicName + " to become idle", e);
             }
         }
-        VardeAdmin.TopicStats stats = admin.stats(topic);
-        throw new AssertionError("Timed out waiting for topic " + topic.name() + " to become idle: " + stats);
+        VardeAdmin.TopicStats stats = admin.stats(topicName);
+        throw new AssertionError("Timed out waiting for topic " + topicName + " to become idle: " + stats);
     }
 }

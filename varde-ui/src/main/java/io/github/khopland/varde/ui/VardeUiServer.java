@@ -10,10 +10,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -32,8 +30,6 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.SqlSchema;
-import io.github.khopland.varde.engine.TopicFamilySync;
-import io.github.khopland.varde.engine.VardeEngine;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -275,10 +271,6 @@ public final class VardeUiServer implements AutoCloseable {
         }
         if ("/api/topics".equals(path)) {
             UiHttp.sendJson(ex, 200, UiJson.topics(listTopicSummariesCoalesced()));
-            return true;
-        }
-        if ("/api/families".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.families(listFamilies()));
             return true;
         }
         if ("/api/snapshots".equals(path)) {
@@ -567,29 +559,6 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
             return true;
         }
-        if (path.startsWith("/api/families/") && (path.endsWith("/activate") || path.endsWith("/deactivate"))) {
-            boolean activate = path.endsWith("/activate");
-            String suffix = activate ? "/activate" : "/deactivate";
-            String familyKeySegment = path.substring("/api/families/".length(), path.length() - suffix.length());
-            int sep = familyKeySegment.indexOf("/keys/");
-            if (sep <= 0 || sep + 6 >= familyKeySegment.length()) {
-                return false;
-            }
-            String rawFamily = familyKeySegment.substring(0, sep);
-            String rawKey = familyKeySegment.substring(sep + 6);
-            if (rawFamily.indexOf('/') >= 0 || rawKey.indexOf('/') >= 0) {
-                return false;
-            }
-            String family = UiHttp.decodePathSegment(rawFamily);
-            String key = UiHttp.decodePathSegment(rawKey);
-            if (family.isBlank() || key.isBlank()) {
-                UiHttp.sendJson(ex, 400, "{\"error\":\"bad_request\"}");
-                return true;
-            }
-            boolean changed = toggleFamilyKey(family, key, activate);
-            UiHttp.sendJson(ex, 200, "{\"" + (activate ? "activated" : "deactivated") + "\":" + changed + "}");
-            return true;
-        }
         String rescheduleIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/reschedule");
         if (rescheduleIdStr != null) {
             long id = parseId(rescheduleIdStr);
@@ -697,58 +666,6 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         return false;
-    }
-
-    private boolean toggleFamilyKey(String family, String key, boolean activate) {
-        if (varde instanceof VardeEngine engine) {
-            boolean changed = activate
-                ? engine.activateFamilyKey(family, key)
-                : engine.deactivateFamilyKey(family, key);
-            if (changed) {
-                engine.dispatchFamilyChange(
-                    activate ? TopicFamilySync.Action.ACTIVATE : TopicFamilySync.Action.DEACTIVATE,
-                    family,
-                    key
-                );
-            }
-            return changed;
-        }
-        try (Connection conn = dataSource.getConnection()) {
-            return activate
-                ? TopicFamilySync.activate(conn, family, key)
-                : TopicFamilySync.deactivate(conn, family, key);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to toggle topic family key", e);
-        }
-    }
-
-    private List<UiJson.FamilyRow> listFamilies() {
-        String sql = """
-            SELECT family_name, key_value, active, updated_at
-            FROM varde.topic_family_key
-            ORDER BY family_name ASC, key_value ASC
-            """;
-        Map<String, List<UiJson.FamilyKeyRow>> byFamily = new LinkedHashMap<>();
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(UI_QUERY_TIMEOUT_SECONDS);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String familyName = rs.getString(1);
-                    UiJson.FamilyKeyRow keyRow = new UiJson.FamilyKeyRow(
-                        rs.getString(2),
-                        rs.getBoolean(3),
-                        rs.getTimestamp(4).toInstant()
-                    );
-                    byFamily.computeIfAbsent(familyName, _ -> new ArrayList<>()).add(keyRow);
-                }
-            }
-            List<UiJson.FamilyRow> rows = new ArrayList<>(byFamily.size());
-            byFamily.forEach((name, keys) -> rows.add(new UiJson.FamilyRow(name, List.copyOf(keys))));
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list topic families", e);
-        }
     }
 
     private static long parseId(String raw) {

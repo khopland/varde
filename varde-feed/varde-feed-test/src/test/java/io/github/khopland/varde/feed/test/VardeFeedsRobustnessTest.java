@@ -7,10 +7,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.feed.Feed;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.PoisonPolicy;
 import io.github.khopland.varde.feed.ReplayStatus;
@@ -18,6 +21,7 @@ import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
+import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.junit.VardeExtension;
@@ -29,13 +33,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Regression tests for keeper scheduling, startup with unreachable sources, replays, and feed-wide pause. */
-class VardeFeedsRobustnessTest {
+final class VardeFeedsRobustnessTest {
 
-    private static final TopicRef<String> OUT = TopicRef.of("robust-out", String.class);
-    private static final TopicRef<String> IDLE_POLLS = TopicRef.of("feed.idle", String.class);
-    private static final TopicRef<String> REPLAY_POLLS = TopicRef.of("feed.replayable", String.class);
-    private static final TopicRef<String> FLAKY_POLLS = TopicRef.of("feed.unreachable", String.class);
-    private static final TopicRef<String> BROKEN_POLLS = TopicRef.of("feed.broken", String.class);
+    private static final String IDLE_POLLS = "feed.idle";
+    private static final String REPLAY_POLLS = "feed.replayable";
+    private static final String FLAKY_POLLS = "feed.unreachable";
+    private static final String BROKEN_POLLS = "feed.broken";
 
     private final List<String> received = new CopyOnWriteArrayList<>();
     private final MemoryFeed<String> idleSource = MemoryFeed.of();
@@ -48,38 +51,31 @@ class VardeFeedsRobustnessTest {
 
     private final VardeFeeds feeds = VardeFeeds.builder()
         .keeperInterval(Duration.ofMillis(25))
-        .feed(Feed.of("idle", idleSource).to(OUT, e -> e).pollInterval(Duration.ofHours(1)))
-        .feed(Feed.of("multi", multiSource).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
-        .feed(Feed.of("replayable", replaySource).to(OUT, e -> e).pageSize(10).pollInterval(Duration.ofSeconds(10)))
-        .feed(Feed.of("unreachable", unreachable).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
-        .feed(Feed.of("hooked", hooked).to(OUT, e -> e).pollInterval(Duration.ofSeconds(10)))
-        .feed(Feed.of("broken", brokenSource)
-            .to(OUT, e -> {
-                if (broken.get()) {
-                    throw new IllegalStateException("decoder boom");
-                }
-                return e;
-            })
-            .pollInterval(Duration.ofSeconds(10)))
+        .handler(new IdleFeed(idleSource))
+        .handler(new MultiFeed(multiSource))
+        .handler(new ReplayableFeed(replaySource))
+        .handler(new UnreachableFeed(unreachable))
+        .handler(new HookedFeed(hooked))
+        .handler(new BrokenFeed(brokenSource, broken))
         .build();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
         .manualProcessing()
-        .configure(b -> b.configure(feeds)
-            .topic(OUT, TopicOptions.builder().concurrency(1).batchSize(1).build(), task -> {
-                received.add(task.payload());
-                return Decision.success();
-            }));
+        .configure(b -> b
+            .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
+            .configure(feeds)
+            .handler(new RobustOutHandler(received))
+        );
 
-    private void pollReady(TopicRef<?> topic) {
-        try (var _ = ext.tester().claimOnly(topic)) {
+    private void pollReady(String topicName) {
+        try (var _ = ext.tester().claimOnly(topicName)) {
             ext.tester().awaitIdle();
         }
     }
 
-    private long queued(TopicRef<?> topic) {
-        VardeAdmin.TopicStats stats = ext.varde().admin().stats(topic);
+    private long queued(String topicName) {
+        VardeAdmin.TopicStats stats = ext.varde().admin().stats(topicName);
         return stats.ready() + stats.active() + stats.scheduled();
     }
 
@@ -95,7 +91,7 @@ class VardeFeedsRobustnessTest {
         }
         idleSource.append("late");
         pollReady(IDLE_POLLS);
-        ext.tester().drainOnly(OUT);
+        ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("late");
     }
 
@@ -108,7 +104,7 @@ class VardeFeedsRobustnessTest {
         unreachable.items.add("hello");
         feeds.seedAllPartitions();
         pollReady(FLAKY_POLLS);
-        ext.tester().drainOnly(OUT);
+        ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("hello");
     }
 
@@ -116,7 +112,7 @@ class VardeFeedsRobustnessTest {
     void replayWaitsThroughEmptyReadsUntilTheRangeIsRead() {
         replaySource.items.addAll(List.of("r0", "r1", "r2"));
         pollReady(REPLAY_POLLS);
-        ext.tester().drainOnly(OUT);
+        ext.tester().drainOnly(RobustOutHandler.class);
         received.clear();
 
         replaySource.emptyReads.set(2);
@@ -129,7 +125,7 @@ class VardeFeedsRobustnessTest {
             ext.tester().advanceClock(Duration.ofSeconds(15));
             pollReady(REPLAY_POLLS);
         }
-        ext.tester().drainOnly(OUT);
+        ext.tester().drainOnly(RobustOutHandler.class);
         ReplayStatus status = feeds.replays("replayable", true).getFirst();
         assertThat(status.id()).isEqualTo(id);
         assertThat(status.state()).isEqualTo(ReplayStatus.State.COMPLETED);
@@ -197,12 +193,12 @@ class VardeFeedsRobustnessTest {
 
     @Test
     void pausingAFeedFencesAPollAlreadyRunning() {
-        TopicRef<String> polls = TopicRef.of("feed.hooked", String.class);
+        String polls = "feed.hooked";
         hooked.items.add("m1");
         // The feed is paused while the poll is between its read and its commit
         hooked.onRead = () -> feeds.pause("hooked");
         pollReady(polls);
-        ext.tester().drainOnly(OUT);
+        ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).isEmpty();
         PartitionStatus fenced = feeds.status("hooked").getFirst();
         assertThat(fenced.cursor()).isEqualTo("0");
@@ -211,7 +207,7 @@ class VardeFeedsRobustnessTest {
         hooked.onRead = () -> { };
         feeds.resume("hooked");
         pollReady(polls);
-        ext.tester().drainOnly(OUT);
+        ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("m1");
         assertThat(feeds.status("hooked").getFirst().cursor()).isEqualTo("1");
     }
@@ -234,16 +230,202 @@ class VardeFeedsRobustnessTest {
         broken.set(false);
         ext.tester().advanceClock(Duration.ofMinutes(1));
         pollReady(BROKEN_POLLS);
-        ext.tester().drainOnly(OUT);
+        ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("b1");
         assertThat(feeds.status("broken").getFirst().failing()).isFalse();
     }
 
     @Test
     void cursorFeedsCannotDeadLetter() {
-        assertThatThrownBy(() -> Feed.of("c", MemoryFeed.<String>of()).poisonPolicy(PoisonPolicy.DEAD_LETTER))
+        assertThatThrownBy(() -> VardeFeeds.of(new DeadLetterCursorFeed()))
             .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> feeds.skipFailing("idle")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    // -------------------------------------------------------------------------
+    // Topic & Feed handlers
+    // -------------------------------------------------------------------------
+
+    @VardeName("robust-out")
+    private static final class RobustOutHandler implements TopicHandler<String> {
+        private final List<String> received;
+
+        RobustOutHandler(List<String> received) {
+            this.received = received;
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            received.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("idle")
+    private static final class IdleFeed implements FeedHandler<String> {
+        private final MemoryFeed<String> source;
+
+        IdleFeed(MemoryFeed<String> source) {
+            this.source = source;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofHours(1));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(RobustOutHandler.class, entry, entry);
+        }
+    }
+
+    @VardeName("multi")
+    private static final class MultiFeed implements FeedHandler<String> {
+        private final MemoryFeed<String> source;
+
+        MultiFeed(MemoryFeed<String> source) {
+            this.source = source;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(10));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(RobustOutHandler.class, entry, entry);
+        }
+    }
+
+    @VardeName("replayable")
+    private static final class ReplayableFeed implements FeedHandler<String> {
+        private final SlowLogSource source;
+
+        ReplayableFeed(SlowLogSource source) {
+            this.source = source;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pageSize(10).pollInterval(Duration.ofSeconds(10));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(RobustOutHandler.class, entry, entry);
+        }
+    }
+
+    @VardeName("unreachable")
+    private static final class UnreachableFeed implements FeedHandler<String> {
+        private final UnreachableSource source;
+
+        UnreachableFeed(UnreachableSource source) {
+            this.source = source;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(10));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(RobustOutHandler.class, entry, entry);
+        }
+    }
+
+    @VardeName("hooked")
+    private static final class HookedFeed implements FeedHandler<String> {
+        private final HookedSource source;
+
+        HookedFeed(HookedSource source) {
+            this.source = source;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(10));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(RobustOutHandler.class, entry, entry);
+        }
+    }
+
+    @VardeName("broken")
+    private static final class BrokenFeed implements FeedHandler<String> {
+        private final MemoryFeed<String> source;
+        private final AtomicBoolean broken;
+
+        BrokenFeed(MemoryFeed<String> source, AtomicBoolean broken) {
+            this.source = source;
+            this.broken = broken;
+        }
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofSeconds(10));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            if (broken.get()) {
+                throw new IllegalStateException("decoder boom");
+            }
+            ctx.push(RobustOutHandler.class, entry, entry);
+        }
+    }
+
+    @VardeName("c")
+    private static final class DeadLetterCursorFeed implements FeedHandler<String> {
+        @Override
+        public FeedSource source() {
+            return MemoryFeed.<String>of();
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.poisonPolicy(PoisonPolicy.DEAD_LETTER);
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(RobustOutHandler.class, entry, entry);
+        }
     }
 
     /** A log that can answer with empty reads for a while, as a Kafka consumer's first fetch can. */

@@ -14,10 +14,15 @@ import org.apache.kafka.common.serialization.StringDeserializer;
  * Discoverable one-line factories for {@link KafkaSource}.
  *
  * <pre>{@code
- * Feed<ConsumerRecord<String, String>> orders = Feed.of("orders",
- *         KafkaFeeds.strings("orders", "localhost:9092"))
- *     .filter(rec -> rec.value() != null)
- *     .to(ORDERS, ConsumerRecord::key, ConsumerRecord::value);
+ * public class OrdersFeed implements FeedHandler<ConsumerRecord<String, String>> {
+ *     @Override public FeedSource source() {
+ *         return KafkaFeeds.strings("orders", "localhost:9092");
+ *     }
+ *
+ *     @Override public void onEntry(ConsumerRecord<String, String> rec, FeedContext ctx) {
+ *         ctx.push(OrdersHandler.class, rec.key(), rec.value());
+ *     }
+ * }
  * }</pre>
  */
 public final class KafkaFeeds {

@@ -2,12 +2,12 @@ package io.github.khopland.varde.flow;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -21,16 +21,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class FlowAdminTest {
 
-    static final WorkflowRef<String, String> ORDERS = WorkflowRef.of("orders", String.class, String.class);
-    static final SignalRef<String> APPROVAL = SignalRef.of("approval", String.class);
-    static final StateKey<String> PHASE = StateKey.of("phase", String.class);
+    @VardeName("orders")
+    @FunctionalInterface
+    interface OrdersWorkflow extends WorkflowHandler<String, String> {}
+
+    record Approval(String by) {}
+
+    record Phase(String name) {}
 
     private final AtomicReference<WorkflowHandler<String, String>> body = new AtomicReference<>((flow, in) -> in);
 
     private final VardeFlows flows = VardeFlows.builder()
-        .workflow(ORDERS,
-            WorkflowOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            (flow, in) -> body.get().run(flow, in))
+        .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
+        .handler((OrdersWorkflow) (flow, in) -> body.get().run(flow, in))
         .build();
 
     @RegisterExtension
@@ -52,22 +55,22 @@ class FlowAdminTest {
     @Test
     void listsFiltersCountsAndInspectsRunsJournalSignalsAndState() throws Exception {
         body.set((flow, in) -> {
-            flow.publish(PHASE, "awaiting");
-            String who = flow.await(APPROVAL);
+            flow.publish(new Phase("awaiting"));
+            String who = flow.await(Approval.class).by();
             String res = flow.step("finalize", () -> in + ":" + who);
-            flow.publish(PHASE, "done");
+            flow.publish(new Phase("done"));
             return res;
         });
 
-        RunHandle<String> r1 = tester.start(ORDERS, "order-1", "a");
-        RunHandle<String> r2 = tester.start(ORDERS, "order-2", "b");
-        RunHandle<String> r3 = tester.start(ORDERS, "other-1", "c");
+        RunHandle<String> r1 = tester.start(OrdersWorkflow.class, "order-1", "a");
+        RunHandle<String> r2 = tester.start(OrdersWorkflow.class, "order-2", "b");
+        RunHandle<String> r3 = tester.start(OrdersWorkflow.class, "other-1", "c");
 
         tester.drive(r1);
         tester.drive(r2);
         tester.drive(r3);
 
-        r1.signal(APPROVAL, "alice", "sig-1");
+        r1.signal(Approval.class, new Approval("alice"), "sig-1");
         tester.runToEnd(r1);
 
         assertThat(admin.registeredWorkflows()).containsExactly("orders");
@@ -107,11 +110,11 @@ class FlowAdminTest {
     @Test
     void terminateEndsWaitingRunAndPreventsFurtherActivations() {
         body.set((flow, in) -> {
-            flow.await(APPROVAL);
+            flow.await(Approval.class);
             return "done";
         });
 
-        RunHandle<String> run = tester.start(ORDERS, "term-1", "x");
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "term-1", "x");
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
 
         assertThat(admin.terminate(run.id(), "operator stop")).isTrue();
@@ -137,7 +140,7 @@ class FlowAdminTest {
             return flow.step("second", () -> in + "-done");
         });
 
-        RunHandle<String> run = tester.start(ORDERS, "stuck-1", "v");
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "stuck-1", "v");
         assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
 
         // Diverge code so replay gets stuck.
@@ -171,7 +174,7 @@ class FlowAdminTest {
             return a + b;
         });
 
-        RunHandle<String> run = tester.start(ORDERS, "retry-1", "x");
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "retry-1", "x");
         assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
         assertThat(step1Calls.get()).isEqualTo(1);
 
@@ -189,15 +192,15 @@ class FlowAdminTest {
         body.set((flow, in) -> {
             int n = flow.step("step-1", step1Calls::incrementAndGet);
             if (shouldFail.get()) {
-                flow.publish(PHASE, "failed-attempt");
+                flow.publish(new Phase("failed-attempt"));
                 throw new IllegalStateException("boom");
             }
             return "gen-" + n;
         });
 
-        RunHandle<String> run = tester.start(ORDERS, "rerun-1", "x");
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "rerun-1", "x");
         assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
-        assertThat(run.query(PHASE)).contains("failed-attempt");
+        assertThat(run.query(Phase.class)).contains(new Phase("failed-attempt"));
 
         shouldFail.set(false);
         assertThat(admin.rerunFromStart(run.id())).isTrue();
@@ -205,7 +208,7 @@ class FlowAdminTest {
 
         FlowAdmin.RunInfo info = admin.run(run.id()).orElseThrow();
         assertThat(info.generation()).isEqualTo(1);
-        assertThat(run.query(PHASE)).isEmpty();
+        assertThat(run.query(Phase.class)).isEmpty();
         assertThat(admin.journal(run.id(), 0)).hasSize(2);
         assertThat(admin.journal(run.id(), 1)).hasSize(1);
     }
@@ -220,7 +223,7 @@ class FlowAdminTest {
                 step1Calls.incrementAndGet();
                 return "S1";
             });
-            String sig = flow.await(APPROVAL);
+            String sig = flow.await(Approval.class).by();
             String last = flow.step("step-2", () -> {
                 if (failAfterSignal.get()) {
                     throw new IllegalStateException("bad processing");
@@ -230,9 +233,9 @@ class FlowAdminTest {
             return last;
         });
 
-        RunHandle<String> run = tester.start(ORDERS, "reset-1", "x");
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "reset-1", "x");
         tester.drive(run);
-        run.signal(APPROVAL, "yes");
+        run.signal(new Approval("yes"));
         assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
         assertThat(step1Calls.get()).isEqualTo(1);
 

@@ -5,13 +5,14 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeTester;
-import io.github.khopland.varde.spring.VardeConfigurer;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
@@ -31,9 +32,33 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class VardeTestManualProcessingTest {
 
-    static final TopicRef<String> FIRST = TopicRef.of("vt-manual-first", String.class);
-    static final TopicRef<String> SECOND = TopicRef.of("vt-manual-second", String.class);
     static final List<String> HANDLED = new CopyOnWriteArrayList<>();
+
+    private abstract static class FastHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20));
+        }
+    }
+
+    @VardeName("vt-manual-first")
+    static class FirstHandler extends FastHandler {
+        @Override
+        public Decision handle(Task<String> task) {
+            HANDLED.add("first:" + task.payload());
+            task.push(SecondHandler.class, task.identifier(), task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("vt-manual-second")
+    static class SecondHandler extends FastHandler {
+        @Override
+        public Decision handle(Task<String> task) {
+            HANDLED.add("second:" + task.payload());
+            return Decision.success();
+        }
+    }
 
     @Autowired Varde varde;
     @Autowired VardeTester tester;
@@ -47,22 +72,22 @@ class VardeTestManualProcessingTest {
     @Order(1)
     void tasksOnlyRunWhileTheirTopicIsDrained() throws Exception {
         assertThat(tester.isManualProcessing()).isTrue();
-        varde.push(TaskDraft.of(FIRST, "a", "a"));
+        varde.push(TaskDraft.of(FirstHandler.class, "a", "a"));
 
         // Workers are polling every 20 ms and were woken by the push, yet nothing is claimed
         Thread.sleep(300);
         assertThat(HANDLED).isEmpty();
-        assertThat(varde.admin().stats(FIRST).ready()).isEqualTo(1);
+        assertThat(varde.admin().stats(FirstHandler.class).ready()).isEqualTo(1);
 
-        tester.drain(FIRST);
+        tester.drain(FirstHandler.class);
         assertThat(HANDLED).containsExactly("first:a");
 
-        // The downstream push stays queued after drain returns: no race with the SECOND worker
+        // The downstream push stays queued after drain returns: no race with the second worker
         Thread.sleep(300);
-        assertThat(varde.admin().stats(SECOND)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
-        tester.assertPushed(SECOND, 1);
+        assertThat(varde.admin().stats(SecondHandler.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+        tester.assertPushed(SecondHandler.class, 1);
 
-        tester.drain(SECOND);
+        tester.drain(SecondHandler.class);
         assertThat(HANDLED).containsExactly("first:a", "second:a");
     }
 
@@ -70,33 +95,28 @@ class VardeTestManualProcessingTest {
     @Order(2)
     void manualModeSurvivesResetAndClaimOnlyHolds() throws Exception {
         assertThat(tester.isManualProcessing()).isTrue();
-        try (VardeTester.Hold _ = tester.claimOnly(FIRST)) {
-            varde.push(TaskDraft.of(FIRST, "b", "b"));
+        try (VardeTester.Hold _ = tester.claimOnly(FirstHandler.class)) {
+            varde.push(TaskDraft.of(FirstHandler.class, "b", "b"));
             tester.awaitIdle();
             assertThat(HANDLED).containsExactly("first:b");
         }
         // Closing the hold returns to "hold everything", not to free-running workers
         Thread.sleep(300);
         assertThat(HANDLED).containsExactly("first:b");
-        assertThat(varde.admin().stats(SECOND).ready()).isEqualTo(1);
+        assertThat(varde.admin().stats(SecondHandler.class).ready()).isEqualTo(1);
     }
 
     @SpringBootApplication
     static class App {
 
         @Bean
-        VardeConfigurer topics() {
-            TopicOptions fast = TopicOptions.builder().concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20)).build();
-            return builder -> builder
-                .topic(FIRST, fast, task -> {
-                    HANDLED.add("first:" + task.payload());
-                    task.push(SECOND, task.identifier(), task.payload());
-                    return Decision.success();
-                })
-                .topic(SECOND, fast, task -> {
-                    HANDLED.add("second:" + task.payload());
-                    return Decision.success();
-                });
+        FirstHandler firstHandler() {
+            return new FirstHandler();
+        }
+
+        @Bean
+        SecondHandler secondHandler() {
+            return new SecondHandler();
         }
     }
 }

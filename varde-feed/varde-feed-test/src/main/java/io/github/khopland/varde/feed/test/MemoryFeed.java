@@ -20,9 +20,8 @@ import io.github.khopland.varde.feed.source.ReverseCursorSource;
  *
  * <pre>{@code
  * MemoryFeed<OrderEvent> events = MemoryFeed.of();
- * TaskEngine engine = TaskEngine.builder()
- *     .extension(Feeds.of(Feed.builder("orders", events).into(ORDER_EVENTS, e -> Creation.of(e.orderId(), e)).build()))
- *     ...;
+ * VardeFeeds feeds = VardeFeeds.of(new OrdersFeed(events)); // a FeedHandler whose source() returns events
+ * Varde varde = Varde.builder(dataSource).configure(feeds).handler(new OrderEventsHandler()).build();
  * events.append(new OrderEvent("order-1", "placed"));
  * }</pre>
  *

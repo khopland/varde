@@ -36,8 +36,9 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.InternalTopic;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.HdrHistogram.Histogram;
@@ -351,8 +352,9 @@ final class SustainedBenchmark {
 
     private static final Duration WAL_WINDOW = Duration.ofSeconds(60);
     private static final long WAL_CHUNK_BYTES = 32L << 20;
-    private static final TopicRef<byte[]> FIFO = TopicRef.of("sustained-fifo", byte[].class);
-    private static final TopicRef<byte[]> SINGULAR = TopicRef.of("sustained-singular", byte[].class);
+    private static final TypeRef<byte[]> BYTES = TypeRef.of(byte[].class);
+    private static final String FIFO = "sustained-fifo";
+    private static final String SINGULAR = "sustained-singular";
 
     static Report run(VardeBenchmark.Config cfg, Options opt) throws Exception {
         return run(cfg, opt, Bundle.open(null, opt.runId(), "sustained", opt.role().name().toLowerCase(Locale.ROOT),
@@ -622,10 +624,13 @@ final class SustainedBenchmark {
                     .nodeName(namePrefix + n)
                     .migrateSchema(false)
                     .listenNotifications(opt.listen())
-                    .topic(FIFO, TopicOptions.builder().concurrency(opt.concurrency()).batchSize(opt.batchSize()).build(),
-                        handler)
-                    .topic(SINGULAR, TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(opt.concurrency())
-                        .batchSize(opt.batchSize()).build(), singularHandler)
+                    .internalTopic(InternalTopic.of(FIFO, BYTES,
+                        TopicOptions.builder().concurrency(opt.concurrency()).batchSize(opt.batchSize()).build(),
+                        handler))
+                    .internalTopic(InternalTopic.of(SINGULAR, BYTES,
+                        TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(opt.concurrency())
+                            .batchSize(opt.batchSize()).build(),
+                        singularHandler))
                     .build();
                 node.start();
                 nodes.add(node);
@@ -776,9 +781,9 @@ final class SustainedBenchmark {
                 long seq = firstSeq + k;
                 byte[] payload = payload(filler, startEpoch + (long) (k * nanosPerTask), kind);
                 if (Math.floorMod(seq, 100) < singularPerHundred) {
-                    singularBatch.add(TaskDraft.of(SINGULAR, "s-" + Math.floorMod(seq, opt.singularKeys()), payload));
+                    singularBatch.add(TaskDraft.ofInternal(SINGULAR, BYTES, "s-" + Math.floorMod(seq, opt.singularKeys()), payload));
                 } else {
-                    fifoBatch.add(TaskDraft.of(FIFO, "f-" + seq, payload));
+                    fifoBatch.add(TaskDraft.ofInternal(FIFO, BYTES, "f-" + seq, payload));
                 }
             }
             if (!fifoBatch.isEmpty()) {
@@ -815,7 +820,7 @@ final class SustainedBenchmark {
                         long to = Math.min(opt.seedReady(), from + 1_000);
                         List<TaskDraft<byte[]>> batch = new ArrayList<>((int) (to - from));
                         for (long i = from; i < to; i++) {
-                            batch.add(TaskDraft.of(FIFO, "seed-" + i, payload));
+                            batch.add(TaskDraft.ofInternal(FIFO, BYTES, "seed-" + i, payload));
                         }
                         producer.pushAll(batch);
                     }

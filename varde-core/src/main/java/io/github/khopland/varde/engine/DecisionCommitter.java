@@ -61,7 +61,7 @@ final class DecisionCommitter<T> {
             }
             // H1: Isolate per-task commits so one fenced task or bad CommitHook never strands healthy siblings!
             VardeEngine.log.warn("Batch commit failed on topic {} ({}); retrying {} tasks individually",
-                worker.topicRef.name(), e.getMessage(), rows.size());
+                worker.topicName, e.getMessage(), rows.size());
             for (int i = 0; i < rows.size(); i++) {
                 PostgresProtocol.ClaimedRow row = rows.get(i);
                 if (engine.healthReporter.isFenced() || engine.closed.get()) {
@@ -84,7 +84,7 @@ final class DecisionCommitter<T> {
                     }
                 } catch (RuntimeException singleErr) {
                     VardeEngine.log.warn("Failed to commit task {} on topic {}: {}",
-                        row.taskId(), worker.topicRef.name(), singleErr.getMessage());
+                        row.taskId(), worker.topicName, singleErr.getMessage());
                     if (!runs.isEmpty()) {
                         emitLost(singleRow, 0, singleDecision, runs, singleDur, EngineSupport.sinceNanos(singleStart), singleErr);
                     }
@@ -146,7 +146,7 @@ final class DecisionCommitter<T> {
             int prefetchLimit = 0;
             if (claimLimit > 0
                 && engine.testLoseCommit.get() == null
-                && !engine.isTopicHeld(worker.topicRef.name())
+                && !engine.isTopicHeld(worker.topicName)
                 && !worker.isPaused()
                 && !worker.isStopping()
                 && !engine.healthReporter.isFenced()) {
@@ -240,7 +240,7 @@ final class DecisionCommitter<T> {
             && fused
             && failed.isEmpty()
             && engine.testLoseCommit.get() == null
-            && !engine.isTopicHeld(worker.topicRef.name())
+            && !engine.isTopicHeld(worker.topicName)
             && !worker.isPaused()
             && !worker.isStopping()
             && !engine.healthReporter.isFenced()) {
@@ -333,7 +333,7 @@ final class DecisionCommitter<T> {
             return prefetched(prefetchedRows, Map.of());
         } catch (VardeException e) {
             if (EngineSupport.isFencedSqlError(e)) {
-                VardeEngine.log.warn("Completion fenced on topic {} — complete_and_claim made no changes", worker.topicRef.name());
+                VardeEngine.log.warn("Completion fenced on topic {} — complete_and_claim made no changes", worker.topicName);
             }
             throw e;
         }
@@ -402,12 +402,12 @@ final class DecisionCommitter<T> {
                         int completed = engine.protocol.completeBatchWithDetail(
                             conn, engine.nodeId.get(), ids, claims, details);
                         if (completed < succeeded.size()) {
-                            throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
+                            throw new SQLException("Fenced completion on topic " + worker.topicName, PostgresProtocol.SQLSTATE_FENCED);
                         }
                     } else {
                         int completed = engine.protocol.completeBatch(conn, engine.nodeId.get(), ids, claims);
                         if (completed < succeeded.size()) {
-                            throw new SQLException("Fenced completion on topic " + worker.topicRef.name(), PostgresProtocol.SQLSTATE_FENCED);
+                            throw new SQLException("Fenced completion on topic " + worker.topicName, PostgresProtocol.SQLSTATE_FENCED);
                         }
                     }
                     java.sql.Connection hookConn = SchemaJdbc.unwrap(conn);
@@ -502,7 +502,7 @@ final class DecisionCommitter<T> {
                     for (PostgresProtocol.ClaimedRow row : rows) {
                         batchIds.add(row.taskId());
                     }
-                    if (lose.test(worker.topicRef.name(), batchIds)) {
+                    if (lose.test(worker.topicName, batchIds)) {
                         throw new SimulatedCrashRollback();
                     }
                 }

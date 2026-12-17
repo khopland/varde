@@ -12,12 +12,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -27,11 +30,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Verifies {@code TopicOptions.settingsVersion}, rolling-deploy protection against older or
- * conflicting nodes, full topic config drift detection, and non-owning {@code producerTopic(ref)}.
+ * conflicting nodes, full topic config drift detection, and non-owning {@code producerTopic(Class)}.
  */
 class TopicSettingsVersionTest {
 
-    private static final TopicRef<String> ORDERS = TopicRef.of("versioned-orders", String.class);
+    @VardeName("versioned-orders")
+    interface VersionedOrdersTopic extends TopicHandler<String> {}
+
+    private static final String ORDERS_NAME = SpecResolver.topicName(VersionedOrdersTopic.class);
 
     @Test
     void olderNodeDoesNotOverwriteHigherVersionAndReportsDegraded() throws Exception {
@@ -43,24 +49,40 @@ class TopicSettingsVersionTest {
                 .nodeName("node-v2")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.SINGULAR)
-                    .succeededRetentionDays(14)
-                    .settingsVersion(2)
-                    .pollInterval(Duration.ofMillis(50))
-                    .build(), _ -> Decision.success())
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.SINGULAR)
+                            .succeededRetentionDays(14)
+                            .settingsVersion(2)
+                            .pollInterval(Duration.ofMillis(50));
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        return Decision.success();
+                    }
+                })
                 .build();
 
             Varde v1 = Varde.builder(pool1)
                 .nodeName("node-v1")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.FIFO)
-                    .succeededRetentionDays(7)
-                    .settingsVersion(1)
-                    .pollInterval(Duration.ofMillis(50))
-                    .build(), _ -> Decision.success())
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.FIFO)
+                            .succeededRetentionDays(7)
+                            .settingsVersion(1)
+                            .pollInterval(Duration.ofMillis(50));
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        return Decision.success();
+                    }
+                })
                 .build();
 
             v2.start();
@@ -73,7 +95,7 @@ class TopicSettingsVersionTest {
                              "SELECT ordering, "
                                  + "succeeded_retention_days, settings_version "
                                  + "FROM varde.topic WHERE name = ?")) {
-                        ps.setString(1, ORDERS.name());
+                        ps.setString(1, ORDERS_NAME);
                         try (ResultSet rs = ps.executeQuery()) {
                             assertThat(rs.next()).isTrue();
                             assertThat(rs.getShort(1)).isEqualTo(Ordering.SINGULAR.code());
@@ -110,9 +132,17 @@ class TopicSettingsVersionTest {
                 .nodeName("node-v0")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.FIFO)
-                    .build(), _ -> Decision.success())
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.FIFO);
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        return Decision.success();
+                    }
+                })
                 .build();
             v0.start();
             v0.close();
@@ -123,12 +153,20 @@ class TopicSettingsVersionTest {
                 .nodeName("node-v1")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.SINGULAR)
-                    .retryPolicy(customRetry)
-                    .succeededRetentionDays(21)
-                    .settingsVersion(1)
-                    .build(), _ -> Decision.success())
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.SINGULAR)
+                            .retryPolicy(customRetry)
+                            .succeededRetentionDays(21)
+                            .settingsVersion(1);
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        return Decision.success();
+                    }
+                })
                 .build();
             v1.start();
             try {
@@ -140,7 +178,7 @@ class TopicSettingsVersionTest {
                          "SELECT ordering, retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter, "
                              + "retry_max_attempts, retry_budget_ms, succeeded_retention_days, settings_version "
                              + "FROM varde.topic WHERE name = ?")) {
-                    ps.setString(1, ORDERS.name());
+                    ps.setString(1, ORDERS_NAME);
                     try (ResultSet rs = ps.executeQuery()) {
                         assertThat(rs.next()).isTrue();
                         assertThat(rs.getShort(1)).isEqualTo(Ordering.SINGULAR.code());
@@ -170,29 +208,45 @@ class TopicSettingsVersionTest {
                 .nodeName("node-a")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.SINGULAR)
-                    .succeededRetentionDays(14)
-                    .settingsVersion(1)
-                    .build(), _ -> Decision.success())
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.SINGULAR)
+                            .succeededRetentionDays(14)
+                            .settingsVersion(1);
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        return Decision.success();
+                    }
+                })
                 .build();
 
             Varde nodeB = Varde.builder(pool2)
                 .nodeName("node-b")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.FIFO)
-                    .succeededRetentionDays(7)
-                    .settingsVersion(1)
-                    .build(), _ -> Decision.success())
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.FIFO)
+                            .succeededRetentionDays(7)
+                            .settingsVersion(1);
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        return Decision.success();
+                    }
+                })
                 .build();
 
             nodeA.start();
             try {
                 assertThatThrownBy(nodeB::start)
                     .isInstanceOf(VardeException.class)
-                    .hasMessageContaining(ORDERS.name())
+                    .hasMessageContaining(ORDERS_NAME)
                     .hasMessageContaining("settings_version 1")
                     .hasMessageContaining("ordering")
                     .hasMessageContaining("succeeded_retention_days")
@@ -205,7 +259,7 @@ class TopicSettingsVersionTest {
                 try (Connection conn = db.dataSource().getConnection();
                      PreparedStatement ps = conn.prepareStatement(
                          "SELECT ordering, succeeded_retention_days, settings_version FROM varde.topic WHERE name = ?")) {
-                    ps.setString(1, ORDERS.name());
+                    ps.setString(1, ORDERS_NAME);
                     try (ResultSet rs = ps.executeQuery()) {
                         assertThat(rs.next()).isTrue();
                         assertThat(rs.getShort(1)).isEqualTo(Ordering.SINGULAR.code());
@@ -230,7 +284,7 @@ class TopicSettingsVersionTest {
                 .nodeName("producer-first")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .producerTopic(ORDERS)
+                .producerTopic(VersionedOrdersTopic.class)
                 .build();
 
             List<String> handled = new CopyOnWriteArrayList<>();
@@ -238,19 +292,25 @@ class TopicSettingsVersionTest {
                 .nodeName("consumer")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.SINGULAR)
-                    .succeededRetentionDays(10)
-                    .pollInterval(Duration.ofMillis(20))
-                    .build(), task -> {
-                    handled.add(task.payload());
-                    return Decision.success();
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.SINGULAR)
+                            .succeededRetentionDays(10)
+                            .pollInterval(Duration.ofMillis(20));
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        handled.add(task.payload());
+                        return Decision.success();
+                    }
                 })
                 .build();
 
             producerFirst.start();
             try {
-                producerFirst.push(TaskDraft.of(ORDERS, "k-1", "from-producer"));
+                producerFirst.push(TaskDraft.of(VersionedOrdersTopic.class, "k-1", "from-producer"));
                 assertThat(producerFirst.health().status()).isEqualTo(VardeHealth.Status.UP);
                 assertThat(producerFirst.health().topicConfigDrifts()).isEmpty();
 
@@ -272,7 +332,7 @@ class TopicSettingsVersionTest {
                         .nodeName("producer-after")
                         .migrateSchema(false)
                         .listenNotifications(false)
-                        .producerTopic(ORDERS)
+                        .producerTopic(VersionedOrdersTopic.class)
                         .build();
                     producerAfter.start();
                     try {
@@ -303,12 +363,20 @@ class TopicSettingsVersionTest {
                 .nodeName("drift-node")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .topic(ORDERS, TopicOptions.builder()
-                    .ordering(Ordering.FIFO)
-                    .retryPolicy(policy)
-                    .succeededRetentionDays(7)
-                    .settingsVersion(1)
-                    .build(), _ -> Decision.success())
+                .handler(new VersionedOrdersTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.ordering(Ordering.FIFO)
+                            .retryPolicy(policy)
+                            .succeededRetentionDays(7)
+                            .settingsVersion(1);
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        return Decision.success();
+                    }
+                })
                 .build();
 
             node.start();

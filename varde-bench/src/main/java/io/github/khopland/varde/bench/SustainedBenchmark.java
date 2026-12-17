@@ -32,6 +32,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
@@ -86,7 +87,8 @@ final class SustainedBenchmark {
         int batchSize,
         Duration drainTimeout,
         double deadLetterShare,
-        boolean listen
+        boolean listen,
+        int keepSucceededDays
     ) {
         Options {
             if (duration.isNegative() || duration.isZero()) {
@@ -101,6 +103,9 @@ final class SustainedBenchmark {
             if (payloadBytes < PAYLOAD_HEADER) {
                 throw new IllegalArgumentException("payload must be at least " + PAYLOAD_HEADER + " bytes: " + payloadBytes);
             }
+            if (keepSucceededDays < 0) {
+                throw new IllegalArgumentException("--keep-succeeded-days must not be negative: " + keepSucceededDays);
+            }
             if (warmup.isNegative() || seedReady < 0) {
                 throw new IllegalArgumentException("warmup and seed-ready must not be negative");
             }
@@ -114,24 +119,26 @@ final class SustainedBenchmark {
         Options withRate(int newRate) {
             return new Options(duration, newRate, nodes, singularShare, singularKeys, retryShare, payloadBytes, warmup,
                 seedReady, role, runId, sampleInterval, statementsInterval, concurrency, batchSize, drainTimeout,
-                deadLetterShare, listen);
+                deadLetterShare, listen, keepSucceededDays);
         }
 
         static Options of(Duration duration, int rate, int nodes) {
             return new Options(duration, rate, Math.max(1, nodes), 0.3, 1_000, 0.02, 256, Duration.ZERO, 0, Role.ALL,
-                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true);
+                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true, 0);
         }
 
         /**
          * The load options from the command line: {@code --singular-share} (0.3), {@code --retry-share} (0.02, fail
-         * the first attempt and retry after 1 s), {@code --dead-letter-share} (0: fail twice, then dead-letter) and
-         * {@code --listen=false} (workers poll instead of holding a {@code LISTEN} connection).
+         * the first attempt and retry after 1 s), {@code --dead-letter-share} (0: fail twice, then dead-letter),
+         * {@code --listen=false} (workers poll instead of holding a {@code LISTEN} connection) and
+         * {@code --keep-succeeded-days} (0, Varde's default: succeeded tasks leave no {@code task_outcome} row).
          */
         static Options from(VardeBenchmark.Config cfg, Duration duration) {
             double singular = 0.3;
             double retry = 0.02;
             double deadLetter = 0;
             boolean listen = true;
+            int keepSucceededDays = 0;
             for (String arg : cfg.args()) {
                 String value = arg.substring(arg.indexOf('=') + 1).trim();
                 if (arg.startsWith("--singular-share=")) {
@@ -142,11 +149,13 @@ final class SustainedBenchmark {
                     deadLetter = Double.parseDouble(value);
                 } else if (arg.startsWith("--listen=")) {
                     listen = Boolean.parseBoolean(value);
+                } else if (arg.startsWith("--keep-succeeded-days=")) {
+                    keepSucceededDays = Integer.parseInt(value);
                 }
             }
             return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
                 cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5), 64, 16,
-                Duration.ofMinutes(10), deadLetter, listen);
+                Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays);
         }
     }
 
@@ -618,6 +627,7 @@ final class SustainedBenchmark {
             long deadLetterThreshold = retryThreshold + Math.round(opt.deadLetterShare() * 10_000);
             TaskHandler<byte[]> handler = task -> handle(task, retryThreshold, deadLetterThreshold, null);
             TaskHandler<byte[]> singularHandler = task -> handle(task, retryThreshold, deadLetterThreshold, activeKeys);
+            Retention retention = Retention.defaults().withSucceeded(Duration.ofDays(opt.keepSucceededDays()));
             List<Varde> nodes = new ArrayList<>();
             for (int n = 0; n < opt.nodes(); n++) {
                 Varde node = Varde.builder(engineDs)
@@ -625,11 +635,12 @@ final class SustainedBenchmark {
                     .migrateSchema(false)
                     .listenNotifications(opt.listen())
                     .internalTopic(InternalTopic.of(FIFO, BYTES,
-                        TopicOptions.builder().concurrency(opt.concurrency()).batchSize(opt.batchSize()).build(),
+                        TopicOptions.builder().concurrency(opt.concurrency()).batchSize(opt.batchSize())
+                            .retention(retention).build(),
                         handler))
                     .internalTopic(InternalTopic.of(SINGULAR, BYTES,
                         TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(opt.concurrency())
-                            .batchSize(opt.batchSize()).build(),
+                            .batchSize(opt.batchSize()).retention(retention).build(),
                         singularHandler))
                     .build();
                 node.start();

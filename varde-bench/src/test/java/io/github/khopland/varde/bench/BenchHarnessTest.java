@@ -128,6 +128,23 @@ class BenchHarnessTest {
     }
 
     @Test
+    void keepSucceededDaysRecordsAnOutcomePerTask(@TempDir Path tmp) throws Exception {
+        Path out = tmp.resolve("keep");
+        VardeBenchmark.main(new String[] {"--scenario=smoke", "--duration=3s", "--rate=200", "--sample-interval=1s",
+            "--keep-succeeded-days=7", "--out=" + out});
+
+        JsonNode summary = BenchJson.read(out.resolve("summary.json"));
+        assertThat(summary.get("options").get("keepSucceededDays").asInt()).isEqualTo(7);
+        long outcomes = 0;
+        for (JsonNode table : summary.get("tables")) {
+            if (table.get("table").asString().equals("task_outcome")) {
+                outcomes = table.get("inserted").asLong();
+            }
+        }
+        assertThat(outcomes).isEqualTo(summary.get("executed").asLong());
+    }
+
+    @Test
     void presetFlagsReachTheScenarios() {
         VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(new String[] {"--scenario=ramp", "--ramp-every=1m"});
         SustainedBenchmark.Ramp ramp = SustainedBenchmark.Ramp.from(cfg.args());

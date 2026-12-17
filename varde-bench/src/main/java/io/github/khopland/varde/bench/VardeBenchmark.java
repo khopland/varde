@@ -758,6 +758,7 @@ public final class VardeBenchmark {
      *   <li>{@code --sweep-keys=<n,...>} and {@code --sweep-active=<n,...>}: the cells of {@code singular-sweep}</li>
      *   <li>{@code --singular-share=<0..1>} (0.3), {@code --retry-share=<0..1>} (0.02), {@code --dead-letter-share}
      *       (0) and {@code --listen=false}: the load mix, and whether workers hold a {@code LISTEN} connection</li>
+     *   <li>{@code --keep-succeeded-days=<n>} (0): record succeeded tasks in {@code task_outcome} and keep them n days</li>
      *   <li>{@code --ramp-step=<n>}, {@code --ramp-every=<duration>} (5m) and {@code --ramp-max-p99=<ms>} (1000): step
      *       the rate up from {@code --rate} until it stops being healthy, and report the knee</li>
      *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>
@@ -766,7 +767,7 @@ public final class VardeBenchmark {
      * </ul>
      */
     private static final java.util.regex.Pattern LOAD_MIX_FLAGS =
-        java.util.regex.Pattern.compile("--(singular-share|retry-share|dead-letter-share|listen)=");
+        java.util.regex.Pattern.compile("--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days)=");
 
     static Config parseArgs(String[] rawArgs) {
         List<String> args = Scenarios.expand(Arrays.asList(rawArgs));

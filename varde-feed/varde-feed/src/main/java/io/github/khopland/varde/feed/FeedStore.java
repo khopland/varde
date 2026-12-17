@@ -338,8 +338,8 @@ final class FeedStore {
         }
     }
 
-    /** Records synthetic published entries without altering the partition's cursor or version. */
-    void recordPublished(Connection conn, String feed, String partition, int count, Instant now) throws SQLException {
+    /** Records injected entries without altering the partition's cursor or version. */
+    void recordInjected(Connection conn, String feed, String partition, int count, Instant now) throws SQLException {
         Timestamp ts = Timestamp.from(now);
         try (PreparedStatement ps = conn.prepareStatement(schema.render("""
             INSERT INTO varde.feed_partition
@@ -357,7 +357,7 @@ final class FeedStore {
             ps.setTimestamp(5, ts);
             ps.executeUpdate();
         }
-        insertHistoryRendered(conn, feed, partition, "PUBLISH", Integer.toString(count), now);
+        insertHistoryRendered(conn, feed, partition, "INJECT", Integer.toString(count), now);
     }
 
     /** Marks one partition or all partitions of {@code feed} as completed. */
@@ -999,7 +999,7 @@ final class FeedStore {
         }
     }
 
-    private static void rollbackQuietly(Connection conn, Throwable primary) {
+    static void rollbackQuietly(Connection conn, Throwable primary) {
         try {
             conn.rollback();
         } catch (SQLException suppressed) {
@@ -1007,13 +1007,13 @@ final class FeedStore {
         }
     }
 
-    private static void restoreAutoCommit(Connection conn, boolean prevAuto) throws SQLException {
+    static void restoreAutoCommit(Connection conn, boolean prevAuto) throws SQLException {
         if (!conn.isClosed()) {
             conn.setAutoCommit(prevAuto);
         }
     }
 
-    private static RuntimeException wrap(Throwable t, String message) {
+    static RuntimeException wrap(Throwable t, String message) {
         if (t instanceof RuntimeException re) {
             return re;
         }

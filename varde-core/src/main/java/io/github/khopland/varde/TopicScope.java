@@ -24,6 +24,7 @@ public final class TopicScope {
 
     private static final ScopedValue<Task<?>> CURRENT = ScopedValue.newInstance();
     private static final ScopedValue<Varde> CURRENT_OWNER = ScopedValue.newInstance();
+    private static final ScopedValue<String> STAGING_REFUSAL = ScopedValue.newInstance();
 
     private TopicScope() {}
 
@@ -135,5 +136,26 @@ public final class TopicScope {
             action.run();
             return null;
         });
+    }
+
+    /**
+     * For companion modules: runs {@code op}, which is application code, where registering a new
+     * {@link Task#onCommit(CommitHook)} on the current task would lose or repeat the work. Modules that
+     * stage through a commit hook check {@link #stagingRefusal()} and throw instead.
+     *
+     * @param refusal where this is and what to do instead, worded to follow "can't be called "
+     */
+    public static <R extends @Nullable Object, X extends Throwable> R callWithoutStaging(
+        String refusal,
+        ScopedValue.CallableOp<R, X> op
+    ) throws X {
+        Objects.requireNonNull(refusal, "refusal");
+        Objects.requireNonNull(op, "op");
+        return ScopedValue.where(STAGING_REFUSAL, refusal).call(op);
+    }
+
+    /** Why a commit hook can't be registered on the current task here, or null if it can. */
+    public static @Nullable String stagingRefusal() {
+        return STAGING_REFUSAL.isBound() ? STAGING_REFUSAL.get() : null;
     }
 }

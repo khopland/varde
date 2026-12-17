@@ -128,19 +128,19 @@ public final class FeedClient<E> {
     }
 
     /**
-     * Publishes synthetic entries into the single partition through this feed's filter,
+     * Injects synthetic entries into the single partition through this feed's filter,
      * deduplication, and handler without advancing the stored cursor.
      */
-    public int publish(List<E> entries) {
-        return feeds.publish(name, entries);
+    public int inject(List<E> entries) {
+        return feeds.inject(name, entries);
     }
 
     /**
-     * Publishes synthetic entries into {@code partition} through this feed's filter,
+     * Injects synthetic entries into {@code partition} through this feed's filter,
      * deduplication, and handler without advancing the stored cursor.
      */
-    public int publish(String partition, List<E> entries) {
-        return feeds.publish(name, partition, entries);
+    public int inject(String partition, List<E> entries) {
+        return feeds.inject(name, partition, entries);
     }
 
     /** Read-only peek from the beginning cursor of {@code partition}. */

@@ -1,5 +1,6 @@
 package io.github.khopland.varde.feed;
 
+import java.net.URI;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -85,6 +86,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
     private final FeedPoller poller;
     private final FeedPartitionKeeper keeper;
+    private final FeedLogs logs;
 
     private volatile @Nullable Varde varde;
     private volatile @Nullable DataSource wrappedDataSource;
@@ -105,9 +107,13 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             started::get, this::requireVarde, this::requireDataSource, this::requireStore, () -> this.clock);
         this.keeper = new FeedPartitionKeeper(
             this::feeds, builder.keeperInterval, () -> !closed.get() && started.get(),
-            this::requireVarde, this::requireStore, () -> this.clock);
+            this::requireVarde, this::requireStore, () -> this.clock, this::deleteOldEvents);
+        this.logs = new FeedLogs(this::isRunning, this::wakeRelay);
         for (FeedHandler<?> handler : builder.handlers) {
             register(handler);
+        }
+        for (FeedPublication<?> publication : builder.publications) {
+            register(publication);
         }
     }
 
@@ -135,7 +141,33 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
      */
     public <E> void register(FeedHandler<E> handler) {
         Objects.requireNonNull(handler, "handler");
-        String name = Feed.resolveName(handler.getClass());
+        register(Feed.resolveName(handler.getClass()), handler);
+    }
+
+    /**
+     * Registers where a {@link PublishedFeed} goes, before {@link Varde#start()}. Each of its sinks
+     * becomes a feed named {@code <published feed>-to-<sink>}, which can be paused, sought, replayed
+     * and configured like any other.
+     */
+    public <E> void register(FeedPublication<E> publication) {
+        Objects.requireNonNull(publication, "publication");
+        feedLock.lock();
+        try {
+            if (frozen.get()) {
+                throw new IllegalStateException("Cannot register published feed '" + publication.name()
+                    + "' after Varde.start(); register all feeds before starting");
+            }
+            logs.register(publication);
+            for (FeedPublication.Destination<E> destination : publication.destinations()) {
+                register(FeedPublication.relayName(publication.name(), destination.name()),
+                    new RelayHandler<>(new FeedLogSource<>(logs, publication, destination.sink()), destination));
+            }
+        } finally {
+            feedLock.unlock();
+        }
+    }
+
+    private <E> void register(String name, FeedHandler<E> handler) {
         feedLock.lock();
         try {
             if (frozen.get()) {
@@ -168,6 +200,43 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     /** Returns a typed operator client for the given {@link FeedHandler} class. */
     public <E> FeedClient<E> of(Class<? extends FeedHandler<E>> feedClass) {
         return new FeedClient<>(this, Feed.resolveName(feedClass));
+    }
+
+    /** Returns an operator client for what {@code sink} of the published {@code feed} has sent. */
+    public <E> FeedClient<FeedEvent<E>> sink(Class<? extends PublishedFeed<E>> feed, String sink) {
+        return new FeedClient<>(this, FeedPublication.relayName(FeedPublication.resolveName(feed), sink));
+    }
+
+    // -------------------------------------------------------------------------
+    // Publishing
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns an implementation of {@code feed} that appends events to it. Make it once and hand it to
+     * the code that appends, which then needs nothing else from here; the Spring Boot starter makes a
+     * bean of it. {@link Varde#start()} fails if the feed has no {@link FeedPublication}.
+     */
+    public <F extends PublishedFeed<?>> F publisher(Class<F> feed) {
+        Objects.requireNonNull(feed, "feed");
+        return logs.publisher(feed);
+    }
+
+    /** Whether a {@link FeedPublication} serves a document at {@code path}. */
+    public boolean serves(String path) {
+        return logs.serves(Objects.requireNonNull(path, "path"));
+    }
+
+    /**
+     * Answers a request for a served document. The Spring Boot starter calls this for you; with another
+     * HTTP server, call it for {@code GET} and {@code HEAD} and send what it returns.
+     *
+     * @param path        path in the application, as given to {@link FeedPublication.Builder#serve}
+     * @param address     the full address requested, with its query: the document's links are made from it
+     * @param ifNoneMatch the request's {@code If-None-Match} header, if it has one
+     * @return empty if nothing is served at {@code path}
+     */
+    public Optional<FeedResponse> serve(String path, URI address, @Nullable String ifNoneMatch) {
+        return logs.serve(Objects.requireNonNull(path, "path"), Objects.requireNonNull(address, "address"), ifNoneMatch);
     }
 
     /** Returns read-only descriptors for all registered feeds. */
@@ -246,6 +315,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 FeedStore.migrate(schemaDs);
                 migrated.set(true);
             }
+            logs.start(new FeedLogStore(schemaDs, schema));
             if (!toOpen.isEmpty()) {
                 Map<String, Boolean> startPausedMap = new LinkedHashMap<>(toOpen.size());
                 for (Feed<?> f : toOpen) {
@@ -415,15 +485,23 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         return requireStore().clearSeenKeys(feed.name(), partition);
     }
 
-    public <E> int publish(String feedName, List<E> entries) {
-        return publish(feedName, FeedSource.SINGLE, entries);
+    /**
+     * Runs synthetic entries through the filter, deduplication and handler of a feed this application
+     * reads, without moving its cursor. To publish a feed of your own, see {@link PublishedFeed#append}.
+     */
+    public <E> int inject(String feedName, List<E> entries) {
+        return inject(feedName, FeedSource.SINGLE, entries);
     }
 
     @SuppressWarnings("unchecked")
-    public <E> int publish(String feedName, String partition, List<E> entries) {
+    public <E> int inject(String feedName, String partition, List<E> entries) {
         Feed<E> feed = (Feed<E>) requireFeed(feedName);
         Feed.checkPartition(partition);
         Objects.requireNonNull(entries, "entries");
+        if (feed.isRelay()) {
+            throw new UnsupportedOperationException(
+                "Feed '" + feedName + "' sends a published feed to a sink; append to the published feed instead");
+        }
         if (entries.isEmpty()) {
             return 0;
         }
@@ -448,7 +526,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                     for (TaskDraft<?> draft : drafts) {
                         pusher.push(draft);
                     }
-                    s.recordPublished(conn, feed.name(), partition, unseen.size(), now);
+                    s.recordInjected(conn, feed.name(), partition, unseen.size(), now);
                 }
                 conn.commit();
                 pusher.afterCommit();
@@ -465,14 +543,14 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
                 if (t instanceof Error err) {
                     throw err;
                 }
-                throw new VardeException("Failed to publish synthetic entries to " + feed.name() + "/" + partition, t);
+                throw new VardeException("Failed to inject synthetic entries to " + feed.name() + "/" + partition, t);
             } finally {
                 if (!conn.isClosed()) {
                     conn.setAutoCommit(prevAuto);
                 }
             }
         } catch (SQLException e) {
-            throw new VardeException("Failed to publish synthetic entries to " + feed.name() + "/" + partition, e);
+            throw new VardeException("Failed to inject synthetic entries to " + feed.name() + "/" + partition, e);
         }
     }
 
@@ -600,6 +678,10 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         Objects.requireNonNull(fromCursor, "fromCursor");
         Objects.requireNonNull(toCursor, "toCursor");
         FeedCursors.validateReplayBounds(feed, partition, fromCursor, toCursor);
+        if (feed.isRelay() && Long.parseLong(fromCursor) < Long.parseLong(FeedCursors.encodeBeginning(feed, partition))) {
+            throw new IllegalArgumentException("Events after " + fromCursor + " were deleted by the published feed's retention;"
+                + " the oldest cursor left is " + FeedCursors.encodeBeginning(feed, partition));
+        }
         String id = UUID.randomUUID().toString();
         requireStore().createReplay(id, feed.name(), partition, fromCursor, toCursor, clock.instant());
         requireVarde().push(TaskDraft.builderInternal(
@@ -715,6 +797,18 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         if (woke == 0) {
             engine.push(TaskDraft.builderInternal(feed.topicName(), FeedPoller.STRING_TYPE, partition).coalesce().build());
         }
+    }
+
+    private void deleteOldEvents() {
+        logs.deleteOldEvents();
+    }
+
+    /** Polls a sink's feed now, unless it is paused or backing off after a failure. */
+    private void wakeRelay(String feedName) {
+        Feed<?> feed = requireFeed(feedName);
+        requireStore().findPartition(feedName, FeedSource.SINGLE)
+            .filter(row -> !row.paused() && !row.completed() && row.failingSince() == null)
+            .ifPresent(_row -> wakePartition(feed, FeedSource.SINGLE));
     }
 
     private void openSource(Feed<?> feed) {
@@ -867,6 +961,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             varde = context.varde();
             wrappedDataSource = context.dataSource();
             clock = context.clock();
+            logs.attach(context.codecs(), context.transactionBinding(), clock);
             if (autoStart) {
                 VardeFeeds.this.start();
             }
@@ -880,6 +975,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
     public static final class Builder {
         private final List<FeedHandler<?>> handlers = new ArrayList<>();
+        private final List<FeedPublication<?>> publications = new ArrayList<>();
         private FeedOptions defaultFeedOptions = FeedOptions.defaults();
         private final Map<String, List<Consumer<FeedOptions.Builder>>> feedOverrides = new LinkedHashMap<>();
         private Duration keeperInterval = DEFAULT_KEEPER_INTERVAL;
@@ -898,6 +994,19 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             for (FeedHandler<?> h : Objects.requireNonNull(handlers, "handlers")) {
                 handler(h);
             }
+            return this;
+        }
+
+        /** Publishes {@code feed} as {@code configure} says; see {@link FeedPublication}. */
+        public <E> Builder publish(
+            Class<? extends PublishedFeed<E>> feed,
+            Consumer<FeedPublication.Builder<E>> configure
+        ) {
+            return publish(FeedPublication.of(feed, configure));
+        }
+
+        public Builder publish(FeedPublication<?> publication) {
+            publications.add(Objects.requireNonNull(publication, "publication"));
             return this;
         }
 

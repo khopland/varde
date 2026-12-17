@@ -15,7 +15,7 @@ schema; the release's section says what changed and what to do about it.
   `flows.start(OrderWorkflow.class, key, input)`, `feeds.of(ReleasesFeed.class)`. Payload types are still checked at
   compile time. Signals and published state are plain classes (`flow.await(Approval.class)`,
   `flow.publish(new Stage("DONE"))`). Removed: `TopicRef`, `WorkflowRef`, `SignalRef`, `StateKey`,
-  `Varde.TopicRegistration`, `WorkflowRegistration`, `FeedSink`, `EntryWriter`, `PageWriter`, `Routing`.
+  `Varde.TopicRegistration`, `WorkflowRegistration`, the old `FeedSink`, `EntryWriter`, `PageWriter`, `Routing`.
 - **Breaking:** names come from the class (`OrderFulfillmentHandler` is `order-fulfillment`) or from `@VardeName`. When
   migrating, set `@VardeName` to the old ref's name so queued tasks and open runs are still found.
 - **Breaking:** topics, feeds and workflows are registered before `Varde.start()`, which then freezes them. Removed:
@@ -109,8 +109,15 @@ schema; the release's section says what changed and what to do about it.
   `SchemaMigrator.LIQUIBASE_CHANGELOG`, `SchemaMigrator.scriptNames()`, and
   `io/github/khopland/varde/db/liquibase/varde-changelog.xml`).
 - `varde-feed`: `FeedDirection` reads a feed forward, forward once, backward, or backward and then forward. Also new:
-  `stopWhen`, `dedupKey` across pages, `complete`, `resetAndRestart`, `publish`, read-only peeking, sources with
+  `stopWhen`, `dedupKey` across pages, `complete`, `resetAndRestart`, `inject`, read-only peeking, sources with
   dynamic partitions (`PartitionedSource`), and opt-in `VardeFeedAdminController` endpoints in the starter.
+- `varde-feed`: published feeds. Declare `interface OrderEvents extends PublishedFeed<OrderEvent>`, take it in a handler
+  and call `orderEvents.append(key, event)`. Varde implements the interface: a bean with the starter, or
+  `feeds.publisher(OrderEvents.class)`. The event commits with the task or transaction it is appended in (`on(conn)` in
+  a workflow's `transact`, `from(task)` in a batch handler). A `FeedPublication` says where the events go: pushed to a
+  `FeedSink` (`KafkaSink` in `varde-feed-kafka`) with its own position and retries, or served through a `FeedFormat`
+  (`AtomFormat` and `JsonFeedFormat` in `varde-feed-web`). The starter registers `FeedPublication` beans and adds the
+  endpoints.
 - `varde-ui`: a new React dashboard with task lineage, workflow and feed views.
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived

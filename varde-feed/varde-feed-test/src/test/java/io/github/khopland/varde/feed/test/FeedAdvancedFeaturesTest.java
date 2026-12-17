@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * End-to-end tests for persistent cross-page deduplication, backward and one-shot reading,
- * {@code stopWhen}, manual completion, synthetic {@code publish}, {@code startPaused}, pause
+ * {@code stopWhen}, manual completion, synthetic {@code inject}, {@code startPaused}, pause
  * metadata, and read-only peeking.
  */
 final class FeedAdvancedFeaturesTest {
@@ -199,12 +199,12 @@ final class FeedAdvancedFeaturesTest {
     }
 
     @Test
-    void syntheticPublishAppliesFilterAndMutualDeduplicationWithoutMovingCursor() {
+    void injectAppliesFilterAndMutualDeduplicationWithoutMovingCursor() {
         pubSource.append(List.of(new Entry("k1", 1), new Entry("k2", 2)));
         String cursorBefore = feeds.status("pub").getFirst().cursor();
 
-        // Synthetic publish: k1 emitted, skip-1 filtered, k1 dup skipped
-        int emitted = feeds.publish("pub", List.of(
+        // Inject: k1 emitted, skip-1 filtered, k1 dup skipped
+        int emitted = feeds.inject("pub", List.of(
             new Entry("k1", 100),
             new Entry("skip-1", 101),
             new Entry("k1", 102)
@@ -215,7 +215,7 @@ final class FeedAdvancedFeaturesTest {
         ext.tester().drainOnly(PubOutHandler.class);
         assertThat(pubOut).containsExactly("k1#100");
 
-        // Live poll now reads k1 and k2 from source; k1 is suppressed because publish already claimed it!
+        // Live poll now reads k1 and k2 from source; k1 is suppressed because inject already claimed it!
         pollFeedOnce("pub");
         ext.tester().drainOnly(PubOutHandler.class);
         assertThat(pubOut).containsExactly("k1#100", "k2#2");

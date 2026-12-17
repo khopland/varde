@@ -394,7 +394,8 @@ final class FlowContext implements Flow, StepRunner {
         }
         try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<@Nullable Object> future = exec.submit(() ->
-                ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> body.run(key)));
+                ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(
+                    () -> FlowScope.<@Nullable Object, Exception>callWithoutStaging(() -> body.run(key))));
             try {
                 return future.get(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
             } catch (java.util.concurrent.TimeoutException e) {
@@ -1719,10 +1720,10 @@ final class FlowContext implements Flow, StepRunner {
             }
             long started = System.nanoTime();
             String key = runId + ":" + activation.generation() + ":" + COMP_BRANCH + ":" + compSeq;
-            ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> {
+            ScopedValue.where(FlowScope.IDEMPOTENCY_KEY, key).call(() -> FlowScope.callWithoutStaging(() -> {
                 comp.action().run();
                 return null;
-            });
+            }));
             recordOnBranch(COMP_BRANCH, compSeq, EventKind.COMPENSATION, comp.name(),
                 CheckpointValues.voidResult(), elapsedMs(started));
         }
@@ -1750,7 +1751,7 @@ final class FlowContext implements Flow, StepRunner {
         FlowContext sub = new FlowContext(def, rt, hooks, task, runId, activation, subPath, allJournals,
             replayOnly, compensations);
         try {
-            T val = ScopedValue.where(FlowScope.CURRENT_FLOW, (Flow) sub).call(() -> branch.apply(sub));
+            T val = FlowScope.callInFlow(sub, () -> branch.apply(sub));
             if (sub.abort() != null) {
                 return new BranchOutcome<>(null, sub.abort());
             }

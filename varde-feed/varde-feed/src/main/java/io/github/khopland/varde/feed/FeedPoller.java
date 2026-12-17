@@ -172,6 +172,7 @@ final class FeedPoller {
         // Fast in-memory filtering before any deduplication, TaskDraft creation, or DB writes
         List<E> accepted = feed.applyFilter(rawEntries);
         final long expectedVersion = row.version();
+        feed.sendIfRelay(accepted);
 
         Varde engine = vardeSupplier.get();
         DataSource ds = dataSourceSupplier.get();

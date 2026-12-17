@@ -81,3 +81,37 @@ CREATE TABLE IF NOT EXISTS varde.feed_history (
 
 CREATE INDEX IF NOT EXISTS feed_history_feed_time_idx
     ON varde.feed_history (feed_name, occurred_at DESC, id DESC);
+
+-- One row per published feed: how far its log has been numbered and deleted. Numbering and deleting
+-- lock this row for a moment; appending never touches it, so appends don't wait for each other.
+CREATE TABLE IF NOT EXISTS varde.feed_log (
+    log_name           text PRIMARY KEY,
+    last_position      bigint NOT NULL DEFAULT 0,
+    trimmed_position   bigint NOT NULL DEFAULT 0, -- events up to here were deleted by retention
+    last_published_at  timestamptz NOT NULL,
+    created_at         timestamptz NOT NULL
+);
+
+-- Events appended to published feeds. An event commits without a position; the first reader after
+-- that gives it the next one. Positions and published_at therefore grow in the order events became
+-- visible, and a reader that has passed a position can't miss an event that commits later.
+CREATE TABLE IF NOT EXISTS varde.feed_log_event (
+    seq            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    log_name       text NOT NULL,
+    log_position   bigint,
+    event_id       uuid NOT NULL,
+    event_key      text,
+    content_type   text NOT NULL,
+    payload        bytea NOT NULL,
+    appended_at    timestamptz NOT NULL,
+    published_at   timestamptz
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS feed_log_event_position_idx
+    ON varde.feed_log_event (log_name, log_position) WHERE log_position IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS feed_log_event_unnumbered_idx
+    ON varde.feed_log_event (log_name, seq) WHERE log_position IS NULL;
+
+CREATE INDEX IF NOT EXISTS feed_log_event_published_idx
+    ON varde.feed_log_event (log_name, published_at) WHERE log_position IS NOT NULL;

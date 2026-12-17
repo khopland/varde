@@ -273,7 +273,7 @@ The wrappers decide tasks so that nothing written back to Postgres can carry per
 polling, fast in-memory `accept(entry)` filtering, persistent cross-page `dedupKey(entry)` deduplication, atomic direct
 DB writes (`ctx.connection()`) and task dispatching (`ctx.push(...)` / `ctx.draft(...)`) inside `onEntry` / `onPage`,
 pause/resume with reason/actor metadata, start-paused creation, cursor seeks, read-only peeking (`peekBeginning`,
-`peekAt`, `peekBackward`, `peekCurrent`), synthetic `publish(...)`, and bounded range replays. Cursor-backed feeds
+`peekAt`, `peekBackward`, `peekCurrent`), `inject(...)` for made-up entries, and bounded range replays. Cursor-backed feeds
 support `FeedDirection.FORWARD`, `FORWARD_ONCE`, `BACKWARD`, and `BACKWARD_THEN_FORWARD` (via `ReverseCursorSource`),
 plus `stopWhen(entry)` and manual `complete(...)` / `resetAndRestart(...)`:
 
@@ -308,6 +308,95 @@ Sources implement `CursorSource` (seekable/replayable), `AckSource` (broker ack 
 poison deliveries by default with operator `skipFailing(...)`), or `LiveSource`. Add the source module you need:
 `varde-feed-web` (Atom, RSS, JSON Feed, JSON-Seq, NDJSON, SSE, HTTP API), `varde-feed-kafka`, `varde-feed-rabbitmq`,
 `varde-feed-sqs`, or `SqlFeeds` in `varde-feed` itself; use `varde-feed-test` for in-memory sources and TCKs.
+
+### Publishing a feed
+
+A published feed goes the other way: your code appends events, and configuration decides where they go. The code that
+appends takes only the feed's interface, so you can add Kafka, Atom or JSON Feed later without touching it:
+
+```java
+public interface OrderEvents extends PublishedFeed<OrderEvent> {}
+
+@Component
+public class PayOrderHandler implements TopicHandler<PayOrder> {
+    private final OrderEvents orderEvents; // Varde implements it
+
+    public PayOrderHandler(OrderEvents orderEvents) {
+        this.orderEvents = orderEvents;
+    }
+
+    @Override
+    public Decision handle(Task<PayOrder> task) {
+        orderEvents.append(task.identifier(), new OrderEvent(task.identifier(), "PAID"));
+        return Decision.success();
+    }
+}
+
+// Where the events go, in one place:
+@Bean
+FeedPublication<OrderEvent> orderEventsPublication() {
+    return FeedPublication.of(OrderEvents.class, out -> out
+        .to("kafka", KafkaSink.topic("orders", "kafka:9092"))                // varde-feed-kafka
+        .serve("/feeds/orders.atom", AtomFormat.of("Orders", this::toItem))  // varde-feed-web
+        .serve("/feeds/orders.json", JsonFeedFormat.of("Orders", this::toItem))
+        .retention(Duration.ofDays(30)));                                    // default 7 days
+}
+
+private void toItem(FeedEvent<OrderEvent> event, FeedItem.Builder item) {
+    item.title("Order " + event.key() + " is " + event.value().status());
+}
+```
+
+With Spring Boot, every `PublishedFeed` interface in your application's packages becomes a bean. For one outside them,
+or in plain Java, get it from `VardeFeeds`:
+
+```java
+VardeFeeds feeds = VardeFeeds.builder()
+    .publish(OrderEvents.class, out -> out.to("kafka", KafkaSink.topic("orders", "kafka:9092")))
+    .build();
+Varde varde = Varde.builder(dataSource)
+    .configure(feeds)
+    .handler(new PayOrderHandler(feeds.publisher(OrderEvents.class)))
+    .build();
+```
+
+`Varde.start()` fails if you append to a feed that has no `FeedPublication`. The interface may have default methods,
+such as `paid(Order order)`, that call `append`. In a unit test, pass a lambda: `new PayOrderHandler((key, event) ->
+events.add(event))`.
+
+**Appending.** The event is stored in Postgres with the work it belongs to, and is gone if that work is rolled back:
+
+| Where | Call | The event commits with |
+|---|---|---|
+| Task handler | `orderEvents.append(...)` | the task's success; a failed attempt appends nothing |
+| Batch handler, or a thread the handler started | `orderEvents.from(task).append(...)` | that task |
+| Workflow | `flow.transactVoid("paid", conn -> orderEvents.on(conn).append(...))` | the step, exactly once across replays |
+| `FeedHandler` | `orderEvents.on(ctx.connection()).append(...)` | the page and its cursor |
+| `@Transactional` method | `orderEvents.append(...)` | the Spring transaction |
+| Your own JDBC transaction | `orderEvents.on(conn).append(...)` | that transaction |
+| Anywhere else | `orderEvents.append(...)` | nothing: stored at once |
+
+A bare `append(...)` throws in workflow code and in a `FeedHandler`, where the event would be repeated or lost. It can't
+tell when a handler calls it from an executor or a thread of its own: there it stores the event at once, so use
+`from(task)`.
+
+**Sinks.** `to(name, sink)` pushes every event to another system, in order, usually within a fraction of a second. Each
+sink is a feed of its own named `<feed>-to-<name>` (`order-events-to-kafka`), so it has a saved position, retries with
+backoff, metrics, pause, seek and replay (`feeds.sink(OrderEvents.class, "kafka")`), and settings under
+`varde.feed.feeds.order-events-to-kafka.*`. One that is down holds back neither your code nor the other sinks. Delivery
+is at least once; `FeedEvent.id()` (the `varde-event-id` header in Kafka) stays the same when an event is sent again. A
+new sink starts with the oldest event kept, or with `StartAt.LATEST` at the next one. For another system, implement
+`FeedSink`; it is one method, `send(List<FeedEvent<E>>)`.
+
+**Served documents.** `serve(path, format)` serves the newest events, with links to older ones and `ETag` support. The
+Spring Boot starter adds the endpoints to a servlet web application. They are public unless your security configuration
+says otherwise. Without Spring, call `feeds.serve(path, address, ifNoneMatch)` from your web framework and write out the
+response it returns. For another format, implement `FeedFormat`.
+
+**Order and retention.** Events get their position when they are committed, so every sink and document sees the same
+order, and an event from a slow transaction comes late rather than being missed. Events are deleted when the retention
+is over, even if a sink has not sent them. That sink then stops with an error instead of skipping them;
+`resetToBeginning` lets it go on with the oldest event left.
 
 ## Durable Workflows (`varde-flow`)
 
@@ -632,8 +721,8 @@ Recurring schedules also fire on real time, so a schedule with a very short inte
 | `varde.recurring.prune-unregistered` | `false` | Delete DB schedules not present as Spring `RecurringSchedule` beans |
 | `varde.feed.enabled` | `true` | Auto-configure `VardeFeeds` (plus Micrometer feed gauges & Actuator health) when `varde-feed` is on classpath |
 | `varde.feed.auto-start` | `true` | Automatically start feed polling on `Varde.start()` (set `false` to start manually via `VardeFeeds.start()`) |
-| `varde.feed.migrate-schema` | inherits `varde.migrate-schema` | Auto-migrate `varde.feed`, `varde.feed_partition`, `varde.feed_replay`, and `varde.feed_history` |
-| `varde.feed.keeper-interval` | `1m` | How often to seed poll tasks for newly discovered partitions |
+| `varde.feed.migrate-schema` | inherits `varde.migrate-schema` | Auto-migrate the `varde.feed*` tables |
+| `varde.feed.keeper-interval` | `1m` | How often to seed poll tasks for newly discovered partitions and delete published events past their retention |
 | `varde.ui.enabled` | `false` | Enable JDK 25 virtual-thread admin UI server (`varde-ui`) |
 | `varde.ui.host` / `varde.ui.port` | `127.0.0.1` / `8085` | Bind host & port (non-loopback requires `bearer-token` or custom authorizer) |
 | `varde.ui.bearer-token` | unset | Constant-time Bearer token enforced on all `/api/*` reads and writes |
@@ -682,7 +771,7 @@ changes. Behind PgBouncer in transaction mode, server-side prepared statements n
 - `varde-junit` — Zero-config embedded Postgres JUnit 6 extension (`VardeExtension`, or `VardeExtension.withDataSource(...)` for an existing database) with a pre-migrated template DB and movable DB clock; `VardeTester` (`ext.tester()`) for `drain` across delays and backoffs, `claimOnly` / `drainOnly` one pipeline hop at a time, `deliverTwice` idempotency checks, and assertions on pushed tasks, `advanceClock`, and `reset()`; `@VardeTest` for Spring Boot tests (provided by the starter, active when `varde-junit` is on the test classpath); and `TestTask` for testing handlers and pipeline steps without a database.
 - `varde-crypto` — Envelope-level AES-256-GCM encryption (KEK-wrapped DEKs, hashed subject IDs, payload + headers + raw identifier), per-subject shreddable HMAC-SHA256 identifier tokenization, error PII scrubbing, GDPR crypto-shredding, and decrypting wrappers for single-task and batch handlers.
 - `varde-recurring` — SQL-native cron (Vixie OR + DST-aware) & fixed-rate schedules backed by `varde.schedule` and `FOR UPDATE SKIP LOCKED` with per-row savepoint isolation.
-- `varde-feed` — Durable feed reading (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, `FeedHandler` beans with fast in-memory `accept(...)`, atomic DB writes and task pushes through `FeedContext` in `onEntry` / `onPage`, Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, and TCK test doubles.
+- `varde-feed` — Durable feed reading and publishing (`varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-feed-rabbitmq`, `varde-feed-sqs`, `varde-feed-test` under `varde-feed-parent`): `CursorSource` / `AckSource` / `LiveSource` SPI, `FeedHandler` beans with fast in-memory `accept(...)`, atomic DB writes and task pushes through `FeedContext` in `onEntry` / `onPage`, Atom/RSS/JSON Feed/JSON-Seq/NDJSON/SSE/HTTP-API/JDBC/Kafka/RabbitMQ/SQS sources, `PublishedFeed` with `KafkaSink`, `AtomFormat` and `JsonFeedFormat`, and TCK test doubles.
 - `varde-flow` — Durable workflows: `WorkflowHandler` classes replayed from a fenced journal, with steps, `flow.use(service)` proxies, sagas/compensations, child workflows, parallel branches, exactly-once `transact`, durable timers, signals and composite waits, deterministic time and randomness, live state, business-key uniqueness and `FlowTester`.
 - `varde-resilience` — Ready-made `TopicExtension`s: `RateLimit`, a token bucket in front of the claim, per node or split across the live nodes; and `CircuitBreaker`, which stops claiming while a dependency keeps failing.
 - `varde-ui` — Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard (strict CSP, Host/Origin/CSRF checks; queued tasks, dead letters, outcomes, search, nodes, and every `VardeAdmin` action above).

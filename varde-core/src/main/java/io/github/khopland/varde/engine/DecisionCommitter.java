@@ -25,6 +25,9 @@ import org.jspecify.annotations.Nullable;
 
 final class DecisionCommitter<T> {
 
+    private static final String IN_COMMIT_HOOK = "inside a task.onCommit hook, where hooks added now never run: "
+        + "write on the connection the hook is given";
+
     final TopicWorker<T> worker;
     final VardeEngine engine;
 
@@ -443,7 +446,10 @@ final class DecisionCommitter<T> {
                     java.sql.Connection hookConn = SchemaJdbc.unwrap(conn);
                     for (ActiveTaskHandle<T> h : succeededHandles) {
                         for (CommitHook hook : h.commitHooks()) {
-                            TopicScope.run(engine, h, () -> hook.onCommit(hookConn));
+                            TopicScope.run(engine, h, () -> TopicScope.callWithoutStaging(IN_COMMIT_HOOK, () -> {
+                                hook.onCommit(hookConn);
+                                return null;
+                            }));
                         }
                     }
                     for (CommitHook hook : contextHooks) {

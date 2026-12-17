@@ -67,58 +67,23 @@ final class TaskClaimer {
 
     static final int SHARD_LEASE_SECONDS = 15;
     private static final long SHARD_RENEW_INTERVAL_NANOS = 5_000_000_000L;
+    private static final int MAX_STEAL_ATTEMPTS = 3;
 
-    static String singularOwnedClaimSql() {
-        return """
-            WITH ts AS (
-                SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
-            ),
-            ctx AS (
-                SELECT
-                    t.ordering,
-                    (t.succeeded_retention_days > 0) AS record_succeeded,
-                    (t.paused_at IS NULL AND EXISTS (
-                        SELECT 1 FROM varde.node n
-                        WHERE n.id = ?
-                          AND n.stopped_at IS NULL
-                          AND n.expires_at > (SELECT ts.wall_now FROM ts)
-                    )) AS can_claim
-                FROM varde.topic t
-                WHERE t.id = ?
-            ),
-            owned AS MATERIALIZED (
-                SELECT ss.lane_shard
-                FROM unnest(?::smallint[]) AS u(shard)
-                JOIN varde.singular_shard ss
-                  ON ss.topic_id = ? AND ss.lane_shard = u.shard
-                WHERE ss.node_id = ?
-                  AND ss.lease_until > (SELECT ts.wall_now FROM ts)
-                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false)
-                ORDER BY ss.lane_shard ASC
-                FOR SHARE OF ss
-            ),
-            active_idents AS MATERIALIZED (
-                SELECT a.identifier
-                FROM varde.run_queue a
-                WHERE a.topic_id = ?
-                  AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o))
-                  AND a.state = 1
-                  AND a.lane_shard IS NOT NULL
-            ),
-            has_waiting AS (
-                SELECT EXISTS (
-                    SELECT 1 FROM varde.run_queue r
-                    WHERE r.topic_id = ?
-                      AND r.state = 2
-                      AND r.claims > 0
-                      AND r.lane_shard IS NOT NULL
-                ) AS any_waiting
-            ),
+    /**
+     * The end of both 1-RTT SINGULAR statements: from the {@code owned}, {@code active_idents} and
+     * {@code has_waiting} CTEs to {@code claimed}. Parameters: topic, topic, candidates per shard, limit, node.
+     *
+     * <p>Candidates are locked and updated by {@code ctid}, which costs one buffer per row. A row that another
+     * transaction updated after this statement's snapshot (a COALESCE push, say) has a newer {@code ctid} that
+     * the snapshot cannot see, so whatever that leaves out is found again by primary key. Neither of the
+     * {@code _moved} steps reads the table when no row moved.
+     */
+    static final String SINGULAR_OWNED_PICK_AND_CLAIM = """
             shard_candidates AS MATERIALIZED (
-                SELECT sc.ctid AS tid, sc.task_id, sc.identifier, sc.priority
+                SELECT sc.tid, sc.task_id, sc.identifier, sc.priority
                 FROM owned o
                 CROSS JOIN LATERAL (
-                    SELECT q.ctid, q.task_id, q.identifier, q.priority
+                    SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority
                     FROM varde.run_queue q
                     WHERE q.topic_id = ?
                       AND q.lane_shard = o.lane_shard
@@ -144,28 +109,111 @@ final class TaskClaimer {
                     LIMIT ?
                 ) sc
             ),
-            picked AS (
-                SELECT q.ctid AS tid
-                FROM (
-                    SELECT DISTINCT ON (sc.identifier) sc.tid, sc.priority, sc.task_id
-                    FROM shard_candidates sc
-                    ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC
-                ) heads
-                JOIN varde.run_queue q ON q.ctid = heads.tid
+            heads AS MATERIALIZED (
+                SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority
+                FROM shard_candidates sc
+                ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC
+            ),
+            claimer AS (
+                SELECT ?::int AS max_rows, ?::bigint AS node_id
+            ),
+            picked AS MATERIALIZED (
+                SELECT q.ctid AS tid, q.task_id
+                FROM heads h
+                JOIN varde.run_queue q ON q.ctid = h.tid
                 WHERE q.state = 0
-                ORDER BY heads.priority DESC, heads.task_id ASC
-                LIMIT ?
+                ORDER BY h.priority DESC, h.task_id ASC
+                LIMIT (SELECT cr.max_rows FROM claimer cr)
                 FOR UPDATE OF q SKIP LOCKED
             ),
-            claimed AS (
+            picked_moved AS MATERIALIZED (
+                SELECT q.task_id
+                FROM heads h
+                JOIN varde.run_queue q ON q.task_id = h.task_id
+                WHERE q.state = 0
+                  AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p))
+                ORDER BY h.priority DESC, h.task_id ASC
+                LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked)
+                FOR UPDATE OF q SKIP LOCKED
+            ),
+            claimed_in_place AS (
                 UPDATE varde.run_queue q
                 SET state   = 1,
-                    node_id = ?,
+                    node_id = (SELECT cr.node_id FROM claimer cr),
                     claims  = q.claims + 1
                 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p))
                 RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
                           q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+            ),
+            claimed_moved AS (
+                UPDATE varde.run_queue q
+                SET state   = 1,
+                    node_id = (SELECT cr.node_id FROM claimer cr),
+                    claims  = q.claims + 1
+                WHERE q.task_id = ANY (ARRAY(
+                    SELECT p.task_id FROM picked p
+                    WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp))
+                    UNION ALL
+                    SELECT pm.task_id FROM picked_moved pm
+                ))
+                RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
+                          q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+            ),
+            claimed AS (
+                SELECT * FROM claimed_in_place
+                UNION ALL
+                SELECT * FROM claimed_moved
             )
+            """;
+
+    static String singularOwnedClaimSql() {
+        return """
+            WITH ts AS (
+                SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
+            ),
+            ctx AS (
+                SELECT
+                    t.ordering,
+                    (t.succeeded_retention_days > 0) AS record_succeeded,
+                    (t.paused_at IS NULL AND EXISTS (
+                        SELECT 1 FROM varde.node n
+                        WHERE n.id = ?
+                          AND n.stopped_at IS NULL
+                          AND n.expires_at > (SELECT ts.wall_now FROM ts)
+                    )) AS can_claim
+                FROM varde.topic t
+                WHERE t.id = ?
+            ),
+            owned AS MATERIALIZED (
+                SELECT ss.lane_shard
+                FROM unnest(?::smallint[], ?::bigint[]) AS u(shard, epoch)
+                JOIN varde.singular_shard ss
+                  ON ss.topic_id = ? AND ss.lane_shard = u.shard
+                WHERE ss.node_id = ?
+                  AND ss.epoch = u.epoch
+                  AND ss.lease_until > (SELECT ts.wall_now FROM ts)
+                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false)
+                ORDER BY ss.lane_shard ASC
+                FOR SHARE OF ss
+            ),
+            active_idents AS MATERIALIZED (
+                SELECT a.identifier
+                FROM varde.run_queue a
+                WHERE a.topic_id = ?
+                  AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o))
+                  AND a.state = 1
+                  AND a.lane_shard IS NOT NULL
+            ),
+            has_waiting AS (
+                SELECT EXISTS (
+                    SELECT 1 FROM varde.run_queue r
+                    WHERE r.topic_id = ?
+                      AND r.state = 2
+                      AND r.claims > 0
+                      AND r.lane_shard IS NOT NULL
+                ) AS any_waiting
+            ),
+            """ + SINGULAR_OWNED_PICK_AND_CLAIM + """
             SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
                    c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id,
                    0::bigint AS owned_mask, false AS can_claim,
@@ -233,7 +281,7 @@ final class TaskClaimer {
                 ORDER BY sc.identifier, sc.ord ASC, sc.priority DESC, sc.task_id ASC
             ),
             picked AS (
-                SELECT q.ctid AS tid
+                SELECT q.task_id
                 FROM heads h
                 JOIN varde.run_queue q ON q.task_id = h.task_id
                 WHERE q.state = 0
@@ -247,7 +295,7 @@ final class TaskClaimer {
                 SET state   = 1,
                     node_id = ?,
                     claims  = q.claims + 1
-                WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p))
+                WHERE q.task_id = ANY (ARRAY(SELECT p.task_id FROM picked p))
                 RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures,
                           q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
             )
@@ -271,14 +319,30 @@ final class TaskClaimer {
 
     private record ShardKey(short topicId, long nodeId) {}
 
+    @SuppressWarnings("ArrayRecordComponent")
+    record ShardCheckout(long mask, Short[] shards, Long[] epochs) {
+        static final ShardCheckout EMPTY = new ShardCheckout(0L, new Short[0], new Long[0]);
+
+        boolean isEmpty() {
+            return mask == 0L;
+        }
+    }
+
     /**
-     * Tracks leased shards and currently in-flight shards for one {@code (topicId, nodeId)} pair.
-     * {@code busyMask} guarantees at most one statement on this node operates on a given shard at a time,
-     * while {@code varde.singular_shard} row locks ({@code FOR SHARE} vs {@code FOR UPDATE}) serialize
-     * across nodes under {@code READ COMMITTED}.
+     * Tracks leased shards, their epochs, and currently in-flight shards for one {@code (topicId, nodeId)} pair.
+     * {@code busyMask} guarantees at most one 1-RTT statement on this node operates on a given shard at a time,
+     * while {@code varde.singular_shard} row locks ({@code FOR SHARE} vs {@code FOR UPDATE}) plus monotonic
+     * {@code epoch} fencing serialize against cross-node steals and explicit-tx claims under
+     * {@code READ COMMITTED}.
+     *
+     * <p>An epoch in {@code ownedMask} is trusted: no statement of this node can still be running on the shard
+     * except the one that has it checked out. Renewing a trusted lease keeps its epoch. A lease is evicted when
+     * its statement failed (the server may still execute it) or found another epoch or owner, and re-acquiring
+     * it always bumps the epoch.
      */
     static final class ShardLeases {
         final ReentrantLock renewLock = new ReentrantLock();
+        private final long[] epochs = new long[64];
         private long ownedMask;
         private long busyMask;
         private long renewAtNanos;
@@ -293,16 +357,40 @@ final class TaskClaimer {
             return ownedMask == 0L || offsetMicros != lastOffsetMicros || System.nanoTime() - renewAtNanos >= 0L;
         }
 
-        synchronized void updateOwned(long newOwnedMask, long offsetMicros) {
-            this.ownedMask = newOwnedMask;
-            this.lastOffsetMicros = offsetMicros;
-            this.renewAtNanos = System.nanoTime() + SHARD_RENEW_INTERVAL_NANOS;
+        /** The trusted epoch per shard, {@code -1} for shards this node does not trust. */
+        synchronized Long[] trustedEpochs() {
+            Long[] out = new Long[64];
+            for (int s = 0; s < 64; s++) {
+                out[s] = (ownedMask & (1L << s)) != 0L ? epochs[s] : -1L;
+            }
+            return out;
         }
 
-        synchronized long tryCheckoutShards(int maxCount) {
+        synchronized long updateOwned(Short[] shards, Long[] newEpochs, long offsetMicros) {
+            long newOwned = 0L;
+            boolean evictedMeanwhile = false;
+            int len = Math.min(shards.length, newEpochs.length);
+            for (int i = 0; i < len; i++) {
+                int s = shards[i] & 63;
+                long bit = 1L << s;
+                if ((ownedMask & bit) == 0L && epochs[s] == newEpochs[i]) {
+                    // Evicted while the renewal ran, which kept the epoch of the lost statement
+                    evictedMeanwhile = true;
+                    continue;
+                }
+                newOwned |= bit;
+                epochs[s] = newEpochs[i];
+            }
+            this.ownedMask = newOwned;
+            this.lastOffsetMicros = offsetMicros;
+            this.renewAtNanos = System.nanoTime() + (evictedMeanwhile ? 0L : SHARD_RENEW_INTERVAL_NANOS);
+            return newOwned;
+        }
+
+        synchronized ShardCheckout tryCheckoutShards(int maxCount) {
             long avail = ownedMask & ~busyMask;
             if (avail == 0L || maxCount <= 0) {
-                return 0L;
+                return ShardCheckout.EMPTY;
             }
             long picked = 0L;
             int count = 0;
@@ -317,23 +405,50 @@ final class TaskClaimer {
                 }
             }
             busyMask |= picked;
-            return picked;
+            return snapshotCheckout(picked);
         }
 
-        synchronized long tryCheckoutAllFree(long excludeMask) {
+        synchronized ShardCheckout tryCheckoutAllFree(long excludeMask) {
             long avail = ownedMask & ~busyMask & ~excludeMask;
             if (avail == 0L) {
-                return 0L;
+                return ShardCheckout.EMPTY;
             }
             busyMask |= avail;
-            return avail;
+            return snapshotCheckout(avail);
         }
 
-        synchronized void releaseShards(long checkedOutMask, long confirmedOwnedMask) {
-            busyMask &= ~checkedOutMask;
-            long lost = checkedOutMask & ~confirmedOwnedMask;
+        private ShardCheckout snapshotCheckout(long mask) {
+            int n = Long.bitCount(mask);
+            Short[] sArr = new Short[n];
+            Long[] eArr = new Long[n];
+            long m = mask;
+            int i = 0;
+            while (m != 0L) {
+                int s = Long.numberOfTrailingZeros(m);
+                sArr[i] = (short) s;
+                eArr[i] = epochs[s];
+                i++;
+                m &= m - 1L;
+            }
+            return new ShardCheckout(mask, sArr, eArr);
+        }
+
+        /** Ends a checkout and evicts the shards not in {@code confirmedOwnedMask}; the next claim re-acquires them. */
+        synchronized void releaseShards(ShardCheckout checkout, long confirmedOwnedMask) {
+            if (checkout.mask == 0L) {
+                return;
+            }
+            busyMask &= ~checkout.mask;
+            long lost = checkout.mask & ~confirmedOwnedMask;
             if (lost != 0L) {
-                ownedMask &= ~lost;
+                for (int i = 0; i < checkout.shards.length; i++) {
+                    int s = checkout.shards[i] & 63;
+                    long bit = 1L << s;
+                    if ((lost & bit) != 0L && epochs[s] == checkout.epochs[i]) {
+                        ownedMask &= ~bit;
+                        renewAtNanos = System.nanoTime();
+                    }
+                }
             }
         }
     }
@@ -521,38 +636,46 @@ final class TaskClaimer {
      */
     long acquireSingularShards(Connection conn, short topicId, long nodeId, boolean steal, int startShard)
             throws SQLException {
-        long offsetMicros = clock.offsetMicros();
-        int start = startShard & 63;
-        for (int attempt = 0; attempt < 2; attempt++) {
-            long ownedMask;
-            int totalShards;
-            try (PreparedStatement ps = HotPlan.prepare(conn, ACQUIRE_SINGULAR_SHARDS)) {
-                ps.setLong(1, offsetMicros);
-                ps.setInt(2, SHARD_LEASE_SECONDS);
-                ps.setShort(3, topicId);
-                ps.setLong(4, nodeId);
-                ps.setShort(5, topicId);
-                ps.setBoolean(6, steal);
-                ps.setLong(7, nodeId);
-                ps.setInt(8, start);
-                ps.setBoolean(9, steal);
-                ps.setLong(10, nodeId);
-                ps.setInt(11, SHARD_LEASE_SECONDS);
-                ps.setShort(12, topicId);
-                try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                    rs.next();
-                    ownedMask = rs.getLong(1);
-                    totalShards = rs.getInt(2);
+        ShardLeases l = leases(topicId, nodeId);
+        l.renewLock.lock();
+        try {
+            long offsetMicros = clock.offsetMicros();
+            int start = startShard & 63;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                Short[] shards;
+                Long[] epochs;
+                int totalShards;
+                try (PreparedStatement ps = HotPlan.prepare(conn, ACQUIRE_SINGULAR_SHARDS)) {
+                    ps.setLong(1, offsetMicros);
+                    ps.setShort(2, topicId);
+                    ps.setLong(3, nodeId);
+                    ps.setInt(4, SHARD_LEASE_SECONDS);
+                    ps.setArray(5, conn.createArrayOf("bigint", l.trustedEpochs()));
+                    ps.setShort(6, topicId);
+                    ps.setBoolean(7, steal);
+                    ps.setLong(8, nodeId);
+                    ps.setInt(9, start);
+                    ps.setBoolean(10, steal);
+                    ps.setLong(11, nodeId);
+                    ps.setInt(12, SHARD_LEASE_SECONDS);
+                    ps.setShort(13, topicId);
+                    try (ResultSet rs = HotPlan.executeQuery(ps)) {
+                        rs.next();
+                        shards = readShortArray(rs, 1);
+                        epochs = readLongArray(rs, 2);
+                        totalShards = rs.getInt(3);
+                    }
                 }
+                if (totalShards < 64 && attempt == 0) {
+                    TopicStore.ensureSingularShards(conn, topicId);
+                    continue;
+                }
+                return l.updateOwned(shards, epochs, offsetMicros);
             }
-            if (totalShards < 64 && attempt == 0) {
-                TopicStore.ensureSingularShards(conn, topicId);
-                continue;
-            }
-            leases(topicId, nodeId).updateOwned(ownedMask, offsetMicros);
-            return ownedMask;
+            return 0L;
+        } finally {
+            l.renewLock.unlock();
         }
-        return 0L;
     }
 
     void ensureLeases(Connection conn, short topicId, long nodeId, int startShard, ShardLeases l)
@@ -574,7 +697,7 @@ final class TaskClaimer {
 
     /**
      * Single-statement SINGULAR claim for {@code autoCommit = true} connections using leased rows in
-     * {@code varde.singular_shard} ({@code FOR SHARE} + same-node {@code busyMask}).
+     * {@code varde.singular_shard} ({@code FOR SHARE} + epoch check + same-node {@code busyMask}).
      *
      * @return the claimed rows (possibly empty), or {@code null} when the caller must fall back to
      *     the transactional path (ordering switched to FIFO, or a candidate has {@code cancel_requested_at}
@@ -596,9 +719,9 @@ final class TaskClaimer {
         int initialPick = Math.min(8, Math.max(1, limit));
         long triedMask = 0L;
 
-        long mask = l.tryCheckoutShards(initialPick);
-        if (mask != 0L) {
-            OwnedClaimRes first = runSingularOwnedClaim(conn, topicId, nodeId, limit, mask, l, synchronousCommit);
+        ShardCheckout firstCheckout = l.tryCheckoutShards(initialPick);
+        if (!firstCheckout.isEmpty()) {
+            OwnedClaimRes first = runSingularOwnedClaim(conn, topicId, nodeId, limit, firstCheckout, l, synchronousCommit);
             triedMask |= first.confirmedMask();
             if (first.fallback()) {
                 return null;
@@ -609,9 +732,9 @@ final class TaskClaimer {
         }
 
         // Sparse backlog: sweep any remaining free owned shards in one statement
-        long remMask = l.tryCheckoutAllFree(triedMask);
-        if (remMask != 0L) {
-            OwnedClaimRes sweep = runSingularOwnedClaim(conn, topicId, nodeId, limit, remMask, l, synchronousCommit);
+        ShardCheckout remCheckout = l.tryCheckoutAllFree(triedMask);
+        if (!remCheckout.isEmpty()) {
+            OwnedClaimRes sweep = runSingularOwnedClaim(conn, topicId, nodeId, limit, remCheckout, l, synchronousCommit);
             triedMask |= sweep.confirmedMask();
             if (sweep.fallback()) {
                 return null;
@@ -621,20 +744,25 @@ final class TaskClaimer {
             }
         }
 
-        // Work-steal if another node holds shards with ready work (or re-acquire expired shards)
-        if (l.snapshotOwned() != -1L) {
-            long refreshed = acquireSingularShards(conn, topicId, nodeId, true, startShard);
-            long freshNew = refreshed & ~triedMask;
-            if (freshNew != 0L) {
-                long stolen = l.tryCheckoutAllFree(triedMask);
-                if (stolen != 0L) {
-                    OwnedClaimRes afterSteal = runSingularOwnedClaim(
-                        conn, topicId, nodeId, limit, stolen, l, synchronousCommit);
-                    if (afterSteal.fallback()) {
-                        return null;
-                    }
-                    return afterSteal.rows();
-                }
+        // Work-steal if another node holds shards with ready work (or re-acquire evicted and expired shards).
+        // Shards fenced before the claim reached them were not searched, so "empty" would be wrong: try again.
+        for (int attempt = 0; attempt < MAX_STEAL_ATTEMPTS && l.snapshotOwned() != -1L; attempt++) {
+            acquireSingularShards(conn, topicId, nodeId, true, startShard);
+            ShardCheckout stolen = l.tryCheckoutAllFree(triedMask);
+            if (stolen.isEmpty()) {
+                break;
+            }
+            OwnedClaimRes afterSteal = runSingularOwnedClaim(
+                conn, topicId, nodeId, limit, stolen, l, synchronousCommit);
+            triedMask |= afterSteal.confirmedMask();
+            if (afterSteal.fallback()) {
+                return null;
+            }
+            if (!afterSteal.canClaim() || !afterSteal.rows().isEmpty()) {
+                return afterSteal.rows();
+            }
+            if (afterSteal.confirmedMask() == stolen.mask()) {
+                break;
             }
         }
         return List.of();
@@ -647,15 +775,14 @@ final class TaskClaimer {
         short topicId,
         long nodeId,
         int limit,
-        long checkedOutMask,
+        ShardCheckout checkout,
         ShardLeases l,
         boolean synchronousCommit
     ) throws SQLException {
-        long confirmedMask = checkedOutMask;
+        long confirmedMask = 0L;
         try {
             long offsetMicros = clock.offsetMicros();
-            Short[] shardArr = maskToShardArray(checkedOutMask);
-            int perShardLimit = ownedPerShardLimit(limit, shardArr.length);
+            int perShardLimit = ownedPerShardLimit(limit, checkout.shards().length);
             List<ClaimedRow> rows = new ArrayList<>();
             long ownedMask = 0L;
             boolean canClaim = false;
@@ -667,7 +794,8 @@ final class TaskClaimer {
                 ps.setLong(idx++, offsetMicros);
                 ps.setLong(idx++, nodeId);
                 ps.setShort(idx++, topicId);
-                ps.setArray(idx++, conn.createArrayOf("smallint", shardArr));
+                ps.setArray(idx++, conn.createArrayOf("smallint", checkout.shards()));
+                ps.setArray(idx++, conn.createArrayOf("bigint", checkout.epochs()));
                 ps.setShort(idx++, topicId);
                 ps.setLong(idx++, nodeId);
                 ps.setShort(idx++, topicId);
@@ -692,6 +820,8 @@ final class TaskClaimer {
                 }
             }
 
+            // The statement finished. Unless it checked ownership below, it says nothing about the leases.
+            confirmedMask = checkout.mask();
             recordSucceededHint(topicId, recordSucceeded);
             if (actualOrdering == 0) {
                 recordOrderingHint(topicId, (short) 0);
@@ -704,7 +834,7 @@ final class TaskClaimer {
             rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
             return new OwnedClaimRes(rows, true, false, ownedMask);
         } finally {
-            l.releaseShards(checkedOutMask, confirmedMask);
+            l.releaseShards(checkout, confirmedMask);
         }
     }
 
@@ -894,6 +1024,27 @@ final class TaskClaimer {
             Short[] out = new Short[objs.length];
             for (int i = 0; i < objs.length; i++) {
                 out[i] = ((Number) objs[i]).shortValue();
+            }
+            return out;
+        } finally {
+            arr.free();
+        }
+    }
+
+    static Long[] readLongArray(ResultSet rs, int columnIndex) throws SQLException {
+        Array arr = rs.getArray(columnIndex);
+        if (arr == null) {
+            return new Long[0];
+        }
+        try {
+            Object raw = arr.getArray();
+            if (raw instanceof Long[] longs) {
+                return longs;
+            }
+            Object[] objs = (Object[]) raw;
+            Long[] out = new Long[objs.length];
+            for (int i = 0; i < objs.length; i++) {
+                out[i] = ((Number) objs[i]).longValue();
             }
             return out;
         } finally {

@@ -77,8 +77,23 @@ schema; the release's section says what changed and what to do about it.
   `sealingCodecs(subjectId, context)` encrypts other stored values (such as flow checkpoints) under a
   subject's key.
 
+### Schema
+
+- The core schema changed inside `V001__varde_schema.sql`, with no migration from 0.1.0 or from earlier
+  unreleased builds: `SchemaMigrator` skips `V001` where it is already recorded, and Flyway and Liquibase report
+  a changed checksum. On such a database `SINGULAR` claims fail with `column ss.epoch does not exist`. Drain the
+  queue, drop Varde's schema and let this version create it again.
+
 ### Fixed
 
+- `varde-core`: two tasks of one `SINGULAR` key could run at the same time when a single-statement claim waited
+  for a concurrent claim on the same node. Shard leases now carry an `epoch` that fences the waiting claim.
+- `varde-core`: claims, completions and housekeeping no longer skip a row that another transaction updated
+  between the statement's snapshot and its lock, such as a ready task merged by a `COALESCE` push.
+- `varde-core`: `VardeAdmin.resumeSuspended` failed with a unique violation, and resumed nothing, when a
+  suspended `COALESCE` task's key had been pushed again. The task pushed last now goes on absorbing pushes and
+  the older ones run as separate tasks.
+- `varde-core`: `VardeAdmin.suspend` without a reason threw a `NullPointerException`.
 - `varde-core`: claims no longer stall for up to a minute under sustained load. After an autovacuum
   `ANALYZE` that saw few ready rows, Postgres could plan a claim as a bitmap scan, which re-reads every
   dead index entry since the last vacuum on each claim, or as a read-and-sort of the whole ready set.

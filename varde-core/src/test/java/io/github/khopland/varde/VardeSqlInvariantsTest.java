@@ -253,6 +253,91 @@ class VardeSqlInvariantsTest {
         }
     }
 
+    @Test
+    void runNowAlignsLaneShardWhenPromotingScheduledSingularTask() throws SQLException {
+        try (Connection conn = ds.getConnection()) {
+            short topicId = PROTOCOL.ensureTopic(
+                conn, "run-now-align-shard", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long nodeId = PROTOCOL.registerNode(conn, "run-now-node", Duration.ofSeconds(30));
+
+            long taskId = PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                "s-delayed", "text", "p".getBytes(StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, PROTOCOL.dbNow(conn).plus(Duration.ofHours(1)), null, null, null
+            ))).getFirst().taskId();
+
+            // Simulate a task scheduled before ordering became SINGULAR (NULL lane_shard)
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.run_queue SET lane_shard = NULL WHERE task_id = ?")) {
+                ps.setLong(1, taskId);
+                ps.executeUpdate();
+            }
+
+            assertThat(PROTOCOL.runNow(conn, new long[] { taskId }).affected()).isEqualTo(1);
+            assertThat(laneShardOf(conn, taskId)).isNotNull().isBetween((short) 0, (short) 63);
+            assertThat(PROTOCOL.claim(conn, topicId, nodeId, 5, 0))
+                .extracting(PostgresProtocol.ClaimedRow::taskId)
+                .containsExactly(taskId);
+        }
+    }
+
+    @Test
+    void requeueDeadCancelsCrashLoopingTaskWhenCancelRequested() throws SQLException {
+        try (Connection conn = ds.getConnection()) {
+            short topicId = PROTOCOL.ensureTopic(conn, "requeue-cancel-vs-dl", TopicOptions.builder()
+                .retention(Retention.defaults().withCancelled(Duration.ofDays(7)))
+                .build());
+            long deadNode = PROTOCOL.registerNode(conn, "dead-cancel-node", Duration.ofSeconds(30));
+
+            long taskId = PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                "k-cancel", "text", "p".getBytes(StandardCharsets.UTF_8), "{}", "{}",
+                false, (short) 0, null, null, null, null, null
+            ))).getFirst().taskId();
+
+            assertThat(PROTOCOL.claim(conn, topicId, deadNode, 1, 0)).hasSize(1);
+            // Put task at the crash-loop threshold (lease_requeues >= GREATEST(5, retry_max_attempts))
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.run_queue SET lease_requeues = 10 WHERE task_id = ?")) {
+                ps.setLong(1, taskId);
+                ps.executeUpdate();
+            }
+            assertThat(PROTOCOL.cancelTasks(conn, new long[] { taskId }).affected()).isEqualTo(1);
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.node SET expires_at = now() - interval '10 seconds' WHERE id = ?")) {
+                ps.setLong(1, deadNode);
+                ps.executeUpdate();
+            }
+
+            var res = PROTOCOL.promoteAndExpire(conn, 100);
+            assertThat(res.requeued()).isZero();
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT count(*) FROM varde.run_queue WHERE task_id = ?")) {
+                ps.setLong(1, taskId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getInt(1)).isZero();
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT count(*) FROM varde.dead_letter WHERE task_id = ?")) {
+                ps.setLong(1, taskId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getInt(1)).isZero();
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT outcome FROM varde.task_outcome WHERE task_id = ?")) {
+                ps.setLong(1, taskId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getShort(1)).isEqualTo((short) 2);
+                }
+            }
+        }
+    }
+
     private static Short laneShardOf(Connection conn, long taskId) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT lane_shard FROM varde.run_queue WHERE task_id = ?")) {
             ps.setLong(1, taskId);

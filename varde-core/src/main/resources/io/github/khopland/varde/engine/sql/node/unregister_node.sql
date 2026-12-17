@@ -8,11 +8,21 @@ stop_node AS (
     FROM clk
     WHERE id = ?
 ),
+release_lock AS MATERIALIZED (
+    SELECT ss.topic_id, ss.lane_shard
+    FROM varde.singular_shard ss
+    WHERE ss.node_id = ?
+    ORDER BY ss.topic_id ASC, ss.lane_shard ASC
+    FOR UPDATE OF ss
+),
 release_shards AS (
-    UPDATE varde.singular_shard
+    UPDATE varde.singular_shard ss
     SET node_id     = NULL,
-        lease_until = '-infinity'
-    WHERE node_id = ?
+        lease_until = '-infinity',
+        epoch       = ss.epoch + 1
+    FROM release_lock rl
+    WHERE ss.topic_id = rl.topic_id
+      AND ss.lane_shard = rl.lane_shard
 ),
 cancelled AS (
     DELETE FROM varde.run_queue q

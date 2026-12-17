@@ -2,7 +2,7 @@ WITH ctx AS (
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now
 ),
 locked AS MATERIALIZED (
-    SELECT q.ctid AS tid, u.reason, (q.cancel_requested_at IS NOT NULL) AS cancelled
+    SELECT q.task_id, u.reason, (q.cancel_requested_at IS NOT NULL) AS cancelled
     FROM unnest(?::bigint[], ?::int4[], ?::text[]) AS u(id, claims, reason)
     JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims
     WHERE q.node_id = ?
@@ -13,7 +13,7 @@ locked AS MATERIALIZED (
 del_cancel AS (
     DELETE FROM varde.run_queue q
     USING locked l
-    WHERE q.ctid = l.tid
+    WHERE q.task_id = l.task_id
       AND l.cancelled
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
@@ -35,5 +35,5 @@ SET state          = 3::smallint,
     node_id        = NULL,
     suspend_reason = l.reason
 FROM locked l
-WHERE q.ctid = l.tid
+WHERE q.task_id = l.task_id
   AND NOT l.cancelled

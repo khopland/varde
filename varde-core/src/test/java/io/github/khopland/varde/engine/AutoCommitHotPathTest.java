@@ -503,6 +503,294 @@ class AutoCommitHotPathTest {
     }
 
     @Test
+    void singularOwnedForShareEpochFencesStaleSnapshotAgainstExplicitTxClaim() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+        try (Connection setup = ds.getConnection();
+             Connection txA = ds.getConnection();
+             Connection connB = ds.getConnection()) {
+            assertThat(setup.getAutoCommit()).isTrue();
+            assertThat(connB.getAutoCommit()).isTrue();
+            short topic = protocol.ensureTopic(
+                setup, "ac-epoch-fence", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long node = protocol.registerNode(setup, "ac-epoch-node", Duration.ofSeconds(60));
+
+            short laneShard;
+            try (PreparedStatement ps = setup.prepareStatement("SELECT (hashtext(?) & 63)::smallint")) {
+                ps.setString(1, "same-key");
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    laneShard = rs.getShort(1);
+                }
+            }
+
+            // Warm local shard lease cache for this node starting at laneShard while queue is empty
+            assertThat(protocol.claimSingularSingleStatement(setup, topic, node, 1, laneShard, true)).isEmpty();
+
+            List<PushResult> pushed = protocol.pushBatch(setup, topic, List.of(item("same-key"), item("same-key")));
+            long t1 = pushed.get(0).taskId();
+            long t2 = pushed.get(1).taskId();
+            try (PreparedStatement ps = setup.prepareStatement("SELECT lane_shard FROM varde.run_queue WHERE task_id = ?")) {
+                ps.setLong(1, t1);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getShort(1)).isEqualTo(laneShard);
+                }
+            }
+
+            // txA holds FOR UPDATE on singular_shard (simulating an explicit-tx claim on the SAME node)
+            txA.setAutoCommit(false);
+            try (PreparedStatement ps = txA.prepareStatement(
+                "SELECT 1 FROM varde.singular_shard WHERE topic_id = ? AND lane_shard = ? FOR UPDATE")) {
+                ps.setShort(1, topic);
+                ps.setShort(2, laneShard);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                }
+            }
+
+            // connB runs the 1-RTT FOR SHARE owned-shard claim: Postgres takes its snapshot BEFORE
+            // blocking on FOR SHARE OF ss, so its snapshot sees both t1 and t2 as state = 0 (ready).
+            AtomicInteger connBPid = new AtomicInteger();
+            CountDownLatch pidReady = new CountDownLatch(1);
+            var staleResult = new java.util.concurrent.atomic.AtomicReference<List<ClaimedRow>>();
+            var staleError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            Thread tB = new Thread(() -> {
+                try {
+                    try (Statement st = connB.createStatement();
+                         ResultSet rs = st.executeQuery("SELECT pg_backend_pid()")) {
+                        rs.next();
+                        connBPid.set(rs.getInt(1));
+                    }
+                    pidReady.countDown();
+                    staleResult.set(protocol.claimSingularSingleStatement(connB, topic, node, 2, laneShard, true));
+                } catch (Throwable t) {
+                    staleError.set(t);
+                    pidReady.countDown();
+                }
+            });
+            tB.start();
+
+            assertThat(pidReady.await(5, TimeUnit.SECONDS)).isTrue();
+            // Wait deterministically until connB is blocked waiting for txA's lock on singular_shard
+            awaitCondition(() -> countRows(
+                "SELECT count(*) FROM pg_locks WHERE pid = " + connBPid.get() + " AND NOT granted") > 0);
+
+            // txA claims t1 on the SAME node (bumping singular_shard.epoch) and commits
+            List<ClaimedRow> txClaim = protocol.claim(txA, topic, node, 1, laneShard);
+            txA.commit();
+            txA.setAutoCommit(true);
+
+            tB.join(10_000);
+            assertThat(tB.isAlive()).isFalse();
+            assertThat(staleError.get()).isNull();
+
+            // Without epoch fencing, connB would pass EPQ on (node_id, lease_until) and claim t2
+            // from its stale snapshot, violating SINGULAR MUTEX. With epoch fencing, it claims 0.
+            assertThat(txClaim).extracting(ClaimedRow::taskId).containsExactly(t1);
+            assertThat(staleResult.get()).isEmpty();
+            assertThat(queueStateOf(setup, t1)).isEqualTo((short) 1);
+            assertThat(queueStateOf(setup, t2)).isEqualTo((short) 0);
+
+            // Recovery: once t1 completes, the node re-acquires the shard and claims t2 normally
+            assertThat(protocol.completeBatch(setup, node, new long[] { t1 }, new int[] { txClaim.getFirst().claimToken() }))
+                .isEqualTo(1);
+            assertThat(protocol.claimSingularSingleStatement(setup, topic, node, 2, laneShard, true))
+                .extracting(ClaimedRow::taskId)
+                .containsExactly(t2);
+        }
+    }
+
+    @Test
+    void explicitTxSingularCompleteAndClaimWithOneFencedTaskDeletesNothingWithoutRollback() throws Exception {
+        for (int retentionDays : new int[] { 0, 7 }) {
+            PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+            try (Connection conn = ds.getConnection()) {
+                assertThat(conn.getAutoCommit()).isTrue();
+                short topic = protocol.ensureTopic(
+                    conn,
+                    "ac-tx-fence-singular-" + retentionDays,
+                    TopicOptions.builder()
+                        .ordering(Ordering.SINGULAR)
+                        .succeededRetentionDays(retentionDays)
+                        .build()
+                );
+                long node = protocol.registerNode(conn, "ac-tx-fence-node-" + retentionDays, Duration.ofSeconds(60));
+
+                protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2")));
+                List<ClaimedRow> active = protocol.claim(conn, topic, node, 2, 0);
+                assertThat(active).hasSize(2);
+                long[] ids = active.stream().mapToLong(ClaimedRow::taskId).toArray();
+                int[] claims = active.stream().mapToInt(ClaimedRow::claimToken).toArray();
+
+                // Fence only the second task in the batch
+                exec(conn, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + ids[1]);
+
+                // Even with autoCommit = true (no caller rollback), the gate CTE must prevent deleting ids[0]
+                assertThatThrownBy(() -> protocol.completeAndClaim(conn, node, ids, claims, topic, 10, 0))
+                    .isInstanceOf(SQLException.class)
+                    .extracting(e -> ((SQLException) e).getSQLState())
+                    .isEqualTo(PostgresProtocol.SQLSTATE_FENCED);
+
+                assertThat(queueStateOf(conn, ids[0])).isEqualTo((short) 1);
+                assertThat(queueStateOf(conn, ids[1])).isEqualTo((short) 1);
+                assertThat(outcomeCount(conn, ids[0])).isZero();
+                assertThat(outcomeCount(conn, ids[1])).isZero();
+            }
+        }
+    }
+
+    @Test
+    void coalesceUpdateMovingCtidDoesNotDropTaskDuringSingularOwnedClaim() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+        try (Connection setup = ds.getConnection();
+             Connection txA = ds.getConnection();
+             Connection connB = ds.getConnection()) {
+            short topic = protocol.ensureTopic(
+                setup, "ac-ctid-move", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long node = protocol.registerNode(setup, "ac-ctid-node", Duration.ofSeconds(60));
+
+            short laneShard;
+            try (PreparedStatement ps = setup.prepareStatement("SELECT (hashtext(?) & 63)::smallint")) {
+                ps.setString(1, "same-key");
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    laneShard = rs.getShort(1);
+                }
+            }
+
+            // Warm local shard lease cache starting at laneShard while queue is empty
+            assertThat(protocol.claimSingularSingleStatement(setup, topic, node, 1, laneShard, true)).isEmpty();
+
+            long t1 = protocol.pushBatch(setup, topic, List.of(new EncodedPush(
+                "same-key", "text", "v1".getBytes(StandardCharsets.UTF_8), "{}", "{}",
+                true, (short) 0, null, null, null, null, null
+            ))).getFirst().taskId();
+            try (PreparedStatement ps = setup.prepareStatement("SELECT lane_shard FROM varde.run_queue WHERE task_id = ?")) {
+                ps.setLong(1, t1);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getShort(1)).isEqualTo(laneShard);
+                }
+            }
+
+            // Hold FOR UPDATE on singular_shard (without changing epoch) while updating t1 via COALESCE (moving its ctid)
+            txA.setAutoCommit(false);
+            try (PreparedStatement ps = txA.prepareStatement(
+                "SELECT 1 FROM varde.singular_shard WHERE topic_id = ? AND lane_shard = ? FOR UPDATE")) {
+                ps.setShort(1, topic);
+                ps.setShort(2, laneShard);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                }
+            }
+
+            AtomicInteger connBPid = new AtomicInteger();
+            CountDownLatch pidReady = new CountDownLatch(1);
+            var claimedRef = new java.util.concurrent.atomic.AtomicReference<List<ClaimedRow>>();
+            var errRef = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            Thread tB = new Thread(() -> {
+                try {
+                    try (Statement st = connB.createStatement();
+                         ResultSet rs = st.executeQuery("SELECT pg_backend_pid()")) {
+                        rs.next();
+                        connBPid.set(rs.getInt(1));
+                    }
+                    pidReady.countDown();
+                    claimedRef.set(protocol.claimSingularSingleStatement(connB, topic, node, 2, laneShard, true));
+                } catch (Throwable t) {
+                    errRef.set(t);
+                    pidReady.countDown();
+                }
+            });
+            tB.start();
+
+            assertThat(pidReady.await(5, TimeUnit.SECONDS)).isTrue();
+            awaitCondition(() -> countRows(
+                "SELECT count(*) FROM pg_locks WHERE pid = " + connBPid.get() + " AND NOT granted") > 0);
+
+            // COALESCE update creates a new tuple version (new ctid) for t1 without changing singular_shard.epoch
+            long coalescedId = protocol.pushBatch(txA, topic, List.of(new EncodedPush(
+                "same-key", "text", "v2".getBytes(StandardCharsets.UTF_8), "{}", "{}",
+                true, (short) 0, null, null, null, null, null
+            ))).getFirst().taskId();
+            assertThat(coalescedId).isEqualTo(t1);
+            txA.commit();
+            txA.setAutoCommit(true);
+
+            tB.join(10_000);
+            assertThat(tB.isAlive()).isFalse();
+            assertThat(errRef.get()).isNull();
+
+            // Joining picked on q.task_id = heads.task_id still claims t1 even though its ctid moved
+            assertThat(claimedRef.get()).hasSize(1);
+            assertThat(claimedRef.get().getFirst().taskId()).isEqualTo(t1);
+            assertThat(new String(claimedRef.get().getFirst().payload(), StandardCharsets.UTF_8)).isEqualTo("v2");
+        }
+    }
+
+    @Test
+    void concurrentCancelMovingCtidDoesNotLeaveCompletedTaskStuckInActiveState() throws Exception {
+        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
+        try (Connection setup = ds.getConnection();
+             Connection txA = ds.getConnection();
+             Connection connB = ds.getConnection()) {
+            short topic = protocol.ensureTopic(
+                setup, "ac-cancel-ctid", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            long node = protocol.registerNode(setup, "ac-cancel-ctid-node", Duration.ofSeconds(60));
+
+            List<PushResult> pushed = protocol.pushBatch(setup, topic, List.of(item("same-key"), item("same-key")));
+            long t1 = pushed.get(0).taskId();
+            long t2 = pushed.get(1).taskId();
+            ClaimedRow active = protocol.claim(setup, topic, node, 1, 0).getFirst();
+            assertThat(active.taskId()).isEqualTo(t1);
+
+            // txA requests cancel on active t1 (creating a new tuple version / ctid) and holds the row lock
+            txA.setAutoCommit(false);
+            try (PreparedStatement ps = txA.prepareStatement(
+                "UPDATE varde.run_queue SET cancel_requested_at = now() WHERE task_id = ?")) {
+                ps.setLong(1, t1);
+                assertThat(ps.executeUpdate()).isEqualTo(1);
+            }
+
+            AtomicInteger connBPid = new AtomicInteger();
+            CountDownLatch pidReady = new CountDownLatch(1);
+            var nextRef = new java.util.concurrent.atomic.AtomicReference<List<ClaimedRow>>();
+            var errRef = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            Thread tB = new Thread(() -> {
+                try {
+                    try (Statement st = connB.createStatement();
+                         ResultSet rs = st.executeQuery("SELECT pg_backend_pid()")) {
+                        rs.next();
+                        connBPid.set(rs.getInt(1));
+                    }
+                    pidReady.countDown();
+                    nextRef.set(protocol.completeAndClaim(
+                        connB, node, new long[] { t1 }, new int[] { active.claimToken() }, topic, 2, 0));
+                } catch (Throwable t) {
+                    errRef.set(t);
+                    pidReady.countDown();
+                }
+            });
+            tB.start();
+
+            assertThat(pidReady.await(5, TimeUnit.SECONDS)).isTrue();
+            awaitCondition(() -> countRows(
+                "SELECT count(*) FROM pg_locks WHERE pid = " + connBPid.get() + " AND NOT granted") > 0);
+
+            txA.commit();
+            txA.setAutoCommit(true);
+
+            tB.join(10_000);
+            assertThat(tB.isAlive()).isFalse();
+            assertThat(errRef.get()).isNull();
+
+            // Joining del on q.task_id (not stale ctid) deletes t1 and allows claiming t2
+            assertThat(queueStateOf(setup, t1)).isNull();
+            assertThat(nextRef.get()).extracting(ClaimedRow::taskId).containsExactly(t2);
+        }
+    }
+
+    @Test
     void inTransactionHotPathsRestoreCallerPlannerSettings() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {

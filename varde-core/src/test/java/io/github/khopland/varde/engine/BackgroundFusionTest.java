@@ -401,7 +401,7 @@ class BackgroundFusionTest {
                     .contains("run_queue_fifo_ready_idx")
                     .contains("run_queue_shard_ready_idx")
                     .contains("run_queue_active_node_idx")
-                    .contains("Tid Scan on run_queue")
+                    .contains("run_queue_pkey")
                     .doesNotContain("Seq Scan on run_queue");
 
                 String requeue = explain(conn, HousekeepingStore.SQL_REQUEUE_DEAD, 0L, 0L,

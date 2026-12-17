@@ -209,7 +209,7 @@ class ClaimBatchOptimizationTest {
                     .contains("run_queue_shard_ready_idx")
                     .contains("run_queue_active_ident_idx")
                     .contains("run_queue_lane_wait_idx")
-                    .contains("Tid Scan on run_queue")
+                    .contains("run_queue_pkey")
                     .doesNotContain("Seq Scan on run_queue");
             } finally {
                 conn.rollback();

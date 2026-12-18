@@ -65,6 +65,8 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde-bench`: `report --out=<file.html> <bundle>...` renders bundles as one self-contained HTML page with inline SVG
+  charts, the commit and each run's environment fingerprint. `docs/benchmark-report.html` is generated with it.
 - `varde-core`: pipelines. Implement `PipelineHandler<T>` and chain `check`, `then`, `fetchAll` (one lookup per batch),
   `parallel`, `batch` (one call per batch), `sendAtEnd` and `finish`. The compiler checks that each step gets what the
   one before it returned. A failing task retries alone, and `Pipeline.of(handler).handle(tasks)` runs the steps in a
@@ -156,6 +158,8 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- `varde-bench`: the per-sample `completedPerSec` in `series.jsonl` was always 0 once succeeded outcomes stopped being
+  recorded, because it counted `task_outcome` inserts. It now counts the workers' executions.
 - `varde-spring-boot-starter`: the dashboard got no `VardeFlows`, so its workflow actions were missing. The starter now
   passes the bean, and the AOT hints cover the flow admin types.
 - `varde-core`, `varde-resilience`: `setRateLimit` and `clearRateLimit` only woke workers on the node they were called on,

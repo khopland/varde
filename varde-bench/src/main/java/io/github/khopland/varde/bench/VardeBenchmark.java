@@ -202,9 +202,10 @@ public final class VardeBenchmark {
                 case "run" -> run(rest);
                 case "compare" -> System.exit(Compare.run(rest));
                 case "merge" -> Merge.run(rest);
+                case "report" -> ReportGenerator.run(rest);
                 case "fingerprint" -> fingerprint(rest);
                 default -> throw new IllegalArgumentException(
-                    "Unknown command: " + args[0] + " (run, compare, merge or fingerprint)");
+                    "Unknown command: " + args[0] + " (run, compare, merge, report or fingerprint)");
             }
             return;
         }

@@ -16,7 +16,6 @@ import io.github.khopland.varde.feed.VardeFeeds;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.health.contributor.AbstractHealthIndicator;
 import org.springframework.boot.health.contributor.Health;
-import org.springframework.boot.health.contributor.Status;
 
 /**
  * Spring Boot Actuator {@link AbstractHealthIndicator} reporting {@link VardeFeeds} status,
@@ -28,9 +27,6 @@ import org.springframework.boot.health.contributor.Status;
  * severity or grace period so operators can inspect them.
  */
 public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
-
-    /** Custom Actuator status used when a feed configured with {@link FeedHealthOnError#DEGRADED} is failing. */
-    public static final Status DEGRADED = new Status("DEGRADED");
 
     private final VardeFeeds feeds;
     private final InstantSource clock;
@@ -106,9 +102,11 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
             }
             details.put(feed.name(), info);
         }
+        // Use standard UP/DOWN statuses so SimpleStatusAggregator never lets an unknown
+        // custom status code outrank DOWN; surface degraded state explicitly in details.
         Health.Builder statusBuilder = anyDown
-            ? builder.down()
-            : (anyDegraded ? builder.status(DEGRADED) : builder.up());
+            ? builder.down().withDetail("degraded", false)
+            : builder.up().withDetail("degraded", anyDegraded);
         statusBuilder
             .withDetail("running", true)
             .withDetail("feeds", details);

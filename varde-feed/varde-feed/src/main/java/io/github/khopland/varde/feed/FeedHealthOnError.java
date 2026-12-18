@@ -9,7 +9,10 @@ public enum FeedHealthOnError {
     /** Any failing partition (past {@link FeedOptions#healthGracePeriod()}) marks health {@code DOWN}. */
     DOWN,
 
-    /** Failing partitions mark health {@code DEGRADED} (unless another feed reports {@code DOWN}). */
+    /**
+     * Failing partitions keep Actuator health {@code UP} with detail {@code degraded=true} (unless
+     * another feed reports {@code DOWN}).
+     */
     DEGRADED,
 
     /** Failing partitions are still reported in health details, but do not downgrade health from {@code UP}. */

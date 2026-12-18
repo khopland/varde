@@ -134,7 +134,9 @@ class VardeFeedHealthIndicatorTest {
     @Test
     void reportsDownWithTheErrorWhileAPartitionIsFailing() {
         VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds);
-        assertThat(indicator.health().getStatus()).isEqualTo(Status.UP);
+        Health healthy = indicator.health();
+        assertThat(healthy.getStatus()).isEqualTo(Status.UP);
+        assertThat(healthy.getDetails()).containsEntry("degraded", false);
 
         flakyBroken.set(true);
         try (var _ = ext.tester().claimOnly("feed.flaky")) {
@@ -142,6 +144,7 @@ class VardeFeedHealthIndicatorTest {
         }
         Health health = indicator.health();
         assertThat(health.getStatus()).isEqualTo(Status.DOWN);
+        assertThat(health.getDetails()).containsEntry("degraded", false);
         @SuppressWarnings("unchecked")
         Map<String, Object> flaky = (Map<String, Object>) ((Map<String, Object>) health.getDetails().get("feeds")).get("flaky");
         assertThat(flaky.get("failing").toString()).contains("upstream schema changed");
@@ -159,20 +162,35 @@ class VardeFeedHealthIndicatorTest {
         }
         Health ignoredHealth = indicator.health();
         assertThat(ignoredHealth.getStatus()).isEqualTo(Status.UP);
+        assertThat(ignoredHealth.getDetails()).containsEntry("degraded", false);
         @SuppressWarnings("unchecked")
         Map<String, Object> ignoredDetails =
             (Map<String, Object>) ((Map<String, Object>) ignoredHealth.getDetails().get("feeds")).get("ignored-feed");
         assertThat(ignoredDetails.get("failing").toString()).contains("upstream schema changed");
 
-        // DEGRADED with 5m grace period stays UP within the grace window, then becomes DEGRADED
+        // DEGRADED with 5m grace period stays UP (degraded=false) within the grace window,
+        // then stays UP with degraded=true once past the grace period
         degradedBroken.set(true);
         try (var _ = ext.tester().claimOnly("feed.degraded-feed")) {
             ext.tester().awaitIdle();
         }
         now.set(Instant.now());
-        assertThat(indicator.health().getStatus()).isEqualTo(Status.UP);
+        Health withinGrace = indicator.health();
+        assertThat(withinGrace.getStatus()).isEqualTo(Status.UP);
+        assertThat(withinGrace.getDetails()).containsEntry("degraded", false);
 
         now.set(Instant.now().plus(Duration.ofMinutes(6)));
-        assertThat(indicator.health().getStatus()).isEqualTo(VardeFeedHealthIndicator.DEGRADED);
+        Health degradedHealth = indicator.health();
+        assertThat(degradedHealth.getStatus()).isEqualTo(Status.UP);
+        assertThat(degradedHealth.getDetails()).containsEntry("degraded", true);
+
+        // DOWN outranks DEGRADED and clears the degraded flag
+        flakyBroken.set(true);
+        try (var _ = ext.tester().claimOnly("feed.flaky")) {
+            ext.tester().awaitIdle();
+        }
+        Health downHealth = indicator.health();
+        assertThat(downHealth.getStatus()).isEqualTo(Status.DOWN);
+        assertThat(downHealth.getDetails()).containsEntry("degraded", false);
     }
 }

@@ -8,9 +8,14 @@ import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.jspecify.annotations.Nullable;
 
@@ -43,13 +48,24 @@ final class Http {
     static HttpResponse<InputStream> get(
         HttpClient client, URI address, Duration timeout, Map<String, String> headers, Consumer<HttpRequest.Builder> prepare
     ) throws IOException, InterruptedException {
+        return get(client, address, timeout, Headers.ofStatic(headers), prepare);
+    }
+
+    /**
+     * Sends a GET, following redirects, resolving any dynamic headers once for the request and sending
+     * them only while staying on the origin of {@code address}.
+     */
+    static HttpResponse<InputStream> get(
+        HttpClient client, URI address, Duration timeout, Headers headers, Consumer<HttpRequest.Builder> prepare
+    ) throws IOException, InterruptedException {
+        Map<String, String> resolved = headers.resolve();
         URI at = address;
         boolean trusted = true;
         for (int hops = 0; ; hops++) {
             HttpRequest.Builder request = HttpRequest.newBuilder(at).timeout(timeout).GET();
             prepare.accept(request);
             if (trusted) {
-                headers.forEach(request::header);
+                resolved.forEach(request::header);
             }
             HttpResponse<InputStream> response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
             URI target;
@@ -152,8 +168,16 @@ final class Http {
          * @throws IllegalArgumentException if the given client would send them along when it is redirected
          */
         Client(@Nullable HttpClient given, Duration connectTimeout, Map<String, String> headers) {
+            this(given, connectTimeout, Headers.ofStatic(headers));
+        }
+
+        /**
+         * @param headers the static and dynamic headers the source sends
+         * @throws IllegalArgumentException if the given client would send them along when it is redirected
+         */
+        Client(@Nullable HttpClient given, Duration connectTimeout, Headers headers) {
             if (given != null && !headers.isEmpty() && given.followRedirects() != HttpClient.Redirect.NEVER) {
-                throw new IllegalArgumentException("A client that follows redirects would send the headers " + headers.keySet()
+                throw new IllegalArgumentException("A client that follows redirects would send the headers " + headers.describe()
                     + " to wherever it is redirected; give the source one with Redirect.NEVER, the default:"
                     + " the source follows redirects itself, without them");
             }
@@ -182,10 +206,104 @@ final class Http {
     }
 
     static void checkHeaders(Map<String, String> headers) {
-        headers.forEach((name, value) -> {
-            if (name.isBlank() || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
-                throw new IllegalArgumentException("Not a header: '" + name + "'");
+        headers.forEach((name, value) -> checkHeader(name, value));
+    }
+
+    static void checkHeader(String name, String value) {
+        Objects.requireNonNull(name, "header name");
+        Objects.requireNonNull(value, "header value");
+        if (name.isBlank() || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0
+            || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+            throw new IllegalArgumentException("Not a header: '" + name + "'");
+        }
+    }
+
+    /**
+     * Static and dynamic per-request HTTP headers. Dynamic suppliers are invoked fresh on each
+     * request so short-lived bearer tokens (OAuth2, STS, PSAT) rotate cleanly without rebuilding sources.
+     */
+    static final class Headers {
+
+        static final Headers EMPTY = new Headers(Map.of(), List.of());
+
+        private final Map<String, String> staticHeaders;
+        private final List<Supplier<Map<String, String>>> dynamicSuppliers;
+
+        private Headers(Map<String, String> staticHeaders, List<Supplier<Map<String, String>>> dynamicSuppliers) {
+            this.staticHeaders = staticHeaders;
+            this.dynamicSuppliers = dynamicSuppliers;
+        }
+
+        static Headers ofStatic(Map<String, String> headers) {
+            return headers.isEmpty() ? EMPTY : new Headers(Map.copyOf(headers), List.of());
+        }
+
+        boolean isEmpty() {
+            return staticHeaders.isEmpty() && dynamicSuppliers.isEmpty();
+        }
+
+        String describe() {
+            if (dynamicSuppliers.isEmpty()) {
+                return staticHeaders.keySet().toString();
             }
-        });
+            if (staticHeaders.isEmpty()) {
+                return "<dynamic>";
+            }
+            return staticHeaders.keySet() + " + <dynamic>";
+        }
+
+        Map<String, String> resolve() {
+            if (dynamicSuppliers.isEmpty()) {
+                return staticHeaders;
+            }
+            Map<String, String> merged = new LinkedHashMap<>(staticHeaders);
+            for (Supplier<Map<String, String>> supplier : dynamicSuppliers) {
+                Map<String, String> supplied = supplier.get();
+                if (supplied != null) {
+                    supplied.forEach((name, value) -> {
+                        checkHeader(name, value);
+                        merged.put(name, value);
+                    });
+                }
+            }
+            return merged;
+        }
+
+        static final class Builder {
+            private final Map<String, String> staticHeaders = new LinkedHashMap<>();
+            private final List<Supplier<Map<String, String>>> dynamicSuppliers = new ArrayList<>();
+
+            void put(String name, String value) {
+                checkHeader(name, value);
+                staticHeaders.put(name, value);
+            }
+
+            void put(String name, Supplier<String> valueSupplier) {
+                Objects.requireNonNull(name, "name");
+                Objects.requireNonNull(valueSupplier, "value");
+                if (name.isBlank() || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0) {
+                    throw new IllegalArgumentException("Not a header: '" + name + "'");
+                }
+                dynamicSuppliers.add(() -> {
+                    String value = valueSupplier.get();
+                    if (value == null) {
+                        return Map.of();
+                    }
+                    checkHeader(name, value);
+                    return Map.of(name, value);
+                });
+            }
+
+            void addAll(Supplier<Map<String, String>> supplier) {
+                dynamicSuppliers.add(Objects.requireNonNull(supplier, "supplier"));
+            }
+
+            Headers build() {
+                if (staticHeaders.isEmpty() && dynamicSuppliers.isEmpty()) {
+                    return EMPTY;
+                }
+                return new Headers(Map.copyOf(staticHeaders), List.copyOf(dynamicSuppliers));
+            }
+        }
     }
 }

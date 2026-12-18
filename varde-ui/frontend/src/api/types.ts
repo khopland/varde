@@ -6,6 +6,7 @@ export interface Capabilities {
   flows: boolean;
   flowAdmin?: boolean;
   feeds: boolean;
+  feedAdmin?: boolean;
   schedules: boolean;
   canMutate: boolean;
 }
@@ -196,6 +197,7 @@ export interface FeedPartition {
   feedName: string;
   partitionKey: string;
   cursor: string;
+  paused: boolean;
   ownerNode: string | null;
   leaseUntil: string | null;
   leaseActive: boolean;
@@ -207,7 +209,7 @@ export interface FeedPartition {
 }
 
 export interface FeedReplay {
-  id: number;
+  id: string;
   feedName: string;
   partitionKey: string;
   fromCursor: string;
@@ -217,6 +219,15 @@ export interface FeedReplay {
   error: string | null;
   createdAt: string;
   completedAt: string | null;
+}
+
+export interface FeedPeekPage {
+  feed: string;
+  partition: string;
+  cursor: string;
+  entries: unknown[];
+  nextCursor: string;
+  more: boolean;
 }
 
 export interface FeedHistoryEntry {

@@ -1,12 +1,17 @@
 package io.github.khopland.varde.spring;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedHealthOnError;
+import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
@@ -63,8 +68,63 @@ class VardeFeedHealthIndicatorTest {
         }
     }
 
-    private final AtomicBoolean broken = new AtomicBoolean();
-    private final VardeFeeds feeds = VardeFeeds.of(new FlakyFeed(broken));
+    @VardeName("degraded-feed")
+    private static final class DegradedFeed implements FeedHandler<String> {
+        private final AtomicBoolean broken;
+
+        DegradedFeed(AtomicBoolean broken) {
+            this.broken = broken;
+        }
+
+        @Override
+        public FeedSource source() {
+            return new FlakyFeed(broken).source();
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.healthOnError(FeedHealthOnError.DEGRADED)
+                .healthGracePeriod(Duration.ofMinutes(5));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(Target.class, entry, entry);
+        }
+    }
+
+    @VardeName("ignored-feed")
+    private static final class IgnoredFeed implements FeedHandler<String> {
+        private final AtomicBoolean broken;
+
+        IgnoredFeed(AtomicBoolean broken) {
+            this.broken = broken;
+        }
+
+        @Override
+        public FeedSource source() {
+            return new FlakyFeed(broken).source();
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.healthOnError(FeedHealthOnError.IGNORE);
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(Target.class, entry, entry);
+        }
+    }
+
+    private final AtomicBoolean flakyBroken = new AtomicBoolean();
+    private final AtomicBoolean degradedBroken = new AtomicBoolean();
+    private final AtomicBoolean ignoredBroken = new AtomicBoolean();
+    private final VardeFeeds feeds = VardeFeeds.of(
+        new FlakyFeed(flakyBroken),
+        new DegradedFeed(degradedBroken),
+        new IgnoredFeed(ignoredBroken)
+    );
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
@@ -74,16 +134,63 @@ class VardeFeedHealthIndicatorTest {
     @Test
     void reportsDownWithTheErrorWhileAPartitionIsFailing() {
         VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds);
-        assertThat(indicator.health().getStatus()).isEqualTo(Status.UP);
+        Health healthy = indicator.health();
+        assertThat(healthy.getStatus()).isEqualTo(Status.UP);
+        assertThat(healthy.getDetails()).containsEntry("degraded", false);
 
-        broken.set(true);
+        flakyBroken.set(true);
         try (var _ = ext.tester().claimOnly("feed.flaky")) {
             ext.tester().awaitIdle();
         }
         Health health = indicator.health();
         assertThat(health.getStatus()).isEqualTo(Status.DOWN);
+        assertThat(health.getDetails()).containsEntry("degraded", false);
         @SuppressWarnings("unchecked")
         Map<String, Object> flaky = (Map<String, Object>) ((Map<String, Object>) health.getDetails().get("feeds")).get("flaky");
         assertThat(flaky.get("failing").toString()).contains("upstream schema changed");
+    }
+
+    @Test
+    void honorsIgnoreDegradedAndHealthGracePeriod() {
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
+        VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds, now::get);
+
+        // IGNORE keeps overall status UP even while failing, while keeping failure details visible
+        ignoredBroken.set(true);
+        try (var _ = ext.tester().claimOnly("feed.ignored-feed")) {
+            ext.tester().awaitIdle();
+        }
+        Health ignoredHealth = indicator.health();
+        assertThat(ignoredHealth.getStatus()).isEqualTo(Status.UP);
+        assertThat(ignoredHealth.getDetails()).containsEntry("degraded", false);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> ignoredDetails =
+            (Map<String, Object>) ((Map<String, Object>) ignoredHealth.getDetails().get("feeds")).get("ignored-feed");
+        assertThat(ignoredDetails.get("failing").toString()).contains("upstream schema changed");
+
+        // DEGRADED with 5m grace period stays UP (degraded=false) within the grace window,
+        // then stays UP with degraded=true once past the grace period
+        degradedBroken.set(true);
+        try (var _ = ext.tester().claimOnly("feed.degraded-feed")) {
+            ext.tester().awaitIdle();
+        }
+        now.set(Instant.now());
+        Health withinGrace = indicator.health();
+        assertThat(withinGrace.getStatus()).isEqualTo(Status.UP);
+        assertThat(withinGrace.getDetails()).containsEntry("degraded", false);
+
+        now.set(Instant.now().plus(Duration.ofMinutes(6)));
+        Health degradedHealth = indicator.health();
+        assertThat(degradedHealth.getStatus()).isEqualTo(Status.UP);
+        assertThat(degradedHealth.getDetails()).containsEntry("degraded", true);
+
+        // DOWN outranks DEGRADED and clears the degraded flag
+        flakyBroken.set(true);
+        try (var _ = ext.tester().claimOnly("feed.flaky")) {
+            ext.tester().awaitIdle();
+        }
+        Health downHealth = indicator.health();
+        assertThat(downHealth.getStatus()).isEqualTo(Status.DOWN);
+        assertThat(downHealth.getDetails()).containsEntry("degraded", false);
     }
 }

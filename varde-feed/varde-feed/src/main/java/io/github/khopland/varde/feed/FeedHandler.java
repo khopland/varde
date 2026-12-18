@@ -1,5 +1,6 @@
 package io.github.khopland.varde.feed;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import io.github.khopland.varde.feed.source.FeedSource;
@@ -48,9 +49,25 @@ public interface FeedHandler<E> {
     }
 
     /**
-     * Optional persistent cross-page deduplication key for {@code entry}. Returning {@code null}
-     * bypasses deduplication for that entry. Override this method to enable persistent deduplication
-     * backed by {@code varde.feed_seen_key}.
+     * Batch-aware filter evaluated on each non-empty page before deduplication and {@link #onPage}.
+     * Override this when filtering needs the whole page at once (for example one batch lookup or
+     * intra-page collapsing). Defaults to keeping entries matching {@link #accept(Object)}.
+     */
+    default List<E> filterPage(List<E> entries) throws Exception {
+        List<E> kept = new ArrayList<>(entries.size());
+        for (E entry : entries) {
+            if (accept(entry)) {
+                kept.add(entry);
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * Optional deduplication key for {@code entry}. Returning {@code null} bypasses deduplication
+     * for that entry. Override this method to enable deduplication (backed by
+     * {@code varde.feed_seen_key} under {@link DedupScope#PERSISTENT}, or in-memory per continuous
+     * pass under {@link DedupScope#RUN}).
      */
     default @Nullable String dedupKey(E entry) {
         return null;
@@ -78,6 +95,25 @@ public interface FeedHandler<E> {
         for (E entry : entries) {
             onEntry(entry, ctx);
         }
+    }
+
+    /**
+     * Optional callback invoked inside the commit transaction when a poison entry is skipped on a
+     * cursor-backed feed under {@link PoisonPolicy#DEAD_LETTER} or {@link VardeFeeds#skipFailing}.
+     * The failed entry's savepoint has already been rolled back; any SQL or tasks emitted on
+     * {@code ctx} commit atomically with the cursor advance.
+     */
+    default void onDeadLetter(E entry, Exception error, FeedContext ctx) throws Exception {}
+
+    /**
+     * Optional fatal-error predicate invoked when a poll fails. Returning {@code true} automatically
+     * pauses the failing partition with the error description instead of retrying indefinitely.
+     *
+     * @param error               the exception thrown during polling
+     * @param consecutiveFailures consecutive failure count for this partition including this error
+     */
+    default boolean stopOnError(Exception error, int consecutiveFailures) {
+        return false;
     }
 
     /**

@@ -66,6 +66,85 @@ final class XmlFeeds {
         throw new IllegalStateException(address + " isn't an Atom, RSS or JSON Feed document: its root element is " + root.getTagName());
     }
 
+    static ArchiveDocument parseArchiveAtom(byte[] body, URI address) throws Exception {
+        DocumentBuilder builder = BUILDER.get();
+        builder.reset();
+        Document document = builder.parse(new InputSource(new ByteArrayInputStream(body)));
+        Element root = document.getDocumentElement();
+        if (!ATOM.equals(root.getNamespaceURI()) || !"feed".equals(root.getLocalName())) {
+            throw new IllegalStateException(address + " isn't an Atom document: its root element is " + root.getTagName());
+        }
+        Instant feedUpdated = FeedDates.parse(text(root, ATOM, "updated"));
+        Instant fallbackTime = feedUpdated != null ? feedUpdated : Instant.EPOCH;
+        List<FeedItem> items = new ArrayList<>();
+        for (Element entry : children(root, ATOM, "entry")) {
+            Instant updated = FeedDates.parse(text(entry, ATOM, "updated"));
+            Instant published = FeedDates.parse(text(entry, ATOM, "published"));
+            String link = FeedDocument.resolve(address, alternate(entry));
+            String id = FeedDocument.blankToNull(text(entry, ATOM, "id"));
+            String title = text(entry, ATOM, "title");
+            String summary = text(entry, ATOM, "summary");
+            String content = text(entry, ATOM, "content");
+            if (id == null) {
+                id = link != null ? link : FeedDocument.hashId(title, summary, content);
+            }
+            Instant time = updated != null ? updated : (published != null ? published : fallbackTime);
+            items.add(FeedItem.builder(id, time).published(published).title(title).link(link).summary(summary).content(content)
+                .raw(write(entry)).build());
+        }
+        URI self = null;
+        URI prevArchive = null;
+        URI nextArchive = null;
+        URI current = null;
+        URI first = null;
+        URI last = null;
+        URI next = null;
+        URI previous = null;
+        for (Element linkEl : children(root, ATOM, "link")) {
+            String rel = linkEl.getAttribute("rel");
+            URI href = FeedDocument.older(address, linkEl.getAttribute("href"));
+            if (href == null) {
+                continue;
+            }
+            switch (rel) {
+                case "self" -> { if (self == null) self = href; }
+                case "prev-archive" -> { if (prevArchive == null) prevArchive = href; }
+                case "next-archive" -> { if (nextArchive == null) nextArchive = href; }
+                case "current" -> { if (current == null) current = href; }
+                case "first" -> { if (first == null) first = href; }
+                case "last" -> { if (last == null) last = href; }
+                case "next" -> { if (next == null) next = href; }
+                case "previous", "prev" -> { if (previous == null) previous = href; }
+                default -> {}
+            }
+        }
+        return new ArchiveDocument(
+            items,
+            address,
+            self != null ? self : address,
+            prevArchive != null ? prevArchive : next,
+            nextArchive != null ? nextArchive : previous,
+            current,
+            first,
+            last
+        );
+    }
+
+    record ArchiveDocument(
+        List<FeedItem> items,
+        URI address,
+        URI self,
+        @Nullable URI prevArchive,
+        @Nullable URI nextArchive,
+        @Nullable URI current,
+        @Nullable URI first,
+        @Nullable URI last
+    ) {
+        ArchiveDocument {
+            items = List.copyOf(items);
+        }
+    }
+
     private static FeedDocument atom(Element feed, URI address) throws TransformerException {
         List<FeedItem> items = new ArrayList<>();
         List<String> undated = new ArrayList<>();

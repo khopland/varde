@@ -40,7 +40,7 @@ final class FeedLogStore {
     ) {}
 
     /** Events read together with the state their log was in. */
-    record Window(long trimmed, Instant createdAt, List<Row> rows) {}
+    record Window(long trimmed, long last, Instant createdAt, List<Row> rows) {}
 
     /** The first and last positions a log can be read from. */
     record Bounds(long trimmed, long last) {}
@@ -193,9 +193,14 @@ final class FeedLogStore {
         return window(log, position, limit, "<", "DESC");
     }
 
+    /** Up to {@code limit} events at or before {@code position}, newest first. */
+    Window beforeOrEqual(String log, long position, int limit) {
+        return window(log, position, limit, "<=", "DESC");
+    }
+
     private Window window(String log, long position, int limit, String comparison, String order) {
         // One statement, so a concurrent delete can't fall between reading the events and the log.
-        String sql = "SELECT l.trimmed_position, l.created_at, e.* FROM varde.feed_log l LEFT JOIN LATERAL ("
+        String sql = "SELECT l.trimmed_position, l.last_position, l.created_at, e.* FROM varde.feed_log l LEFT JOIN LATERAL ("
             + "SELECT " + EVENT_COLUMNS + " FROM varde.feed_log_event WHERE log_name = l.log_name AND log_position "
             + comparison + " ? ORDER BY log_position " + order + " LIMIT ?) e ON true WHERE l.log_name = ?"
             + " ORDER BY e.log_position " + order;
@@ -205,10 +210,12 @@ final class FeedLogStore {
             ps.setString(3, log);
         }, rs -> {
             long trimmed = 0;
+            long last = 0;
             @Nullable Instant created = null;
             List<Row> rows = new ArrayList<>();
             while (rs.next()) {
                 trimmed = rs.getLong("trimmed_position");
+                last = rs.getLong("last_position");
                 created = rs.getTimestamp("created_at").toInstant();
                 long at = rs.getLong("log_position");
                 if (!rs.wasNull()) {
@@ -220,7 +227,7 @@ final class FeedLogStore {
             if (created == null) {
                 throw new VardeException("Published feed " + log + " has no row in feed_log");
             }
-            return new Window(trimmed, created, rows);
+            return new Window(trimmed, last, created, rows);
         });
     }
 

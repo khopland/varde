@@ -2,6 +2,8 @@ package io.github.khopland.varde.micrometer;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
@@ -9,6 +11,7 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedObserver;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
@@ -17,6 +20,9 @@ import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
+import io.micrometer.observation.ObservationRegistry;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -35,9 +41,12 @@ class VardeFeedMetricsTest {
 
     @VardeName("lagging")
     static final class LaggingFeed implements FeedHandler<String> {
+        private final AtomicBoolean fail = new AtomicBoolean();
+        private final List<String> nextBatch = new CopyOnWriteArrayList<>();
+
         @Override
         public FeedSource source() {
-            return new LaggingSource();
+            return new LaggingSource(fail, nextBatch);
         }
 
         @Override
@@ -46,10 +55,32 @@ class VardeFeedMetricsTest {
         }
     }
 
-    private final VardeFeeds feeds = VardeFeeds.builder()
-        .autoStart(false)
-        .handler(new LaggingFeed())
-        .build();
+    private final SimpleMeterRegistry observerRegistry = new SimpleMeterRegistry();
+    private final ObservationRegistry observationRegistry = ObservationRegistry.create();
+    private final List<Observation.Context> stoppedObservations = new CopyOnWriteArrayList<>();
+    private final LaggingFeed laggingFeed = new LaggingFeed();
+
+    private final VardeFeeds feeds = buildFeeds();
+
+    private VardeFeeds buildFeeds() {
+        observationRegistry.observationConfig().observationHandler(new ObservationHandler<Observation.Context>() {
+            @Override
+            public boolean supportsContext(Observation.Context context) {
+                return true;
+            }
+
+            @Override
+            public void onStop(Observation.Context context) {
+                stoppedObservations.add(context);
+            }
+        });
+        return VardeFeeds.builder()
+            .autoStart(false)
+            .observer(new MicrometerFeedObserver(observerRegistry))
+            .observer(new ObservationFeedObserver(observationRegistry))
+            .handler(laggingFeed)
+            .build();
+    }
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
@@ -74,7 +105,86 @@ class VardeFeedMetricsTest {
         assertThat(registry.get("varde.feed.items.rejected").tag("feed", "lagging").gauge().value()).isZero();
     }
 
+    @Test
+    void observerRecordsPollTimersOutcomeEntryCountersAndObservations() {
+        feeds.start();
+        laggingFeed.nextBatch.addAll(List.of("a", "b"));
+        try (var _ = ext.tester().claimOnly("feed.lagging")) {
+            ext.tester().awaitIdle();
+        }
+
+        assertThat(observerRegistry.get("varde.feed.poll.duration")
+            .tag("feed", "lagging").tag("replay", "false").tag("outcome", "processed").timer().count())
+            .isEqualTo(1);
+        assertThat(observerRegistry.get("varde.feed.polls")
+            .tag("feed", "lagging").tag("replay", "false").tag("outcome", "processed").counter().count())
+            .isEqualTo(1.0);
+        assertThat(observerRegistry.get("varde.feed.entries.raw")
+            .tag("feed", "lagging").tag("replay", "false").counter().count())
+            .isEqualTo(2.0);
+        assertThat(observerRegistry.get("varde.feed.entries.ingested")
+            .tag("feed", "lagging").tag("replay", "false").counter().count())
+            .isEqualTo(2.0);
+
+        // Next poll returns empty
+        feeds.pollNow("lagging");
+        try (var _ = ext.tester().claimOnly("feed.lagging")) {
+            ext.tester().awaitIdle();
+        }
+        assertThat(observerRegistry.get("varde.feed.polls")
+            .tag("feed", "lagging").tag("replay", "false").tag("outcome", "empty").counter().count())
+            .isEqualTo(1.0);
+
+        // Next poll throws -> failed outcome + observation error
+        laggingFeed.fail.set(true);
+        feeds.pollNow("lagging");
+        try (var _ = ext.tester().claimOnly("feed.lagging")) {
+            ext.tester().awaitIdle();
+        }
+        assertThat(observerRegistry.get("varde.feed.polls")
+            .tag("feed", "lagging").tag("replay", "false").tag("outcome", "failed").counter().count())
+            .isEqualTo(1.0);
+
+        assertThat(stoppedObservations)
+            .extracting(Observation.Context::getName)
+            .contains("varde.feed.poll");
+        assertThat(stoppedObservations)
+            .anySatisfy(ctx -> {
+                assertThat(ctx.getLowCardinalityKeyValue("feed").getValue()).isEqualTo("lagging");
+                assertThat(ctx.getLowCardinalityKeyValue("replay").getValue()).isEqualTo("false");
+                assertThat(ctx.getHighCardinalityKeyValue("partition").getValue()).isEqualTo("0");
+                assertThat(ctx.getError()).isInstanceOf(IllegalStateException.class);
+            });
+    }
+
+    @Test
+    void observerDirectPollResultRecordsRejectedAndReplayTags() {
+        SimpleMeterRegistry reg = new SimpleMeterRegistry();
+        MicrometerFeedObserver observer = new MicrometerFeedObserver(reg);
+        observer.onPollCompleted(
+            "orders", "p0", true, FeedObserver.PollOutcome.PROCESSED,
+            5, 4, 3, 1, Duration.ofMillis(12).toNanos()
+        );
+
+        assertThat(reg.get("varde.feed.entries.raw").tag("feed", "orders").tag("replay", "true").counter().count())
+            .isEqualTo(5.0);
+        assertThat(reg.get("varde.feed.entries.accepted").tag("feed", "orders").tag("replay", "true").counter().count())
+            .isEqualTo(4.0);
+        assertThat(reg.get("varde.feed.entries.ingested").tag("feed", "orders").tag("replay", "true").counter().count())
+            .isEqualTo(3.0);
+        assertThat(reg.get("varde.feed.entries.rejected").tag("feed", "orders").tag("replay", "true").counter().count())
+            .isEqualTo(1.0);
+    }
+
     private static final class LaggingSource implements CursorSource<String, Long>, Lag<Long> {
+        private final AtomicBoolean fail;
+        private final List<String> nextBatch;
+
+        LaggingSource(AtomicBoolean fail, List<String> nextBatch) {
+            this.fail = fail;
+            this.nextBatch = nextBatch;
+        }
+
         @Override
         public CursorCodec<Long> cursors() {
             return CursorCodec.number();
@@ -87,7 +197,15 @@ class VardeFeedMetricsTest {
 
         @Override
         public Page<String, Long> read(String partition, Long cursor, int max) {
-            return Page.empty(cursor);
+            if (fail.get()) {
+                throw new IllegalStateException("source unavailable");
+            }
+            if (nextBatch.isEmpty()) {
+                return Page.empty(cursor);
+            }
+            List<String> items = List.copyOf(nextBatch);
+            nextBatch.clear();
+            return new Page<>(items, cursor + items.size(), false);
         }
 
         @Override

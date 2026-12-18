@@ -6,6 +6,7 @@ import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.flow.VardeFlows;
 import io.github.khopland.varde.ui.VardeUiServer;
 
@@ -26,7 +27,7 @@ import org.springframework.context.annotation.Configuration;
  * {@code varde.ui.enabled=true}. With {@code varde-flow} on the classpath and a {@link VardeFlows} bean, the
  * dashboard's workflow pages can also cancel, terminate, revive, retry and rerun runs.
  */
-@AutoConfiguration(after = VardeAutoConfiguration.class)
+@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class})
 @ConditionalOnClass(VardeUiServer.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @ConditionalOnProperty(prefix = "varde.ui", name = "enabled", havingValue = "true")
@@ -73,6 +74,17 @@ public class VardeUiAutoConfiguration {
         @Bean
         UiBuilderCustomizer vardeUiFlowsCustomizer(ObjectProvider<VardeFlows> flows) {
             return builder -> flows.ifAvailable(builder::flows);
+        }
+    }
+
+    /** Mounts the live feed admin actions when {@code varde-feed} is present; without it the class is never loaded. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(VardeFeeds.class)
+    static class FeedsUiConfiguration {
+
+        @Bean
+        UiBuilderCustomizer vardeUiFeedsCustomizer(ObjectProvider<VardeFeeds> feeds) {
+            return builder -> feeds.ifAvailable(builder::feeds);
         }
     }
 

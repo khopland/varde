@@ -76,6 +76,29 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-micrometer`, `varde-ui`, `varde-spring-boot-starter`:
+  - `ReverseCursorSource` support on `SqlFeeds` (`JdbcFeedSource`), `FeedLogSource` (published feeds), and `KafkaFeeds`,
+    so `BACKWARD` and `BACKWARD_THEN_FORWARD` work out of the box on database tables, published feeds, and Kafka topics.
+  - RFC 5005 sequential archive Atom reader (`WebFeeds.atomArchive(...)` / `AtomArchiveSource`) with forward/backward
+    walking, `SeeksToLatest`, and `Bounded` replay.
+  - Sequence-paged HTTP published feed format (`SequenceJsonFormat`) and matching client (`WebFeeds.publishedFeed(...)` /
+    `PublishedFeedSource`) with forward/backward paging, bounds, time seek, and lag.
+  - Per-request dynamic headers on web sources (`header(name, supplier)` and `headers(supplier)`), keeping the
+    same-origin redirect rule for rotating tokens.
+  - Composable source transforms (`CursorSource.map(...)` and `AckSource.map(...)`, preserving source capabilities) and
+    batch-aware `FeedHandler.filterPage(List<E>)`.
+  - In-memory run-scoped deduplication (`DedupScope.RUN`), cleared when a pass finishes without touching Postgres.
+  - Per-entry savepoint poison handling on `CursorSource` feeds (`PoisonPolicy.DEAD_LETTER`, `skipFailing`, and
+    `FeedHandler.onDeadLetter`).
+  - Per-feed health and stop policies (`FeedHealthOnError.DOWN` / `DEGRADED` / `IGNORE`, `healthGracePeriod`,
+    `maxConsecutiveFailures`, `FeedHandler.stopOnError`, and per-feed `retryPolicy`), configurable via `FeedOptions` and
+    `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`.
+  - `FeedObserver` SPI with `MicrometerFeedObserver` (`varde.feed.poll.duration`, `varde.feed.polls`,
+    `varde.feed.entries.*`), `ObservationFeedObserver` (`varde.feed.poll` Micrometer Observations), and automatic SLF4J
+    MDC (`varde.feed`, `varde.partition`, `varde.replay`) during feed and replay polls.
+  - Full feed admin parity in `VardeFeedAdminController` (start/cancel replay, skip failing, feed-wide time seek) and
+    `varde-ui` (`VardeUiServer.Builder.feeds(VardeFeeds)` plus per-partition pause/resume, poll now, peek, seek, replay,
+    skip failing, dedup clear, reset, and complete in the dashboard).
 - `varde-core`, `varde-spring-boot-starter`: optional per-topic SLA health checks via `TopicHealthPolicy`
   (`maxFailureRate`, `maxIdleTime`, `failureWindow`, `minSamples`) on `TopicOptions` and `varde.defaults.health.*` /
   `varde.topics.<name>.health.*`. Breaches mark `VardeHealth` as `DEGRADED`, populate `VardeHealth.topicIssues()`, and

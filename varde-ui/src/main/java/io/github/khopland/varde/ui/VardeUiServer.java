@@ -79,6 +79,7 @@ public final class VardeUiServer implements AutoCloseable {
     private final Varde varde;
     private final DataSource dataSource;
     private final @Nullable FlowsUiEndpoint flowsEndpoint;
+    private final @Nullable FeedsUiEndpoint feedsEndpoint;
     private final String host;
     private final boolean configuredIsLoopback;
     private final List<String> allowedHosts;
@@ -128,6 +129,7 @@ public final class VardeUiServer implements AutoCloseable {
         this.varde = b.varde;
         this.dataSource = SqlSchema.of(varde.schema()).wrap(b.dataSource);
         this.flowsEndpoint = b.flowsEndpoint;
+        this.feedsEndpoint = b.feedsEndpoint;
         this.host = b.host;
         this.configuredIsLoopback = UiHttp.isLoopbackHost(b.host);
         this.allowedHosts = b.allowedHosts;
@@ -296,10 +298,12 @@ public final class VardeUiServer implements AutoCloseable {
         }
         try {
             if ("GET".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handleGet(ex, path))
+                    || (feedsEndpoint != null && feedsEndpoint.handleGet(ex, path))
                     || handleGet(ex, path))) {
                 return;
             }
             if ("POST".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handlePost(ex, path))
+                    || (feedsEndpoint != null && feedsEndpoint.handlePost(ex, path))
                     || handlePost(ex, path))) {
                 return;
             }
@@ -324,7 +328,7 @@ public final class VardeUiServer implements AutoCloseable {
             }
         }
         UiQueries.Capabilities read = UiQueries.detectCapabilities(
-            dataSource, varde.schema(), authorizer != null, flowsEndpoint != null);
+            dataSource, varde.schema(), authorizer != null, flowsEndpoint != null, feedsEndpoint != null);
         cachedCapabilities = new CachedCapabilities(read, System.nanoTime());
         return read;
     }
@@ -975,6 +979,7 @@ public final class VardeUiServer implements AutoCloseable {
         private final Varde varde;
         private final DataSource dataSource;
         private @Nullable FlowsUiEndpoint flowsEndpoint;
+        private @Nullable FeedsUiEndpoint feedsEndpoint;
         private String host = "127.0.0.1";
         private int port = 8085;
         private @Nullable Predicate<HttpExchange> authorizer;
@@ -1050,6 +1055,13 @@ public final class VardeUiServer implements AutoCloseable {
         public Builder flows(io.github.khopland.varde.flow.VardeFlows flows) {
             Objects.requireNonNull(flows, "flows");
             this.flowsEndpoint = new FlowsUiHandler(flows);
+            return this;
+        }
+
+        /** Mounts {@code /api/feeds/*} live feed admin endpoints (seek, replay, peek, skip-failing, reset) backed by {@code feeds}. */
+        public Builder feeds(io.github.khopland.varde.feed.VardeFeeds feeds) {
+            Objects.requireNonNull(feeds, "feeds");
+            this.feedsEndpoint = new FeedsUiHandler(feeds);
             return this;
         }
 

@@ -198,6 +198,55 @@ public class VardeFeedAdminController {
         return Map.of("cleared", feeds.clearDeduplicationKeys(feed, partition));
     }
 
+    @PostMapping("/{feed}/replays")
+    public Map<String, String> startReplay(
+        @PathVariable String feed,
+        @RequestBody ReplayRequest body
+    ) {
+        if (body == null || body.partition() == null || body.partition().isBlank()) {
+            throw new IllegalArgumentException("partition is required");
+        }
+        String id;
+        if (body.fromCursor() != null && body.toCursor() != null) {
+            id = feeds.replay(feed, body.partition(), body.fromCursor(), body.toCursor());
+        } else if (body.fromTime() != null && body.toTime() != null) {
+            id = feeds.replay(feed, body.partition(), body.fromTime(), body.toTime());
+        } else {
+            throw new IllegalArgumentException(
+                "Either (fromCursor, toCursor) or (fromTime, toTime) must be provided");
+        }
+        return Map.of("replayId", id);
+    }
+
+    @PostMapping("/{feed}/replays/{replayId}/cancel")
+    public Map<String, Boolean> cancelReplay(
+        @PathVariable String feed,
+        @PathVariable String replayId
+    ) {
+        return Map.of("cancelled", feeds.cancelReplay(feed, replayId));
+    }
+
+    @PostMapping("/{feed}/skip-failing")
+    public Map<String, Integer> skipFailing(
+        @PathVariable String feed,
+        @RequestParam(defaultValue = "1") int count
+    ) {
+        feeds.skipFailing(feed, count);
+        return Map.of("skipped", count);
+    }
+
+    @PostMapping("/{feed}/seek-time")
+    public Map<String, Boolean> seekFeedTime(
+        @PathVariable String feed,
+        @RequestBody SeekTimeRequest body
+    ) {
+        if (body == null || body.time() == null) {
+            throw new IllegalArgumentException("time is required");
+        }
+        feeds.seekToTime(feed, body.time());
+        return Map.of("sought", true);
+    }
+
     @GetMapping("/{feed}/partitions/{partition}/peek")
     public PeekPage<?> peek(
         @PathVariable String feed,
@@ -230,4 +279,14 @@ public class VardeFeedAdminController {
     public record PauseRequest(@Nullable String reason, @Nullable String pausedBy) {}
 
     public record SeekRequest(@Nullable String cursor, @Nullable Instant time, @Nullable String position) {}
+
+    public record SeekTimeRequest(@Nullable Instant time) {}
+
+    public record ReplayRequest(
+        @Nullable String partition,
+        @Nullable String fromCursor,
+        @Nullable String toCursor,
+        @Nullable Instant fromTime,
+        @Nullable Instant toTime
+    ) {}
 }

@@ -13,16 +13,15 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
 
 import org.jspecify.annotations.Nullable;
 
 /**
  * Polls a SQL table by a {@code bigint} cursor column that grows in <em>commit</em> order.
- * Implements {@link Bounded}, {@link SeeksToLatest}, and {@link Lag}.
+ * Implements {@link ReverseCursorSource}, {@link Bounded}, and {@link Lag}.
  *
  * <p><strong>The cursor column must never commit out of order.</strong> Each read takes the rows
  * after the cursor ({@code WHERE col > ?}) and moves the cursor past the last one, so a row that
@@ -47,8 +46,8 @@ import org.jspecify.annotations.Nullable;
  * }
  * }</pre>
  */
-public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, Bounded<JdbcRow<E>, Long>,
-    SeeksToLatest<Long>, Lag<Long> {
+public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, Long>, Bounded<JdbcRow<E>, Long>,
+    Lag<Long> {
 
     @FunctionalInterface
     public interface RowMapper<E> {
@@ -71,6 +70,7 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
     private final String cursorColumn;
     private final RowMapper<E> mapper;
     private final String readSql;
+    private final String readBackwardSql;
     private final String latestSql;
     private final String lagSql;
     private final int lagTimeoutSeconds;
@@ -84,6 +84,8 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
         String whereOnly = b.whereClause == null ? "" : " WHERE " + b.whereClause;
         this.readSql = "SELECT " + b.selectColumns + ", " + cursorColumn + " AS " + CURSOR_LABEL + " FROM " + table
             + " WHERE " + wherePrefix + cursorColumn + " > ? ORDER BY " + cursorColumn + " ASC LIMIT ?";
+        this.readBackwardSql = "SELECT " + b.selectColumns + ", " + cursorColumn + " AS " + CURSOR_LABEL + " FROM " + table
+            + " WHERE " + wherePrefix + cursorColumn + " <= ? ORDER BY " + cursorColumn + " DESC LIMIT ?";
         this.latestSql = "SELECT MAX(" + cursorColumn + ") FROM " + table + whereOnly;
         this.lagSql = "SELECT COUNT(*) FROM " + table + " WHERE " + wherePrefix + cursorColumn + " > ?";
         this.lagTimeoutSeconds = Math.clamp(b.lagTimeout.plusMillis(999).toSeconds(), 1, Integer.MAX_VALUE);
@@ -140,6 +142,40 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
                     return Page.empty(cursor);
                 }
                 return Page.of(rows, rows.getLast().cursor(), more);
+            }
+        }
+    }
+
+    @Override
+    public Page<JdbcRow<E>, Long> readBackward(String partition, Long cursor, int max) throws SQLException {
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        if (cursor == Long.MIN_VALUE) {
+            return Page.empty(cursor);
+        }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(readBackwardSql)) {
+            ps.setLong(1, cursor);
+            ps.setInt(2, max + 1);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<JdbcRow<E>> rows = new ArrayList<>();
+                boolean more = false;
+                while (rs.next()) {
+                    if (rows.size() == max) {
+                        more = true;
+                        break;
+                    }
+                    long id = rs.getLong(CURSOR_LABEL);
+                    E value = Objects.requireNonNull(mapper.map(rs), "mapped row");
+                    rows.add(new JdbcRow<>(id, value));
+                }
+                if (rows.isEmpty()) {
+                    return Page.empty(cursor);
+                }
+                long oldest = rows.getLast().cursor();
+                long next = oldest == Long.MIN_VALUE ? Long.MIN_VALUE : oldest - 1;
+                return Page.of(rows, next, more && oldest != Long.MIN_VALUE);
             }
         }
     }

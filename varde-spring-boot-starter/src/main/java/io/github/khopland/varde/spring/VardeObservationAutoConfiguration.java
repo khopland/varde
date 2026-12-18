@@ -10,8 +10,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 
 /**
- * Registers {@link ObservationVardeObserver} when Micrometer Observation and an
- * {@link ObservationRegistry} bean are available.
+ * Registers {@link ObservationVardeObserver} when Micrometer Observation and an {@link ObservationRegistry}
+ * bean are available.
  */
 @AutoConfiguration(
     before = VardeAutoConfiguration.class,

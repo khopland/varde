@@ -6,9 +6,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
@@ -47,7 +47,7 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
     private final C beginning;
     private final PageParser<E, C> parser;
     private final Http.Client client;
-    private final Map<String, String> headers;
+    private final Http.Headers headers;
     private final Duration timeout;
     private final int maxResponseSize;
     private final @Nullable String description;
@@ -57,8 +57,9 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
         this.codec = b.codec;
         this.beginning = b.beginning;
         this.parser = b.parser;
-        this.client = new Http.Client(b.client, b.timeout, b.headers);
-        this.headers = Map.copyOf(b.headers);
+        Http.Headers builtHeaders = b.headers.build();
+        this.client = new Http.Client(b.client, b.timeout, builtHeaders);
+        this.headers = builtHeaders;
         this.timeout = b.timeout;
         this.maxResponseSize = b.maxResponseSize;
         this.description = b.description;
@@ -116,7 +117,7 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
         private final C beginning;
         private final PageParser<E, C> parser;
         private @Nullable HttpClient client;
-        private final Map<String, String> headers = new LinkedHashMap<>();
+        private final Http.Headers.Builder headers = new Http.Headers.Builder();
         private Duration timeout = Duration.ofSeconds(15);
         private int maxResponseSize = Http.DEFAULT_MAX_BODY_SIZE;
         private @Nullable String description;
@@ -140,8 +141,22 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
 
         /** A header every request carries, such as {@code Authorization}, except after a redirect to another origin. */
         public Builder<E, C> header(String name, String value) {
-            headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
-            Http.checkHeaders(headers);
+            headers.put(name, value);
+            return this;
+        }
+
+        /**
+         * A header evaluated fresh on each request (for example, a rotating bearer token).
+         * Returning {@code null} omits the header for that request.
+         */
+        public Builder<E, C> header(String name, Supplier<String> value) {
+            headers.put(name, value);
+            return this;
+        }
+
+        /** Dynamic headers evaluated fresh on each request. */
+        public Builder<E, C> headers(Supplier<Map<String, String>> supplier) {
+            headers.addAll(supplier);
             return this;
         }
 

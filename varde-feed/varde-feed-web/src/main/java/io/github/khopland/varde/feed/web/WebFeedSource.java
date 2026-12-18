@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -83,7 +84,7 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
     private final Map<String, URI> feeds;
     private final List<String> partitions;
     private final Http.Client client;
-    private final Map<String, String> headers;
+    private final Http.Headers headers;
     private final Duration timeout;
     private final int maxPages;
     private final int maxDocumentSize;
@@ -99,8 +100,9 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
 
     private WebFeedSource(Builder builder) {
         this.feeds = Map.copyOf(builder.feeds);
-        this.client = new Http.Client(builder.client, builder.timeout, builder.headers);
-        this.headers = Map.copyOf(builder.headers);
+        Http.Headers builtHeaders = builder.headers.build();
+        this.client = new Http.Client(builder.client, builder.timeout, builtHeaders);
+        this.headers = builtHeaders;
         this.timeout = builder.timeout;
         this.maxPages = builder.maxPages;
         this.maxDocumentSize = builder.maxDocumentSize;
@@ -235,7 +237,7 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
 
     private FeedDocument fetch(URI feed, URI address, boolean newestDocument) throws Exception {
         Cached cached = newestDocument ? newest.get(address) : null;
-        Map<String, String> sent = Http.sameOrigin(feed, address) ? headers : Map.of();
+        Http.Headers sent = Http.sameOrigin(feed, address) ? headers : Http.Headers.EMPTY;
         HttpResponse<InputStream> response = Http.get(client.get(), address, timeout, sent, request -> {
             request.header("Accept", ACCEPT);
             if (cached != null && cached.etag() != null) {
@@ -279,7 +281,7 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
     public static final class Builder {
 
         private final Map<String, URI> feeds;
-        private final Map<String, String> headers = new LinkedHashMap<>();
+        private final Http.Headers.Builder headers = new Http.Headers.Builder();
         private @Nullable HttpClient client;
         private Duration timeout = Duration.ofSeconds(30);
         private int maxPages = DEFAULT_MAX_PAGES;
@@ -310,8 +312,24 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
 
         /** A header every request to the feed's own origin carries, such as {@code Authorization}. Others never get it. */
         public Builder header(String name, String value) {
-            headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
-            Http.checkHeaders(headers);
+            headers.put(name, value);
+            return this;
+        }
+
+        /**
+         * A header evaluated fresh on each request to the feed's own origin (for example, a rotating
+         * OAuth2, STS, or PSAT bearer token). Returning {@code null} omits the header for that request.
+         */
+        public Builder header(String name, Supplier<String> value) {
+            headers.put(name, value);
+            return this;
+        }
+
+        /**
+         * Dynamic headers evaluated fresh on each request to the feed's own origin.
+         */
+        public Builder headers(Supplier<Map<String, String>> supplier) {
+            headers.addAll(supplier);
             return this;
         }
 

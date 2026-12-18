@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,14 +41,15 @@ public final class HttpByteLog implements ByteLog {
     private final Map<String, URI> logs;
     private final List<String> partitions;
     private final Http.Client client;
-    private final Map<String, String> headers;
+    private final Http.Headers headers;
     private final Duration timeout;
 
     private HttpByteLog(Builder builder) {
         this.logs = Map.copyOf(builder.logs);
         this.partitions = List.copyOf(builder.logs.keySet());
-        this.client = new Http.Client(builder.client, builder.timeout, builder.headers);
-        this.headers = Map.copyOf(builder.headers);
+        Http.Headers builtHeaders = builder.headers.build();
+        this.client = new Http.Client(builder.client, builder.timeout, builtHeaders);
+        this.headers = builtHeaders;
         this.timeout = builder.timeout;
     }
 
@@ -201,7 +203,7 @@ public final class HttpByteLog implements ByteLog {
     public static final class Builder {
 
         private final Map<String, URI> logs;
-        private final Map<String, String> headers = new LinkedHashMap<>();
+        private final Http.Headers.Builder headers = new Http.Headers.Builder();
         private @Nullable HttpClient client;
         private Duration timeout = Duration.ofSeconds(30);
 
@@ -223,8 +225,19 @@ public final class HttpByteLog implements ByteLog {
 
         /** A header every request carries, such as {@code Authorization}, except after a redirect to another origin. */
         public Builder header(String name, String value) {
-            headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
-            Http.checkHeaders(headers);
+            headers.put(name, value);
+            return this;
+        }
+
+        /** A header evaluated fresh on each request (for example, a rotating bearer token). */
+        public Builder header(String name, Supplier<String> value) {
+            headers.put(name, value);
+            return this;
+        }
+
+        /** Dynamic headers evaluated fresh on each request. */
+        public Builder headers(Supplier<Map<String, String>> supplier) {
+            headers.addAll(supplier);
             return this;
         }
 

@@ -14,7 +14,11 @@ import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
+import io.github.khopland.varde.feed.source.Bounded;
+import io.github.khopland.varde.feed.source.CursorCodec;
+import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.test.MemoryFeed;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -44,7 +48,7 @@ class FeedsUiTest {
 
         @Override
         public FeedSource source() {
-            return source;
+            return new BoundedMemorySource(source);
         }
 
         @Override
@@ -55,6 +59,46 @@ class FeedsUiTest {
         @Override
         public void onEntry(String entry, FeedContext context) {
             context.push(OutHandler.class, entry, entry);
+        }
+    }
+
+    private static final class BoundedMemorySource implements CursorSource<String, Long>, Bounded<String, Long> {
+        private final MemoryFeed<String> delegate;
+
+        BoundedMemorySource(MemoryFeed<String> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public CursorCodec<Long> cursors() {
+            return delegate.cursors();
+        }
+
+        @Override
+        public Long beginning(String partition) {
+            return delegate.beginning(partition);
+        }
+
+        @Override
+        public Page<String, Long> read(String partition, Long cursor, int max) {
+            return delegate.read(partition, cursor, max);
+        }
+
+        @Override
+        public List<String> partitions() {
+            return delegate.partitions();
+        }
+
+        @Override
+        public Long after(String partition, String entry) {
+            List<String> all = delegate.read(partition, 0L, 10_000).entries();
+            int idx = all.indexOf(entry);
+            return idx >= 0 ? (long) (idx + 1) : 0L;
+        }
+
+        @Override
+        public int compare(String partition, Long left, Long right) {
+            return Long.compare(left, right);
         }
     }
 
@@ -199,6 +243,62 @@ class FeedsUiTest {
         assertThat(partition("a").pausedReason()).isEqualTo("maintenance");
         assertThat(version("a")).isEqualTo(version);
         assertThat(feeds.history("numbers", 1).getFirst().action()).isEqualTo("PAUSE");
+    }
+
+    @Test
+    void liveFeedsAdminEndpointsExposePeekSeekReplayResetAndSkipFailing() throws Exception {
+        // Standalone server (no VardeFeeds wired) reports feedAdmin: false
+        withServer(ext.varde(), client ->
+            assertThat(client.get("/api/capabilities").body()).contains("\"feedAdmin\":false"));
+
+        received();
+        numbers.source.appendTo("a", List.of("x1", "x2", "x3"));
+
+        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .feeds(feeds)
+            .port(0)
+            .authorizer(_ -> true)
+            .build()) {
+            ui.start();
+            try (UiClient client = new UiClient(ui)) {
+                assertThat(client.get("/api/capabilities").body()).contains("\"feedAdmin\":true");
+
+                // Peek from beginning does not advance cursor or produce tasks
+                var peek = client.get("/api/feeds/numbers/partitions/a/peek?from=beginning&limit=2");
+                assertThat(peek.statusCode()).isEqualTo(200);
+                assertThat(peek.body()).contains("\"x1\"", "\"x2\"").contains("\"more\":true");
+                assertThat(partition("a").cursor()).isEqualTo("0");
+
+                // Poll now via UI triggers ingestion
+                assertThat(client.post("/api/feeds/numbers/partitions/a/poll-now").body()).isEqualTo("{\"triggered\":true}");
+                assertThat(received()).containsExactlyInAnyOrder("x1", "x2", "x3");
+                assertThat(partition("a").cursor()).isEqualTo("3");
+
+                // Seek cursor back to 1
+                assertThat(client.post("/api/feeds/numbers/partitions/a/seek?cursor=1").body())
+                    .isEqualTo("{\"sought\":true}");
+                assertThat(partition("a").cursor()).isEqualTo("1");
+
+                // Clear dedup + skip failing
+                assertThat(client.post("/api/feeds/numbers/dedup/clear").statusCode()).isEqualTo(200);
+                assertThat(client.post("/api/feeds/numbers/skip-failing?count=1").body())
+                    .isEqualTo("{\"skipped\":1}");
+
+                // Start and cancel a replay
+                var started = client.post("/api/feeds/numbers/replays?partition=a&fromCursor=0&toCursor=2");
+                assertThat(started.statusCode()).isEqualTo(200);
+                String replayId = started.body().replaceAll(".*\"replayId\":\"([^\"]+)\".*", "$1");
+                assertThat(client.post("/api/feeds/numbers/replays/" + replayId + "/cancel").body())
+                    .isEqualTo("{\"cancelled\":true}");
+
+                // Reset and complete
+                assertThat(client.post("/api/feeds/numbers/partitions/a/reset").body()).isEqualTo("{\"reset\":true}");
+                assertThat(partition("a").cursor()).isEqualTo("0");
+                assertThat(client.post("/api/feeds/numbers/partitions/a/complete").body())
+                    .isEqualTo("{\"completed\":true}");
+                assertThat(partition("a").completed()).isTrue();
+            }
+        }
     }
 
     private void execute(String sql) throws Exception {

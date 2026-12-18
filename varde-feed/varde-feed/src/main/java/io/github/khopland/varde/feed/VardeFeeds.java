@@ -39,6 +39,7 @@ import io.github.khopland.varde.feed.source.PartitionedSource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 /**
  * Durable feed reader for {@link Varde}.
@@ -106,8 +107,9 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         this.autoStart = builder.autoStart;
         this.migrateSchema = builder.migrateSchema;
         this.startNewFeedsPaused = builder.startNewFeedsPaused;
+        FeedObserver observer = FeedObserver.composite(builder.observers);
         this.poller = new FeedPoller(
-            started::get, this::requireVarde, this::requireDataSource, this::requireStore, () -> this.clock);
+            started::get, this::requireVarde, this::requireDataSource, this::requireStore, () -> this.clock, observer);
         this.keeper = new FeedPartitionKeeper(
             this::feeds, builder.keeperInterval, () -> !closed.get() && started.get(),
             this::requireVarde, this::requireStore, () -> this.clock, this::housekeeping);
@@ -359,6 +361,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
      */
     public void resetForTests() {
         FeedStore s = requireStore();
+        poller.clearRunDedup(null, null);
         s.deleteAllForTests();
         logs.resetForTests();
         List<Feed<?>> registered = feeds();
@@ -513,12 +516,14 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
     public int clearDeduplicationKeys(String feedName) {
         Feed<?> feed = requireFeed(feedName);
+        poller.clearRunDedup(feed.name(), null);
         return requireStore().clearSeenKeys(feed.name(), null);
     }
 
     public int clearDeduplicationKeys(String feedName, String partition) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
+        poller.clearRunDedup(feed.name(), partition);
         return requireStore().clearSeenKeys(feed.name(), partition);
     }
 
@@ -542,52 +547,68 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         if (entries.isEmpty()) {
             return 0;
         }
-        List<E> accepted = feed.applyFilter(entries);
-        if (accepted.isEmpty()) {
-            return 0;
-        }
-        FeedStore s = requireStore();
-        Varde engine = requireVarde();
-        DataSource ds = requireDataSource();
-        try (Connection conn = ds.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            Varde.Pusher pusher = engine.on(conn);
+        @Nullable String prevFeed = MDC.get(FeedPoller.MDC_FEED);
+        @Nullable String prevPartition = MDC.get(FeedPoller.MDC_PARTITION);
+        MDC.put(FeedPoller.MDC_FEED, feed.name());
+        MDC.put(FeedPoller.MDC_PARTITION, partition);
+        try {
+            List<E> accepted;
             try {
-                Instant now = clock.instant();
-                List<E> unseen = FeedPoller.deduplicate(s, conn, feed, partition, accepted, now);
-                if (!unseen.isEmpty()) {
-                    List<TaskDraft<?>> drafts = new ArrayList<>();
-                    FeedContext ctx = new FeedContext(partition, conn, drafts);
-                    feed.processPage(unseen, ctx);
-                    for (TaskDraft<?> draft : drafts) {
-                        pusher.push(draft);
-                    }
-                    s.recordInjected(conn, feed.name(), partition, unseen.size(), now);
-                }
-                conn.commit();
-                pusher.afterCommit();
-                return unseen.size();
-            } catch (Throwable t) {
-                try {
-                    conn.rollback();
-                } catch (SQLException suppressed) {
-                    t.addSuppressed(suppressed);
-                }
-                if (t instanceof RuntimeException re) {
-                    throw re;
-                }
-                if (t instanceof Error err) {
-                    throw err;
-                }
-                throw new VardeException("Failed to inject synthetic entries to " + feed.name() + "/" + partition, t);
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
+                accepted = feed.applyFilter(entries);
+            } catch (Exception e) {
+                throw FeedStore.wrap(e, "Failed to filter synthetic entries for " + feed.name() + "/" + partition);
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to inject synthetic entries to " + feed.name() + "/" + partition, e);
+            if (accepted.isEmpty()) {
+                return 0;
+            }
+            FeedStore s = requireStore();
+            Varde engine = requireVarde();
+            DataSource ds = requireDataSource();
+            try (Connection conn = ds.getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                Varde.Pusher pusher = engine.on(conn);
+                try {
+                    Instant now = clock.instant();
+                    List<E> unseen = feed.dedupScope() == DedupScope.RUN
+                        ? FeedPoller.deduplicateInMemory(feed, accepted, Set.of(), new LinkedHashSet<>())
+                        : FeedPoller.deduplicate(s, conn, feed, partition, accepted, now);
+                    if (!unseen.isEmpty()) {
+                        List<TaskDraft<?>> drafts = new ArrayList<>();
+                        FeedContext ctx = new FeedContext(partition, conn, drafts);
+                        feed.processPage(unseen, ctx);
+                        for (TaskDraft<?> draft : drafts) {
+                            pusher.push(draft);
+                        }
+                        s.recordInjected(conn, feed.name(), partition, unseen.size(), now);
+                    }
+                    conn.commit();
+                    pusher.afterCommit();
+                    return unseen.size();
+                } catch (Throwable t) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException suppressed) {
+                        t.addSuppressed(suppressed);
+                    }
+                    if (t instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    if (t instanceof Error err) {
+                        throw err;
+                    }
+                    throw new VardeException("Failed to inject synthetic entries to " + feed.name() + "/" + partition, t);
+                } finally {
+                    if (!conn.isClosed()) {
+                        conn.setAutoCommit(prevAuto);
+                    }
+                }
+            } catch (SQLException e) {
+                throw new VardeException("Failed to inject synthetic entries to " + feed.name() + "/" + partition, e);
+            }
+        } finally {
+            FeedPoller.restoreMdc(FeedPoller.MDC_FEED, prevFeed);
+            FeedPoller.restoreMdc(FeedPoller.MDC_PARTITION, prevPartition);
         }
     }
 
@@ -683,9 +704,9 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
     public void skipFailing(String feedName, int count) {
         Feed<?> feed = requireFeed(feedName);
-        if (!feed.acknowledged()) {
+        if (feed.isRelay()) {
             throw new UnsupportedOperationException(
-                "Feed '" + feed.name() + "' reads a cursor source; seek past the failing entry instead");
+                "Feed '" + feed.name() + "' relays a published feed to a sink; seek past the failing entry instead");
         }
         if (count < 1) {
             throw new IllegalArgumentException("count must be >= 1, not " + count);
@@ -835,6 +856,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             return;
         }
         started.set(false);
+        poller.clearRunDedup(null, null);
         keeper.stop();
         closeAllSourcesAndListeners();
     }
@@ -844,11 +866,15 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     // -------------------------------------------------------------------------
 
     private <E> InternalTopic<String> feedInternalTopic(Feed<E> feed) {
+        RetryPolicy customRetry = feed.options().retryPolicy();
+        RetryPolicy retryPolicy = customRetry != null
+            ? customRetry.notCounting(FeedChangedException.class)
+            : FEED_RETRY;
         TopicOptions options = TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
             .batchSize(1)
             .concurrency(feed.concurrency())
-            .retryPolicy(FEED_RETRY)
+            .retryPolicy(retryPolicy)
             .build();
         return InternalTopic.of(feed.topicName(), FeedPoller.STRING_TYPE, options, task -> poller.handlePoll(feed, task));
     }
@@ -869,7 +895,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         FeedStore s = requireStore();
         Instant now = clock.instant();
         for (Feed<?> feed : feeds()) {
-            if (feed.hasDeduplication()) {
+            if (feed.hasDeduplication() && feed.dedupScope() == DedupScope.PERSISTENT) {
                 deleteOldSeenKeys(s, feed, now);
             }
         }
@@ -1061,6 +1087,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     public static final class Builder {
         private final List<FeedHandler<?>> handlers = new ArrayList<>();
         private final List<FeedPublication<?>> publications = new ArrayList<>();
+        private final List<FeedObserver> observers = new ArrayList<>();
         private FeedOptions defaultFeedOptions = FeedOptions.defaults();
         private final Map<String, List<Consumer<FeedOptions.Builder>>> feedOverrides = new LinkedHashMap<>();
         private Duration keeperInterval = DEFAULT_KEEPER_INTERVAL;
@@ -1142,6 +1169,12 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
         public Builder migrateSchema(boolean migrateSchema) {
             this.migrateSchema = migrateSchema;
+            return this;
+        }
+
+        /** Registers a {@link FeedObserver} notified of every feed poll and replay step. */
+        public Builder observer(FeedObserver observer) {
+            observers.add(Objects.requireNonNull(observer, "observer"));
             return this;
         }
 

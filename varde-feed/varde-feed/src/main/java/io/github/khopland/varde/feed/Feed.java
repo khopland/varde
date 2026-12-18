@@ -2,7 +2,6 @@ package io.github.khopland.varde.feed;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -117,9 +116,9 @@ public final class Feed<E> {
             throw new IllegalStateException(
                 "Feed '" + name + "' requires a ReverseCursorSource for direction " + direction);
         }
-        if (options.poisonPolicy() == PoisonPolicy.DEAD_LETTER && !ack) {
+        if (options.poisonPolicy() == PoisonPolicy.DEAD_LETTER && handler instanceof RelayHandler<?>) {
             throw new IllegalStateException(
-                "Feed '" + name + "' reads a cursor source, which can't dead-letter an entry");
+                "Feed '" + name + "' is a sink relay, which can't dead-letter an entry");
         }
 
         Class<?> unwrapped = SpecResolver.unwrapProxy(handler.getClass());
@@ -190,6 +189,22 @@ public final class Feed<E> {
         return options.dedupRetention();
     }
 
+    public DedupScope dedupScope() {
+        return options.dedupScope();
+    }
+
+    public FeedHealthOnError healthOnError() {
+        return options.healthOnError();
+    }
+
+    public Duration healthGracePeriod() {
+        return options.healthGracePeriod();
+    }
+
+    public int maxConsecutiveFailures() {
+        return options.maxConsecutiveFailures();
+    }
+
     /** How long a key goes unrefreshed while its entry is still seen, so that seeing it isn't a write each time. */
     Duration dedupRefresh() {
         Duration half = dedupRetention().dividedBy(2);
@@ -224,17 +239,19 @@ public final class Feed<E> {
         return hasStopWhen && handler.stopWhen(entry);
     }
 
-    List<E> applyFilter(List<E> entries) {
+    boolean shouldStopOnError(Exception error, int consecutiveFailures) {
+        if (options.maxConsecutiveFailures() > 0 && consecutiveFailures >= options.maxConsecutiveFailures()) {
+            return true;
+        }
+        return handler.stopOnError(error, consecutiveFailures);
+    }
+
+    List<E> applyFilter(List<E> entries) throws Exception {
         if (entries.isEmpty()) {
             return entries;
         }
-        List<E> kept = new ArrayList<>(entries.size());
-        for (E entry : entries) {
-            if (handler.accept(entry)) {
-                kept.add(entry);
-            }
-        }
-        return kept;
+        List<E> kept = handler.filterPage(List.copyOf(entries));
+        return kept == null ? List.of() : kept;
     }
 
     void processPage(List<E> entries, FeedContext ctx) throws Exception {
@@ -243,6 +260,13 @@ public final class Feed<E> {
         }
         TopicScope.callWithoutStaging(NO_STAGING, () -> {
             handler.onPage(entries, ctx);
+            return null;
+        });
+    }
+
+    void handleDeadLetter(E entry, Exception error, FeedContext ctx) throws Exception {
+        TopicScope.callWithoutStaging(NO_STAGING, () -> {
+            handler.onDeadLetter(entry, error, ctx);
             return null;
         });
     }

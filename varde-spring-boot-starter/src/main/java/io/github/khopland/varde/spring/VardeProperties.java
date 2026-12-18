@@ -310,6 +310,15 @@ public class VardeProperties {
         private @Nullable Boolean startPaused;
         /** How long the deduplication keys of a feed are remembered after they were last seen. */
         private @Nullable Duration dedupRetention;
+        /** Deduplication scope: {@code PERSISTENT} (default) or {@code RUN}. */
+        private @Nullable String dedupScope;
+        /** How failing partitions affect Actuator health: {@code DOWN} (default), {@code DEGRADED}, or {@code IGNORE}. */
+        private @Nullable String healthOnError;
+        /** How long a partition may fail before affecting Actuator health. */
+        private @Nullable Duration healthGracePeriod;
+        /** Auto-pause a partition after this many consecutive poll failures ({@code 0} disables auto-pause). */
+        private @Nullable Integer maxConsecutiveFailures;
+        private final RetryOverride retry = new RetryOverride();
 
         public @Nullable Integer getPageSize() {
             return pageSize;
@@ -357,6 +366,42 @@ public class VardeProperties {
 
         public void setDedupRetention(@Nullable Duration dedupRetention) {
             this.dedupRetention = dedupRetention;
+        }
+
+        public @Nullable String getDedupScope() {
+            return dedupScope;
+        }
+
+        public void setDedupScope(@Nullable String dedupScope) {
+            this.dedupScope = dedupScope;
+        }
+
+        public @Nullable String getHealthOnError() {
+            return healthOnError;
+        }
+
+        public void setHealthOnError(@Nullable String healthOnError) {
+            this.healthOnError = healthOnError;
+        }
+
+        public @Nullable Duration getHealthGracePeriod() {
+            return healthGracePeriod;
+        }
+
+        public void setHealthGracePeriod(@Nullable Duration healthGracePeriod) {
+            this.healthGracePeriod = healthGracePeriod;
+        }
+
+        public @Nullable Integer getMaxConsecutiveFailures() {
+            return maxConsecutiveFailures;
+        }
+
+        public void setMaxConsecutiveFailures(@Nullable Integer maxConsecutiveFailures) {
+            this.maxConsecutiveFailures = maxConsecutiveFailures;
+        }
+
+        public RetryOverride getRetry() {
+            return retry;
         }
     }
 

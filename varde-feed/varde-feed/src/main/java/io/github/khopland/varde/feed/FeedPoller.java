@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -24,6 +25,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.feed.source.AckSource;
+import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Delivery;
 import io.github.khopland.varde.feed.source.Page;
@@ -32,33 +34,64 @@ import io.github.khopland.varde.feed.source.PartitionedSource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 /** Executes cursor-source and ack-source poll tasks for {@link VardeFeeds}. */
 final class FeedPoller {
 
     private static final Logger log = LoggerFactory.getLogger(FeedPoller.class);
     static final TypeRef<String> STRING_TYPE = TypeRef.of(String.class);
+    static final String MDC_FEED = "varde.feed";
+    static final String MDC_PARTITION = "varde.partition";
+    static final String MDC_REPLAY = "varde.replay";
+
+    private record RunKey(String feed, String partition) {}
+
+    private record RunSeen(long expectedVersion, Set<String> keys) {}
 
     private final BooleanSupplier started;
     private final Supplier<Varde> vardeSupplier;
     private final Supplier<DataSource> dataSourceSupplier;
     private final Supplier<FeedStore> storeSupplier;
     private final Supplier<InstantSource> clockSupplier;
+    private final FeedObserver observer;
     private final FeedReplayRunner replayRunner;
+    private final ConcurrentHashMap<RunKey, RunSeen> runSeen = new ConcurrentHashMap<>();
 
     FeedPoller(
         BooleanSupplier started,
         Supplier<Varde> vardeSupplier,
         Supplier<DataSource> dataSourceSupplier,
         Supplier<FeedStore> storeSupplier,
-        Supplier<InstantSource> clockSupplier
+        Supplier<InstantSource> clockSupplier,
+        FeedObserver observer
     ) {
         this.started = started;
         this.vardeSupplier = vardeSupplier;
         this.dataSourceSupplier = dataSourceSupplier;
         this.storeSupplier = storeSupplier;
         this.clockSupplier = clockSupplier;
-        this.replayRunner = new FeedReplayRunner(vardeSupplier, dataSourceSupplier, storeSupplier, clockSupplier);
+        this.observer = observer;
+        this.replayRunner = new FeedReplayRunner(
+            vardeSupplier, dataSourceSupplier, storeSupplier, clockSupplier, observer);
+    }
+
+    void clearRunDedup(@Nullable String feedName, @Nullable String partition) {
+        if (feedName == null) {
+            runSeen.clear();
+        } else if (partition == null) {
+            runSeen.keySet().removeIf(k -> k.feed().equals(feedName));
+        } else {
+            runSeen.remove(new RunKey(feedName, partition));
+        }
+    }
+
+    static void restoreMdc(String key, @Nullable String previous) {
+        if (previous == null) {
+            MDC.remove(key);
+        } else {
+            MDC.put(key, previous);
+        }
     }
 
     <E> Decision handlePoll(Feed<E> feed, Task<String> task) throws Exception {
@@ -69,16 +102,38 @@ final class FeedPoller {
         if (identifier.startsWith(VardeFeeds.REPLAY_LANE_PREFIX)) {
             return replayRunner.handleReplayPoll(feed, identifier.substring(VardeFeeds.REPLAY_LANE_PREFIX.length()), task);
         }
-        if (task.failures() > 0) {
-            notePreviousFailure(feed, identifier, task);
-        }
+        long startNanos = System.nanoTime();
+        @Nullable String prevFeed = MDC.get(MDC_FEED);
+        @Nullable String prevPartition = MDC.get(MDC_PARTITION);
+        MDC.put(MDC_FEED, feed.name());
+        MDC.put(MDC_PARTITION, identifier);
+        FeedObserver.Scope scope = observer.openPollScope(feed.name(), identifier, false);
         try {
-            return feed.acknowledged() ? handleAckPoll(feed, identifier, task) : handleCursorPoll(feed, identifier, task);
+            if (task.failures() > 0) {
+                notePreviousFailure(feed, identifier, task);
+            }
+            return feed.acknowledged()
+                ? handleAckPoll(feed, identifier, task, startNanos, scope)
+                : handleCursorPoll(feed, identifier, task, startNanos, scope);
         } catch (FeedChangedException e) {
             throw e; // a concurrent seek or poll, not a failure of the feed
         } catch (Exception e) {
-            recordFailureQuietly(feed, identifier, FeedCursors.describe(e));
+            scope.onError(e);
+            String detail = FeedCursors.describe(e);
+            int failures = recordFailureQuietly(feed, identifier, detail);
+            if (feed.shouldStopOnError(e, failures)) {
+                autoStopPartitionQuietly(feed, identifier, detail);
+                observer.onPollCompleted(feed.name(), identifier, false, FeedObserver.PollOutcome.STOPPED,
+                    0, 0, 0, 0, System.nanoTime() - startNanos);
+                return Decision.success();
+            }
+            observer.onPollCompleted(feed.name(), identifier, false, FeedObserver.PollOutcome.FAILED,
+                0, 0, 0, 0, System.nanoTime() - startNanos);
             throw e;
+        } finally {
+            scope.close();
+            restoreMdc(MDC_FEED, prevFeed);
+            restoreMdc(MDC_PARTITION, prevPartition);
         }
     }
 
@@ -100,19 +155,39 @@ final class FeedPoller {
         }
     }
 
-    private void recordFailureQuietly(Feed<?> feed, String partition, String error) {
+    private int recordFailureQuietly(Feed<?> feed, String partition, String error) {
         try {
-            storeSupplier.get().recordFailure(feed.name(), partition, error, clockSupplier.get().instant());
+            return storeSupplier.get().recordFailure(feed.name(), partition, error, clockSupplier.get().instant());
         } catch (RuntimeException e) {
             log.warn("Failed to mark {}/{} failing", feed.name(), partition, e);
+            return 1;
         }
     }
 
-    private <E, C> Decision handleCursorPoll(Feed<E> feed, String partition, Task<String> task) throws Exception {
+    private void autoStopPartitionQuietly(Feed<?> feed, String partition, String detail) {
+        log.error("Feed {}/{} stopped automatically after error: {}", feed.name(), partition, detail);
+        try {
+            storeSupplier.get().setPaused(feed.name(), partition, true,
+                FeedCursors.truncate("Stopped on error: " + detail), "varde-auto-stop", clockSupplier.get().instant());
+        } catch (RuntimeException e) {
+            log.warn("Failed to auto-pause {}/{}", feed.name(), partition, e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <E, C> Decision handleCursorPoll(
+        Feed<E> feed,
+        String partition,
+        Task<String> task,
+        long startNanos,
+        FeedObserver.Scope scope
+    ) throws Exception {
         FeedStore store = storeSupplier.get();
         InstantSource clock = clockSupplier.get();
         CursorSource<E, C> source = feed.cursorSource();
         if (source instanceof PartitionedSource<?, ?, ?> ps && !ps.isPartitionActive(partition)) {
+            observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.SKIPPED,
+                0, 0, 0, 0, System.nanoTime() - startNanos);
             return Decision.success();
         }
         Instant now = clock.instant();
@@ -129,8 +204,17 @@ final class FeedPoller {
             }
         }
         if (row.paused() || row.completed()) {
+            observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.SKIPPED,
+                0, 0, 0, 0, System.nanoTime() - startNanos);
             return Decision.success();
         }
+
+        boolean runScopedDedup = feed.hasDeduplication() && feed.dedupScope() == DedupScope.RUN;
+        RunKey runKey = new RunKey(feed.name(), partition);
+        RunSeen existingRun = runScopedDedup ? runSeen.get(runKey) : null;
+        Set<String> priorRunKeys = (existingRun != null && existingRun.expectedVersion() == row.version())
+            ? existingRun.keys()
+            : Set.of();
 
         String currentText = Objects.requireNonNull(row.cursor(), "cursor");
         C cursor = source.cursors().decode(currentText);
@@ -165,38 +249,193 @@ final class FeedPoller {
             : nextText;
 
         if (!markCompleted && !transitionToForward && page.isEmpty() && nextText.equals(currentText)) {
+            if (runScopedDedup) {
+                runSeen.remove(runKey);
+            }
             store.recordEmptyPoll(feed.name(), partition, row.version(), clock.instant());
+            observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.EMPTY,
+                0, 0, 0, 0, System.nanoTime() - startNanos);
             return pollAgainLater(feed, partition, task);
         }
 
         // Fast in-memory filtering before any deduplication, TaskDraft creation, or DB writes
         List<E> accepted = feed.applyFilter(rawEntries);
         final long expectedVersion = row.version();
-        feed.sendIfRelay(accepted);
+        boolean perEntryIsolation = !feed.isRelay()
+            && !accepted.isEmpty()
+            && (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER || row.skipFailing() > 0);
+
+        if (!perEntryIsolation) {
+            feed.sendIfRelay(accepted);
+            Set<String> newRunKeys = new LinkedHashSet<>();
+            int ingestedCount;
+            Varde engine = vardeSupplier.get();
+            DataSource ds = dataSourceSupplier.get();
+            try (Connection conn = ds.getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                Varde.Pusher pusher = engine.on(conn);
+                try {
+                    Instant commitTime = clock.instant();
+                    List<E> unseen = runScopedDedup
+                        ? deduplicateInMemory(feed, accepted, priorRunKeys, newRunKeys)
+                        : deduplicate(store, conn, feed, partition, accepted, commitTime);
+                    ingestedCount = unseen.size();
+                    if (!unseen.isEmpty()) {
+                        List<TaskDraft<?>> drafts = new ArrayList<>();
+                        FeedContext ctx = new FeedContext(partition, conn, drafts);
+                        feed.processPage(unseen, ctx);
+                        for (TaskDraft<?> draft : drafts) {
+                            pusher.push(draft);
+                        }
+                    }
+                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, storedNextCursor,
+                            ingestedCount, 0, true, markCompleted, transitionToForward, commitTime)) {
+                        throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+                    }
+                    conn.commit();
+                    pusher.afterCommit();
+                } catch (Throwable t) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException suppressed) {
+                        t.addSuppressed(suppressed);
+                    }
+                    throw t;
+                } finally {
+                    if (!conn.isClosed()) {
+                        conn.setAutoCommit(prevAuto);
+                    }
+                }
+            }
+
+            if (runScopedDedup) {
+                updateRunSeen(runKey, expectedVersion + 1, priorRunKeys, newRunKeys,
+                    passEnded || markCompleted || transitionToForward);
+            }
+
+            if (!markCompleted) {
+                TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce();
+                if (!page.more() && !transitionToForward) {
+                    nextPoll.delay(feed.pollInterval());
+                }
+                task.push(nextPoll.build());
+            }
+            FeedObserver.PollOutcome outcome = rawEntries.isEmpty()
+                ? FeedObserver.PollOutcome.EMPTY
+                : FeedObserver.PollOutcome.PROCESSED;
+            observer.onPollCompleted(feed.name(), partition, false, outcome,
+                rawEntries.size(), accepted.size(), ingestedCount, 0, System.nanoTime() - startNanos);
+            return Decision.success();
+        }
+
+        // Per-entry savepoint mode: isolates poison entries under DEAD_LETTER or operator skipFailing.
+        Set<String> newRunKeys = new LinkedHashSet<>();
+        int ingestedCount = 0;
+        int rejectedCount = 0;
+        @Nullable E lastDoneEntry = null;
+        @Nullable Exception haltCause = null;
+        @Nullable String haltDetail = null;
+        boolean partialCommitted = false;
 
         Varde engine = vardeSupplier.get();
         DataSource ds = dataSourceSupplier.get();
         try (Connection conn = ds.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
-            Varde.Pusher pusher = engine.on(conn);
+            List<Varde.Pusher> pushers = new ArrayList<>();
             try {
                 Instant commitTime = clock.instant();
-                List<E> unseen = deduplicate(store, conn, feed, partition, accepted, commitTime);
-                if (!unseen.isEmpty()) {
-                    List<TaskDraft<?>> drafts = new ArrayList<>();
-                    FeedContext ctx = new FeedContext(partition, conn, drafts);
-                    feed.processPage(unseen, ctx);
-                    for (TaskDraft<?> draft : drafts) {
-                        pusher.push(draft);
+                for (E entry : accepted) {
+                    Savepoint sp = conn.setSavepoint();
+                    Set<String> entryRunKeys = new LinkedHashSet<>();
+                    try {
+                        List<E> single = List.of(entry);
+                        List<E> unseen;
+                        if (runScopedDedup) {
+                            Set<String> combinedPrior = new LinkedHashSet<>(priorRunKeys);
+                            combinedPrior.addAll(newRunKeys);
+                            unseen = deduplicateInMemory(feed, single, combinedPrior, entryRunKeys);
+                        } else {
+                            unseen = deduplicate(store, conn, feed, partition, single, commitTime);
+                        }
+                        if (!unseen.isEmpty()) {
+                            List<TaskDraft<?>> entryDrafts = new ArrayList<>();
+                            FeedContext ctx = new FeedContext(partition, conn, entryDrafts);
+                            feed.processPage(unseen, ctx);
+                            Varde.Pusher pusher = engine.on(conn);
+                            for (TaskDraft<?> draft : entryDrafts) {
+                                pusher.push(draft);
+                            }
+                            conn.releaseSavepoint(sp);
+                            pushers.add(pusher);
+                            ingestedCount += unseen.size();
+                        } else {
+                            conn.releaseSavepoint(sp);
+                        }
+                        newRunKeys.addAll(entryRunKeys);
+                        lastDoneEntry = entry;
+                    } catch (Exception e) {
+                        conn.rollback(sp);
+                        String detail = FeedCursors.describe(e);
+                        boolean allowed;
+                        if (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
+                            log.error("Feed {}/{}: {}; dead-lettering entry (DEAD_LETTER)", feed.name(), partition, detail, e);
+                            allowed = true;
+                        } else if (store.takeSkipFailing(conn, feed.name(), partition, detail, clock.instant())) {
+                            log.warn("Feed {}/{}: {}; skipping entry as allowed by skipFailing", feed.name(), partition, detail, e);
+                            allowed = true;
+                        } else {
+                            allowed = false;
+                        }
+                        if (allowed) {
+                            List<TaskDraft<?>> dlqDrafts = new ArrayList<>();
+                            FeedContext dlqCtx = new FeedContext(partition, conn, dlqDrafts);
+                            feed.handleDeadLetter(entry, e, dlqCtx);
+                            if (!dlqDrafts.isEmpty()) {
+                                Varde.Pusher dlqPusher = engine.on(conn);
+                                for (TaskDraft<?> draft : dlqDrafts) {
+                                    dlqPusher.push(draft);
+                                }
+                                pushers.add(dlqPusher);
+                            }
+                            rejectedCount++;
+                            lastDoneEntry = entry;
+                        } else {
+                            haltCause = e;
+                            haltDetail = detail;
+                            break;
+                        }
                     }
                 }
-                if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, storedNextCursor,
-                        unseen.size(), 0, true, markCompleted, transitionToForward, commitTime)) {
-                    throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+
+                if (haltCause != null) {
+                    if ((ingestedCount > 0 || rejectedCount > 0)
+                            && !backward
+                            && source instanceof Bounded<?, ?> rawBounded
+                            && lastDoneEntry != null) {
+                        Bounded<E, C> bounded = (Bounded<E, C>) rawBounded;
+                        String partialCursor = FeedCursors.encodeChecked(
+                            source.cursors(), bounded.after(partition, lastDoneEntry));
+                        if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, partialCursor,
+                                ingestedCount, rejectedCount, false, false, false, commitTime)) {
+                            throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+                        }
+                        conn.commit();
+                        pushers.forEach(Varde.Pusher::afterCommit);
+                        partialCommitted = true;
+                    } else {
+                        conn.rollback();
+                        throw haltCause;
+                    }
+                } else {
+                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, storedNextCursor,
+                            ingestedCount, rejectedCount, true, markCompleted, transitionToForward, commitTime)) {
+                        throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+                    }
+                    conn.commit();
+                    pushers.forEach(Varde.Pusher::afterCommit);
                 }
-                conn.commit();
-                pusher.afterCommit();
             } catch (Throwable t) {
                 try {
                     conn.rollback();
@@ -211,6 +450,17 @@ final class FeedPoller {
             }
         }
 
+        if (runScopedDedup) {
+            updateRunSeen(runKey, expectedVersion + 1, priorRunKeys, newRunKeys,
+                !partialCommitted && (passEnded || markCompleted || transitionToForward));
+        }
+
+        if (haltCause != null) {
+            scope.onError(haltCause);
+            return halt(feed, partition, haltCause, Objects.requireNonNull(haltDetail),
+                rawEntries.size(), accepted.size(), ingestedCount, rejectedCount, startNanos);
+        }
+
         if (!markCompleted) {
             TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce();
             if (!page.more() && !transitionToForward) {
@@ -218,7 +468,47 @@ final class FeedPoller {
             }
             task.push(nextPoll.build());
         }
+        observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.PROCESSED,
+            rawEntries.size(), accepted.size(), ingestedCount, rejectedCount, System.nanoTime() - startNanos);
         return Decision.success();
+    }
+
+    private void updateRunSeen(
+        RunKey runKey,
+        long nextExpectedVersion,
+        Set<String> priorRunKeys,
+        Set<String> newRunKeys,
+        boolean clearAfterCommit
+    ) {
+        if (clearAfterCommit) {
+            runSeen.remove(runKey);
+        } else if (!newRunKeys.isEmpty() || !priorRunKeys.isEmpty()) {
+            Set<String> merged = new LinkedHashSet<>(priorRunKeys.size() + newRunKeys.size());
+            merged.addAll(priorRunKeys);
+            merged.addAll(newRunKeys);
+            runSeen.put(runKey, new RunSeen(nextExpectedVersion, merged));
+        }
+    }
+
+    static <E> List<E> deduplicateInMemory(
+        Feed<E> feed,
+        List<E> accepted,
+        Set<String> priorKeys,
+        Set<String> newKeysOut
+    ) {
+        if (!feed.hasDeduplication() || accepted.isEmpty()) {
+            return accepted;
+        }
+        List<E> unseen = new ArrayList<>(accepted.size());
+        for (E entry : accepted) {
+            @Nullable String key = feed.dedupKey(entry);
+            if (key == null) {
+                unseen.add(entry);
+            } else if (!priorKeys.contains(key) && newKeysOut.add(key)) {
+                unseen.add(entry);
+            }
+        }
+        return unseen;
     }
 
     static <E> List<E> deduplicate(
@@ -262,7 +552,13 @@ final class FeedPoller {
         return unseen;
     }
 
-    private <E, R> Decision handleAckPoll(Feed<E> feed, String lane, Task<String> task) throws Exception {
+    private <E, R> Decision handleAckPoll(
+        Feed<E> feed,
+        String lane,
+        Task<String> task,
+        long startNanos,
+        FeedObserver.Scope scope
+    ) throws Exception {
         FeedStore store = storeSupplier.get();
         Varde engine = vardeSupplier.get();
         DataSource ds = dataSourceSupplier.get();
@@ -272,12 +568,16 @@ final class FeedPoller {
 
         FeedStore.PartitionRow row = store.ensurePartition(feed.name(), lane, null, now);
         if (row.paused() || row.completed()) {
+            observer.onPollCompleted(feed.name(), lane, false, FeedObserver.PollOutcome.SKIPPED,
+                0, 0, 0, 0, System.nanoTime() - startNanos);
             return Decision.success();
         }
 
         List<Delivery<E, R>> deliveries = source.receive(lane, feed.pageSize());
         if (deliveries.isEmpty()) {
             store.recordEmptyPoll(feed.name(), lane, row.version(), clock.instant());
+            observer.onPollCompleted(feed.name(), lane, false, FeedObserver.PollOutcome.EMPTY,
+                0, 0, 0, 0, System.nanoTime() - startNanos);
             return pollAgainLater(feed, lane, task);
         }
 
@@ -286,6 +586,7 @@ final class FeedPoller {
         List<R> released = new ArrayList<>();
         @Nullable Exception haltCause = null;
         @Nullable String haltDetail = null;
+        int acceptedCount = 0;
         int ingestedCount = 0;
 
         // Run each delivery under a savepoint inside the commit transaction so poison deliveries
@@ -300,10 +601,12 @@ final class FeedPoller {
                 for (int i = 0; i < deliveries.size(); i++) {
                     Delivery<E, R> d = deliveries.get(i);
                     @Nullable Exception failure = d.failure();
-                    if (failure == null) {
+                    boolean decoded = failure == null;
+                    if (decoded) {
                         Savepoint sp = conn.setSavepoint();
                         try {
                             List<E> kept = feed.applyFilter(List.of(d.entry()));
+                            acceptedCount += kept.size();
                             List<E> unseen = deduplicate(store, conn, feed, lane, kept, commitTime);
                             if (!unseen.isEmpty()) {
                                 List<TaskDraft<?>> deliveryDrafts = new ArrayList<>();
@@ -326,13 +629,29 @@ final class FeedPoller {
                     }
                     if (failure != null) {
                         String detail = FeedCursors.describe(d, failure);
+                        boolean allowed;
                         if (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
                             log.error("Feed {}/{}: {}; rejecting it (DEAD_LETTER)", feed.name(), lane, detail, failure);
-                            rejected.add(d.receipt());
-                            continue;
-                        }
-                        if (store.takeSkipFailing(conn, feed.name(), lane, detail, clock.instant())) {
+                            allowed = true;
+                        } else if (store.takeSkipFailing(conn, feed.name(), lane, detail, clock.instant())) {
                             log.warn("Feed {}/{}: {}; rejecting it as allowed by skipFailing", feed.name(), lane, detail, failure);
+                            allowed = true;
+                        } else {
+                            allowed = false;
+                        }
+                        if (allowed) {
+                            if (decoded) {
+                                List<TaskDraft<?>> dlqDrafts = new ArrayList<>();
+                                FeedContext dlqCtx = new FeedContext(lane, conn, dlqDrafts);
+                                feed.handleDeadLetter(d.entry(), failure, dlqCtx);
+                                if (!dlqDrafts.isEmpty()) {
+                                    Varde.Pusher dlqPusher = engine.on(conn);
+                                    for (TaskDraft<?> draft : dlqDrafts) {
+                                        dlqPusher.push(draft);
+                                    }
+                                    pushers.add(dlqPusher);
+                                }
+                            }
                             rejected.add(d.receipt());
                             continue;
                         }
@@ -401,7 +720,9 @@ final class FeedPoller {
                 receipts.size(), feed.name(), lane, e);
         }
         if (haltCause != null) {
-            return halt(feed, lane, haltCause, Objects.requireNonNull(haltDetail));
+            scope.onError(haltCause);
+            return halt(feed, lane, haltCause, Objects.requireNonNull(haltDetail),
+                deliveries.size(), acceptedCount, ingestedCount, rejected.size(), startNanos);
         }
 
         TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, lane).coalesce();
@@ -409,13 +730,33 @@ final class FeedPoller {
             nextPoll.delay(feed.pollInterval());
         }
         task.push(nextPoll.build());
+        observer.onPollCompleted(feed.name(), lane, false, FeedObserver.PollOutcome.PROCESSED,
+            deliveries.size(), acceptedCount, ingestedCount, rejected.size(), System.nanoTime() - startNanos);
         return Decision.success();
     }
 
-    private Decision halt(Feed<?> feed, String lane, Exception cause, String detail) {
+    private Decision halt(
+        Feed<?> feed,
+        String lane,
+        Exception cause,
+        String detail,
+        int rawCount,
+        int acceptedCount,
+        int ingestedCount,
+        int rejectedCount,
+        long startNanos
+    ) {
         log.error("Feed {}/{} halted: {}. The lane retries with backoff; deploy a fix, or call skipFailing(\"{}\") to reject it",
             feed.name(), lane, detail, feed.name(), cause);
-        recordFailureQuietly(feed, lane, FeedCursors.truncate(detail));
+        int failures = recordFailureQuietly(feed, lane, FeedCursors.truncate(detail));
+        if (feed.shouldStopOnError(cause, failures)) {
+            autoStopPartitionQuietly(feed, lane, detail);
+            observer.onPollCompleted(feed.name(), lane, false, FeedObserver.PollOutcome.STOPPED,
+                rawCount, acceptedCount, ingestedCount, rejectedCount, System.nanoTime() - startNanos);
+            return Decision.success();
+        }
+        observer.onPollCompleted(feed.name(), lane, false, FeedObserver.PollOutcome.FAILED,
+            rawCount, acceptedCount, ingestedCount, rejectedCount, System.nanoTime() - startNanos);
         return Decision.retry(cause);
     }
 

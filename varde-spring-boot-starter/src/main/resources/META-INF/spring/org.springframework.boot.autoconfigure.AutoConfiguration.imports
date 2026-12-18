@@ -1,6 +1,8 @@
 io.github.khopland.varde.spring.VardeHeartbeatPoolAutoConfiguration
 io.github.khopland.varde.spring.VardeMicrometerAutoConfiguration
 io.github.khopland.varde.spring.VardeObservationAutoConfiguration
+io.github.khopland.varde.spring.VardeFeedMicrometerAutoConfiguration
+io.github.khopland.varde.spring.VardeFeedObservationAutoConfiguration
 io.github.khopland.varde.spring.VardeFeedAutoConfiguration
 io.github.khopland.varde.spring.VardeFlowAutoConfiguration
 io.github.khopland.varde.spring.VardeAutoConfiguration

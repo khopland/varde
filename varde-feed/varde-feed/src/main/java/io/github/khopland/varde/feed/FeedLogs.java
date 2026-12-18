@@ -43,6 +43,10 @@ final class FeedLogs {
     private static final Duration WAKE_DELAY = Duration.ofMillis(100);
     private static final int MAX_DELETE_BATCHES = 200;
     private static final String BEFORE = "before=";
+    private static final String AFTER = "after=";
+    private static final String LIMIT = "limit=";
+    private static final String AT = "at=";
+    private static final int MAX_QUERY_LIMIT = 1_000;
 
     /** Known once the engine starts. */
     private record Services(
@@ -317,7 +321,10 @@ final class FeedLogs {
 
     private <E> FeedResponse render(Document<E> document, URI address, @Nullable String ifNoneMatch) {
         FeedPublication<E> publication = document.publication();
-        long before = Long.MAX_VALUE;
+        @Nullable Long before = null;
+        @Nullable Long after = null;
+        @Nullable Integer requestedLimit = null;
+        @Nullable Instant atTime = null;
         String query = address.getRawQuery();
         if (query != null) {
             for (String parameter : query.split("&", -1)) {
@@ -325,24 +332,73 @@ final class FeedLogs {
                     try {
                         before = Long.parseLong(parameter.substring(BEFORE.length()));
                     } catch (NumberFormatException e) {
-                        return new FeedResponse(400, "text/plain;charset=UTF-8", "",
-                            "before must be a number".getBytes(StandardCharsets.UTF_8));
+                        return badRequest("before must be a number");
+                    }
+                } else if (parameter.startsWith(AFTER)) {
+                    try {
+                        after = Long.parseLong(parameter.substring(AFTER.length()));
+                    } catch (NumberFormatException e) {
+                        return badRequest("after must be a number");
+                    }
+                } else if (parameter.startsWith(LIMIT)) {
+                    try {
+                        int parsed = Integer.parseInt(parameter.substring(LIMIT.length()));
+                        if (parsed < 0 || parsed > MAX_QUERY_LIMIT) {
+                            return badRequest("limit must be between 0 and " + MAX_QUERY_LIMIT);
+                        }
+                        requestedLimit = parsed;
+                    } catch (NumberFormatException e) {
+                        return badRequest("limit must be a number");
+                    }
+                } else if (parameter.startsWith(AT)) {
+                    try {
+                        String raw = java.net.URLDecoder.decode(parameter.substring(AT.length()), StandardCharsets.UTF_8);
+                        atTime = Instant.parse(raw);
+                    } catch (IllegalArgumentException | java.time.format.DateTimeParseException e) {
+                        return badRequest("at must be an ISO-8601 instant");
                     }
                 }
             }
         }
-        int max = publication.eventsPerDocument();
-        if (before == Long.MAX_VALUE) {
-            number(publication.name(), max);
+        if (before != null && after != null) {
+            return badRequest("before and after cannot both be set");
         }
-        FeedLogStore.Window window = store().before(publication.name(), before, max + 1);
-        boolean more = window.rows().size() > max;
-        List<FeedEvent<E>> events = decode(publication, more ? window.rows().subList(0, max) : window.rows());
-        URI older = more ? olderThan(address, events.getLast().position()) : null;
-        Instant updated = events.isEmpty() ? window.createdAt() : events.getFirst().publishedAt();
+        int max = requestedLimit != null ? requestedLimit : publication.eventsPerDocument();
+        boolean forward = after != null;
+        @Nullable Long resolvedAt = null;
+        if (atTime != null) {
+            number(publication.name(), max);
+            resolvedAt = store().positionAt(publication.name(), atTime);
+            if (!forward && before == null) {
+                after = resolvedAt;
+                forward = true;
+            }
+        } else if (forward || before == null) {
+            number(publication.name(), Math.max(1, max));
+        }
+
+        FeedLogStore.Window window;
+        if (max == 0) {
+            window = store().before(publication.name(), Long.MAX_VALUE, 0);
+        } else if (forward) {
+            window = store().after(publication.name(), Objects.requireNonNull(after), max + 1);
+        } else {
+            long cursor = before != null ? before : Long.MAX_VALUE;
+            window = store().before(publication.name(), cursor, max + 1);
+        }
+
+        boolean more = max > 0 && window.rows().size() > max;
+        List<FeedEvent<E>> events = max == 0
+            ? List.of()
+            : decode(publication, more ? window.rows().subList(0, max) : window.rows());
+        URI older = (!forward && more) ? olderThan(address, events.getLast().position()) : null;
+        Instant updated = events.isEmpty()
+            ? window.createdAt()
+            : (forward ? events.getLast().publishedAt() : events.getFirst().publishedAt());
         byte[] body;
         try {
-            body = document.format().render(new FeedPage<>(publication.name(), events, address, older, updated));
+            body = document.format().render(new FeedPage<>(
+                publication.name(), events, address, older, updated, window.trimmed(), window.last(), more, resolvedAt));
         } catch (Exception e) {
             throw new VardeException("Failed to write published feed '" + publication.name() + "' as "
                 + document.format().contentType(), e);
@@ -351,6 +407,10 @@ final class FeedLogs {
         return matches(ifNoneMatch, etag)
             ? new FeedResponse(304, document.format().contentType(), etag, new byte[0])
             : new FeedResponse(200, document.format().contentType(), etag, body);
+    }
+
+    private static FeedResponse badRequest(String message) {
+        return new FeedResponse(400, "text/plain;charset=UTF-8", "", message.getBytes(StandardCharsets.UTF_8));
     }
 
     /** The same address with {@code before} set, keeping its other parameters. */

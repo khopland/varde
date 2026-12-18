@@ -5,6 +5,7 @@ import type {
   BulkPreview,
   Capabilities,
   FeedDetail,
+  FeedPeekPage,
   FeedSummary,
   FlowAction,
   FlowRunDetail,
@@ -216,6 +217,7 @@ export const api = {
       flow: boolean;
       flowAdmin?: boolean;
       feed: boolean;
+      feedAdmin?: boolean;
       recurring: boolean;
       writable: boolean;
     }>('/api/capabilities');
@@ -223,6 +225,7 @@ export const api = {
       flows: raw.flow,
       flowAdmin: Boolean(raw.flowAdmin),
       feeds: raw.feed,
+      feedAdmin: Boolean(raw.feedAdmin),
       schedules: raw.recurring,
       canMutate: raw.writable,
     };
@@ -963,6 +966,7 @@ export const api = {
         feedName: raw.summary.feedName,
         partitionKey: p.partitionName,
         cursor: p.cursorValue ?? '',
+        paused: p.paused,
         ownerNode: null,
         leaseUntil: null,
         leaseActive: !p.paused,
@@ -972,8 +976,8 @@ export const api = {
         itemsProcessed: p.itemsIngested,
         updatedAt: p.lastMovedAt ?? p.lastPolledAt,
       })),
-      replays: raw.replays.map((r, i) => ({
-        id: i + 1,
+      replays: raw.replays.map((r) => ({
+        id: r.id,
         feedName: raw.summary.feedName,
         partitionKey: r.partitionName,
         fromCursor: r.fromCursor,
@@ -1011,6 +1015,136 @@ export const api = {
     }
     await request(`/api/feeds/${encodeURIComponent(name)}/resume`, 'POST');
     return { ok: true };
+  },
+
+  pauseFeedPartition: async (name: string, partition: string): Promise<{ ok: boolean }> => {
+    if (IS_FIXTURES_MODE) {
+      fixtures.mutateFixtureFeedPartitionPause(name, partition, true);
+      return { ok: true };
+    }
+    await request(
+      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/pause`,
+      'POST',
+    );
+    return { ok: true };
+  },
+
+  resumeFeedPartition: async (name: string, partition: string): Promise<{ ok: boolean }> => {
+    if (IS_FIXTURES_MODE) {
+      fixtures.mutateFixtureFeedPartitionPause(name, partition, false);
+      return { ok: true };
+    }
+    await request(
+      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/resume`,
+      'POST',
+    );
+    return { ok: true };
+  },
+
+  pollFeedNow: async (name: string, partition?: string): Promise<{ triggered: boolean }> => {
+    if (IS_FIXTURES_MODE) return { triggered: true };
+    const path = partition
+      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/poll-now`
+      : `/api/feeds/${encodeURIComponent(name)}/poll-now`;
+    return request<{ triggered: boolean }>(path, 'POST');
+  },
+
+  resetFeed: async (name: string, partition?: string): Promise<{ reset: boolean }> => {
+    if (IS_FIXTURES_MODE) return { reset: true };
+    const path = partition
+      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/reset`
+      : `/api/feeds/${encodeURIComponent(name)}/reset`;
+    return request<{ reset: boolean }>(path, 'POST');
+  },
+
+  completeFeed: async (name: string, partition?: string): Promise<{ completed: boolean }> => {
+    if (IS_FIXTURES_MODE) return { completed: true };
+    const path = partition
+      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/complete`
+      : `/api/feeds/${encodeURIComponent(name)}/complete`;
+    return request<{ completed: boolean }>(path, 'POST');
+  },
+
+  skipFailingFeed: async (name: string, count = 1): Promise<{ skipped: number }> => {
+    if (IS_FIXTURES_MODE) return { skipped: count };
+    return request<{ skipped: number }>(
+      `/api/feeds/${encodeURIComponent(name)}/skip-failing${qs({ count })}`,
+      'POST',
+    );
+  },
+
+  clearFeedDedup: async (name: string, partition?: string): Promise<{ cleared: number }> => {
+    if (IS_FIXTURES_MODE) return { cleared: 0 };
+    const path = partition
+      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/dedup/clear`
+      : `/api/feeds/${encodeURIComponent(name)}/dedup/clear`;
+    return request<{ cleared: number }>(path, 'POST');
+  },
+
+  seekFeedPartition: async (
+    name: string,
+    partition: string,
+    target: { cursor?: string; time?: string; position?: 'beginning' | 'latest' },
+  ): Promise<{ sought: boolean }> => {
+    if (IS_FIXTURES_MODE) {
+      fixtures.mutateFixtureFeedSeek(name, partition, target);
+      return { sought: true };
+    }
+    return request<{ sought: boolean }>(
+      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/seek${qs({
+        cursor: target.cursor?.trim() || undefined,
+        time: target.time?.trim() || undefined,
+        position: target.position,
+      })}`,
+      'POST',
+    );
+  },
+
+  startFeedReplay: async (
+    name: string,
+    params: { partition: string; fromCursor?: string; toCursor?: string; fromTime?: string; toTime?: string },
+  ): Promise<{ replayId: string }> => {
+    if (IS_FIXTURES_MODE) {
+      return { replayId: fixtures.mutateFixtureFeedReplayStart(name, params) };
+    }
+    return request<{ replayId: string }>(
+      `/api/feeds/${encodeURIComponent(name)}/replays${qs({
+        partition: params.partition,
+        fromCursor: params.fromCursor?.trim() || undefined,
+        toCursor: params.toCursor?.trim() || undefined,
+        fromTime: params.fromTime?.trim() || undefined,
+        toTime: params.toTime?.trim() || undefined,
+      })}`,
+      'POST',
+    );
+  },
+
+  cancelFeedReplay: async (name: string, replayId: string): Promise<{ cancelled: boolean }> => {
+    if (IS_FIXTURES_MODE) {
+      return { cancelled: fixtures.mutateFixtureFeedReplayCancel(name, replayId) };
+    }
+    return request<{ cancelled: boolean }>(
+      `/api/feeds/${encodeURIComponent(name)}/replays/${encodeURIComponent(replayId)}/cancel`,
+      'POST',
+    );
+  },
+
+  peekFeedPartition: async (
+    name: string,
+    partition: string,
+    params: { from?: 'current' | 'beginning' | 'latest'; cursor?: string; backward?: boolean; limit?: number } = {},
+  ): Promise<FeedPeekPage> => {
+    if (IS_FIXTURES_MODE) {
+      return fixtures.getFixtureFeedPeek(name, partition, params);
+    }
+    return request<FeedPeekPage>(
+      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/peek${qs({
+        from: params.cursor ? undefined : params.from ?? 'current',
+        cursor: params.cursor?.trim() || undefined,
+        backward: params.backward ? 'true' : undefined,
+        limit: params.limit ?? 20,
+      })}`,
+    );
   },
 
   schedules: async (): Promise<ScheduleSummary[]> => {

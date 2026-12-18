@@ -1,9 +1,14 @@
 package io.github.khopland.varde.spring;
 
+import java.time.Duration;
 import java.util.Locale;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.feed.DedupScope;
 import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedHealthOnError;
+import io.github.khopland.varde.feed.FeedObserver;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedPublication;
 import io.github.khopland.varde.feed.PoisonPolicy;
@@ -22,7 +27,7 @@ import org.springframework.context.annotation.Import;
 
 /**
  * Auto-configures {@link VardeFeeds} when {@code varde-feed} is on the classpath, registering all
- * {@link FeedHandler} and {@link FeedPublication} beans after singleton creation (avoiding circular DI) and wiring feed
+ * {@link FeedHandler}, {@link FeedPublication}, and {@link FeedObserver} beans and wiring feed
  * lifecycle and YAML overrides onto {@code Varde.Builder}. Each {@code PublishedFeed} interface in the
  * application's packages becomes a bean that appends to it.
  */
@@ -37,15 +42,19 @@ import org.springframework.context.annotation.Import;
 @Import(PublishedFeedRegistrar.class)
 public class VardeFeedAutoConfiguration {
 
+    private static final RetryPolicy DEFAULT_FEED_RETRY =
+        RetryPolicy.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5)).forever();
+
     @Bean
     @ConditionalOnMissingBean
-    public VardeFeeds vardeFeeds(VardeProperties properties) {
+    public VardeFeeds vardeFeeds(VardeProperties properties, ObjectProvider<FeedObserver> observers) {
         VardeProperties.Feed cfg = properties.getFeed();
         VardeFeeds.Builder builder = VardeFeeds.builder()
             .autoStart(cfg.isAutoStart())
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
             .keeperInterval(cfg.getKeeperInterval())
             .startNewFeedsPaused(cfg.isStartNewFeedsPaused());
+        observers.orderedStream().forEach(builder::observer);
         builder.defaultFeedOptions(opts -> applyOverride(cfg.getDefaults(), opts));
         cfg.getFeeds().forEach((name, override) ->
             builder.overrideFeedOptions(name, opts -> applyOverride(override, opts)));
@@ -87,6 +96,22 @@ public class VardeFeedAutoConfiguration {
         }
         if (override.getDedupRetention() != null) {
             b.dedupRetention(override.getDedupRetention());
+        }
+        if (override.getDedupScope() != null && !override.getDedupScope().isBlank()) {
+            b.dedupScope(DedupScope.valueOf(override.getDedupScope().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+        }
+        if (override.getHealthOnError() != null && !override.getHealthOnError().isBlank()) {
+            b.healthOnError(FeedHealthOnError.valueOf(override.getHealthOnError().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+        }
+        if (override.getHealthGracePeriod() != null) {
+            b.healthGracePeriod(override.getHealthGracePeriod());
+        }
+        if (override.getMaxConsecutiveFailures() != null) {
+            b.maxConsecutiveFailures(override.getMaxConsecutiveFailures());
+        }
+        if (override.getRetry().hasAnyOverride()) {
+            RetryPolicy existing = b.build().retryPolicy();
+            b.retryPolicy(override.getRetry().applyTo(existing != null ? existing : DEFAULT_FEED_RETRY));
         }
     }
 }

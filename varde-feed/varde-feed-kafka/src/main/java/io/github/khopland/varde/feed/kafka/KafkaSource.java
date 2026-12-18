@@ -15,10 +15,9 @@ import java.util.function.Supplier;
 
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 
 import org.apache.kafka.clients.consumer.CloseOptions;
@@ -66,8 +65,8 @@ import org.slf4j.LoggerFactory;
  * @param <K> the records' keys
  * @param <V> the records' values
  */
-public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V>, Long>, Bounded<ConsumerRecord<K, V>, Long>,
-    TimeSeekable<Long>, SeeksToLatest<Long>, Lag<Long> {
+public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerRecord<K, V>, Long>, Bounded<ConsumerRecord<K, V>, Long>,
+    TimeSeekable<Long>, Lag<Long> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaSource.class);
     private static final Duration POLL_STEP = Duration.ofMillis(50);
@@ -353,6 +352,63 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
             // a lag not known yet reads again at once, and finds out.
             return Page.of(records, next, cut || consumer.currentLag(tp).orElse(1) > 0);
         });
+    }
+
+    /**
+     * Reads up to {@code max} records strictly before {@code cursor} (exclusive), returning them
+     * newest-first. Because {@link #latest} returns the partition's end offset (exclusive), a
+     * {@code BACKWARD_THEN_FORWARD} pass scans every record before the starting end offset and
+     * then resumes forward reading from that exact offset without gaps or duplicates.
+     */
+    @Override
+    public Page<ConsumerRecord<K, V>, Long> readBackward(String partition, Long cursor, int max) throws Exception {
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        TopicPartition tp = partition(partition);
+        return use(Math.max(1, max), consumer -> {
+            long earliest = offset(consumer.beginningOffsets(List.of(tp), requestTimeout), tp);
+            long end = Math.min(cursor, offset(consumer.endOffsets(List.of(tp), requestTimeout), tp));
+            if (end <= earliest) {
+                return Page.empty(earliest);
+            }
+            long from = Math.max(earliest, end - max);
+            consumer.assign(List.of(tp));
+            consumer.seek(tp, from);
+            List<ConsumerRecord<K, V>> collected = pollRange(consumer, tp, end);
+            List<ConsumerRecord<K, V>> reversed = new ArrayList<>(collected.size());
+            for (int i = collected.size() - 1; i >= 0; i--) {
+                reversed.add(collected.get(i));
+            }
+            boolean more = from > earliest;
+            if (reversed.isEmpty()) {
+                return more ? Page.of(List.of(), from, true) : Page.last(List.of(), earliest);
+            }
+            return Page.of(reversed, from, more);
+        });
+    }
+
+    private List<ConsumerRecord<K, V>> pollRange(Consumer<K, V> consumer, TopicPartition tp, long endExclusive) {
+        List<ConsumerRecord<K, V>> collected = new ArrayList<>();
+        long deadline = System.nanoTime() + pollTimeout.toNanos();
+        while (true) {
+            long left = Math.max(0, deadline - System.nanoTime());
+            List<ConsumerRecord<K, V>> batch = consumer.poll(Duration.ofNanos(Math.min(left, POLL_STEP.toNanos()))).records(tp);
+            boolean reachedEnd = false;
+            for (ConsumerRecord<K, V> rec : batch) {
+                if (rec.offset() >= endExclusive) {
+                    reachedEnd = true;
+                    break;
+                }
+                collected.add(rec);
+            }
+            if (reachedEnd || consumer.position(tp, requestTimeout) >= endExclusive) {
+                return collected;
+            }
+            if (batch.isEmpty() && (consumer.currentLag(tp).orElse(1) == 0 || System.nanoTime() >= deadline)) {
+                return collected;
+            }
+        }
     }
 
     /**

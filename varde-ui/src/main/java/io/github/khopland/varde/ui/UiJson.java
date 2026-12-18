@@ -25,6 +25,7 @@ final class UiJson {
         long ready,
         long active,
         long scheduled,
+        long suspended,
         long deadLetter,
         boolean paused
     ) {}

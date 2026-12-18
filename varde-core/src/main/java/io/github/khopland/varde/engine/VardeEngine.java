@@ -686,6 +686,16 @@ public final class VardeEngine implements Varde {
         }
     }
 
+    /** Like {@link #announceTopic(short)}, also waking workers a claim gate deferred, on every node. */
+    void announceGateWake(short topicId) {
+        WakeUpBus bus = wakeUpBus;
+        if (bus != null) {
+            bus.announceGateWake(topicId);
+        } else {
+            wakeTopicForGate(topicId);
+        }
+    }
+
     void announceTopics(Collection<Short> topicIdsToWake) {
         for (short topicId : topicIdsToWake) {
             announceTopic(topicId);
@@ -833,10 +843,14 @@ public final class VardeEngine implements Varde {
     void wakeTopicForGate(String topicName) {
         Short tid = topicIds.get(topicName);
         if (tid != null) {
-            TopicWorker<?> worker = workersByTopicId.get(tid);
-            if (worker != null) {
-                worker.wakeForGate();
-            }
+            wakeTopicForGate(tid);
+        }
+    }
+
+    void wakeTopicForGate(short topicId) {
+        TopicWorker<?> worker = workersByTopicId.get(topicId);
+        if (worker != null) {
+            worker.wakeForGate();
         }
     }
 

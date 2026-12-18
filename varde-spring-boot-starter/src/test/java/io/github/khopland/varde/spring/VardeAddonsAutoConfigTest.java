@@ -14,6 +14,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.flow.VardeFlows;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -71,6 +72,9 @@ class VardeAddonsAutoConfigTest {
     @Autowired
     VardeUiServer uiServer;
 
+    @Autowired
+    VardeFlows flows;
+
     @Test
     void autoConfiguresDedicatedHeartbeatPoolRecurringSchedulerAndUiServer() throws Exception {
         // 1) Dedicated heartbeat pool created and isolated from primary HikariDataSource
@@ -126,6 +130,33 @@ class VardeAddonsAutoConfigTest {
         );
         assertThat(allowed.statusCode()).isEqualTo(200);
         assertThat(allowed.body()).contains("\"revived\":0");
+    }
+
+    @Test
+    void uiServerGetsTheVardeFlowsBeanSoWorkflowAdminActionsWork() throws Exception {
+        assertThat(flows).isNotNull();
+        String base = "http://127.0.0.1:" + uiServer.port();
+        HttpClient client = HttpClient.newHttpClient();
+        HttpResponse<String> caps = client.send(
+            HttpRequest.newBuilder(URI.create(base + "/api/capabilities"))
+                .header("Authorization", "Bearer top-secret")
+                .GET().build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertThat(caps.statusCode()).isEqualTo(200);
+        assertThat(caps.body()).contains("\"flow\":true").contains("\"flowAdmin\":true");
+
+        // An admin action on an unknown run reaches VardeFlows instead of answering 404 for a missing route
+        HttpResponse<String> cancel = client.send(
+            HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + java.util.UUID.randomUUID() + "/cancel"))
+                .header("Authorization", "Bearer top-secret")
+                .header("X-Varde-Csrf", "1")
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+        assertThat(cancel.statusCode()).isEqualTo(200);
+        assertThat(cancel.body()).contains("false");
     }
 
     private static HttpRequest healthFrom(String base, String origin) {

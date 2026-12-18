@@ -20,7 +20,8 @@ import org.springframework.aot.hint.TypeReference;
 /**
  * Spring AOT / GraalVM Native Image hints for Varde: registers SQL schema and engine statement
  * scripts, admin UI static assets, reflective HikariCP getters used by {@code PoolInfo} and
- * {@link VardeHeartbeatPool}, Actuator/Admin JSON DTO records, and JDBC dynamic proxies used by
+ * {@link VardeHeartbeatPool}, Actuator/Admin JSON DTO records (the feed and flow admin APIs' included), and JDBC
+ * dynamic proxies used by
  * {@code SchemaJdbc} for non-default schemas.
  */
 public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
@@ -29,6 +30,22 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         MemberCategory.INVOKE_DECLARED_CONSTRUCTORS,
         MemberCategory.INVOKE_PUBLIC_METHODS,
         MemberCategory.ACCESS_DECLARED_FIELDS
+    };
+
+    /** {@code varde-flow} types the flow admin API reads or writes as JSON, by name so the jar stays optional. */
+    static final String[] FLOW_DTO_TYPES = {
+        "io.github.khopland.varde.spring.VardeFlowAdminController$RunsPage",
+        "io.github.khopland.varde.spring.VardeFlowAdminController$ReasonRequest",
+        "io.github.khopland.varde.spring.VardeFlowAdminController$ResetRequest",
+        "io.github.khopland.varde.spring.VardeFlowAdminController$ActionResult",
+        "io.github.khopland.varde.flow.FlowAdmin$RunInfo",
+        "io.github.khopland.varde.flow.FlowAdmin$JournalEntry",
+        "io.github.khopland.varde.flow.FlowAdmin$SignalInfo",
+        "io.github.khopland.varde.flow.FlowAdmin$StateEntry",
+        "io.github.khopland.varde.flow.FlowAdmin$RunQuery",
+        "io.github.khopland.varde.flow.FlowError",
+        "io.github.khopland.varde.flow.RunStatus",
+        "io.github.khopland.varde.flow.EventKind"
     };
 
     @Override
@@ -96,6 +113,9 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             "io.github.khopland.varde.feed.ReplayStatus",
             "io.github.khopland.varde.feed.PeekPage"
         );
+
+        // Optional varde-flow DTOs served by VardeFlowAdminController and VardeFlowHealthIndicator
+        registerOptionalDtoTypes(reflection, FLOW_DTO_TYPES);
 
         hints.proxies()
             .registerJdkProxy(DataSource.class)

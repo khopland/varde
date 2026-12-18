@@ -747,10 +747,7 @@ final class EngineAdmin implements VardeAdmin {
         }
         RateLimitOverride saved = engine.tx.inTransaction(dataSource,
             conn -> engine.protocol.setRateLimit(conn, topic, permits, per, burst, updatedBy, expectedRevision));
-        Short tid = engine.topicIds.get(topic);
-        if (tid != null) {
-            engine.wakeTopic(tid);
-        }
+        announceRateLimitChange(topic);
         return saved;
     }
 
@@ -768,12 +765,23 @@ final class EngineAdmin implements VardeAdmin {
         boolean cleared = engine.tx.inTransaction(dataSource,
             conn -> engine.protocol.clearRateLimit(conn, topic, expectedRevision));
         if (cleared) {
-            Short tid = engine.topicIds.get(topic);
-            if (tid != null) {
-                engine.wakeTopic(tid);
-            }
+            announceRateLimitChange(topic);
         }
         return cleared;
+    }
+
+    /**
+     * Wakes the topic's workers on every node, not just this one, including workers a rate-limit gate deferred until
+     * its next token: they would otherwise sleep under the old rate. Woken, they claim again and the gate reloads the
+     * overrides when they are due. An override may name a topic no engine registered yet, or a shared limit's name;
+     * there is nothing to wake then.
+     */
+    private void announceRateLimitChange(String topic) {
+        Short known = engine.topicIds.get(topic);
+        Optional<Short> tid = known != null
+            ? Optional.of(known)
+            : engine.tx.inTransaction(dataSource, conn -> Optional.ofNullable(engine.protocol.findTopicId(conn, topic)));
+        tid.ifPresent(engine::announceGateWake);
     }
 
     @Override

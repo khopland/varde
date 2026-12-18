@@ -350,6 +350,27 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     /**
+     * Test support: returns every feed to where a first start leaves it. Deletes all partitions with their cursors,
+     * replays, history, deduplication keys and pause flags, and every published feed's events, then registers the
+     * feeds again and seeds their first polls. For tests sharing one database, such as {@code @VardeTest}, whose
+     * {@code VardeTester.reset()} calls it after wiping the tasks while no worker claims; never on a live system.
+     *
+     * @throws IllegalStateException if the feeds have not started
+     */
+    public void resetForTests() {
+        FeedStore s = requireStore();
+        s.deleteAllForTests();
+        logs.resetForTests();
+        List<Feed<?>> registered = feeds();
+        Map<String, Boolean> startPausedMap = new LinkedHashMap<>(registered.size());
+        for (Feed<?> f : registered) {
+            startPausedMap.put(f.name(), f.startPaused() != null ? f.startPaused() : startNewFeedsPaused);
+        }
+        s.ensureFeeds(startPausedMap, clock.instant());
+        keeper.seedAllOrThrow();
+    }
+
+    /**
      * Seeds poll tasks for all current partitions of all feeds immediately. Every feed is tried;
      * if any fails, the first failure is thrown with the others suppressed.
      */

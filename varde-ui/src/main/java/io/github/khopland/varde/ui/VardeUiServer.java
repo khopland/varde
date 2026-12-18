@@ -646,6 +646,18 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
             return true;
         }
+        String suspendIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/suspend");
+        if (suspendIdStr != null) {
+            int suspended = admin.suspend(reasonParam(ex), parseId(suspendIdStr));
+            UiHttp.sendJson(ex, 200, "{\"suspended\":" + suspended + "}");
+            return true;
+        }
+        String resumeIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/resume");
+        if (resumeIdStr != null) {
+            int resumed = admin.resumeSuspended(parseId(resumeIdStr));
+            UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
+            return true;
+        }
         String runNowIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/run-now");
         if (runNowIdStr != null) {
             int promoted = admin.runNow(Long.parseLong(runNowIdStr));
@@ -738,6 +750,20 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"promoted\":" + admin.runNow(sel) + "}");
             return true;
         }
+        String bulkSuspendTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/suspend");
+        if (bulkSuspendTopic != null) {
+            VardeAdmin.Selector sel = buildSelectorFromQuery(
+                UiHttp.decodePathSegment(bulkSuspendTopic), ex.getRequestURI().getRawQuery(), 500);
+            UiHttp.sendJson(ex, 200, "{\"suspended\":" + admin.suspend(sel, reasonParam(ex)) + "}");
+            return true;
+        }
+        String bulkResumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/resume");
+        if (bulkResumeTopic != null) {
+            VardeAdmin.Selector sel = buildSelectorFromQuery(
+                UiHttp.decodePathSegment(bulkResumeTopic), ex.getRequestURI().getRawQuery(), 500);
+            UiHttp.sendJson(ex, 200, "{\"resumed\":" + admin.resumeSuspended(sel) + "}");
+            return true;
+        }
         String bulkReplayTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcomes/replay");
         if (bulkReplayTopic != null) {
             VardeAdmin.Selector sel = buildSelectorFromQuery(
@@ -775,6 +801,12 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         return false;
+    }
+
+    /** The optional {@code reason} query parameter, trimmed; null when absent or blank. */
+    private static @Nullable String reasonParam(HttpExchange ex) {
+        String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
+        return reason == null || reason.isBlank() ? null : reason.strip();
     }
 
     private static long parseId(String raw) {
@@ -894,6 +926,7 @@ public final class VardeUiServer implements AutoCloseable {
                    COALESCE(rq.ready, 0) AS ready,
                    COALESCE(rq.active, 0) AS active,
                    COALESCE(rq.scheduled, 0) AS scheduled,
+                   COALESCE(rq.suspended, 0) AS suspended,
                    COALESCE(dl.dead_letter, 0) AS dead_letter,
                    t.paused_at IS NOT NULL AS paused
             FROM varde.topic t
@@ -901,7 +934,8 @@ public final class VardeUiServer implements AutoCloseable {
                 SELECT topic_id,
                        count(*) FILTER (WHERE state = 0) AS ready,
                        count(*) FILTER (WHERE state = 1) AS active,
-                       count(*) FILTER (WHERE state = 2) AS scheduled
+                       count(*) FILTER (WHERE state = 2) AS scheduled,
+                       count(*) FILTER (WHERE state = 3) AS suspended
                 FROM varde.run_queue
                 GROUP BY topic_id
             ) rq ON rq.topic_id = t.id
@@ -926,7 +960,8 @@ public final class VardeUiServer implements AutoCloseable {
                         rs.getLong(4),
                         rs.getLong(5),
                         rs.getLong(6),
-                        rs.getBoolean(7)
+                        rs.getLong(7),
+                        rs.getBoolean(8)
                     ));
                 }
             }

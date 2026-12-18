@@ -16,6 +16,8 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.TopicExtension;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +37,15 @@ class CrossNodeAdminWakeUpTest {
 
     private static final String BLOCKED_NAME = "xnode-blocked";
     private static final String PAUSABLE_NAME = "xnode-pausable";
+    private static final String GATED_NAME = "xnode-gated";
+
+    @VardeName(GATED_NAME)
+    interface GatedTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            slowPoll(o);
+        }
+    }
 
     @VardeName(BLOCKED_NAME)
     interface BlockedTopic extends TopicHandler<String> {
@@ -85,7 +96,11 @@ class CrossNodeAdminWakeUpTest {
     private final List<String> revivableHandled = new CopyOnWriteArrayList<>();
     private final List<String> delayedHandled = new CopyOnWriteArrayList<>();
     private final List<String> pausableHandled = new CopyOnWriteArrayList<>();
+    private final List<String> gatedHandled = new CopyOnWriteArrayList<>();
     private final AtomicBoolean failRevivableOnce = new AtomicBoolean(true);
+    /** While false, the gate defers the gated topic for a day, as a rate limit out of tokens would. */
+    private final AtomicBoolean gateOpen = new AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicInteger gateDeferrals = new java.util.concurrent.atomic.AtomicInteger();
 
     private EmbeddedVardePostgres.TestDatabase db;
     private Varde worker;
@@ -121,6 +136,32 @@ class CrossNodeAdminWakeUpTest {
             .handler((PausableTopic) task -> {
                 pausableHandled.add(task.payload());
                 return Decision.success();
+            })
+            .handler((GatedTopic) task -> {
+                gatedHandled.add(task.payload());
+                return Decision.success();
+            })
+            .extension(new TopicExtension() {
+                @Override
+                public String name() {
+                    return "day-long-gate";
+                }
+
+                @Override
+                public boolean appliesTo(String topic, TopicOptions options) {
+                    return topic.equals(GATED_NAME);
+                }
+
+                @Override
+                public ClaimGate claimGate(String topic, TopicOptions options) {
+                    return maxTasks -> {
+                        if (gateOpen.get()) {
+                            return ClaimGate.ClaimPermit.allow(maxTasks);
+                        }
+                        gateDeferrals.incrementAndGet();
+                        return ClaimGate.ClaimPermit.defer(Duration.ofDays(1));
+                    };
+                }
             })
             .build();
         worker.start();
@@ -319,6 +360,40 @@ class CrossNodeAdminWakeUpTest {
         } finally {
             scheduler.close();
         }
+    }
+
+    @Test
+    void setRateLimitOnAdminNodeWakesWorkerTheGateDeferred() {
+        deferGatedTask("rate-set");
+
+        adminNode.admin().setRateLimit(GATED_NAME, 10, Duration.ofSeconds(1), 10);
+        awaitTrue(() -> gatedHandled.contains("rate-set"));
+    }
+
+    @Test
+    void clearRateLimitOnAdminNodeWakesWorkerTheGateDeferred() {
+        adminNode.admin().setRateLimit(GATED_NAME, 1, Duration.ofHours(1), 1);
+        deferGatedTask("rate-cleared");
+
+        assertThat(adminNode.admin().clearRateLimit(GATED_NAME)).isTrue();
+        awaitTrue(() -> gatedHandled.contains("rate-cleared"));
+    }
+
+    @Test
+    void setRateLimitOnTheWorkerNodeWakesItsOwnDeferredWorker() {
+        deferGatedTask("rate-local");
+
+        worker.admin().setRateLimit(GATED_NAME, 10, Duration.ofSeconds(1), 10);
+        awaitTrue(() -> gatedHandled.contains("rate-local"));
+    }
+
+    /** Pushes a task, waits until the closed gate deferred it for a day, then opens the gate without waking anyone. */
+    private void deferGatedTask(String payload) {
+        adminNode.push(TaskDraft.of(GatedTopic.class, payload, payload));
+        // The worker's only slot asked the closed gate at least once, so it sleeps for a day, which a push won't cut
+        awaitTrue(() -> gateDeferrals.get() > 0);
+        gateOpen.set(true);
+        assertThat(gatedHandled).isEmpty();
     }
 
     private VardeAdmin.CompletedTask awaitSucceeded() {

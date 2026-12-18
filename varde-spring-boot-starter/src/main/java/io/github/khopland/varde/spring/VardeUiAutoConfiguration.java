@@ -2,9 +2,11 @@ package io.github.khopland.varde.spring;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.flow.VardeFlows;
 import io.github.khopland.varde.ui.VardeUiServer;
 
 import org.springframework.beans.factory.BeanFactory;
@@ -17,10 +19,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
 /**
  * Auto-configures {@link VardeUiServer} when {@code varde-ui} is on the classpath and
- * {@code varde.ui.enabled=true}.
+ * {@code varde.ui.enabled=true}. With {@code varde-flow} on the classpath and a {@link VardeFlows} bean, the
+ * dashboard's workflow pages can also cancel, terminate, revive, retry and rerun runs.
  */
 @AutoConfiguration(after = VardeAutoConfiguration.class)
 @ConditionalOnClass(VardeUiServer.class)
@@ -36,7 +40,8 @@ public class VardeUiAutoConfiguration {
         BeanFactory beanFactory,
         @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
         ObjectProvider<DataSource> defaultDataSource,
-        VardeProperties properties
+        VardeProperties properties,
+        ObjectProvider<UiBuilderCustomizer> customizers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         VardeProperties.Ui ui = properties.getUi();
@@ -52,7 +57,23 @@ public class VardeUiAutoConfiguration {
                 return auth != null && MessageDigest.isEqual(expected, auth.getBytes(StandardCharsets.UTF_8));
             });
         }
+        customizers.orderedStream().forEach(customizer -> customizer.accept(builder));
         return builder.build();
+    }
+
+    /** Adjusts the {@link VardeUiServer.Builder} before the server is built; used to keep optional modules optional. */
+    @FunctionalInterface
+    interface UiBuilderCustomizer extends Consumer<VardeUiServer.Builder> {}
+
+    /** Mounts the workflow admin actions when {@code varde-flow} is present; without it the class is never loaded. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(VardeFlows.class)
+    static class FlowsUiConfiguration {
+
+        @Bean
+        UiBuilderCustomizer vardeUiFlowsCustomizer(ObjectProvider<VardeFlows> flows) {
+            return builder -> flows.ifAvailable(builder::flows);
+        }
     }
 
     @Bean

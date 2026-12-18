@@ -460,14 +460,15 @@ const fixtureSnapshots: SnapshotPoint[] = Array.from({ length: 24 }, (_, i) => {
 const pausedTopics = new Set<string>(['invoices.pdf']);
 
 export function getFixtureOverview(): Overview {
-  const byTopic = new Map<string, { ready: number; running: number; retry: number; failed: number; done: number; canceled: number; oldestReadyAt: string | null }>();
+  const byTopic = new Map<string, { ready: number; running: number; retry: number; suspended: number; failed: number; done: number; canceled: number; oldestReadyAt: string | null }>();
   for (const t of fixtureTasksData) {
-    const cur = byTopic.get(t.topic) ?? { ready: 0, running: 0, retry: 0, failed: 0, done: 0, canceled: 0, oldestReadyAt: null };
+    const cur = byTopic.get(t.topic) ?? { ready: 0, running: 0, retry: 0, suspended: 0, failed: 0, done: 0, canceled: 0, oldestReadyAt: null };
     if (t.state === 'READY') {
       cur.ready++;
       if (!cur.oldestReadyAt || t.runAt < cur.oldestReadyAt) cur.oldestReadyAt = t.runAt;
     } else if (t.state === 'RUNNING') cur.running++;
     else if (t.state === 'RETRY') cur.retry++;
+    else if (t.state === 'SUSPENDED') cur.suspended++;
     else if (t.state === 'FAILED') cur.failed++;
     else if (t.state === 'DONE') cur.done++;
     else if (t.state === 'CANCELED') cur.canceled++;
@@ -482,6 +483,7 @@ export function getFixtureOverview(): Overview {
     ready: topics.reduce((a, b) => a + b.ready, 0),
     running: topics.reduce((a, b) => a + b.running, 0),
     retry: topics.reduce((a, b) => a + b.retry, 0),
+    suspended: topics.reduce((a, b) => a + b.suspended, 0),
     failed: topics.reduce((a, b) => a + b.failed, 0),
     done: topics.reduce((a, b) => a + b.done, 0),
     canceled: topics.reduce((a, b) => a + b.canceled, 0),
@@ -634,11 +636,20 @@ export function previewFixtureBulk(
   const effectiveState =
     action === 'retry' || action === 'delete'
       ? 'FAILED'
-      : params.state && ['READY', 'RUNNING', 'RETRY'].includes(params.state)
-        ? params.state
-        : undefined;
+      : action === 'resume'
+        ? 'SUSPENDED'
+        : params.state && ['READY', 'RUNNING', 'RETRY', 'SUSPENDED'].includes(params.state)
+          ? params.state
+          : undefined;
+  const targets: Record<BulkAction, TaskState[]> = {
+    retry: ['FAILED'],
+    delete: ['FAILED'],
+    cancel: ['READY', 'RUNNING', 'RETRY', 'SUSPENDED'],
+    suspend: ['READY', 'RETRY'],
+    resume: ['SUSPENDED'],
+  };
   const matched = getFixtureTasks({ topic: params.topic, state: effectiveState }).filter((t) =>
-    action === 'cancel' ? t.state === 'READY' || t.state === 'RUNNING' || t.state === 'RETRY' : t.state === 'FAILED',
+    targets[action].includes(t.state),
   );
   return { count: matched.length, ids: matched.map((t) => t.id) };
 }

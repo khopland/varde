@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -342,6 +343,17 @@ final class FeedLogStore {
         } catch (SQLException e) {
             throw new VardeException("Failed to " + what, e);
         }
+    }
+
+    /** Test support: deletes every published feed's events and position, so {@link #ensureLogs} starts them anew. */
+    void deleteAllForTests() {
+        inTransaction("reset published feeds", conn -> {
+            try (Statement st = conn.createStatement()) {
+                st.execute("DELETE FROM varde.feed_log_event");
+                st.execute("DELETE FROM varde.feed_log");
+            }
+            return true;
+        });
     }
 
     private <R> R inTransaction(String what, Work<R> work) {

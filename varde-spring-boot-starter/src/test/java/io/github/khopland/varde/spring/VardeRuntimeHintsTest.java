@@ -101,6 +101,27 @@ class VardeRuntimeHintsTest {
         assertThat(RuntimeHintsPredicates.proxies().forInterfaces(Statement.class)).accepts(hints);
     }
 
+    @Test
+    void registersFlowAdminDtoReflectionHintsForClassesThatExist() throws ClassNotFoundException {
+        RuntimeHints hints = registerHints();
+
+        for (String name : VardeRuntimeHints.FLOW_DTO_TYPES) {
+            // Each name is real: a renamed class would leave a dead hint and a broken native image
+            Class.forName(name, false, getClass().getClassLoader());
+            assertThat(RuntimeHintsPredicates.reflection()
+                .onType(TypeReference.of(name))
+                .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))
+                .as("reflection hint for %s", name)
+                .accepts(hints);
+        }
+        assertThat(VardeRuntimeHints.FLOW_DTO_TYPES).contains(
+            io.github.khopland.varde.flow.FlowAdmin.RunInfo.class.getName(),
+            io.github.khopland.varde.flow.FlowError.class.getName(),
+            io.github.khopland.varde.flow.RunStatus.class.getName(),
+            VardeFlowAdminController.RunsPage.class.getName(),
+            VardeFlowAdminController.ResetRequest.class.getName());
+    }
+
     private RuntimeHints registerHints() {
         RuntimeHints hints = new RuntimeHints();
         new VardeRuntimeHints().registerHints(hints, getClass().getClassLoader());

@@ -1,9 +1,10 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, RotateCcw, Trash2, XCircle } from 'lucide-react';
+import { FastForward, GitBranch, PauseCircle, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useAppContext } from '@/lib/app-context';
+import { taskActions } from '@/lib/task-actions';
 import { formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -86,11 +87,33 @@ export function TaskDetailDrawer() {
     onError: (err: Error) => toast.error(err.message),
   });
 
+  const suspendMutation = useMutation({
+    mutationFn: (id: number) => api.suspendTask(id),
+    onSuccess: (res) => {
+      if (res.affected > 0) toast.success(`Task #${selectedTaskId} suspended`);
+      else toast.warning(`Task #${selectedTaskId} was not ready or scheduled`);
+      invalidateAll();
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const resumeMutation = useMutation({
+    mutationFn: (id: number) => api.resumeTask(id),
+    onSuccess: (res) => {
+      if (res.affected > 0) toast.success(`Task #${selectedTaskId} resumed`);
+      else toast.warning(`Task #${selectedTaskId} was not suspended`);
+      invalidateAll();
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
   const canMutate = capabilities?.canMutate ?? false;
   const checkpointEntries = task ? Object.entries(task.checkpoints) : [];
   const isDeadLetter = task?.state === 'FAILED';
-  const canRunNow = task?.state === 'READY' || task?.state === 'RETRY';
-  const canCancel = task?.state === 'READY' || task?.state === 'RUNNING' || task?.state === 'RETRY';
+  const actions = taskActions(task?.state);
+  const canRunNow = actions.runNow;
+  const canCancel = actions.cancel;
+  const isSuspended = task?.state === 'SUSPENDED';
 
   return (
     <Sheet open={selectedTaskId != null} onOpenChange={(open) => !open && setSelectedTaskId(null)}>
@@ -162,6 +185,28 @@ export function TaskDetailDrawer() {
                     Run now
                   </Button>
                 )}
+                {actions.suspend && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canMutate || suspendMutation.isPending}
+                    onClick={() => suspendMutation.mutate(task.id)}
+                  >
+                    <PauseCircle className="h-3.5 w-3.5" />
+                    Suspend
+                  </Button>
+                )}
+                {actions.resume && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canMutate || resumeMutation.isPending}
+                    onClick={() => resumeMutation.mutate(task.id)}
+                  >
+                    <PlayCircle className="h-3.5 w-3.5" />
+                    Resume
+                  </Button>
+                )}
                 {canCancel && (
                   <Button
                     size="sm"
@@ -191,7 +236,7 @@ export function TaskDetailDrawer() {
               {task.lastError && (
                 <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-red-600 dark:text-red-400">
-                    Last error
+                    {isSuspended ? 'Suspended because' : 'Last error'}
                   </div>
                   <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-red-700 dark:text-red-300">
                     {task.lastError}

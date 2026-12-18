@@ -93,24 +93,29 @@ function qs(params: Record<string, string | number | undefined | null>): string 
   return s ? `?${s}` : '';
 }
 
-function mapBackendState(raw: string): TaskSummary['state'] {
+export function mapBackendState(raw: string): TaskSummary['state'] {
   const s = raw.toUpperCase();
   if (s === 'ACTIVE' || s === 'RUNNING') return 'RUNNING';
   if (s === 'SCHEDULED' || s === 'RETRY') return 'RETRY';
+  if (s === 'SUSPENDED') return 'SUSPENDED';
   if (s === 'DEAD_LETTER' || s === 'FAILED' || s === 'EXHAUSTED') return 'FAILED';
   if (s === 'COMPLETED' || s === 'SUCCEEDED' || s === 'DONE' || s === 'FILTERED') return 'DONE';
   if (s === 'CANCELLED' || s === 'CANCELED' || s === 'DISCARDED' || s === 'EXPIRED') return 'CANCELED';
   return 'READY';
 }
 
-function toQueueStateParam(state?: string): string | undefined {
+export function toQueueStateParam(state?: string): string | undefined {
   if (!state) return undefined;
   const s = state.toUpperCase();
   if (s === 'RUNNING') return 'ACTIVE';
   if (s === 'RETRY') return 'SCHEDULED';
   if (s === 'READY') return 'READY';
+  if (s === 'SUSPENDED') return 'SUSPENDED';
   return undefined;
 }
+
+/** Queue states a task can be in: the ones the tasks list pages through and bulk cancel can target. */
+export const QUEUE_STATES: readonly string[] = ['READY', 'RUNNING', 'RETRY', 'SUSPENDED'];
 
 export interface BulkTarget {
   scope: 'DEAD_LETTER' | 'QUEUE';
@@ -122,7 +127,16 @@ export function resolveBulkTarget(action: BulkAction, state?: string): BulkTarge
     if (state && state !== 'FAILED') return null;
     return { scope: 'DEAD_LETTER' };
   }
-  if (state && state !== 'READY' && state !== 'RUNNING' && state !== 'RETRY') {
+  if (action === 'suspend') {
+    // Only waiting tasks can be suspended: ready or scheduled, never running ones
+    if (state && state !== 'READY' && state !== 'RETRY') return null;
+    return { scope: 'QUEUE', queueState: toQueueStateParam(state) };
+  }
+  if (action === 'resume') {
+    if (state && state !== 'SUSPENDED') return null;
+    return { scope: 'QUEUE', queueState: 'SUSPENDED' };
+  }
+  if (state && !QUEUE_STATES.includes(state)) {
     return null;
   }
   return { scope: 'QUEUE', queueState: toQueueStateParam(state) };
@@ -224,6 +238,7 @@ export const api = {
           ready: number;
           active: number;
           scheduled: number;
+          suspended?: number;
           deadLetter: number;
           paused: boolean;
         }>
@@ -235,6 +250,7 @@ export const api = {
       ready: t.ready,
       running: t.active,
       retry: t.scheduled,
+      suspended: t.suspended ?? 0,
       failed: t.deadLetter,
       done: 0,
       canceled: 0,
@@ -245,6 +261,7 @@ export const api = {
       ready: topics.reduce((a, b) => a + b.ready, 0),
       running: topics.reduce((a, b) => a + b.running, 0),
       retry: topics.reduce((a, b) => a + b.retry, 0),
+      suspended: topics.reduce((a, b) => a + b.suspended, 0),
       failed: topics.reduce((a, b) => a + b.failed, 0),
       done: 0,
       canceled: 0,
@@ -336,7 +353,14 @@ export const api = {
       ? [params.topic]
       : (
           await request<
-            Array<{ name: string; ready: number; active: number; scheduled: number; deadLetter: number }>
+            Array<{
+              name: string;
+              ready: number;
+              active: number;
+              scheduled: number;
+              suspended?: number;
+              deadLetter: number;
+            }>
           >('/api/topics')
         )
           .filter((t) => {
@@ -344,6 +368,7 @@ export const api = {
             if (params.state === 'READY') return t.ready > 0;
             if (params.state === 'RUNNING') return t.active > 0;
             if (params.state === 'RETRY') return t.scheduled > 0;
+            if (params.state === 'SUSPENDED') return (t.suspended ?? 0) > 0;
             return true;
           })
           .map((t) => t.name);
@@ -524,6 +549,21 @@ export const api = {
     return { affected: res.promoted };
   },
 
+  suspendTask: async (id: number, reason?: string): Promise<{ affected: number }> => {
+    if (IS_FIXTURES_MODE) return { affected: fixtures.mutateFixtureTaskState(id, 'SUSPENDED') ? 1 : 0 };
+    const res = await request<{ suspended: number }>(
+      `/api/tasks/${id}/suspend${qs({ reason: reason?.trim() })}`,
+      'POST',
+    );
+    return { affected: res.suspended };
+  },
+
+  resumeTask: async (id: number): Promise<{ affected: number }> => {
+    if (IS_FIXTURES_MODE) return { affected: fixtures.mutateFixtureTaskState(id, 'READY') ? 1 : 0 };
+    const res = await request<{ resumed: number }>(`/api/tasks/${id}/resume`, 'POST');
+    return { affected: res.resumed };
+  },
+
   pauseTopic: async (topic: string): Promise<{ ok: boolean }> => {
     if (IS_FIXTURES_MODE) {
       fixtures.mutateFixtureTopicPause(topic, true);
@@ -626,6 +666,18 @@ export const api = {
           'POST',
         );
         step = res.discarded;
+      } else if (action === 'suspend') {
+        const res = await request<{ suspended: number }>(
+          `/api/topics/${enc}/tasks/suspend${qs({ state: target.queueState, limit: batchSize })}`,
+          'POST',
+        );
+        step = res.suspended;
+      } else if (action === 'resume') {
+        const res = await request<{ resumed: number }>(
+          `/api/topics/${enc}/tasks/resume${qs({ state: target.queueState, limit: batchSize })}`,
+          'POST',
+        );
+        step = res.resumed;
       } else {
         const res = await request<{ cancelled: number }>(
           `/api/topics/${enc}/tasks/cancel${qs({ state: target.queueState, limit: batchSize })}`,

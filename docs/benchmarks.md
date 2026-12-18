@@ -32,6 +32,8 @@ row for each one, which shows what that history costs and compares like for like
 Workers claim up to 16 tasks at a time and run up to 64 at once. `--batch-size=<n>` and `--concurrency=<n>` change that in
 load and `cost` runs. A claim never fetches more than the concurrency, so `--batch-size=100` alone also raises it to 100.
 Large batches suit a big backlog where latency matters less, for example `--scenario=backlog-10m --batch-size=100`.
+The handler does no work by default, so concurrency only matters once it waits: `--handler-ms=<n>` makes each call sleep
+that long first, as a handler calling another service would, for example `--batch-size=100 --concurrency=800 --handler-ms=50`.
 
 ## Against your own server
 

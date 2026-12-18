@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
@@ -253,7 +254,8 @@ final class SustainedBenchmark {
      * @param ready ready tasks
      * @param active tasks running
      * @param scheduled tasks waiting for a retry or a delay
-     * @param completedPerSec outcomes written per second since the previous sample (from table statistics)
+     * @param completedPerSec tasks executed per second since the previous sample (by this process's workers; a
+     *     producer without workers counts {@code task_outcome} inserts instead)
      * @param p50Ms push-to-start p50 over this interval (this JVM's workers; 0 without any)
      * @param p99Ms push-to-start p99 over this interval
      * @param maxMs push-to-start max over this interval
@@ -401,7 +403,8 @@ final class SustainedBenchmark {
             boolean nodesClosed = false;
             try {
                 producer.start();
-                Monitor monitor = new Monitor(ds, bundle, workers.latency, notes);
+                Monitor monitor = new Monitor(ds, bundle, workers.latency, notes,
+                    opt.role() == Role.ALL ? workers.executed::get : null);
 
                 // Seed the backlog before any worker runs, so it really is a backlog
                 double seedSeconds = 0;
@@ -996,6 +999,7 @@ final class SustainedBenchmark {
         private final Bundle bundle;
         private final LatencyRecorder latency;
         private final List<String> notes;
+        private final @Nullable LongSupplier executed;
         private final List<Sample> samples = Collections.synchronizedList(new ArrayList<>());
         final Map<String, Long> indexPeak = new ConcurrentHashMap<>();
         final AtomicLong maxReady = new AtomicLong();
@@ -1013,8 +1017,14 @@ final class SustainedBenchmark {
         private final Map<Long, long[]> lastStatements = new HashMap<>();
         private final Map<Long, Double> lastStatementMs = new HashMap<>();
 
-        Monitor(DataSource ds, Bundle bundle, LatencyRecorder latency, List<String> notes) throws SQLException {
+        /**
+         * @param executed the local workers' execution count, or null when they run elsewhere: then completions are
+         *     counted from {@code task_outcome} inserts, which miss successes unless succeeded outcomes are kept
+         */
+        Monitor(DataSource ds, Bundle bundle, LatencyRecorder latency, List<String> notes,
+                @Nullable LongSupplier executed) throws SQLException {
             this.ds = ds;
+            this.executed = executed;
             this.bundle = bundle;
             this.latency = latency;
             this.notes = notes;
@@ -1098,7 +1108,8 @@ final class SustainedBenchmark {
                     WHERE s.schemaname = 'varde'
                     """)) {
                     rs.next();
-                    completed = rs.getLong(1);
+                    LongSupplier local = executed;
+                    completed = local != null ? local.getAsLong() : rs.getLong(1);
                     autovacuums = rs.getLong(2);
                 }
                 // What the database's active sessions wait on right now: "running" when on CPU, and autovacuum

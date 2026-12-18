@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
@@ -71,7 +72,7 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
     private final Map<String, URI> streams;
     private final List<String> partitions;
     private final Http.Client client;
-    private final Map<String, String> headers;
+    private final Http.Headers headers;
     private final Duration timeout;
     private final Duration waitTime;
     private final int maxEventSize;
@@ -79,8 +80,9 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
     private SseSource(Builder builder) {
         this.streams = Map.copyOf(builder.streams);
         this.partitions = List.copyOf(builder.streams.keySet());
-        this.client = new Http.Client(builder.client, builder.timeout, builder.headers);
-        this.headers = Map.copyOf(builder.headers);
+        Http.Headers builtHeaders = builder.headers.build();
+        this.client = new Http.Client(builder.client, builder.timeout, builtHeaders);
+        this.headers = builtHeaders;
         this.timeout = builder.timeout;
         this.waitTime = builder.waitTime;
         this.maxEventSize = builder.maxEventSize;
@@ -141,6 +143,7 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
         URI stream = stream(partition);
         URI at = stream;
         boolean trusted = true;
+        Map<String, String> resolvedHeaders = headers.resolve();
         // The whole of connecting and being answered, redirects included. The request has no timeout of its
         // own, which could end it while the stream is being read.
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -151,7 +154,7 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
                 request.header("Last-Event-ID", cursor);
             }
             if (trusted) {
-                headers.forEach(request::header);
+                resolvedHeaders.forEach(request::header);
             }
             Lines lines = new Lines(maxEventSize);
             CompletableFuture<HttpResponse<Void>> response = client.get().sendAsync(request.build(), info -> {
@@ -448,7 +451,7 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
     public static final class Builder {
 
         private final Map<String, URI> streams;
-        private final Map<String, String> headers = new LinkedHashMap<>();
+        private final Http.Headers.Builder headers = new Http.Headers.Builder();
         private @Nullable HttpClient client;
         private Duration timeout = Duration.ofSeconds(30);
         private Duration waitTime = Duration.ofSeconds(1);
@@ -477,8 +480,19 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
 
         /** A header every request carries, such as {@code Authorization}, except after a redirect to another origin. */
         public Builder header(String name, String value) {
-            headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
-            Http.checkHeaders(headers);
+            headers.put(name, value);
+            return this;
+        }
+
+        /** A header evaluated fresh on each connection (for example, a rotating bearer token). */
+        public Builder header(String name, Supplier<String> value) {
+            headers.put(name, value);
+            return this;
+        }
+
+        /** Dynamic headers evaluated fresh on each connection. */
+        public Builder headers(Supplier<Map<String, String>> supplier) {
+            headers.addAll(supplier);
             return this;
         }
 

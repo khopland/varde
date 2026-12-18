@@ -29,6 +29,11 @@
       <optional>true</optional>
     </dependency>
     <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-feed</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
     </dependency>

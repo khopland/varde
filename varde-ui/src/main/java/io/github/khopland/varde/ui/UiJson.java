@@ -309,7 +309,7 @@ final class UiJson {
         }
     }
 
-    private static String write(Object value) {
+    static String write(Object value) {
         return MAPPER.writeValueAsString(value);
     }
 }

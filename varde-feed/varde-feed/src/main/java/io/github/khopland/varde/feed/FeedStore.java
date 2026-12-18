@@ -207,6 +207,7 @@ final class FeedStore {
              PreparedStatement ps = conn.prepareStatement("""
                  SELECT p.feed_name, p.partition_name, p.cursor_value, p.version, p.paused,
                         COALESCE(f.paused, false) AS feed_paused,
+                        COALESCE(f.skip_failing, 0) AS skip_failing,
                         p.items_ingested, p.items_rejected, p.failures, p.failing_since, p.last_error,
                         p.last_polled_at, p.last_moved_at,
                         p.paused_at, p.paused_reason, p.paused_by,
@@ -477,7 +478,7 @@ final class FeedStore {
      * Marks the partition failing: counts the failure, keeps when the run of failures began, and
      * keeps the latest error. Doesn't bump the version, so it never fences a concurrent poll.
      */
-    void recordFailure(String feed, String partition, String error, Instant now) {
+    int recordFailure(String feed, String partition, String error, Instant now) {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement("""
                  UPDATE varde.feed_partition
@@ -487,6 +488,7 @@ final class FeedStore {
                      last_polled_at = ?,
                      updated_at = ?
                  WHERE feed_name = ? AND partition_name = ?
+                 RETURNING failures
                  """)) {
             Timestamp ts = Timestamp.from(now);
             ps.setTimestamp(1, ts);
@@ -495,7 +497,9 @@ final class FeedStore {
             ps.setTimestamp(4, ts);
             ps.setString(5, feed);
             ps.setString(6, partition);
-            ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 1;
+            }
         } catch (SQLException e) {
             throw new VardeException("Failed to record failure for " + feed + "/" + partition, e);
         }
@@ -979,6 +983,7 @@ final class FeedStore {
         try (PreparedStatement ps = conn.prepareStatement("""
             SELECT p.feed_name, p.partition_name, p.cursor_value, p.version, p.paused,
                    COALESCE(f.paused, false) AS feed_paused,
+                   COALESCE(f.skip_failing, 0) AS skip_failing,
                    p.items_ingested, p.items_rejected, p.failures, p.failing_since, p.last_error,
                    p.last_polled_at, p.last_moved_at,
                    p.paused_at, p.paused_reason, p.paused_by,
@@ -1008,6 +1013,7 @@ final class FeedStore {
             rs.getLong("version"),
             rs.getBoolean("paused"),
             rs.getBoolean("feed_paused"),
+            rs.getInt("skip_failing"),
             rs.getLong("items_ingested"),
             rs.getLong("items_rejected"),
             polled != null ? polled.toInstant() : null,
@@ -1096,6 +1102,7 @@ final class FeedStore {
         long version,
         boolean partitionPaused,
         boolean feedPaused,
+        int skipFailing,
         long itemsIngested,
         long itemsRejected,
         @Nullable Instant lastPolledAt,

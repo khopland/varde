@@ -98,3 +98,61 @@ describe('rateToPermitsPerMs', () => {
     expect(rateToPermitsPerMs(0.25)).toEqual({ permits: 1, perMs: 4000 });
   });
 });
+
+describe('feed admin client methods', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('exposes feedAdmin capability and wires peek, seek, skip-failing, and replay routes', async () => {
+    const calls: Array<{ url: string; method: string; csrf: string | null }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        calls.push({ url, method: String(init?.method ?? 'GET'), csrf: headers['X-Varde-Csrf'] ?? null });
+        if (url === '/api/capabilities') {
+          return new Response(
+            JSON.stringify({ flow: false, flowAdmin: false, feed: true, feedAdmin: true, recurring: false, writable: true }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/peek')) {
+          return new Response(
+            JSON.stringify({ feed: 'orders', partition: 'p0', cursor: '10', entries: [{ id: 1 }], nextCursor: '11', more: false }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/replays/') && url.endsWith('/cancel')) {
+          return new Response(JSON.stringify({ cancelled: true }), { status: 200 });
+        }
+        if (url.includes('/replays')) {
+          return new Response(JSON.stringify({ replayId: 'r-42' }), { status: 200 });
+        }
+        if (url.includes('/skip-failing')) {
+          return new Response(JSON.stringify({ skipped: 2 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ sought: true }), { status: 200 });
+      }),
+    );
+
+    const caps = await api.capabilities();
+    expect(caps.feedAdmin).toBe(true);
+    const page = await api.peekFeedPartition('orders', 'p0', { cursor: '10', backward: true, limit: 5 });
+    expect(page.entries).toEqual([{ id: 1 }]);
+    expect(await api.seekFeedPartition('orders', 'p0', { cursor: '15' })).toEqual({ sought: true });
+    expect(await api.skipFailingFeed('orders', 2)).toEqual({ skipped: 2 });
+    expect(await api.startFeedReplay('orders', { partition: 'p0', fromCursor: '1', toCursor: '5' })).toEqual({ replayId: 'r-42' });
+    expect(await api.cancelFeedReplay('orders', 'r-42')).toEqual({ cancelled: true });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/capabilities',
+      'GET /api/feeds/orders/partitions/p0/peek?cursor=10&backward=true&limit=5',
+      'POST /api/feeds/orders/partitions/p0/seek?cursor=15',
+      'POST /api/feeds/orders/skip-failing?count=2',
+      'POST /api/feeds/orders/replays?partition=p0&fromCursor=1&toCursor=5',
+      'POST /api/feeds/orders/replays/r-42/cancel',
+    ]);
+    expect(calls.slice(2).every((c) => c.csrf === '1')).toBe(true);
+  });
+});

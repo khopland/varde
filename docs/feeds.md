@@ -37,28 +37,35 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 
 | Method | Purpose |
 |---|---|
-| `source()` | What to read |
+| `source()` | What to read; call `.map(...)` on a `CursorSource` or `AckSource` to transform entries without losing source capabilities |
 | `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL and `ctx.push(...)` for tasks |
-| `accept` | Drop entries in memory, before any database work |
-| `dedupKey` | Skip entries already seen, across pages, for `dedupRetention` after they were last seen |
+| `accept`, `filterPage` | Drop entries in memory before database work; override `filterPage` when filtering needs the whole page at once |
+| `dedupKey` | Skip entries already seen, either across pages in Postgres (`DedupScope.PERSISTENT`, default, kept for `dedupRetention`) or in memory per continuous pass (`DedupScope.RUN`) |
 | `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` or `BACKWARD_THEN_FORWARD`; backward needs a `ReverseCursorSource` |
 | `stopWhen` | End the pass at the first matching entry |
-| `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days) |
+| `onDeadLetter` | Handle a skipped poison entry on a `CursorSource` inside the commit transaction, after its savepoint rolls back |
+| `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying |
+| `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `maxConsecutiveFailures`, `retryPolicy` |
+
+While `onEntry`, `onPage`, or `onDeadLetter` runs, Varde sets SLF4J MDC keys `varde.feed` and `varde.partition`, plus
+`varde.replay` with the replay id during a replay poll, and restores the previous values afterward.
 
 ## Sources
 
 | Module | Sources |
 |---|---|
-| `varde-feed` | `SqlFeeds` (a database table) |
-| `varde-feed-web` | `WebFeeds`: Atom, RSS, JSON Feed, JSON text sequences, NDJSON, server-sent events and HTTP APIs |
-| `varde-feed-kafka` | `KafkaFeeds` |
+| `varde-feed` | `SqlFeeds` (a database table; implements `ReverseCursorSource`) |
+| `varde-feed-web` | `WebFeeds`: Atom, RFC 5005 archive Atom (`atomArchive`), sequence-paged published feeds (`publishedFeed`), RSS, JSON Feed, JSON text sequences, NDJSON, server-sent events and HTTP APIs |
+| `varde-feed-kafka` | `KafkaFeeds` (implements `ReverseCursorSource`) |
 | `varde-feed-rabbitmq` | `RabbitFeeds` |
 | `varde-feed-sqs` | `SqsFeeds` |
 | `varde-feed-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
 
 Write your own by implementing one of these:
 
-- **`CursorSource`** can seek and replay. The cursor is stored with your writes.
+- **`CursorSource`** can seek and replay. The cursor is stored with your writes. Under `PoisonPolicy.DEAD_LETTER`, or
+  when an operator calls `skipFailing`, a failing page falls back to per-entry savepoints so poison entries roll back,
+  invoke `onDeadLetter`, and let the rest of the page commit.
 - **`AckSource`** is for brokers. Messages are acknowledged after Postgres commits, so they can arrive twice but are never
   lost. A message that keeps failing stops its partition by default until you deploy a fix or call `skipFailing`.
   `PoisonPolicy.DEAD_LETTER` rejects it and moves on; use that only if you can do without the message or the broker keeps
@@ -66,12 +73,25 @@ Write your own by implementing one of these:
   the queue has a redrive policy.
 - **`LiveSource`** pushes entries as they happen.
 
+To reshape entries before they reach a handler, call `source.map(mapper)` on any `CursorSource` or `AckSource` (pass a
+second `cursorOf` function on a `Bounded` cursor source to keep replay support).
+
 ### Web feeds
 
 A source reads only from the address you give it. It follows redirects itself, at most five and never from HTTPS to HTTP, and
 leaves out the headers you configured, such as `Authorization`, once a redirect leads to another host. For that reason it
 refuses an `HttpClient` of yours that follows redirects if you also configure headers. Links to older entries are followed
 only on the feed's own origin; `followOtherOrigins()` allows others, without your headers.
+
+For rotating tokens, pass a supplier instead of a static string: `header("Authorization", () -> "Bearer " + tokens.get())`
+or `headers(supplier)`. The supplier runs once per HTTP request and still follows the same-origin redirect rule.
+
+For RFC 5005 sequential archives (`prev-archive` / `next-archive` links), use `WebFeeds.atomArchive(headUri)`. It walks
+both forward and backward (`ReverseCursorSource`) and supports `SeeksToLatest` and `Bounded` replay.
+
+For Varde-to-Varde replication over HTTP, serve a published feed with `SequenceJsonFormat.of()` and read it with
+`WebFeeds.publishedFeed(endpoint, Payload.class)`. That pair supports forward and backward paging, bounds, time seek and
+lag reporting.
 
 Documents, API responses and server-sent events may each be 8 MiB, and records of a log 16 MiB. Raise it with
 `maxDocumentSize`, `maxResponseSize`, `maxEventSize` or `maxRecordSize`.
@@ -210,7 +230,9 @@ RouterFunction<ServerResponse> feedRoutes(VardeFeeds feeds) {
 
 Links in the document are made from the request's address, so behind a proxy set `server.forward-headers-strategy`. In
 another web framework, call `feeds.serve(path, address, ifNoneMatch)` and write out the response. For another format,
-implement `FeedFormat`; `varde-feed-web` has `AtomFormat` and `JsonFeedFormat`.
+implement `FeedFormat`; `varde-feed-web` has `AtomFormat`, `JsonFeedFormat`, and `SequenceJsonFormat`.
+`SequenceJsonFormat` serves sequence-paged JSON (`?after=`, `?before=`, `?at=`, `?limit=0`) for consumers using
+`WebFeeds.publishedFeed(...)`.
 
 ### Order and retention
 

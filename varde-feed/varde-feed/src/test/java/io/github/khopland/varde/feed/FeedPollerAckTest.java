@@ -53,7 +53,7 @@ final class FeedPollerAckTest {
         store.ensureFeeds(Map.of("acked", false), Instant.now());
         feed = Feed.compile("acked", new AckedFeed(), FeedOptions.defaults());
         Varde watched = watching(ext.varde());
-        poller = new FeedPoller(() -> true, () -> watched, () -> ds, () -> store, InstantSource::system);
+        poller = new FeedPoller(() -> true, () -> watched, () -> ds, () -> store, InstantSource::system, FeedObserver.NOOP);
     }
 
     /** The engine, noting which pushers announce their tasks. */

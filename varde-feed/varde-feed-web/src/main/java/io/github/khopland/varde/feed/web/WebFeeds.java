@@ -164,4 +164,37 @@ public final class WebFeeds {
     ) {
         return HttpApiSource.builder(uriFactory, codec, beginning, parser).build();
     }
+
+    /** RFC 5005 sequential archive Atom feed at {@code headUri}. */
+    public static AtomArchiveSource atomArchive(String headUri) {
+        return AtomArchiveSource.builder(URI.create(Objects.requireNonNull(headUri, "headUri"))).build();
+    }
+
+    /** RFC 5005 sequential archive Atom feed at {@code headUri}. */
+    public static AtomArchiveSource atomArchive(URI headUri) {
+        return AtomArchiveSource.builder(headUri).build();
+    }
+
+    /** RFC 5005 sequential archive Atom feed at {@code headUri} with custom builder settings. */
+    public static AtomArchiveSource atomArchive(URI headUri, Consumer<AtomArchiveSource.Builder> configure) {
+        AtomArchiveSource.Builder b = AtomArchiveSource.builder(Objects.requireNonNull(headUri, "headUri"));
+        Objects.requireNonNull(configure, "configure").accept(b);
+        return b.build();
+    }
+
+    /** Sequence-paged Varde published feed served with {@link SequenceJsonFormat}. */
+    public static <E> PublishedFeedSource<E> publishedFeed(URI endpoint, Class<E> payloadType) {
+        return PublishedFeedSource.builder(endpoint, payloadType).build();
+    }
+
+    /** Sequence-paged Varde published feed served with {@link SequenceJsonFormat} and custom settings. */
+    public static <E> PublishedFeedSource<E> publishedFeed(
+        URI endpoint,
+        Class<E> payloadType,
+        Consumer<PublishedFeedSource.Builder<E>> configure
+    ) {
+        PublishedFeedSource.Builder<E> b = PublishedFeedSource.builder(endpoint, payloadType);
+        Objects.requireNonNull(configure, "configure").accept(b);
+        return b.build();
+    }
 }

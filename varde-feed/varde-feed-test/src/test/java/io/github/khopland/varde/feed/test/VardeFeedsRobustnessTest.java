@@ -30,7 +30,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Regression tests for keeper scheduling, startup with unreachable sources, replays, and feed-wide pause. */
 final class VardeFeedsRobustnessTest {
@@ -236,10 +235,10 @@ final class VardeFeedsRobustnessTest {
     }
 
     @Test
-    void cursorFeedsCannotDeadLetter() {
-        assertThatThrownBy(() -> VardeFeeds.of(new DeadLetterCursorFeed()))
-            .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> feeds.skipFailing("idle")).isInstanceOf(UnsupportedOperationException.class);
+    void cursorFeedsAllowDeadLetterAndSkipFailing() {
+        assertThat(VardeFeeds.of(new DeadLetterCursorFeed()).feeds()).hasSize(1);
+        feeds.skipFailing("idle");
+        assertThat(feeds.status("idle")).isNotEmpty();
     }
 
     // -------------------------------------------------------------------------

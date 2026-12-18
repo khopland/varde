@@ -165,6 +165,71 @@ class KafkaSourceTest {
     }
 
     @Test
+    void readsBackwardNewestFirstInChunksWithoutSkippingOrDuplicating() throws Exception {
+        String topic = "orders";
+        TopicPartition tp0 = new TopicPartition(topic, 0);
+        List<ConsumerRecord<String, String>> all = List.of(
+            new ConsumerRecord<>(topic, 0, 10L, "k0", "v0"),
+            new ConsumerRecord<>(topic, 0, 11L, "k1", "v1"),
+            new ConsumerRecord<>(topic, 0, 12L, "k2", "v2"),
+            new ConsumerRecord<>(topic, 0, 13L, "k3", "v3"),
+            new ConsumerRecord<>(topic, 0, 14L, "k4", "v4")
+        );
+
+        MockConsumer<String, String> mock = new MockConsumer<>("earliest") {
+            private long sought = 10L;
+
+            @Override
+            public synchronized void seek(TopicPartition partition, long offset) {
+                super.seek(partition, offset);
+                this.sought = offset;
+            }
+
+            @Override
+            public synchronized org.apache.kafka.clients.consumer.ConsumerRecords<String, String> poll(Duration timeout) {
+                for (ConsumerRecord<String, String> r : all) {
+                    if (r.offset() >= sought) {
+                        addRecord(r);
+                    }
+                }
+                sought = 15L;
+                return super.poll(timeout);
+            }
+        };
+        mock.updatePartitions(topic, List.of(new PartitionInfo(topic, 0, null, null, null)));
+        mock.updateBeginningOffsets(Map.of(tp0, 10L));
+        mock.updateEndOffsets(Map.of(tp0, 15L));
+
+        try (KafkaSource<String, String> source = KafkaSource.<String, String>builder(topic, () -> mock)
+                .pollTimeout(Duration.ofMillis(100))
+                .build()) {
+            source.open();
+            long latest = source.latest("0");
+            assertThat(latest).isEqualTo(15L);
+
+            Page<ConsumerRecord<String, String>, Long> p1 = source.readBackward("0", latest, 2);
+            assertThat(p1.entries()).extracting(ConsumerRecord::value).containsExactly("v4", "v3");
+            assertThat(p1.next()).isEqualTo(13L);
+            assertThat(p1.more()).isTrue();
+
+            Page<ConsumerRecord<String, String>, Long> p2 = source.readBackward("0", p1.next(), 2);
+            assertThat(p2.entries()).extracting(ConsumerRecord::value).containsExactly("v2", "v1");
+            assertThat(p2.next()).isEqualTo(11L);
+            assertThat(p2.more()).isTrue();
+
+            Page<ConsumerRecord<String, String>, Long> p3 = source.readBackward("0", p2.next(), 2);
+            assertThat(p3.entries()).extracting(ConsumerRecord::value).containsExactly("v0");
+            assertThat(p3.next()).isEqualTo(10L);
+            assertThat(p3.more()).isFalse();
+
+            Page<ConsumerRecord<String, String>, Long> p4 = source.readBackward("0", p3.next(), 2);
+            assertThat(p4.entries()).isEmpty();
+            assertThat(p4.next()).isEqualTo(10L);
+            assertThat(p4.more()).isFalse();
+        }
+    }
+
+    @Test
     void suppliedDeserializersBelongToOneConsumerEach() {
         List<Closable> keys = new ArrayList<>();
         KafkaSource<String, String> source = KafkaSource.<String, String>builder("orders", NOWHERE, () -> {

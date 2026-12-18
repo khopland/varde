@@ -43,7 +43,7 @@ final class UiQueries {
 
     private UiQueries() {}
 
-    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean writable, boolean flowAdmin) {}
+    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean writable, boolean flowAdmin, boolean feedAdmin) {}
 
     record FlowWorkflowCountsRow(String workflow, Map<String, Long> counts) {}
 
@@ -180,7 +180,7 @@ final class UiQueries {
         Instant updatedAt
     ) {}
 
-    static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable, boolean flowAdmin) {
+    static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable, boolean flowAdmin, boolean feedAdmin) {
         String sql = """
             SELECT
               to_regclass(? || '.flow_run') IS NOT NULL AS has_flow,
@@ -195,10 +195,10 @@ final class UiQueries {
             ps.setString(3, schema);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    return new Capabilities(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), writable, flowAdmin);
+                    return new Capabilities(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), writable, flowAdmin, feedAdmin);
                 }
             }
-            return new Capabilities(false, false, false, writable, flowAdmin);
+            return new Capabilities(false, false, false, writable, flowAdmin, feedAdmin);
         } catch (SQLException e) {
             throw new VardeException("Failed to detect UI capabilities", e);
         }

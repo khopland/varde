@@ -4,6 +4,7 @@ import type {
   BulkPreview,
   Capabilities,
   FeedDetail,
+  FeedPeekPage,
   FeedSummary,
   FlowAction,
   FlowRunDetail,
@@ -27,6 +28,7 @@ export const fixtureCapabilities: Capabilities = {
   flows: true,
   flowAdmin: true,
   feeds: true,
+  feedAdmin: true,
   schedules: true,
   canMutate: true,
 };
@@ -321,6 +323,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         feedName: 'customer-events',
         partitionKey: 'p-0',
         cursor: 'seq:9841205',
+        paused: false,
         ownerNode: 'varde-worker-eu-01',
         leaseUntil: iso(28),
         leaseActive: true,
@@ -334,6 +337,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         feedName: 'customer-events',
         partitionKey: 'p-1',
         cursor: 'seq:9840998',
+        paused: false,
         ownerNode: 'varde-worker-eu-02',
         leaseUntil: iso(24),
         leaseActive: true,
@@ -346,7 +350,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
     ],
     replays: [
       {
-        id: 7,
+        id: 'replay-0007',
         feedName: 'customer-events',
         partitionKey: 'p-0',
         fromCursor: 'seq:9800000',
@@ -372,6 +376,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         feedName: 'billing-updates',
         partitionKey: 'default',
         cursor: '2026-04-20T09:15:00Z#441',
+        paused: true,
         ownerNode: null,
         leaseUntil: iso(-300),
         leaseActive: false,
@@ -622,6 +627,77 @@ export function mutateFixtureTaskState(id: number, state: TaskState): boolean {
 export function mutateFixtureFeedPause(name: string, paused: boolean): void {
   const feed = fixtureFeeds[name];
   if (feed) feed.paused = paused;
+}
+
+export function mutateFixtureFeedPartitionPause(name: string, partition: string, paused: boolean): void {
+  const p = fixtureFeeds[name]?.partitions.find((row) => row.partitionKey === partition);
+  if (p) {
+    p.paused = paused;
+    p.leaseActive = !paused;
+  }
+}
+
+export function mutateFixtureFeedSeek(
+  name: string,
+  partition: string,
+  target: { cursor?: string; time?: string; position?: 'beginning' | 'latest' },
+): void {
+  const p = fixtureFeeds[name]?.partitions.find((row) => row.partitionKey === partition);
+  if (!p) return;
+  if (target.cursor) p.cursor = target.cursor;
+  else if (target.time) p.cursor = target.time;
+  else if (target.position === 'beginning') p.cursor = 'seq:0';
+  else if (target.position === 'latest') p.cursor = 'seq:latest';
+}
+
+export function mutateFixtureFeedReplayStart(
+  name: string,
+  params: { partition: string; fromCursor?: string; toCursor?: string; fromTime?: string; toTime?: string },
+): string {
+  const feed = fixtureFeeds[name];
+  const id = `replay-${Date.now()}`;
+  if (feed) {
+    feed.replays.unshift({
+      id,
+      feedName: name,
+      partitionKey: params.partition,
+      fromCursor: params.fromCursor ?? params.fromTime ?? '0',
+      toCursor: params.toCursor ?? params.toTime ?? null,
+      state: 'PENDING',
+      itemsReplayed: 0,
+      error: null,
+      createdAt: new Date().toISOString(),
+      completedAt: null,
+    });
+  }
+  return id;
+}
+
+export function mutateFixtureFeedReplayCancel(name: string, replayId: string): boolean {
+  const r = fixtureFeeds[name]?.replays.find((row) => row.id === replayId);
+  if (!r) return false;
+  r.state = 'CANCELLED';
+  r.completedAt = new Date().toISOString();
+  return true;
+}
+
+export function getFixtureFeedPeek(
+  name: string,
+  partition: string,
+  params: { from?: 'current' | 'beginning' | 'latest'; cursor?: string; backward?: boolean; limit?: number },
+): FeedPeekPage {
+  const cursor = params.cursor ?? (params.from === 'beginning' ? 'seq:0' : 'seq:9841205');
+  return {
+    feed: name,
+    partition,
+    cursor,
+    entries: [
+      { id: 1, cursor, sample: true, note: 'fixture peek entry' },
+      { id: 2, cursor: `${cursor}+1`, sample: true, note: 'fixture peek entry' },
+    ],
+    nextCursor: `${cursor}+2`,
+    more: true,
+  };
 }
 
 export function mutateFixtureSchedulePause(name: string, paused: boolean): void {

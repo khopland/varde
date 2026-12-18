@@ -3,13 +3,20 @@ package io.github.khopland.varde.feed;
 import java.time.Duration;
 import java.util.Objects;
 
+import io.github.khopland.varde.RetryPolicy;
+
 import org.jspecify.annotations.Nullable;
 
 /**
  * Per-feed polling and concurrency settings, mirroring {@link io.github.khopland.varde.TopicOptions}.
  *
- * @param dedupRetention how long after an entry was last seen its deduplication key is kept, give or take
- *                       a day; an entry that comes back after that is taken for a new one
+ * @param dedupRetention          how long after an entry was last seen its deduplication key is kept, give or take
+ *                                a day; an entry that comes back after that is taken for a new one
+ * @param dedupScope              whether deduplication keys are persisted in Postgres or kept in memory per pass
+ * @param healthOnError           how a failing partition of this feed affects aggregate health indicators
+ * @param healthGracePeriod       how long a partition may fail before affecting aggregate health
+ * @param maxConsecutiveFailures  auto-pause a partition after this many consecutive failures (0 = never auto-pause)
+ * @param retryPolicy             optional retry policy for poll failures; {@code null} uses the default feed retry policy
  */
 public record FeedOptions(
     int pageSize,
@@ -17,7 +24,12 @@ public record FeedOptions(
     int concurrency,
     PoisonPolicy poisonPolicy,
     @Nullable Boolean startPaused,
-    Duration dedupRetention
+    Duration dedupRetention,
+    DedupScope dedupScope,
+    FeedHealthOnError healthOnError,
+    Duration healthGracePeriod,
+    int maxConsecutiveFailures,
+    @Nullable RetryPolicy retryPolicy
 ) {
 
     public static final int DEFAULT_PAGE_SIZE = 100;
@@ -42,6 +54,19 @@ public record FeedOptions(
         this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, DEFAULT_DEDUP_RETENTION);
     }
 
+    /** Options with default dedup scope, health policy, and retry policy. */
+    public FeedOptions(
+        int pageSize,
+        Duration pollInterval,
+        int concurrency,
+        PoisonPolicy poisonPolicy,
+        @Nullable Boolean startPaused,
+        Duration dedupRetention
+    ) {
+        this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention,
+            DedupScope.PERSISTENT, FeedHealthOnError.DOWN, Duration.ZERO, 0, null);
+    }
+
     public FeedOptions {
         if (pageSize < 1) {
             throw new IllegalArgumentException("pageSize must be >= 1, not " + pageSize);
@@ -57,6 +82,15 @@ public record FeedOptions(
         Objects.requireNonNull(dedupRetention, "dedupRetention");
         if (!dedupRetention.isPositive()) {
             throw new IllegalArgumentException("dedupRetention must be > 0");
+        }
+        Objects.requireNonNull(dedupScope, "dedupScope");
+        Objects.requireNonNull(healthOnError, "healthOnError");
+        Objects.requireNonNull(healthGracePeriod, "healthGracePeriod");
+        if (healthGracePeriod.isNegative()) {
+            throw new IllegalArgumentException("healthGracePeriod must be >= 0");
+        }
+        if (maxConsecutiveFailures < 0) {
+            throw new IllegalArgumentException("maxConsecutiveFailures must be >= 0, not " + maxConsecutiveFailures);
         }
     }
 
@@ -75,31 +109,56 @@ public record FeedOptions(
             .concurrency(concurrency)
             .poisonPolicy(poisonPolicy)
             .startPaused(startPaused)
-            .dedupRetention(dedupRetention);
+            .dedupRetention(dedupRetention)
+            .dedupScope(dedupScope)
+            .healthOnError(healthOnError)
+            .healthGracePeriod(healthGracePeriod)
+            .maxConsecutiveFailures(maxConsecutiveFailures)
+            .retryPolicy(retryPolicy);
     }
 
     public FeedOptions withPageSize(int pageSize) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention);
+        return toBuilder().pageSize(pageSize).build();
     }
 
     public FeedOptions withPollInterval(Duration pollInterval) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention);
+        return toBuilder().pollInterval(pollInterval).build();
     }
 
     public FeedOptions withConcurrency(int concurrency) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention);
+        return toBuilder().concurrency(concurrency).build();
     }
 
     public FeedOptions withPoisonPolicy(PoisonPolicy poisonPolicy) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention);
+        return toBuilder().poisonPolicy(poisonPolicy).build();
     }
 
     public FeedOptions withStartPaused(@Nullable Boolean startPaused) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention);
+        return toBuilder().startPaused(startPaused).build();
     }
 
     public FeedOptions withDedupRetention(Duration dedupRetention) {
-        return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention);
+        return toBuilder().dedupRetention(dedupRetention).build();
+    }
+
+    public FeedOptions withDedupScope(DedupScope dedupScope) {
+        return toBuilder().dedupScope(dedupScope).build();
+    }
+
+    public FeedOptions withHealthOnError(FeedHealthOnError healthOnError) {
+        return toBuilder().healthOnError(healthOnError).build();
+    }
+
+    public FeedOptions withHealthGracePeriod(Duration healthGracePeriod) {
+        return toBuilder().healthGracePeriod(healthGracePeriod).build();
+    }
+
+    public FeedOptions withMaxConsecutiveFailures(int maxConsecutiveFailures) {
+        return toBuilder().maxConsecutiveFailures(maxConsecutiveFailures).build();
+    }
+
+    public FeedOptions withRetryPolicy(@Nullable RetryPolicy retryPolicy) {
+        return toBuilder().retryPolicy(retryPolicy).build();
     }
 
     public static final class Builder {
@@ -109,6 +168,11 @@ public record FeedOptions(
         private PoisonPolicy poisonPolicy = PoisonPolicy.HALT;
         private @Nullable Boolean startPaused;
         private Duration dedupRetention = DEFAULT_DEDUP_RETENTION;
+        private DedupScope dedupScope = DedupScope.PERSISTENT;
+        private FeedHealthOnError healthOnError = FeedHealthOnError.DOWN;
+        private Duration healthGracePeriod = Duration.ZERO;
+        private int maxConsecutiveFailures = 0;
+        private @Nullable RetryPolicy retryPolicy;
 
         private Builder() {}
 
@@ -146,8 +210,40 @@ public record FeedOptions(
             return this;
         }
 
+        /** How deduplication keys are scoped ({@link DedupScope#PERSISTENT} by default). */
+        public Builder dedupScope(DedupScope dedupScope) {
+            this.dedupScope = dedupScope;
+            return this;
+        }
+
+        /** How failing partitions of this feed affect aggregate health indicators ({@link FeedHealthOnError#DOWN} by default). */
+        public Builder healthOnError(FeedHealthOnError healthOnError) {
+            this.healthOnError = healthOnError;
+            return this;
+        }
+
+        /** How long a partition may fail before affecting aggregate health ({@link Duration#ZERO} by default). */
+        public Builder healthGracePeriod(Duration healthGracePeriod) {
+            this.healthGracePeriod = healthGracePeriod;
+            return this;
+        }
+
+        /** Auto-pause a partition after this many consecutive poll failures ({@code 0} disables auto-pause). */
+        public Builder maxConsecutiveFailures(int maxConsecutiveFailures) {
+            this.maxConsecutiveFailures = maxConsecutiveFailures;
+            return this;
+        }
+
+        /** Optional per-feed retry policy for poll failures; {@code null} uses the default feed retry policy. */
+        public Builder retryPolicy(@Nullable RetryPolicy retryPolicy) {
+            this.retryPolicy = retryPolicy;
+            return this;
+        }
+
         public FeedOptions build() {
-            return new FeedOptions(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention);
+            return new FeedOptions(
+                pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention,
+                dedupScope, healthOnError, healthGracePeriod, maxConsecutiveFailures, retryPolicy);
         }
     }
 }

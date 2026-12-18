@@ -68,8 +68,9 @@ An action that timed out may still have taken effect, so look before you repeat 
 outcomes are read at most 31 days back from where the request starts. To also limit how long a client may take to send its
 request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
 
-Without Spring, build a `VardeUiServer` with your own `authorizer`. Actions on workflow runs need its builder's
-`.flows(flows)`. The starter passes it the `VardeFlows` bean when `varde-flow` is on the classpath.
+Without Spring, build a `VardeUiServer` with your own `authorizer`. Actions on workflow runs need `.flows(flows)` and
+live feed actions (pause/resume per partition, poll now, peek, seek, replay, skip failing, clear dedup, reset, complete)
+need `.feeds(feeds)`. The starter passes both `VardeFlows` and `VardeFeeds` when those modules are on the classpath.
 
 ## HTTP endpoints
 
@@ -77,7 +78,8 @@ With the Spring starter:
 
 - `/actuator/varde` is an Actuator endpoint with an overview and simple topic actions. Expose it like any other.
 - `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
-  `varde-feed` runs and `/varde/admin/flows` when `varde-flow` runs. It has no security of its own, so cover the path
+  `varde-feed` runs (status, partition controls, peek, cursor/time seek, replay start/cancel, skip failing, dedup clear,
+  reset, complete) and `/varde/admin/flows` when `varde-flow` runs. It has no security of its own, so cover the path
   with yours. `varde.admin.path` moves all three.
   - `POST /varde/admin/topics/{topic}/dead-letters/discard` accepts optional `reason` and `discardedBy` fields, stored on
     the discarded outcome and returned by `GET /varde/admin/tasks/{taskId}`.
@@ -109,6 +111,10 @@ options.healthPolicy(TopicHealthPolicy.builder()
 `maxIdleTime` flags a topic whose oldest ready task has waited past the limit. `maxFailureRate` compares failing and
 dead-lettered tasks against outcomes in `failureWindow`, once at least `minSamples` outcomes are present.
 
+With `varde-feed`, a `vardeFeed` indicator reports failing feeds. Each feed configures how failures affect health via
+`healthOnError` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or `IGNORE`) and
+`healthGracePeriod` to tolerate transient errors before changing status.
+
 With `varde-flow`, a `vardeFlow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
 `COMPENSATION_FAILED`, since those wait for an operator, and lists up to ten of them.
 
@@ -132,6 +138,9 @@ queueMetrics.bindTo(registry);
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
 `maxRefreshInterval` and resets once a refresh succeeds.
 
+For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
+to `VardeFeeds.Builder.observer(...)`.
+
 | Meter | Watch it for |
 |---|---|
 | `varde.queue.oldest.ready.seconds` | Backlog: how long the oldest ready task has waited |
@@ -142,9 +151,11 @@ queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, 
 | `varde.heartbeat.duration` | Heartbeats, tagged `alive=false` when one failed |
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
+| `varde.feed.poll.duration`, `varde.feed.polls`, `varde.feed.entries.*` | Feed poll latency, outcomes (`processed`, `empty`, `failed`, `skipped`, `stopped`), and raw/accepted/ingested/rejected entry counts |
 | `varde.flow.runs.attention` | Workflow runs that are stuck |
 
-`ObservationVardeObserver` carries a trace from the push to the handler.
+`ObservationVardeObserver` carries a trace from the push to the handler, and `ObservationFeedObserver` creates a
+`varde.feed.poll` observation per poll.
 
 ## Looking with SQL
 

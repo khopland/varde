@@ -6,15 +6,14 @@ import java.util.Objects;
 
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.feed.source.SeeksToLatest;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 
 /** A published feed's log, read for one sink. The cursor is the position of the last event sent. */
-final class FeedLogSource<E> implements CursorSource<FeedEvent<E>, Long>, Bounded<FeedEvent<E>, Long>,
-    TimeSeekable<Long>, SeeksToLatest<Long>, Lag<Long> {
+final class FeedLogSource<E> implements ReverseCursorSource<FeedEvent<E>, Long>, Bounded<FeedEvent<E>, Long>,
+    TimeSeekable<Long>, Lag<Long> {
 
     private final FeedLogs logs;
     private final FeedPublication<E> publication;
@@ -79,6 +78,27 @@ final class FeedLogSource<E> implements CursorSource<FeedEvent<E>, Long>, Bounde
         boolean more = rows.size() > max;
         List<FeedEvent<E>> events = logs.decode(publication, more ? rows.subList(0, max) : rows);
         return Page.of(events, events.getLast().position(), more);
+    }
+
+    @Override
+    public Page<FeedEvent<E>, Long> readBackward(String partition, Long cursor, int max) {
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        logs.number(publication.name(), 0);
+        FeedLogStore.Window window = logs.store().beforeOrEqual(publication.name(), cursor, max + 1);
+        if (cursor <= window.trimmed()) {
+            return Page.empty(window.trimmed());
+        }
+        List<FeedLogStore.Row> rows = window.rows();
+        if (rows.isEmpty()) {
+            return Page.empty(cursor);
+        }
+        boolean more = rows.size() > max;
+        List<FeedEvent<E>> events = logs.decode(publication, more ? rows.subList(0, max) : rows);
+        long oldest = events.getLast().position();
+        long next = Math.max(window.trimmed(), oldest - 1);
+        return Page.of(events, next, more && next > window.trimmed());
     }
 
     @Override

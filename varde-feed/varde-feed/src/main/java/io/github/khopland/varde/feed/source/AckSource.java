@@ -1,6 +1,7 @@
 package io.github.khopland.varde.feed.source;
 
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * A feed source whose broker tracks delivery position (e.g. RabbitMQ, SQS, Pub/Sub, Service Bus).
@@ -33,5 +34,13 @@ public interface AckSource<E, R> extends FeedSource {
      */
     default void reject(String lane, List<R> receipts) throws Exception {
         nack(lane, receipts);
+    }
+
+    /**
+     * Returns a view of this source whose received entries are transformed by {@code mapper}.
+     * Mapping failures become {@link Delivery#undecodable} so the feed's poison policy handles them.
+     */
+    default <T> AckSource<T, R> map(Function<? super E, ? extends T> mapper) {
+        return MappedSources.mapAck(this, mapper);
     }
 }

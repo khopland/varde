@@ -5,17 +5,23 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.feed.DedupScope;
 import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedHealthOnError;
+import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.varde.micrometer.MicrometerFeedObserver;
+import io.github.khopland.varde.micrometer.ObservationFeedObserver;
 import io.github.khopland.varde.micrometer.VardeFeedMetrics;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.health.contributor.Status;
@@ -62,6 +68,38 @@ class VardeFeedAutoConfigurationTest {
             "varde.feed.feeds.sample.dedup-retention=2d"
         ).run(ctx ->
             assertThat(ctx.getBean(VardeFeeds.class).feeds().getFirst().options().dedupRetention()).isEqualTo(Duration.ofDays(2)));
+    }
+
+    @Test
+    void bindsNewHealthStopDedupAndRetryOverridesAndWiresFeedObservers() {
+        runner.withConfiguration(AutoConfigurations.of(
+                VardeFeedMicrometerAutoConfiguration.class,
+                VardeFeedObservationAutoConfiguration.class
+            ))
+            .withBean(ObservationRegistry.class, ObservationRegistry::create)
+            .withPropertyValues(
+                "varde.feed.defaults.dedup-scope=RUN",
+                "varde.feed.defaults.health-on-error=DEGRADED",
+                "varde.feed.defaults.health-grace-period=3m",
+                "varde.feed.defaults.max-consecutive-failures=5",
+                "varde.feed.defaults.retry.max-attempts=8",
+                "varde.feed.defaults.retry.initial-delay=2s",
+                "varde.feed.feeds.sample.health-on-error=IGNORE",
+                "varde.feed.feeds.sample.retry.max-delay=2m"
+            )
+            .run(ctx -> {
+                assertThat(ctx).hasSingleBean(MicrometerFeedObserver.class);
+                assertThat(ctx).hasSingleBean(ObservationFeedObserver.class);
+                FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
+                assertThat(opts.dedupScope()).isEqualTo(DedupScope.RUN);
+                assertThat(opts.healthOnError()).isEqualTo(FeedHealthOnError.IGNORE);
+                assertThat(opts.healthGracePeriod()).isEqualTo(Duration.ofMinutes(3));
+                assertThat(opts.maxConsecutiveFailures()).isEqualTo(5);
+                assertThat(opts.retryPolicy()).isNotNull();
+                assertThat(opts.retryPolicy().maxAttempts()).isEqualTo(8);
+                assertThat(opts.retryPolicy().initialDelay()).isEqualTo(Duration.ofSeconds(2));
+                assertThat(opts.retryPolicy().maxDelay()).isEqualTo(Duration.ofMinutes(2));
+            });
     }
 
     @Test

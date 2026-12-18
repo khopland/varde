@@ -49,7 +49,7 @@ final class TopicWorker<T> {
 
     private final VardeEngine engine;
     final DecisionCommitter<T> committer;
-    final short topicId;
+    final int topicId;
     final String topicName;
     final TopicOptions options;
     final boolean synchronousCommit;
@@ -86,7 +86,7 @@ final class TopicWorker<T> {
 
     TopicWorker(
         VardeEngine engine,
-        short topicId,
+        int topicId,
         String topicName,
         TopicOptions options,
         @Nullable TaskHandler<T> singleHandler,

@@ -86,7 +86,7 @@ class LeanCoreV2Test {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
 
         try (Connection conn = recording.getConnection()) {
-            short topicId = protocol.ensureTopic(conn, "lean-unnest", TopicOptions.defaults());
+            int topicId = protocol.ensureTopic(conn, "lean-unnest", TopicOptions.defaults());
             long nodeId = protocol.registerNode(conn, "lean-unnest-node", Duration.ofSeconds(60));
 
             // 1) Pure lean batch: same content_type, empty headers/system_meta, no delay/priority/ttl/expiry/lineage
@@ -106,7 +106,7 @@ class LeanCoreV2Test {
             // Verify headers and system_meta are stored as SQL NULL and claim decodes them as empty maps
             try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT identifier, headers IS NULL, system_meta IS NULL FROM varde.run_queue WHERE topic_id = ? ORDER BY task_id")) {
-                ps.setShort(1, topicId);
+                ps.setInt(1, topicId);
                 try (ResultSet rs = ps.executeQuery()) {
                     for (int i = 1; i <= 3; i++) {
                         assertThat(rs.next()).isTrue();
@@ -204,7 +204,7 @@ class LeanCoreV2Test {
     void cancelOnlyOnActiveInvariantHoldsAcrossLaterDeadNodeRecoveryAndNodeUnregister() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short topicId = protocol.ensureTopic(conn, "cancel-active-only", TopicOptions.defaults());
+            int topicId = protocol.ensureTopic(conn, "cancel-active-only", TopicOptions.defaults());
             long nodeA = protocol.registerNode(conn, "cancel-node-a", Duration.ofSeconds(60));
             long nodeB = protocol.registerNode(conn, "cancel-node-b", Duration.ofSeconds(60));
 
@@ -258,7 +258,7 @@ class LeanCoreV2Test {
             // Global invariant: zero non-active rows have cancel_requested_at IS NOT NULL
             try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT count(*) FROM varde.run_queue WHERE topic_id = ? AND state <> 1 AND cancel_requested_at IS NOT NULL")) {
-                ps.setShort(1, topicId);
+                ps.setInt(1, topicId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();
                     assertThat(rs.getInt(1)).isZero();

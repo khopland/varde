@@ -33,10 +33,10 @@ public final class AdminTarget {
     }
 
     private final long @Nullable [] taskIds;
-    private final @Nullable Short topicId;
+    private final @Nullable Integer topicId;
     private final VardeAdmin.@Nullable Selector selector;
 
-    private AdminTarget(long @Nullable [] taskIds, @Nullable Short topicId, VardeAdmin.@Nullable Selector selector) {
+    private AdminTarget(long @Nullable [] taskIds, @Nullable Integer topicId, VardeAdmin.@Nullable Selector selector) {
         this.taskIds = taskIds;
         this.topicId = topicId;
         this.selector = selector;
@@ -52,7 +52,7 @@ public final class AdminTarget {
     }
 
     /** Explicit task ids scoped to {@code topicId}; ids belonging to any other topic are ignored. */
-    public static AdminTarget idsForTopic(short topicId, long... taskIds) {
+    public static AdminTarget idsForTopic(int topicId, long... taskIds) {
         long[] copy = Objects.requireNonNull(taskIds, "taskIds").clone();
         if (copy.length > 1) {
             Arrays.sort(copy);
@@ -61,7 +61,7 @@ public final class AdminTarget {
     }
 
     /** A bounded selection on the topic with id {@code topicId} (the selector's topic name is not re-resolved). */
-    public static AdminTarget selector(short topicId, VardeAdmin.Selector selector) {
+    public static AdminTarget selector(int topicId, VardeAdmin.Selector selector) {
         return new AdminTarget(null, topicId, Objects.requireNonNull(selector, "selector"));
     }
 

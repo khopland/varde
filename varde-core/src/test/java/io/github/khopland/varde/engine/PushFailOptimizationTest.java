@@ -88,7 +88,7 @@ class PushFailOptimizationTest {
     void actualPushAndFailSqlUsesIndexesAndNoSeqScanUnderForceGenericPlan() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short topic = protocol.ensureTopic(conn, "opt-pf-plan", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int topic = protocol.ensureTopic(conn, "opt-pf-plan", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = protocol.registerNode(conn, "opt-pf-plan-node", Duration.ofSeconds(60));
 
             try (Statement st = conn.createStatement()) {
@@ -107,7 +107,7 @@ class PushFailOptimizationTest {
                 String dedupPlan;
                 try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskPusher.SQL_PUSH_DEDUP_BATCH)) {
                     ps.setLong(1, 0L);
-                    ps.setShort(2, topic);
+                    ps.setInt(2, topic);
                     ps.setArray(3, conn.createArrayOf("text", new String[] { "k1" }));
                     ps.setArray(4, conn.createArrayOf("text", new String[] { "dk-1" }));
                     ps.setArray(5, conn.createArrayOf("text", new String[] { "text" }));
@@ -123,8 +123,8 @@ class PushFailOptimizationTest {
                     ps.setArray(15, conn.createArrayOf("bigint", new Long[] { null }));
                     ps.setArray(16, conn.createArrayOf("boolean", new Boolean[] { false }));
                     ps.setArray(17, conn.createArrayOf("text", new String[] { null }));
-                    ps.setShort(18, topic);
-                    ps.setShort(19, topic);
+                    ps.setInt(18, topic);
+                    ps.setInt(19, topic);
                     dedupPlan = readPlan(ps);
                 }
                 assertThat(dedupPlan)
@@ -190,7 +190,7 @@ class PushFailOptimizationTest {
     private static void bindNoAttemptErrors(Connection conn, PreparedStatement ps) throws java.sql.SQLException {
         ps.setArray(1, conn.createArrayOf("bigint", new Long[] { 1L }));
         ps.setArray(2, conn.createArrayOf("int4", new Integer[] { 1 }));
-        ps.setArray(3, conn.createArrayOf("int2", new Short[] { 1 }));
+        ps.setArray(3, conn.createArrayOf("int4", new Integer[] { 1 }));
         ps.setArray(4, conn.createArrayOf("int2", new Short[] { 0 }));
         ps.setArray(5, conn.createArrayOf("text", new String[] { "e" }));
         ps.setTimestamp(6, Timestamp.from(Instant.now()));
@@ -201,7 +201,7 @@ class PushFailOptimizationTest {
     void scalarSinglePushUsesOneRttAndZeroJdbcArrayAllocations() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection raw = ds.getConnection()) {
-            short topic = protocol.ensureTopic(raw, "opt-scalar-push", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = protocol.ensureTopic(raw, "opt-scalar-push", TopicOptions.builder().ordering(Ordering.FIFO).build());
             AtomicInteger rtts = new AtomicInteger();
             AtomicInteger arrayAllocs = new AtomicInteger();
             Connection counting = countingConnection(raw, rtts, arrayAllocs);
@@ -245,7 +245,7 @@ class PushFailOptimizationTest {
     void dedupBatchHandlesInBatchAndDbDuplicatesDeterministicallyInOneRtt() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection raw = ds.getConnection()) {
-            short topic = protocol.ensureTopic(raw, "opt-dedup-batch", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = protocol.ensureTopic(raw, "opt-dedup-batch", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long preExisting = protocol.pushBatch(raw, topic, List.of(
                 dedupItem("pre-ident", "dk-pre", "orig")
             )).getFirst().taskId();
@@ -285,7 +285,7 @@ class PushFailOptimizationTest {
     void coalesceBatchPreCollapsesInBatchDuplicatesAndMergesWithDbInOneRtt() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection raw = ds.getConnection()) {
-            short topic = protocol.ensureTopic(raw, "opt-coal-batch", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int topic = protocol.ensureTopic(raw, "opt-coal-batch", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
 
             // Pre-seed "k-existing" delayed 1 hour, prio 1, parentId=10, rootId=1
             long existingId = protocol.pushBatch(raw, topic, List.of(
@@ -370,7 +370,7 @@ class PushFailOptimizationTest {
     void mixedPushAllPartitionsWithoutPerItemLoopAndPreservesIndexOrder() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection raw = ds.getConnection()) {
-            short topic = protocol.ensureTopic(raw, "opt-mixed-push", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = protocol.ensureTopic(raw, "opt-mixed-push", TopicOptions.builder().ordering(Ordering.FIFO).build());
             AtomicInteger rtts = new AtomicInteger();
             Connection counting = countingConnection(raw, rtts, new AtomicInteger());
 
@@ -407,7 +407,7 @@ class PushFailOptimizationTest {
     void failBatchHandlesMixedDecisionsInTwoRttsAndAllFencedInOneRtt() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection raw = ds.getConnection()) {
-            short retryTopic = protocol.ensureTopic(raw, "opt-fail-retry",
+            int retryTopic = protocol.ensureTopic(raw, "opt-fail-retry",
                 TopicOptions.builder()
                     .ordering(Ordering.FIFO)
                     .retryPolicy(new RetryPolicy(Duration.ofSeconds(10), 2.0, Duration.ofMinutes(1), 0.0, 2, null))

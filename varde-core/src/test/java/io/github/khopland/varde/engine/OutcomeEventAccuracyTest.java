@@ -122,7 +122,7 @@ class OutcomeEventAccuracyTest {
             .build();
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short id = protocol.ensureTopic(conn, topic, options);
+            int id = protocol.ensureTopic(conn, topic, options);
             List<EncodedPush> items = new ArrayList<>();
             for (String key : List.of("healthy-1", "victim", "healthy-2")) {
                 items.add(new EncodedPush(key, "text", "v".getBytes(StandardCharsets.UTF_8), "{}", "{}",

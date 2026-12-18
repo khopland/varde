@@ -81,7 +81,7 @@ class VardeSqlInvariantsTest {
     @Test
     void claimUsesPartialReadyIndexesAfterGenericPlanThreshold() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topicId = PROTOCOL.ensureTopic(conn, "plan-audit", TopicOptions.defaults());
+            int topicId = PROTOCOL.ensureTopic(conn, "plan-audit", TopicOptions.defaults());
             long nodeId = PROTOCOL.registerNode(conn, "audit", Duration.ofSeconds(30));
 
             List<PostgresProtocol.EncodedPush> batch = new ArrayList<>();
@@ -110,7 +110,7 @@ class VardeSqlInvariantsTest {
                 LIMIT 10
                 FOR UPDATE SKIP LOCKED
                 """)) {
-                ps.setShort(1, topicId);
+                ps.setInt(1, topicId);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         plan.append(rs.getString(1)).append('\n');
@@ -125,7 +125,7 @@ class VardeSqlInvariantsTest {
     void completeAndClaimRollsBackEntireCallWhenCompletionIsFenced() throws SQLException {
         try (Connection conn = ds.getConnection()) {
             conn.setAutoCommit(false);
-            short topicId = PROTOCOL.ensureTopic(conn, "fence-e1", TopicOptions.defaults());
+            int topicId = PROTOCOL.ensureTopic(conn, "fence-e1", TopicOptions.defaults());
             long nodeId = PROTOCOL.registerNode(conn, "fence-node", Duration.ofSeconds(30));
             PROTOCOL.pushBatch(conn, topicId, List.of(
                 new PostgresProtocol.EncodedPush("k1", "text", "1".getBytes(StandardCharsets.UTF_8), "{}", "{}", false, (short) 0, null, null, null, null, null),
@@ -144,7 +144,7 @@ class VardeSqlInvariantsTest {
 
             try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT state FROM varde.run_queue WHERE topic_id = ? AND identifier = 'k2'")) {
-                ps.setShort(1, topicId);
+                ps.setInt(1, topicId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();
                     assertThat(rs.getShort(1)).isEqualTo((short) 0);
@@ -156,7 +156,7 @@ class VardeSqlInvariantsTest {
     @Test
     void coalesceMergesNeverClaimedButQueuesFreshTaskBehindRetryingTask() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topicId = PROTOCOL.getOrCreateTopic(conn, "coal-topic");
+            int topicId = PROTOCOL.getOrCreateTopic(conn, "coal-topic");
             long nodeId = PROTOCOL.registerNode(conn, "worker", Duration.ofSeconds(30));
 
             long firstId = PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
@@ -202,8 +202,8 @@ class VardeSqlInvariantsTest {
     @Test
     void laneShardIsNullForFifoPopulatedForSingularAndBackfilledOnOrderingSwitch() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short fifoTopic = PROTOCOL.ensureTopic(conn, "shard-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
-            short singularTopic = PROTOCOL.ensureTopic(conn, "shard-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int fifoTopic = PROTOCOL.ensureTopic(conn, "shard-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int singularTopic = PROTOCOL.ensureTopic(conn, "shard-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = PROTOCOL.registerNode(conn, "shard-node", Duration.ofSeconds(30));
 
             long fifoTaskId = PROTOCOL.pushBatch(conn, fifoTopic, List.of(new PostgresProtocol.EncodedPush(
@@ -256,7 +256,7 @@ class VardeSqlInvariantsTest {
     @Test
     void runNowAlignsLaneShardWhenPromotingScheduledSingularTask() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topicId = PROTOCOL.ensureTopic(
+            int topicId = PROTOCOL.ensureTopic(
                 conn, "run-now-align-shard", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = PROTOCOL.registerNode(conn, "run-now-node", Duration.ofSeconds(30));
 
@@ -283,7 +283,7 @@ class VardeSqlInvariantsTest {
     @Test
     void requeueDeadCancelsCrashLoopingTaskWhenCancelRequested() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topicId = PROTOCOL.ensureTopic(conn, "requeue-cancel-vs-dl", TopicOptions.builder()
+            int topicId = PROTOCOL.ensureTopic(conn, "requeue-cancel-vs-dl", TopicOptions.builder()
                 .retention(Retention.defaults().withCancelled(Duration.ofDays(7)))
                 .build());
             long deadNode = PROTOCOL.registerNode(conn, "dead-cancel-node", Duration.ofSeconds(30));

@@ -120,7 +120,7 @@ class PushOrderAndTopicIdTest {
         try (Varde pusher = producer("stale-pusher", topic); Varde admin = producer("stale-admin", "stale-other")) {
             pusher.start();
             admin.start();
-            Short staleId = engine(pusher).topicIds.get(topic);
+            Integer staleId = engine(pusher).topicIds.get(topic);
             assertThat(staleId).isNotNull();
             assertThat(admin.admin().deleteTopic(topic)).isPresent();
 
@@ -143,7 +143,7 @@ class PushOrderAndTopicIdTest {
         try (Varde pusher = producer("stale-tx-pusher", topic); Varde admin = producer("stale-tx-admin", "stale-other")) {
             pusher.start();
             admin.start();
-            Short staleId = engine(pusher).topicIds.get(topic);
+            Integer staleId = engine(pusher).topicIds.get(topic);
             assertThat(admin.admin().deleteTopic(topic)).isPresent();
 
             try (Connection conn = ds.getConnection()) {

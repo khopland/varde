@@ -202,7 +202,7 @@ class SqlStateMachineRandomTest {
         private final int steps;
         private final Random rnd;
         private final List<String> history = new ArrayList<>();
-        private final short[] topicIds = new short[TOPICS.size()];
+        private final int[] topicIds = new int[TOPICS.size()];
         private final boolean[] paused = new boolean[TOPICS.size()];
         private final Map<String, Integer> shardOf = new HashMap<>();
         private final TreeMap<Long, Row> queue = new TreeMap<>();

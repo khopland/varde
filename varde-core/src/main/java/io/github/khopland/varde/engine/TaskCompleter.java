@@ -38,7 +38,7 @@ final class TaskCompleter {
      * (which would only find that out and change nothing) is skipped, saving its round trip. The hint never
      * decides what is written: both statements read the retention themselves and correct it.
      */
-    int completeBatch(Connection conn, long nodeId, short topicId, long[] taskIds, int[] claims) throws SQLException {
+    int completeBatch(Connection conn, long nodeId, int topicId, long[] taskIds, int[] claims) throws SQLException {
         if (!claimer.recordSucceededHint(topicId)) {
             Integer lean = completeBatchLean(conn, nodeId, taskIds, claims);
             if (lean != null) {
@@ -292,7 +292,7 @@ final class TaskCompleter {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        short topicId,
+        int topicId,
         int claimLimit,
         int startShard
     ) throws SQLException {
@@ -325,7 +325,7 @@ final class TaskCompleter {
         long[] doneTaskIds,
         int[] doneClaims,
         int expected,
-        short topicId,
+        int topicId,
         int claimLimit,
         int startShard,
         long offsetMicros
@@ -346,7 +346,7 @@ final class TaskCompleter {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        short topicId,
+        int topicId,
         int claimLimit,
         boolean synchronousCommit
     ) throws SQLException {
@@ -394,7 +394,7 @@ final class TaskCompleter {
         long[] doneTaskIds,
         int[] doneClaims,
         int expected,
-        short topicId,
+        int topicId,
         int claimLimit,
         long offsetMicros,
         boolean synchronousCommit
@@ -411,13 +411,13 @@ final class TaskCompleter {
                 ps.setLong(1, offsetMicros);
                 ps.setLong(2, nodeId);
                 ps.setLong(3, offsetMicros);
-                ps.setShort(4, topicId);
+                ps.setInt(4, topicId);
                 ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
                 ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
                 ps.setLong(7, nodeId);
                 ps.setLong(8, expected);
                 ps.setLong(9, nodeId);
-                ps.setShort(10, topicId);
+                ps.setInt(10, topicId);
                 ps.setInt(11, claimLimit);
                 ps.setLong(12, nodeId);
                 try (ResultSet rs = HotPlan.executeQuery(ps)) {
@@ -465,13 +465,13 @@ final class TaskCompleter {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
-            ps.setShort(4, topicId);
+            ps.setInt(4, topicId);
             ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
             ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
             ps.setLong(7, nodeId);
             ps.setLong(8, expected);
             ps.setLong(9, nodeId);
-            ps.setShort(10, topicId);
+            ps.setInt(10, topicId);
             ps.setInt(11, claimLimit);
             ps.setLong(12, nodeId);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
@@ -518,7 +518,7 @@ final class TaskCompleter {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        short topicId,
+        int topicId,
         int claimLimit,
         int startShard,
         boolean synchronousCommit
@@ -552,19 +552,19 @@ final class TaskCompleter {
                 int idx = 1;
                 ps.setLong(idx++, offsetMicros);
                 ps.setLong(idx++, nodeId);
-                ps.setShort(idx++, topicId);
+                ps.setInt(idx++, topicId);
                 ps.setArray(idx++, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
                 ps.setArray(idx++, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
                 ps.setLong(idx++, nodeId);
                 ps.setInt(idx++, expected);
                 ps.setArray(idx++, conn.createArrayOf("smallint", checkout.shards()));
                 ps.setArray(idx++, conn.createArrayOf("bigint", checkout.epochs()));
-                ps.setShort(idx++, topicId);
+                ps.setInt(idx++, topicId);
                 ps.setLong(idx++, nodeId);
-                ps.setShort(idx++, topicId);
-                ps.setShort(idx++, topicId);
-                ps.setShort(idx++, topicId);
-                ps.setShort(idx++, topicId);
+                ps.setInt(idx++, topicId);
+                ps.setInt(idx++, topicId);
+                ps.setInt(idx++, topicId);
+                ps.setInt(idx++, topicId);
                 ps.setInt(idx++, perShardLimit);
                 ps.setInt(idx++, Math.max(0, claimLimit));
                 ps.setLong(idx++, nodeId);
@@ -614,7 +614,7 @@ final class TaskCompleter {
         long[] doneTaskIds,
         int[] doneClaims,
         int expected,
-        short topicId,
+        int topicId,
         int claimLimit,
         int startShard,
         long offsetMicros
@@ -636,14 +636,14 @@ final class TaskCompleter {
                 ps.setLong(1, offsetMicros);
                 ps.setLong(2, offsetMicros);
                 ps.setLong(3, nodeId);
-                ps.setShort(4, topicId);
+                ps.setInt(4, topicId);
                 ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
                 ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
                 ps.setLong(7, nodeId);
                 ps.setInt(8, expected);
                 ps.setInt(9, start);
-                ps.setShort(10, topicId);
-                ps.setShort(11, topicId);
+                ps.setInt(10, topicId);
+                ps.setInt(11, topicId);
                 ps.setInt(12, budget);
                 ps.setLong(13, nodeId);
                 try (ResultSet rs = HotPlan.executeQuery(ps)) {
@@ -669,14 +669,14 @@ final class TaskCompleter {
                 ps.setLong(1, offsetMicros);
                 ps.setLong(2, offsetMicros);
                 ps.setLong(3, nodeId);
-                ps.setShort(4, topicId);
+                ps.setInt(4, topicId);
                 ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
                 ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
                 ps.setLong(7, nodeId);
                 ps.setInt(8, expected);
                 ps.setInt(9, start);
-                ps.setShort(10, topicId);
-                ps.setShort(11, topicId);
+                ps.setInt(10, topicId);
+                ps.setInt(11, topicId);
                 ps.setInt(12, budget);
                 ps.setLong(13, nodeId);
                 try (ResultSet rs = HotPlan.executeQuery(ps)) {

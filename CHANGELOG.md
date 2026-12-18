@@ -141,6 +141,7 @@ schema; the release's section says what changed and what to do about it.
   Liquibase report a changed checksum. On such a database the engine fails, for example with
   `column "paused_reason" of relation "topic" does not exist` or `column ss.epoch does not exist`. Drain the queue,
   drop Varde's schema and let this version create it again.
+- `varde.topic.id` and `topic_id` columns widened from `smallint` to `int`.
 - New indexes: `run_queue_waiting_ident_idx`, so `REPLACE` pushes and `cancelPending` no longer scan the queue, and
   `task_outcome_topic_outcome_idx` for the retention purge. `run_queue_shard_ready_idx` now includes the identifier.
   `node_live_expires_idx` became `node_live_idx (id)`, so heartbeats are HOT updates. `run_queue`, `node` and

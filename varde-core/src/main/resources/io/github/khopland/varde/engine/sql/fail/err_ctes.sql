@@ -1,6 +1,6 @@
 err_in AS (
     SELECT e.id, e.attempt, e.topic_id, e.kind, e.err
-    FROM unnest(?::bigint[], ?::int4[], ?::int2[], ?::int2[], ?::text[])
+    FROM unnest(?::bigint[], ?::int4[], ?::int4[], ?::int2[], ?::text[])
          AS e(id, attempt, topic_id, kind, err)
 ),
 ins_err AS (

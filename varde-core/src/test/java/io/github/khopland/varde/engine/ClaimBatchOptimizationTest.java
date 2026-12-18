@@ -70,8 +70,8 @@ class ClaimBatchOptimizationTest {
     void actualHotPathSqlUsesPartialIndexesAndNoSeqScanUnderForceGenericPlan() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short fifoTopic = protocol.ensureTopic(conn, "opt-plan-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
-            short singularTopic = protocol.ensureTopic(conn, "opt-plan-singular",
+            int fifoTopic = protocol.ensureTopic(conn, "opt-plan-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int singularTopic = protocol.ensureTopic(conn, "opt-plan-singular",
                 TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = protocol.registerNode(conn, "opt-plan-node", Duration.ofSeconds(60));
 
@@ -108,8 +108,8 @@ class ClaimBatchOptimizationTest {
                     ps.setLong(1, 0L);
                     ps.setLong(2, nodeId);
                     ps.setLong(3, 0L);
-                    ps.setShort(4, fifoTopic);
-                    ps.setShort(5, fifoTopic);
+                    ps.setInt(4, fifoTopic);
+                    ps.setInt(5, fifoTopic);
                     ps.setInt(6, 50);
                     ps.setLong(7, nodeId);
                     fifoClaimPlan = readPlan(ps);
@@ -151,10 +151,10 @@ class ClaimBatchOptimizationTest {
                     ps.setLong(1, 0L);
                     ps.setLong(2, 0L);
                     ps.setLong(3, nodeId);
-                    ps.setShort(4, singularTopic);
+                    ps.setInt(4, singularTopic);
                     ps.setInt(5, 0);
-                    ps.setShort(6, singularTopic);
-                    ps.setShort(7, singularTopic);
+                    ps.setInt(6, singularTopic);
+                    ps.setInt(7, singularTopic);
                     ps.setInt(8, 10);
                     ps.setLong(9, nodeId);
                     singularLockPlan = readPlan(ps);
@@ -172,14 +172,14 @@ class ClaimBatchOptimizationTest {
                     ps.setLong(1, 0L);
                     ps.setLong(2, 0L);
                     ps.setLong(3, nodeId);
-                    ps.setShort(4, singularTopic);
+                    ps.setInt(4, singularTopic);
                     ps.setArray(5, conn.createArrayOf("bigint", new Long[] { 1L }));
                     ps.setArray(6, conn.createArrayOf("int4", new Integer[] { 1 }));
                     ps.setLong(7, nodeId);
                     ps.setInt(8, 1);
                     ps.setInt(9, 0);
-                    ps.setShort(10, singularTopic);
-                    ps.setShort(11, singularTopic);
+                    ps.setInt(10, singularTopic);
+                    ps.setInt(11, singularTopic);
                     ps.setInt(12, 10);
                     ps.setLong(13, nodeId);
                     singularCompleteLockPlan = readPlan(ps);
@@ -193,14 +193,14 @@ class ClaimBatchOptimizationTest {
                 String singularBatchPlan;
                 try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskClaimer.SQL_CLAIM_SINGULAR_BATCH)) {
                     var shards = conn.createArrayOf("smallint", new Short[] { 0, 1, 2, 3, 4 });
-                    ps.setShort(1, singularTopic);
+                    ps.setInt(1, singularTopic);
                     ps.setArray(2, shards);
-                    ps.setShort(3, singularTopic);
+                    ps.setInt(3, singularTopic);
                     ps.setArray(4, shards);
-                    ps.setShort(5, singularTopic);
-                    ps.setShort(6, singularTopic);
+                    ps.setInt(5, singularTopic);
+                    ps.setInt(6, singularTopic);
                     ps.setInt(7, 10);
-                    ps.setShort(8, singularTopic);
+                    ps.setInt(8, singularTopic);
                     ps.setInt(9, 10);
                     ps.setLong(10, nodeId);
                     singularBatchPlan = readPlan(ps);
@@ -221,8 +221,8 @@ class ClaimBatchOptimizationTest {
     void jdbcRttBudgetsForFifoAndSingularClaimAndCompleteAndClaim() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection raw = ds.getConnection()) {
-            short fifoTopic = protocol.ensureTopic(raw, "rtt-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
-            short singularTopic = protocol.ensureTopic(raw, "rtt-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int fifoTopic = protocol.ensureTopic(raw, "rtt-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int singularTopic = protocol.ensureTopic(raw, "rtt-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = protocol.registerNode(raw, "rtt-node", Duration.ofSeconds(60));
 
             List<EncodedPush> fifoPushes = new ArrayList<>();
@@ -280,7 +280,7 @@ class ClaimBatchOptimizationTest {
     void multipleTasksSameIdentifierAndSameShardActivateOnlyOneHeadPerKey() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short topic = protocol.ensureTopic(conn, "opt-same-shard", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int topic = protocol.ensureTopic(conn, "opt-same-shard", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(conn, "same-shard-node", Duration.ofSeconds(60));
 
             // Find two distinct keys that map to the same shard
@@ -305,12 +305,12 @@ class ClaimBatchOptimizationTest {
     void pausedCompleteAndClaimAndFencedRollback() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short singTopic = protocol.ensureTopic(conn, "opt-sing-edge",
+            int singTopic = protocol.ensureTopic(conn, "opt-sing-edge",
                 TopicOptions.builder()
                     .ordering(Ordering.SINGULAR)
                     .retryPolicy(RetryPolicy.none())
                     .build());
-            short fifoTopic = protocol.ensureTopic(conn, "opt-fence-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int fifoTopic = protocol.ensureTopic(conn, "opt-fence-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long node = protocol.registerNode(conn, "edge-node", Duration.ofSeconds(60));
 
             // 1) Dead-lettering one task does not block remaining tasks for that identifier
@@ -400,7 +400,7 @@ class ClaimBatchOptimizationTest {
     void orderingSwitchSelfHealsHintAcrossClaimAndCompleteAndClaim() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short topic = protocol.ensureTopic(conn, "opt-switch", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = protocol.ensureTopic(conn, "opt-switch", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long node = protocol.registerNode(conn, "switch-node", Duration.ofSeconds(60));
 
             long t1 = protocol.pushBatch(conn, topic, List.of(pushItem("k1", (short) 0))).getFirst().taskId();
@@ -436,7 +436,7 @@ class ClaimBatchOptimizationTest {
         PreparedStatement ps,
         Connection conn,
         long nodeId,
-        short topic,
+        int topic,
         Long[] ids,
         Integer[] claims,
         long expected,
@@ -445,13 +445,13 @@ class ClaimBatchOptimizationTest {
         ps.setLong(1, 0L);
         ps.setLong(2, nodeId);
         ps.setLong(3, 0L);
-        ps.setShort(4, topic);
+        ps.setInt(4, topic);
         ps.setArray(5, conn.createArrayOf("bigint", ids));
         ps.setArray(6, conn.createArrayOf("int4", claims));
         ps.setLong(7, nodeId);
         ps.setLong(8, expected);
         ps.setLong(9, nodeId);
-        ps.setShort(10, topic);
+        ps.setInt(10, topic);
         ps.setInt(11, limit);
         ps.setLong(12, nodeId);
     }

@@ -60,7 +60,7 @@ class QueueSemanticsTest {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
             long nodeId = protocol.registerNode(conn, "replace-node", Duration.ofMinutes(5));
-            short topic = protocol.ensureTopic(conn, "replace-basic", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = protocol.ensureTopic(conn, "replace-basic", TopicOptions.builder().ordering(Ordering.FIFO).build());
 
             // Seed two waiting rows for id-1 (one READY, one SCHEDULED) and one READY for id-2
             long r1 = protocol.pushBatch(conn, topic, List.of(encoded("id-1", "v1-ready", Insertion.APPEND, null))).getFirst().taskId();
@@ -68,7 +68,7 @@ class QueueSemanticsTest {
             long other = protocol.pushBatch(conn, topic, List.of(encoded("id-2", "other", Insertion.APPEND, null))).getFirst().taskId();
 
             // Fresh topic with an in-flight claimed row for id-3
-            short topic2 = protocol.ensureTopic(conn, "replace-claimed", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic2 = protocol.ensureTopic(conn, "replace-claimed", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long cId = protocol.pushBatch(conn, topic2, List.of(encoded("id-3", "inflight", Insertion.APPEND, null))).getFirst().taskId();
             List<ClaimedRow> claimedRows = protocol.claim(conn, topic2, nodeId, 1, 0);
             assertThat(claimedRows).extracting(ClaimedRow::taskId).containsExactly(cId);
@@ -100,7 +100,7 @@ class QueueSemanticsTest {
     void replaceBatchPreCollapsesInBatchDuplicates() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short topic = protocol.ensureTopic(conn, "replace-in-batch", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = protocol.ensureTopic(conn, "replace-in-batch", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long oldId = protocol.pushBatch(conn, topic, List.of(encoded("k1", "old", Insertion.APPEND, null))).getFirst().taskId();
 
             List<PushResult> results = protocol.pushBatch(conn, topic, List.of(
@@ -143,10 +143,10 @@ class QueueSemanticsTest {
         }
     }
 
-    private static int queueCount(Connection conn, short topicId, String identifier) throws Exception {
+    private static int queueCount(Connection conn, int topicId, String identifier) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement(
             "SELECT count(*) FROM varde.run_queue WHERE topic_id = ? AND identifier = ?")) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             ps.setString(2, identifier);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();

@@ -145,7 +145,7 @@ class HousekeeperScheduleTest {
     @Test
     void crashedAndCancelledTasksOfADeadNodeCountAsReclaimed() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = PROTOCOL.ensureTopic(conn, "hk-reclaim", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = PROTOCOL.ensureTopic(conn, "hk-reclaim", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long dead = PROTOCOL.registerNode(conn, "hk-reclaim-dead", Duration.ofSeconds(30));
             push(conn, topic, 6);
             List<ClaimedRow> rows = PROTOCOL.claim(conn, topic, dead, 6, 0);
@@ -169,7 +169,7 @@ class HousekeeperScheduleTest {
             TopicOptions options = TopicOptions.builder()
                 .retention(Retention.allOutcomes(Duration.ofDays(1)).withDeadLetters(Duration.ofDays(1))).build();
             for (String name : List.of("hk-purge-a", "hk-purge-b")) {
-                short topic = PROTOCOL.ensureTopic(conn, name, options);
+                int topic = PROTOCOL.ensureTopic(conn, name, options);
                 exec(conn, """
                     INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type)
                     SELECT nextval('varde.task_id_seq'), now() - interval '9 days', now() - interval '9 days', %d, 'k', 1 + g %% 2, 1, 0, 'text'
@@ -191,7 +191,7 @@ class HousekeeperScheduleTest {
     @Test
     void oneNodePrunesAttemptErrorsAtATime() throws Exception {
         try (Connection conn = ds.getConnection(); Connection other = ds.getConnection()) {
-            short topic = PROTOCOL.ensureTopic(conn, "hk-prune", TopicOptions.builder()
+            int topic = PROTOCOL.ensureTopic(conn, "hk-prune", TopicOptions.builder()
                 .retention(Retention.allOutcomes(Duration.ofDays(1))).build());
             exec(conn, """
                 INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error)
@@ -236,7 +236,7 @@ class HousekeeperScheduleTest {
     // Helpers
     // -----------------------------------------------------------------------
 
-    private static void push(Connection conn, short topic, int count) throws SQLException {
+    private static void push(Connection conn, int topic, int count) throws SQLException {
         List<EncodedPush> items = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             items.add(new EncodedPush("k" + i, "text", "v".getBytes(StandardCharsets.UTF_8), "{}", "{}",

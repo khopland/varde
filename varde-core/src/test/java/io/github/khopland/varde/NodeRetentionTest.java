@@ -115,7 +115,7 @@ class NodeRetentionTest {
     @Test
     void deadNodeStillReferencedByClaimedTaskIsKept() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topic = PROTOCOL.ensureTopic(conn, "node-retention-claimed", TopicOptions.builder().build());
+            int topic = PROTOCOL.ensureTopic(conn, "node-retention-claimed", TopicOptions.builder().build());
             long node = PROTOCOL.registerNode(conn, "crashed-with-work", LEASE);
             long task = push(conn, topic, "k");
             assertThat(PROTOCOL.claim(conn, topic, node, 1, 0))
@@ -154,7 +154,7 @@ class NodeRetentionTest {
         }
     }
 
-    private static long push(Connection conn, short topicId, String ident) throws SQLException {
+    private static long push(Connection conn, int topicId, String ident) throws SQLException {
         return PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
             ident, "text", ident.getBytes(StandardCharsets.UTF_8), "{}", "{}",
             false, (short) 0, null, null, null, null, null

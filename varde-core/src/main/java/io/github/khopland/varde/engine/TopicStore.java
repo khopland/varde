@@ -27,8 +27,8 @@ import org.jspecify.annotations.Nullable;
  */
 final class TopicStore {
 
-    /** Maximum persisted topic ID supported by {@code smallint varde.topic.id}. */
-    static final int MAX_TOPIC_ID = Short.MAX_VALUE;
+    /** Maximum persisted topic ID supported by {@code int varde.topic.id}. */
+    static final int MAX_TOPIC_ID = Integer.MAX_VALUE;
     private static final String SQLSTATE_NUMERIC_OUT_OF_RANGE = "22003";
     private static final String SQL_GET_OR_CREATE_TOPIC = Sql.load("topic/get_or_create_topic_insert");
 
@@ -44,16 +44,16 @@ final class TopicStore {
         this.startNewTopicsPaused = startNewTopicsPaused;
     }
 
-    @Nullable Short findTopicId(Connection conn, String name) throws SQLException {
+    @Nullable Integer findTopicId(Connection conn, String name) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getShort(1) : null;
+                return rs.next() ? rs.getInt(1) : null;
             }
         }
     }
 
-    short getOrCreateTopic(Connection conn, String name) throws SQLException {
+    int getOrCreateTopic(Connection conn, String name) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(SQL_GET_OR_CREATE_TOPIC)) {
             ps.setLong(1, clock.offsetMicros());
             ps.setString(2, name);
@@ -63,21 +63,21 @@ final class TopicStore {
             ps.setString(6, name);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    return rs.getShort(1);
+                    return rs.getInt(1);
                 }
             }
         } catch (SQLException e) {
             throw translateTopicLimitOverflow(name, e);
         }
         // Only reached when a concurrent creator committed between NOT EXISTS and ON CONFLICT.
-        Short id = findTopicId(conn, name);
+        Integer id = findTopicId(conn, name);
         if (id == null) {
             throw new SQLException("Failed to create or fetch topic: " + name);
         }
         return id;
     }
 
-    short ensureTopic(Connection conn, String name, TopicOptions options) throws SQLException {
+    int ensureTopic(Connection conn, String name, TopicOptions options) throws SQLException {
         int settingsVersion = options.settingsVersion();
         if (settingsVersion < 0) {
             throw new SQLException("Topic \"" + name + "\" settings_version must be >= 0 (got " + settingsVersion + ")", "22023");
@@ -92,7 +92,7 @@ final class TopicStore {
             if (existing != null) {
                 break;
             }
-            Short insertedId = tryInsertTopic(conn, name, options, rp, budgetMs, now);
+            Integer insertedId = tryInsertTopic(conn, name, options, rp, budgetMs, now);
             if (insertedId != null) {
                 if (options.ordering() == Ordering.SINGULAR) {
                     ensureSingularShards(conn, insertedId);
@@ -118,7 +118,7 @@ final class TopicStore {
                 }
                 int next = bindRetention(ps, 8, options.retention());
                 ps.setInt(next, settingsVersion);
-                ps.setShort(next + 1, existing.id());
+                ps.setInt(next + 1, existing.id());
                 ps.executeUpdate();
             }
             if (options.ordering() == Ordering.SINGULAR) {
@@ -132,7 +132,7 @@ final class TopicStore {
                         ? "UPDATE varde.run_queue SET lane_shard = (hashtext(identifier) & 63)::smallint WHERE topic_id = ? AND lane_shard IS NULL"
                         : "UPDATE varde.run_queue SET lane_shard = NULL WHERE topic_id = ? AND lane_shard IS NOT NULL";
                     try (PreparedStatement ps = conn.prepareStatement(backfillSql)) {
-                        ps.setShort(1, existing.id());
+                        ps.setInt(1, existing.id());
                         ps.executeUpdate();
                     }
                 }
@@ -143,7 +143,7 @@ final class TopicStore {
                     "UPDATE varde.topic SET paused_at = ?, paused_reason = ? WHERE id = ? AND paused_at IS NULL")) {
                     ps.setTimestamp(1, Timestamp.from(now));
                     ps.setString(2, "Started paused");
-                    ps.setShort(3, existing.id());
+                    ps.setInt(3, existing.id());
                     ps.executeUpdate();
                 }
             }
@@ -187,7 +187,7 @@ final class TopicStore {
             ps.setArray(1, conn.createArrayOf("text", names));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    byName.put(rs.getString("name"), readTopicRow((short) 0, rs));
+                    byName.put(rs.getString("name"), readTopicRow(0, rs));
                 }
             }
         }
@@ -218,7 +218,7 @@ final class TopicStore {
                 if (!rs.next()) {
                     return null;
                 }
-                short id = rs.getShort(1);
+                int id = rs.getInt(1);
                 return new TopicRow(
                     id,
                     rs.getShort(2),
@@ -235,7 +235,7 @@ final class TopicStore {
         }
     }
 
-    private static TopicRow readTopicRow(short id, ResultSet rs) throws SQLException {
+    private static TopicRow readTopicRow(int id, ResultSet rs) throws SQLException {
         return new TopicRow(
             id,
             rs.getShort(1),
@@ -250,7 +250,7 @@ final class TopicStore {
         );
     }
 
-    private @Nullable Short tryInsertTopic(
+    private @Nullable Integer tryInsertTopic(
         Connection conn,
         String name,
         TopicOptions options,
@@ -284,18 +284,18 @@ final class TopicStore {
                 ps.setNull(next + 3, Types.VARCHAR);
             }
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getShort(1) : null;
+                return rs.next() ? rs.getInt(1) : null;
             }
         } catch (SQLException e) {
             throw translateTopicLimitOverflow(name, e);
         }
     }
 
-    static void ensureSingularShards(Connection conn, short topicId) throws SQLException {
+    static void ensureSingularShards(Connection conn, int topicId) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
             "INSERT INTO varde.singular_shard (topic_id, lane_shard) "
                 + "SELECT ?, g::smallint FROM generate_series(0, 63) AS g ON CONFLICT DO NOTHING")) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             ps.executeUpdate();
         }
     }
@@ -304,7 +304,7 @@ final class TopicStore {
         if (SQLSTATE_NUMERIC_OUT_OF_RANGE.equals(e.getSQLState())) {
             return new SQLException(
                 "Topic ID limit reached (max " + MAX_TOPIC_ID
-                    + " topics per schema due to smallint varde.topic.id) while creating topic \""
+                    + " topics per schema due to int varde.topic.id) while creating topic \""
                     + topicName + "\"",
                 e.getSQLState(),
                 e
@@ -390,7 +390,7 @@ final class TopicStore {
     }
 
     private record TopicRow(
-        short id,
+        int id,
         short ordering,
         long retryInitialMs,
         double retryMultiplier,

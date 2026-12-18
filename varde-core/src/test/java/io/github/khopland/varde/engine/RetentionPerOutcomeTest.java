@@ -100,10 +100,10 @@ class RetentionPerOutcomeTest {
     void retentionIsStoredPerColumnAndChangesNeedASettingsVersionBump() throws Exception {
         Retention r = Retention.defaults().withSucceeded(Duration.ofDays(2)).withDeadLetters(Duration.ofDays(30));
         try (Connection conn = ds.getConnection()) {
-            short id = PROTOCOL.ensureTopic(conn, "ret-stored", TopicOptions.builder().retention(r).build());
+            int id = PROTOCOL.ensureTopic(conn, "ret-stored", TopicOptions.builder().retention(r).build());
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT " + TopicStore.RETENTION_COLUMNS + " FROM varde.topic WHERE id = ?")) {
-                ps.setShort(1, id);
+                ps.setInt(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     assertThat(TopicStore.readRetention(rs, 1)).isEqualTo(r);
@@ -123,7 +123,7 @@ class RetentionPerOutcomeTest {
     @Test
     void shorterOutcomeRetentionsArePurgedRowByRowWhileLongerOnesSurvive() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = PROTOCOL.ensureTopic(conn, "ret-mixed", TopicOptions.builder()
+            int topic = PROTOCOL.ensureTopic(conn, "ret-mixed", TopicOptions.builder()
                 .retention(Retention.allOutcomes(Duration.ofDays(2)).withFiltered(Duration.ofDays(10)))
                 .build());
             insertOutcome(conn, topic, 1, Outcome.SUCCEEDED, 5);   // past its 2 days: purged
@@ -141,10 +141,10 @@ class RetentionPerOutcomeTest {
     @Test
     void outcomeRetentionIsEnforcedIndependentlyPerTopicAndOutcomeType() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short shortTopic = PROTOCOL.ensureTopic(conn, "ret-short", TopicOptions.builder()
+            int shortTopic = PROTOCOL.ensureTopic(conn, "ret-short", TopicOptions.builder()
                 .retention(Retention.allOutcomes(Duration.ofDays(2)).withDiscarded(Duration.ofDays(8)))
                 .build());
-            short longTopic = PROTOCOL.ensureTopic(conn, "ret-long", TopicOptions.builder()
+            int longTopic = PROTOCOL.ensureTopic(conn, "ret-long", TopicOptions.builder()
                 .retention(Retention.allOutcomes(Duration.ofDays(15)))
                 .build());
             insertOutcome(conn, shortTopic, 10, Outcome.SUCCEEDED, 3);
@@ -162,10 +162,10 @@ class RetentionPerOutcomeTest {
     @Test
     void deadLettersExpireOnlyOnTopicsWithADeadLetterRetention() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short expiring = PROTOCOL.ensureTopic(conn, "ret-dl-expiring", TopicOptions.builder()
+            int expiring = PROTOCOL.ensureTopic(conn, "ret-dl-expiring", TopicOptions.builder()
                 .retention(Retention.defaults().withDeadLetters(Duration.ofDays(3)))
                 .build());
-            short keeping = PROTOCOL.ensureTopic(conn, "ret-dl-keeping",
+            int keeping = PROTOCOL.ensureTopic(conn, "ret-dl-keeping",
                 TopicOptions.builder().ordering(Ordering.FIFO).build());
             insertDeadLetter(conn, expiring, 10, 5);  // died 5 days ago: expired
             insertDeadLetter(conn, expiring, 11, 1);  // died yesterday: kept
@@ -183,7 +183,7 @@ class RetentionPerOutcomeTest {
         }
     }
 
-    private static void insertOutcome(Connection conn, short topic, long id, Outcome outcome, int daysAgo)
+    private static void insertOutcome(Connection conn, int topic, long id, Outcome outcome, int daysAgo)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO varde.task_outcome (
@@ -194,19 +194,19 @@ class RetentionPerOutcomeTest {
             ps.setLong(1, id);
             ps.setInt(2, daysAgo);
             ps.setInt(3, daysAgo);
-            ps.setShort(4, topic);
+            ps.setInt(4, topic);
             ps.setShort(5, outcome.code());
             ps.executeUpdate();
         }
     }
 
-    private static void insertDeadLetter(Connection conn, short topic, long id, int daysAgo) throws SQLException {
+    private static void insertDeadLetter(Connection conn, int topic, long id, int daysAgo) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO varde.dead_letter (task_id, topic_id, identifier, claims, failures, created_at, dead_at, content_type)
                 VALUES (?, ?, 'k', 1, 1, now() - make_interval(days => ?), now() - make_interval(days => ?), 'text')
                 """)) {
             ps.setLong(1, id);
-            ps.setShort(2, topic);
+            ps.setInt(2, topic);
             ps.setInt(3, daysAgo);
             ps.setInt(4, daysAgo);
             ps.executeUpdate();

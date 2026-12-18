@@ -69,15 +69,15 @@ public final class PostgresProtocol {
 
     // --- Topics ---
 
-    public short ensureTopic(Connection conn, String name, TopicOptions options) throws SQLException {
+    public int ensureTopic(Connection conn, String name, TopicOptions options) throws SQLException {
         return topicStore.ensureTopic(conn, name, options);
     }
 
-    public @Nullable Short findTopicId(Connection conn, String name) throws SQLException {
+    public @Nullable Integer findTopicId(Connection conn, String name) throws SQLException {
         return topicStore.findTopicId(conn, name);
     }
 
-    public short getOrCreateTopic(Connection conn, String name) throws SQLException {
+    public int getOrCreateTopic(Connection conn, String name) throws SQLException {
         return topicStore.getOrCreateTopic(conn, name);
     }
 
@@ -106,27 +106,27 @@ public final class PostgresProtocol {
 
     // --- Push / Claim / Complete / Fail ---
 
-    public List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
+    public List<PushResult> pushBatch(Connection conn, int topicId, List<EncodedPush> items) throws SQLException {
         return pusher.pushBatch(conn, topicId, items, true);
     }
 
     List<PushResult> pushBatch(
-        Connection conn, short topicId, List<EncodedPush> items, boolean synchronousCommit
+        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit
     ) throws SQLException {
         return pusher.pushBatch(conn, topicId, items, synchronousCommit);
     }
 
-    public List<ClaimedRow> claim(Connection conn, short topicId, long nodeId, int limit, int startShard)
+    public List<ClaimedRow> claim(Connection conn, int topicId, long nodeId, int limit, int startShard)
             throws SQLException {
         return claimer.claim(conn, topicId, nodeId, limit, startShard);
     }
 
     /** True when this node's ordering hint says {@code topicId} is FIFO (claims are then one statement). */
-    boolean isFifoHint(short topicId) {
+    boolean isFifoHint(int topicId) {
         return claimer.isFifoHint(topicId);
     }
 
-    boolean recordSucceededHint(short topicId) {
+    boolean recordSucceededHint(int topicId) {
         return claimer.recordSucceededHint(topicId);
     }
 
@@ -135,7 +135,7 @@ public final class PostgresProtocol {
      * is SINGULAR (nothing changed) and the claim must be repeated via SINGULAR.
      */
     @Nullable List<ClaimedRow> claimFifoSingleStatement(
-        Connection conn, short topicId, long nodeId, int limit, boolean synchronousCommit
+        Connection conn, int topicId, long nodeId, int limit, boolean synchronousCommit
     ) throws SQLException {
         return claimer.claimFifoSingleStatement(conn, topicId, nodeId, limit, synchronousCommit);
     }
@@ -145,7 +145,7 @@ public final class PostgresProtocol {
      * {@code varde.singular_shard}; {@code null} means fallback to transactional claim is needed.
      */
     @Nullable List<ClaimedRow> claimSingularSingleStatement(
-        Connection conn, short topicId, long nodeId, int limit, int startShard, boolean synchronousCommit
+        Connection conn, int topicId, long nodeId, int limit, int startShard, boolean synchronousCommit
     ) throws SQLException {
         return claimer.claimSingularSingleStatement(conn, topicId, nodeId, limit, startShard, synchronousCommit);
     }
@@ -160,7 +160,7 @@ public final class PostgresProtocol {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        short topicId,
+        int topicId,
         int claimLimit,
         int startShard,
         boolean synchronousCommit
@@ -179,7 +179,7 @@ public final class PostgresProtocol {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        short topicId,
+        int topicId,
         int claimLimit
     ) throws SQLException {
         return completeAndClaimFifoSingleStatement(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, true);
@@ -190,7 +190,7 @@ public final class PostgresProtocol {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        short topicId,
+        int topicId,
         int claimLimit,
         boolean synchronousCommit
     ) throws SQLException {
@@ -203,7 +203,7 @@ public final class PostgresProtocol {
     }
 
     /** {@link #completeBatch(Connection, long, long[], int[])} for tasks of one topic: usually one round trip. */
-    int completeBatch(Connection conn, long nodeId, short topicId, long[] taskIds, int[] claims) throws SQLException {
+    int completeBatch(Connection conn, long nodeId, int topicId, long[] taskIds, int[] claims) throws SQLException {
         return completer.completeBatch(conn, nodeId, topicId, taskIds, claims);
     }
 
@@ -240,7 +240,7 @@ public final class PostgresProtocol {
         long nodeId,
         long[] doneTaskIds,
         int[] doneClaims,
-        short topicId,
+        int topicId,
         int claimLimit,
         int startShard
     ) throws SQLException {
@@ -329,11 +329,11 @@ public final class PostgresProtocol {
         return clock.txNow(conn);
     }
 
-    VardeAdmin.TopicStats topicStats(Connection conn, short topicId) throws SQLException {
+    VardeAdmin.TopicStats topicStats(Connection conn, int topicId) throws SQLException {
         return adminQueries.topicStats(conn, topicId);
     }
 
-    Optional<NextScheduled> nextScheduledRun(Connection conn, short topicId) throws SQLException {
+    Optional<NextScheduled> nextScheduledRun(Connection conn, int topicId) throws SQLException {
         return adminQueries.nextScheduledRun(conn, topicId);
     }
 
@@ -341,13 +341,13 @@ public final class PostgresProtocol {
         return adminQueries.queueSnapshots(conn);
     }
 
-    List<VardeAdmin.DeadLetterTask> deadLetters(Connection conn, short topicId, String topicName, int limit)
+    List<VardeAdmin.DeadLetterTask> deadLetters(Connection conn, int topicId, String topicName, int limit)
             throws SQLException {
         return adminQueries.deadLetters(conn, topicId, topicName, limit);
     }
 
     List<VardeAdmin.DeadLetterTask> deadLetters(
-        Connection conn, short topicId, String topicName, long afterTaskId, int limit
+        Connection conn, int topicId, String topicName, long afterTaskId, int limit
     ) throws SQLException {
         return adminQueries.deadLetters(conn, topicId, topicName, afterTaskId, limit);
     }
@@ -362,7 +362,7 @@ public final class PostgresProtocol {
 
     public Optional<Long> reviveDeadLetterWithPayload(
         Connection conn,
-        short topicId,
+        int topicId,
         long taskId,
         String contentType,
         byte @Nullable [] payload
@@ -401,20 +401,20 @@ public final class PostgresProtocol {
         return adminStore.replayOutcomes(conn, target);
     }
 
-    Optional<Short> topicOrdering(Connection conn, short topicId) throws SQLException {
+    Optional<Short> topicOrdering(Connection conn, int topicId) throws SQLException {
         return adminQueries.topicOrdering(conn, topicId);
     }
 
-    public boolean pauseTopic(Connection conn, short topicId) throws SQLException {
+    public boolean pauseTopic(Connection conn, int topicId) throws SQLException {
         return adminStore.pauseTopic(conn, topicId);
     }
 
-    public boolean pauseTopic(Connection conn, short topicId, @Nullable String reason, @Nullable String pausedBy)
+    public boolean pauseTopic(Connection conn, int topicId, @Nullable String reason, @Nullable String pausedBy)
             throws SQLException {
         return adminStore.pauseTopic(conn, topicId, reason, pausedBy);
     }
 
-    public boolean resumeTopic(Connection conn, short topicId) throws SQLException {
+    public boolean resumeTopic(Connection conn, int topicId) throws SQLException {
         return adminStore.resumeTopic(conn, topicId);
     }
 
@@ -430,11 +430,11 @@ public final class PostgresProtocol {
         return adminStore.dropTopic(conn, name);
     }
 
-    int purgeDroppedTopicOutcomes(Connection conn, short topicId, int limit) throws SQLException {
+    int purgeDroppedTopicOutcomes(Connection conn, int topicId, int limit) throws SQLException {
         return adminStore.purgeDroppedTopicOutcomes(conn, topicId, limit);
     }
 
-    int purgeDroppedTopicAttemptErrors(Connection conn, short topicId, int limit) throws SQLException {
+    int purgeDroppedTopicAttemptErrors(Connection conn, int topicId, int limit) throws SQLException {
         return adminStore.purgeDroppedTopicAttemptErrors(conn, topicId, limit);
     }
 
@@ -454,14 +454,14 @@ public final class PostgresProtocol {
         return adminQueries.listNodes(conn);
     }
 
-    List<VardeAdmin.ActiveTaskInfo> activeTasks(Connection conn, short topicId, String topicName, int limit)
+    List<VardeAdmin.ActiveTaskInfo> activeTasks(Connection conn, int topicId, String topicName, int limit)
             throws SQLException {
         return adminQueries.activeTasks(conn, topicId, topicName, limit);
     }
 
     List<VardeAdmin.QueuedTask> queuedTasks(
         Connection conn,
-        short topicId,
+        int topicId,
         String topicName,
         VardeAdmin.@Nullable QueueState state,
         long afterTaskId,
@@ -478,7 +478,7 @@ public final class PostgresProtocol {
         return adminStore.cancelTasks(conn, target);
     }
 
-    public int cancelPending(Connection conn, short topicId, String identifier) throws SQLException {
+    public int cancelPending(Connection conn, int topicId, String identifier) throws SQLException {
         return adminStore.cancelPending(conn, topicId, identifier);
     }
 
@@ -486,14 +486,14 @@ public final class PostgresProtocol {
         return adminStore.replayOutcome(conn, taskId, completedAt);
     }
 
-    List<VardeAdmin.CompletedTask> recentOutcomes(Connection conn, short topicId, String topicName, int limit)
+    List<VardeAdmin.CompletedTask> recentOutcomes(Connection conn, int topicId, String topicName, int limit)
             throws SQLException {
         return adminQueries.recentOutcomes(conn, topicId, topicName, limit);
     }
 
     List<VardeAdmin.CompletedTask> outcomes(
         Connection conn,
-        short topicId,
+        int topicId,
         String topicName,
         Instant from,
         Instant to,
@@ -504,7 +504,7 @@ public final class PostgresProtocol {
         return adminQueries.outcomes(conn, topicId, topicName, from, to, outcome, before, limit);
     }
 
-    List<VardeAdmin.OutcomeCounts> outcomeCounts(Connection conn, @Nullable Short topicId, Instant from, Instant to)
+    List<VardeAdmin.OutcomeCounts> outcomeCounts(Connection conn, @Nullable Integer topicId, Instant from, Instant to)
             throws SQLException {
         return adminQueries.outcomeCounts(conn, topicId, from, to);
     }
@@ -733,15 +733,15 @@ public final class PostgresProtocol {
         int reclaimed,
         @Nullable Instant nextWakeAt,
         Instant serverNow,
-        Set<Short> topicIds
+        Set<Integer> topicIds
     ) {}
 
-    public record TopicEffect(int affected, Set<Short> topicIds) {}
+    public record TopicEffect(int affected, Set<Integer> topicIds) {}
 
-    public record NewTask(long taskId, short topicId) {}
+    public record NewTask(long taskId, int topicId) {}
 
     /** One replayed task: the original task id, the new task id, and its topic. */
-    public record Replayed(long originalTaskId, long newTaskId, short topicId) {}
+    public record Replayed(long originalTaskId, long newTaskId, int topicId) {}
 
     /**
      * What became of one failed task: dead-lettered, cancelled (a cancel request was pending, so it is not

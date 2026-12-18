@@ -55,11 +55,11 @@ final class AdminStore {
      * identifier on one topic, recording each as {@code CANCELLED}. Claimed tasks, including ones
      * waiting to retry, are left alone, so no node's fencing token is ever invalidated.
      */
-    int cancelPending(Connection conn, short topicId, String identifier) throws SQLException {
+    int cancelPending(Connection conn, int topicId, String identifier) throws SQLException {
         Instant now = clock.txNow(conn);
         String sql = Sql.load("admin/cancel_pending");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             ps.setString(2, identifier);
             ps.setTimestamp(3, Timestamp.from(now));
             try (ResultSet rs = ps.executeQuery()) {
@@ -89,7 +89,7 @@ final class AdminStore {
 
     Optional<Long> reviveDeadLetterWithPayload(
         Connection conn,
-        short topicId,
+        int topicId,
         long taskId,
         String contentType,
         byte @Nullable [] payload
@@ -99,7 +99,7 @@ final class AdminStore {
         RevivedRow row;
         try (PreparedStatement ps = conn.prepareStatement(deleteSql)) {
             ps.setLong(1, taskId);
-            ps.setShort(2, topicId);
+            ps.setInt(2, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return Optional.empty();
@@ -124,8 +124,8 @@ final class AdminStore {
         String insertQueue = Sql.load("admin/revive_edited_insert_queue");
         try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
             ps.setTimestamp(1, ts);
-            ps.setShort(2, row.topicId());
-            ps.setShort(3, row.topicId());
+            ps.setInt(2, row.topicId());
+            ps.setInt(3, row.topicId());
             ps.setString(4, row.identifier());
             ps.setString(5, row.identifier());
             ps.setTimestamp(6, ts);
@@ -267,11 +267,11 @@ final class AdminStore {
         return executeTopicEffect(conn, sql, params);
     }
 
-    boolean pauseTopic(Connection conn, short topicId) throws SQLException {
+    boolean pauseTopic(Connection conn, int topicId) throws SQLException {
         return pauseTopic(conn, topicId, null, null);
     }
 
-    boolean pauseTopic(Connection conn, short topicId, @Nullable String reason, @Nullable String pausedBy)
+    boolean pauseTopic(Connection conn, int topicId, @Nullable String reason, @Nullable String pausedBy)
             throws SQLException {
         Instant now = clock.txNow(conn);
         String sql = "UPDATE varde.topic SET paused_at = ?, paused_reason = ?, paused_by = ? WHERE id = ? AND paused_at IS NULL";
@@ -287,15 +287,15 @@ final class AdminStore {
             } else {
                 ps.setNull(3, Types.VARCHAR);
             }
-            ps.setShort(4, topicId);
+            ps.setInt(4, topicId);
             return ps.executeUpdate() > 0;
         }
     }
 
-    boolean resumeTopic(Connection conn, short topicId) throws SQLException {
+    boolean resumeTopic(Connection conn, int topicId) throws SQLException {
         String sql = "UPDATE varde.topic SET paused_at = NULL, paused_reason = NULL, paused_by = NULL WHERE id = ? AND paused_at IS NOT NULL";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             return ps.executeUpdate() > 0;
         }
     }
@@ -410,20 +410,20 @@ final class AdminStore {
      * Returns empty when no topic has this name.
      */
     Optional<DroppedTopic> dropTopic(Connection conn, String name) throws SQLException {
-        short topicId;
+        int topicId;
         try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ? FOR UPDATE")) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return Optional.empty();
                 }
-                topicId = rs.getShort(1);
+                topicId = rs.getInt(1);
             }
         }
 
         try (PreparedStatement ps = conn.prepareStatement(
             "SELECT EXISTS(SELECT 1 FROM varde.run_queue WHERE topic_id = ?)")) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 if (rs.getBoolean(1)) {
@@ -444,7 +444,7 @@ final class AdminStore {
         String deleteDeadSql = Sql.load("admin/drop_topic_delete_dead");
         long deadLetters;
         try (PreparedStatement ps = conn.prepareStatement(deleteDeadSql)) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 deadLetters = rs.getLong(1);
@@ -452,7 +452,7 @@ final class AdminStore {
         }
 
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.topic WHERE id = ?")) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             ps.executeUpdate();
         }
         return Optional.of(new DroppedTopic(topicId, deadLetters));
@@ -484,10 +484,10 @@ final class AdminStore {
      * Phase two of topic deletion: deletes up to {@code limit} outcomes of an already-dropped topic id, with the
      * task bodies they point to. Walks {@code task_outcome_topic_idx}. Returns the number of outcomes deleted.
      */
-    int purgeDroppedTopicOutcomes(Connection conn, short topicId, int limit) throws SQLException {
+    int purgeDroppedTopicOutcomes(Connection conn, int topicId, int limit) throws SQLException {
         String sql = Sql.load("admin/purge_dropped_topic_outcomes");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
@@ -500,7 +500,7 @@ final class AdminStore {
      * Phase two of topic deletion: deletes up to {@code limit} attempt-error rows of an already-dropped topic id.
      * Runs outside the {@code varde.topic FOR UPDATE} lock in bounded batches.
      */
-    int purgeDroppedTopicAttemptErrors(Connection conn, short topicId, int limit) throws SQLException {
+    int purgeDroppedTopicAttemptErrors(Connection conn, int topicId, int limit) throws SQLException {
         String sql = """
             WITH victim AS (
                 SELECT task_id, attempt
@@ -513,13 +513,13 @@ final class AdminStore {
             WHERE e.task_id = v.task_id AND e.attempt = v.attempt
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             ps.setInt(2, limit);
             return ps.executeUpdate();
         }
     }
 
-    record DroppedTopic(short topicId, long deadLetters) {}
+    record DroppedTopic(int topicId, long deadLetters) {}
 
     Optional<NewTask> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
         List<Object> params = new ArrayList<>();
@@ -557,7 +557,7 @@ final class AdminStore {
             AdminTarget.bind(ps, all);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    out.add(new Replayed(rs.getLong(1), rs.getLong(2), rs.getShort(3)));
+                    out.add(new Replayed(rs.getLong(1), rs.getLong(2), rs.getInt(3)));
                 }
             }
         }
@@ -573,10 +573,10 @@ final class AdminStore {
 
     private static TopicEffect readTopicEffect(PreparedStatement ps) throws SQLException {
         int total = 0;
-        Set<Short> topics = new LinkedHashSet<>();
+        Set<Integer> topics = new LinkedHashSet<>();
         try (ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                topics.add(rs.getShort(1));
+                topics.add(rs.getInt(1));
                 total += rs.getInt(2);
             }
         }
@@ -590,7 +590,7 @@ final class AdminStore {
         Long rootId = rs.wasNull() ? null : rawRoot;
         return new RevivedRow(
             rs.getLong(1),
-            rs.getShort(2),
+            rs.getInt(2),
             rs.getString(3),
             rs.getString(4),
             rs.getBytes(5),
@@ -612,7 +612,7 @@ final class AdminStore {
     @SuppressWarnings("ArrayRecordComponent")
     private record RevivedRow(
         long taskId,
-        short topicId,
+        int topicId,
         String identifier,
         String contentType,
         byte @Nullable [] payload,

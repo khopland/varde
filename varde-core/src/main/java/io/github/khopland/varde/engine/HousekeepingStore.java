@@ -76,7 +76,7 @@ final class HousekeepingStore {
 
     HousekeepResult promoteAndExpire(Connection conn, int limit) throws SQLException {
         long offsetMicros = clock.offsetMicros();
-        Set<Short> wokenTopics = new LinkedHashSet<>();
+        Set<Integer> wokenTopics = new LinkedHashSet<>();
         int promoted;
         int expiredTtl;
         @Nullable Instant nextWakeAt;
@@ -145,12 +145,12 @@ final class HousekeepingStore {
         return new HousekeepResult(promoted, expiredTtl, requeued, reclaimed, nextWakeAt, serverNow, wokenTopics);
     }
 
-    private static void addTopics(@Nullable Array topics, Set<Short> out) throws SQLException {
+    private static void addTopics(@Nullable Array topics, Set<Integer> out) throws SQLException {
         if (topics == null) {
             return;
         }
         for (Object id : (Object[]) topics.getArray()) {
-            out.add(((Number) id).shortValue());
+            out.add(((Number) id).intValue());
         }
     }
 
@@ -177,7 +177,7 @@ final class HousekeepingStore {
         try (PreparedStatement ps = conn.prepareStatement(pairsSql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                retentions.add(new ShortRetention(rs.getShort(1), rs.getShort(2), rs.getInt(3)));
+                retentions.add(new ShortRetention(rs.getInt(1), rs.getShort(2), rs.getInt(3)));
             }
         }
 
@@ -190,7 +190,7 @@ final class HousekeepingStore {
             }
             Instant cutoff = now.minus(java.time.Duration.ofDays(sr.retentionDays()));
             try (PreparedStatement ps = conn.prepareStatement(deleteOutcomesSql)) {
-                ps.setShort(1, sr.topicId());
+                ps.setInt(1, sr.topicId());
                 ps.setShort(2, sr.outcome());
                 ps.setTimestamp(3, Timestamp.from(cutoff));
                 ps.setInt(4, limit - total);
@@ -200,7 +200,7 @@ final class HousekeepingStore {
         return total;
     }
 
-    private record ShortRetention(short topicId, short outcome, int retentionDays) {}
+    private record ShortRetention(int topicId, short outcome, int retentionDays) {}
 
     /**
      * Deletes up to {@code limit} dead letters, over all topics together, that died longer ago than their
@@ -220,7 +220,7 @@ final class HousekeepingStore {
                 "SELECT id, dead_letter_retention_days FROM varde.topic WHERE dead_letter_retention_days IS NOT NULL ORDER BY id");
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                topics.add(new ShortRetention(rs.getShort(1), (short) 0, rs.getInt(2)));
+                topics.add(new ShortRetention(rs.getInt(1), (short) 0, rs.getInt(2)));
             }
         }
         String sql = Sql.load("housekeeping/purge_expired_dead_letters");
@@ -230,7 +230,7 @@ final class HousekeepingStore {
                 break;
             }
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setShort(1, topic.topicId());
+                ps.setInt(1, topic.topicId());
                 ps.setTimestamp(2, Timestamp.from(now.minus(java.time.Duration.ofDays(topic.retentionDays()))));
                 ps.setInt(3, limit - total);
                 try (ResultSet rs = ps.executeQuery()) {

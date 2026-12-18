@@ -58,6 +58,7 @@ final class TopicWorker<T> {
     final PayloadCodec<T> codec;
     final List<ClaimGate> claimGates;
     final BatchContextRegistration<?>[] batchContexts;
+    final @Nullable TopicHealthWindow healthWindow;
     final AtomicReferenceArray<@Nullable Instant> slotDeferredUntil;
     final java.util.concurrent.ThreadFactory handlerThreads;
     final AtomicInteger shardCursor = new AtomicInteger();
@@ -108,6 +109,9 @@ final class TopicWorker<T> {
         this.codec = codec;
         this.claimGates = claimGates;
         this.batchContexts = batchContexts;
+        this.healthWindow = options.healthPolicy() != null && options.healthPolicy().maxFailureRate() != null
+            ? new TopicHealthWindow(options.healthPolicy().failureWindow())
+            : null;
         int slotCount = batchHandler != null
             ? options.concurrency()
             : (options.concurrency() + options.batchSize() - 1) / options.batchSize();

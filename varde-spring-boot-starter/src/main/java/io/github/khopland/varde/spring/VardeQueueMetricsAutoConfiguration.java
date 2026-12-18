@@ -30,7 +30,15 @@ public class VardeQueueMetricsAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(VardeQueueMetrics.class)
     public VardeQueueMetrics vardeQueueMetrics(Varde varde, MeterRegistry meterRegistry, VardeProperties properties) {
-        VardeQueueMetrics metrics = new VardeQueueMetrics(varde, properties.getMetrics().getQueueRefreshInterval());
+        VardeProperties.Metrics m = properties.getMetrics();
+        VardeQueueMetrics.Builder builder = VardeQueueMetrics.builder(varde)
+            .refreshInterval(m.getQueueRefreshInterval())
+            .queryTimeout(m.getQueueQueryTimeout())
+            .backoffFactor(m.getQueueBackoffFactor());
+        if (m.getQueueMaxRefreshInterval() != null) {
+            builder.maxRefreshInterval(m.getQueueMaxRefreshInterval());
+        }
+        VardeQueueMetrics metrics = builder.build();
         metrics.bindTo(meterRegistry);
         return metrics;
     }

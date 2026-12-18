@@ -9,6 +9,11 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- `varde-micrometer`, `varde-spring-boot-starter`: `VardeQueueMetrics` now refreshes queue, feed, and workflow gauges on
+  a daemon background scheduler with a query timeout (`5s` default) and adaptive backoff (`max(refreshInterval,
+  lastDuration * backoffFactor)`, plus exponential backoff on errors up to `maxRefreshInterval`) instead of querying
+  Postgres synchronously on the Micrometer scrape thread. Implementers using it without Spring should close it on
+  shutdown (`AutoCloseable`).
 - **Breaking:** `REPLACE` pushes need the topic declared with `TopicOptions.builder().replaceable(true)` (Spring:
   `varde.topics.<name>.replaceable=true`). On a topic this node owns without it, a `REPLACE` push fails with
   `IllegalArgumentException`. A replaceable topic indexes its waiting tasks by key; other topics skip that index, so
@@ -71,6 +76,13 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde-core`, `varde-spring-boot-starter`: optional per-topic SLA health checks via `TopicHealthPolicy`
+  (`maxFailureRate`, `maxIdleTime`, `failureWindow`, `minSamples`) on `TopicOptions` and `varde.defaults.health.*` /
+  `varde.topics.<name>.health.*`. Breaches mark `VardeHealth` as `DEGRADED`, populate `VardeHealth.topicIssues()`, and
+  surface `topicIssues` on `VardeHealthIndicator`.
+- `varde-resilience`: `PrioritizingTaskLimiter`, a shared node-wide worker permit pool across topics that hands freed
+  permits to higher-priority topics first and supports reserved capacity tiers (`reserve(minPriority, permits)`) so
+  batch or backfill topics cannot starve interactive ones on the same pod.
 - `varde-core`: `BatchContext.afterCommit(succeeded)` runs after a batch's completion transaction commits and before
   `close()`, for best-effort post-commit side effects like cache invalidation or notifications. Runtime exceptions are
   logged without rolling back the commit or skipping remaining contexts.

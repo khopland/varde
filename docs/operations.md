@@ -19,7 +19,7 @@ you call them from a service that doesn't process the topic.
 | Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `indexStats` |
 
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
-`setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-and-circuit-breakers-varde-resilience) built with
+`setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) built with
 `syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
 
 ### Bulk actions
@@ -90,9 +90,24 @@ With the Spring starter:
 `varde.health()` and the Actuator health indicator report:
 
 - **`UP`**: running, with a valid lease.
-- **`DEGRADED`**: working, but its topic settings differ from the stored ones or its database operations are saturated.
-  Actuator shows `UP` with a `degraded` detail.
+- **`DEGRADED`**: working, but topic settings differ from the stored ones, database operations are saturated, or a topic
+  breached its `TopicHealthPolicy` (`topicIssues`). Actuator shows `UP` with `degraded: true` and any `topicIssues`.
 - **`DOWN`**: not running, the last heartbeat failed, or the node is fenced because it couldn't renew its lease.
+
+To flag silent stalls or elevated failure rates per topic, attach a `TopicHealthPolicy` in `configure(TopicOptions.Builder)`
+or set `varde.defaults.health.*` / `varde.topics.<name>.health.*`:
+
+```java
+options.healthPolicy(TopicHealthPolicy.builder()
+    .maxFailureRate(0.20)
+    .failureWindow(Duration.ofMinutes(15))
+    .minSamples(10)
+    .maxIdleTime(Duration.ofMinutes(5))
+    .build());
+```
+
+`maxIdleTime` flags a topic whose oldest ready task has waited past the limit. `maxFailureRate` compares failing and
+dead-lettered tasks against outcomes in `failureWindow`, once at least `minSamples` outcomes are present.
 
 With `varde-flow`, a `vardeFlow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
 `COMPENSATION_FAILED`, since those wait for an operator, and lists up to ten of them.
@@ -103,8 +118,19 @@ With Spring, add `varde-micrometer` next to the starter and Micrometer, and thes
 
 ```java
 Varde varde = Varde.builder(ds).observer(new MicrometerVardeObserver(registry)).build();
-new VardeQueueMetrics(varde, Duration.ofSeconds(10)).bindTo(registry);
+VardeQueueMetrics queueMetrics = VardeQueueMetrics.builder(varde)
+    .refreshInterval(Duration.ofSeconds(10))
+    .queryTimeout(Duration.ofSeconds(5))
+    .backoffFactor(2.0)
+    .maxRefreshInterval(Duration.ofMinutes(5))
+    .build();
+queueMetrics.bindTo(registry);
+// close queueMetrics on shutdown to stop its background refresh thread
 ```
+
+`VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
+queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
+`maxRefreshInterval` and resets once a refresh succeeds.
 
 | Meter | Watch it for |
 |---|---|

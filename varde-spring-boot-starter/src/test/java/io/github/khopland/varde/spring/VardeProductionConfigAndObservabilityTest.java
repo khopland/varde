@@ -16,9 +16,11 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -380,5 +382,80 @@ class VardeProductionConfigAndObservabilityTest {
             .forResource("io/github/khopland/varde/ui/static/index.html")).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection()
             .onType(TypeReference.of("com.zaxxer.hikari.HikariDataSource"))).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection()
+            .onType(VardeHealth.TopicIssue.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection()
+            .onType(TopicHealthPolicy.class)).accepts(hints);
+    }
+
+    @Test
+    void healthPolicyPropertiesAndIndicatorSurfaceTopicSlaIssues() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            CountDownLatch allProcessed = new CountDownLatch(4);
+            ReportsFast flaky = new ReportsFast(task -> {
+                allProcessed.countDown();
+                return "fail".equals(task.payload())
+                    ? Decision.deadLetter(new IllegalStateException("downstream down"))
+                    : Decision.success();
+            });
+            ReportsHeavy exempt = new ReportsHeavy(_ -> Decision.success());
+
+            baseRunner(db)
+                .withConfiguration(AutoConfigurations.of(VardeHealthAutoConfiguration.class))
+                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+                .withBean(ReportsFast.class, () -> flaky)
+                .withBean(ReportsHeavy.class, () -> exempt)
+                .withPropertyValues(
+                    "varde.metrics.queue-refresh-interval=100ms",
+                    "varde.metrics.queue-query-timeout=3s",
+                    "varde.metrics.queue-backoff-factor=2.5",
+                    "varde.metrics.queue-max-refresh-interval=2m",
+                    "varde.defaults.health.max-failure-rate=0.2",
+                    "varde.defaults.health.failure-window=10m",
+                    "varde.defaults.health.min-samples=4",
+                    "varde.topics.[reports.fast].retry.max-attempts=1",
+                    "varde.topics.[reports.heavy].health.enabled=false"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    VardeEngine engine = (VardeEngine) varde;
+                    VardeHealthIndicator indicator = ctx.getBean(VardeHealthIndicator.class);
+
+                    TopicOptions fastOpts = engine.registeredTopicOptions("reports.fast");
+                    TopicOptions heavyOpts = engine.registeredTopicOptions("reports.heavy");
+                    assertThat(fastOpts).isNotNull();
+                    assertThat(fastOpts.healthPolicy()).isNotNull();
+                    assertThat(fastOpts.healthPolicy().maxFailureRate()).isEqualTo(0.2);
+                    assertThat(heavyOpts).isNotNull();
+                    assertThat(heavyOpts.healthPolicy()).isNull();
+
+                    varde.push(TaskDraft.of(ReportsFast.class, "ok-1", "ok"));
+                    varde.push(TaskDraft.of(ReportsFast.class, "ok-2", "ok"));
+                    varde.push(TaskDraft.of(ReportsFast.class, "bad-1", "fail"));
+                    varde.push(TaskDraft.of(ReportsFast.class, "bad-2", "fail"));
+                    assertThat(allProcessed.await(10, TimeUnit.SECONDS)).isTrue();
+
+                    // Wait until decision commits have finished so health observes all 4 outcomes
+                    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                    org.springframework.boot.health.contributor.Health health = indicator.health();
+                    while (System.nanoTime() < deadline && !Boolean.TRUE.equals(health.getDetails().get("degraded"))) {
+                        Thread.sleep(10);
+                        health = indicator.health();
+                    }
+
+                    assertThat(health.getDetails().get("degraded")).isEqualTo(true);
+                    @SuppressWarnings("unchecked")
+                    List<VardeHealth.TopicIssue> issues =
+                        (List<VardeHealth.TopicIssue>) health.getDetails().get("topicIssues");
+                    assertThat(issues)
+                        .hasSize(1)
+                        .first()
+                        .satisfies(issue -> {
+                            assertThat(issue.topic()).isEqualTo("reports.fast");
+                            assertThat(issue.kind()).isEqualTo(VardeHealth.IssueKind.FAILURE_RATE);
+                        });
+                });
+        }
     }
 }

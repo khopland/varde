@@ -40,6 +40,8 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@code synchronousCommit}: optional per-topic override for Postgres {@code synchronous_commit} on
  *       Varde-owned transactions and auto-commit queue operations ({@code null} inherits
  *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
+ *   <li>{@code healthPolicy}: optional local SLA thresholds (maximum failure rate and/or maximum ready-task
+ *       idle time) checked by {@link Varde#health()}. Not stored in {@code varde.topic}.</li>
  * </ul>
  */
 public record TopicOptions(
@@ -55,8 +57,29 @@ public record TopicOptions(
     @Nullable Boolean synchronousCommit,
     @Nullable Boolean startPaused,
     boolean replaceable,
-    @Nullable DeadLetterAutoRevive deadLetterAutoRevive
+    @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
+    @Nullable TopicHealthPolicy healthPolicy
 ) {
+
+    public TopicOptions(
+        Ordering ordering,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval,
+        @Nullable Boolean synchronousCommit,
+        @Nullable Boolean startPaused,
+        boolean replaceable,
+        @Nullable DeadLetterAutoRevive deadLetterAutoRevive
+    ) {
+        this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused,
+            replaceable, deadLetterAutoRevive, null);
+    }
 
     public TopicOptions(
         Ordering ordering,
@@ -73,7 +96,7 @@ public record TopicOptions(
         boolean replaceable
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, null);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, null, null);
     }
 
     public TopicOptions(
@@ -90,7 +113,7 @@ public record TopicOptions(
         @Nullable Boolean startPaused
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, false, null);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, false, null, null);
     }
 
     public TopicOptions(
@@ -106,7 +129,7 @@ public record TopicOptions(
         @Nullable Boolean synchronousCommit
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null, false, null);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null, false, null, null);
     }
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -167,7 +190,8 @@ public record TopicOptions(
             .synchronousCommit(synchronousCommit)
             .startPaused(startPaused)
             .replaceable(replaceable)
-            .deadLetterAutoRevive(deadLetterAutoRevive);
+            .deadLetterAutoRevive(deadLetterAutoRevive)
+            .healthPolicy(healthPolicy);
     }
 
     public static final class Builder {
@@ -184,6 +208,7 @@ public record TopicOptions(
         private @Nullable Boolean startPaused;
         private boolean replaceable;
         private @Nullable DeadLetterAutoRevive deadLetterAutoRevive;
+        private @Nullable TopicHealthPolicy healthPolicy;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -281,6 +306,15 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * Optional per-topic SLA health thresholds evaluated by {@link Varde#health()} (default {@code null}).
+         * Local to this node and not stored in {@code varde.topic}.
+         */
+        public Builder healthPolicy(@Nullable TopicHealthPolicy healthPolicy) {
+            this.healthPolicy = healthPolicy;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -295,7 +329,8 @@ public record TopicOptions(
                 synchronousCommit,
                 startPaused,
                 replaceable,
-                deadLetterAutoRevive
+                deadLetterAutoRevive,
+                healthPolicy
             );
         }
     }

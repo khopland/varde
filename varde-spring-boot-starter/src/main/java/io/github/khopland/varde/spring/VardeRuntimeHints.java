@@ -7,6 +7,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 
@@ -67,6 +68,9 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         registerDtoTypes(reflection,
             VardeHealth.class,
             VardeHealth.Status.class,
+            VardeHealth.IssueKind.class,
+            VardeHealth.TopicIssue.class,
+            TopicHealthPolicy.class,
             Retention.class,
             Ordering.class,
             Insertion.class,

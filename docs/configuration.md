@@ -39,8 +39,9 @@ from Spring, define a `VardeConfigurer` bean.
 Both take `ordering`, `concurrency`, `batch-size`, `batch-deadline`, `poll-interval`, `listening-poll-interval`,
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
 `jitter`, `max-attempts`, `budget`, `forever`), `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
-`discarded`, `dead-letters`) and `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`). Set
-`enabled=false` on a topic to turn off an inherited default.
+`discarded`, `dead-letters`), `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`) and `health.*`
+(`enabled`, `max-failure-rate`, `max-idle-time`, `failure-window`, `min-samples`). Set `enabled=false` on a topic to
+turn off an inherited default.
 
 A name or pattern that matches no topic fails at startup, as it does for feeds and workflows.
 
@@ -49,7 +50,10 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | Property | Default | Description |
 |---|---|---|
 | `varde.metrics.queue-gauges-enabled` | `true` | Publish queue, feed and workflow gauges |
-| `varde.metrics.queue-refresh-interval` | `10s` | Least time between the queries behind them |
+| `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes |
+| `varde.metrics.queue-query-timeout` | `5s` | Per-query JDBC timeout for background gauge refreshes |
+| `varde.metrics.queue-backoff-factor` | `2.0` | Adaptive delay multiplier (`max(refresh-interval, last-duration * factor)`) |
+| `varde.metrics.queue-max-refresh-interval` | `5m` | Ceiling for adaptive and error backoff between gauge refreshes |
 | `varde.admin.enabled` | `false` | Serve the [admin endpoints](operations.md#http-endpoints) from your own Spring MVC application |
 | `varde.admin.path` | `/varde/admin` | Their base path |
 | `varde.ui.enabled` | `false` | Start the [dashboard](operations.md#dashboard-varde-ui) |

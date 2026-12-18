@@ -1,0 +1,17 @@
+{
+  "environment" : "github",
+  "cpuModel" : "AMD EPYC 9V74 80-Core Processor",
+  "cpus" : 4,
+  "memoryBytes" : 16759398400,
+  "os" : "Linux 7.0.0-1024-azure amd64",
+  "kernel" : "Linux version 7.0.0-1024-azure (buildd@lcy02-amd64-051) (x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, GNU ld (GNU Binutils for Ubuntu) 2.46) #25-Ubuntu SMP PREEMPT Wed Dec  2 14:21:04 UTC 2026",
+  "java" : "Eclipse Adoptium 25.0.5.1+2-LTS",
+  "jvmArgs" : [ ],
+  "postgres" : null,
+  "postgresSettings" : { },
+  "extras" : {
+    "environment" : "github",
+    "postgres_host" : "docker postgres:17 on the runner",
+    "runner" : "Linux-X64"
+  }
+}

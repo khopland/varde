@@ -1,0 +1,10 @@
+{
+  "runId" : "cost-20261218-134518",
+  "scenario" : "cost",
+  "role" : "all",
+  "args" : [ "--tasks=20000", "--scenario=cost", "--jdbc-url=jdbc:postgresql://127.0.0.1:5432/varde_bench", "--user=postgres", "--password=***", "--out=bench-out/20261218T134518Z-cost-9e42e9430e" ],
+  "gitCommit" : "9e42e9430e95633982df4a7eaefd9dbd459c8dc4",
+  "vardeCore" : "/home/runner/work/varde/varde/varde-bench/target/lib/varde-core-0.2.0-SNAPSHOT.jar",
+  "startedAt" : "2026-12-18T13:45:18.829673982Z",
+  "endedAt" : "2026-12-18T13:45:22.302736304Z"
+}

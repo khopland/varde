@@ -67,6 +67,8 @@ schema; the release's section says what changed and what to do about it.
 
 - `varde-bench`: `report --out=<file.html> <bundle>...` renders bundles as one self-contained HTML page with inline SVG
   charts, the commit and each run's environment fingerprint. `docs/benchmark-report.html` is generated with it.
+- `varde-bench`: `--batch-size` and `--concurrency` set how load and `cost` runs claim (16 and 64 by default).
+- `varde-bench`: `--handler-ms` makes each load-run handler call sleep, standing in for I/O.
 - `varde-core`: pipelines. Implement `PipelineHandler<T>` and chain `check`, `then`, `fetchAll` (one lookup per batch),
   `parallel`, `batch` (one call per batch), `sendAtEnd` and `finish`. The compiler checks that each step gets what the
   one before it returned. A failing task retries alone, and `Pipeline.of(handler).handle(tasks)` runs the steps in a

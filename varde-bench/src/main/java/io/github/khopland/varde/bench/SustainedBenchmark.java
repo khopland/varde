@@ -89,7 +89,8 @@ final class SustainedBenchmark {
         Duration drainTimeout,
         double deadLetterShare,
         boolean listen,
-        int keepSucceededDays
+        int keepSucceededDays,
+        Duration handlerTime
     ) {
         Options {
             if (duration.isNegative() || duration.isZero()) {
@@ -107,6 +108,9 @@ final class SustainedBenchmark {
             if (keepSucceededDays < 0) {
                 throw new IllegalArgumentException("--keep-succeeded-days must not be negative: " + keepSucceededDays);
             }
+            if (handlerTime.isNegative()) {
+                throw new IllegalArgumentException("--handler-ms must not be negative: " + handlerTime);
+            }
             if (warmup.isNegative() || seedReady < 0) {
                 throw new IllegalArgumentException("warmup and seed-ready must not be negative");
             }
@@ -120,19 +124,22 @@ final class SustainedBenchmark {
         Options withRate(int newRate) {
             return new Options(duration, newRate, nodes, singularShare, singularKeys, retryShare, payloadBytes, warmup,
                 seedReady, role, runId, sampleInterval, statementsInterval, concurrency, batchSize, drainTimeout,
-                deadLetterShare, listen, keepSucceededDays);
+                deadLetterShare, listen, keepSucceededDays, handlerTime);
         }
 
         static Options of(Duration duration, int rate, int nodes) {
             return new Options(duration, rate, Math.max(1, nodes), 0.3, 1_000, 0.02, 256, Duration.ZERO, 0, Role.ALL,
-                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true, 0);
+                "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true, 0,
+                Duration.ZERO);
         }
 
         /**
          * The load options from the command line: {@code --singular-share} (0.3), {@code --retry-share} (0.02, fail
          * the first attempt and retry after 1 s), {@code --dead-letter-share} (0: fail twice, then dead-letter),
          * {@code --listen=false} (workers poll instead of holding a {@code LISTEN} connection) and
-         * {@code --keep-succeeded-days} (0, Varde's default: succeeded tasks leave no {@code task_outcome} row).
+         * {@code --keep-succeeded-days} (0, Varde's default: succeeded tasks leave no {@code task_outcome} row) and
+         * {@code --handler-ms} (0: each handler call sleeps this long first, standing in for I/O, so
+         * {@code --concurrency} matters as it does for a handler that calls another service).
          */
         static Options from(VardeBenchmark.Config cfg, Duration duration) {
             double singular = 0.3;
@@ -140,6 +147,8 @@ final class SustainedBenchmark {
             double deadLetter = 0;
             boolean listen = true;
             int keepSucceededDays = 0;
+            Duration handlerTime = Duration.ZERO;
+            VardeBenchmark.Claiming claiming = VardeBenchmark.Claiming.from(cfg.args());
             for (String arg : cfg.args()) {
                 String value = arg.substring(arg.indexOf('=') + 1).trim();
                 if (arg.startsWith("--singular-share=")) {
@@ -152,11 +161,14 @@ final class SustainedBenchmark {
                     listen = Boolean.parseBoolean(value);
                 } else if (arg.startsWith("--keep-succeeded-days=")) {
                     keepSucceededDays = Integer.parseInt(value);
+                } else if (arg.startsWith("--handler-ms=")) {
+                    handlerTime = Duration.ofNanos(Math.round(Double.parseDouble(value) * 1e6));
                 }
             }
             return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
-                cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5), 64, 16,
-                Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays);
+                cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5),
+                claiming.concurrency(), claiming.batchSize(),
+                Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays, handlerTime);
         }
     }
 
@@ -621,8 +633,11 @@ final class SustainedBenchmark {
         final AtomicInteger overlaps = new AtomicInteger();
         final Set<String> activeKeys = ConcurrentHashMap.newKeySet();
 
+        final long handlerNanos;
+
         WorkerState(Options opt) {
             this.opt = opt;
+            this.handlerNanos = opt.handlerTime().toNanos();
         }
 
         List<Varde> startNodes(DataSource engineDs, String namePrefix) {
@@ -664,6 +679,14 @@ final class SustainedBenchmark {
                 overlaps.incrementAndGet();
             }
             try {
+                if (handlerNanos > 0) {
+                    try {
+                        Thread.sleep(Duration.ofNanos(handlerNanos));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return Decision.retryAfter(Duration.ofSeconds(1), e);
+                    }
+                }
                 byte[] payload = task.payload();
                 byte kind = payload != null && payload.length >= PAYLOAD_HEADER ? payload[8] : WARMUP;
                 long bucket = Math.floorMod(task.id() * 0x9E3779B97F4A7C15L, 10_000L);

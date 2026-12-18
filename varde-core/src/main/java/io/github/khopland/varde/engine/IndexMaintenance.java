@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -131,6 +132,20 @@ final class IndexMaintenance {
      * @param autoCommitConn connection in autocommit mode (concurrent DDL cannot run in a transaction)
      */
     static Report run(Connection autoCommitConn, double bloatThreshold, long minBytes) throws SQLException {
+        return run(autoCommitConn, bloatThreshold, minBytes, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Drops leftovers of interrupted rebuilds, rebuilds every invalid non-leftover index, and rebuilds at
+     * most {@code maxBloatedRebuilds} bloated indexes (largest first) whose size is at least {@code minBytes}
+     * and estimated bloat is at least {@code bloatThreshold}. Limiting bloated rebuilds per pass avoids
+     * holding {@code ShareUpdateExclusiveLock} back-to-back across several indexes and starving autovacuum
+     * on a busy {@code run_queue}.
+     *
+     * @param autoCommitConn connection in autocommit mode (concurrent DDL cannot run in a transaction)
+     */
+    static Report run(Connection autoCommitConn, double bloatThreshold, long minBytes, int maxBloatedRebuilds)
+            throws SQLException {
         List<String> rebuilt = new ArrayList<>();
         List<String> dropped = new ArrayList<>();
         List<String> failed = new ArrayList<>();
@@ -143,14 +158,28 @@ final class IndexMaintenance {
                 }
             }
         }
+        List<IndexStat> invalid = new ArrayList<>();
+        List<IndexStat> bloated = new ArrayList<>();
         for (IndexStat s : stats) {
             if (s.isLeftover()) {
                 continue;
             }
-            boolean due = !s.valid() || (s.sizeBytes() >= minBytes && s.estimatedBloat() >= bloatThreshold);
-            if (!due) {
-                continue;
+            if (!s.valid()) {
+                invalid.add(s);
+            } else if (s.sizeBytes() >= minBytes && s.estimatedBloat() >= bloatThreshold) {
+                bloated.add(s);
             }
+        }
+        bloated.sort(Comparator.comparingLong(IndexStat::sizeBytes).reversed().thenComparing(IndexStat::name));
+
+        List<IndexStat> due = new ArrayList<>(invalid.size() + Math.min(bloated.size(), Math.max(0, maxBloatedRebuilds)));
+        due.addAll(invalid);
+        int bloatedLimit = Math.min(bloated.size(), Math.max(0, maxBloatedRebuilds));
+        for (int i = 0; i < bloatedLimit; i++) {
+            due.add(bloated.get(i));
+        }
+
+        for (IndexStat s : due) {
             if (reindexConcurrently(autoCommitConn, s.name())) {
                 rebuilt.add(s.name());
                 log.info("Rebuilt index varde.{} ({} bytes, estimated bloat {}%, valid={})",

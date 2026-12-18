@@ -44,6 +44,10 @@ schema; the release's section says what changed and what to do about it.
   anywhere; sources follow redirects themselves.
 - **Breaking:** `varde-feed`: the keys of `FeedHandler.dedupKey` are forgotten 90 days after they were last seen
   instead of never. Set `FeedOptions.dedupRetention`, or `dedup-retention` in `varde.feed.*`, for longer.
+- `varde-core`: scheduled `REINDEX INDEX CONCURRENTLY` on `run_queue` now requires an index to be at least 64 MiB
+  (up from 8 MiB) with a default bloat threshold of 0.7 (up from 0.3), and rebuilds at most one bloated index per
+  scheduled pass (largest first). Previously, steady-state queue indexes of ~8–20 MiB with few live rows looked
+  ~100% bloated and were rebuilt back-to-back, causing multi-second latency spikes under sustained load.
 - `varde-core`: invalid settings are refused when they are set instead of causing trouble later: a blank node name, a
   negative drain timeout, retry delay or `Decision.later` delay, a `NaN` or infinite retry multiplier or jitter, and
   null header keys or values.

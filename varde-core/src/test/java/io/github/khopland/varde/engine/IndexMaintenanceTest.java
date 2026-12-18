@@ -101,6 +101,33 @@ class IndexMaintenanceTest {
     }
 
     @Test
+    void scheduledPassRebuildsOnlyTheLargestBloatedIndexPerPass() throws Exception {
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("""
+                INSERT INTO varde.run_queue (task_id, created_at, topic_id, identifier, state, run_at)
+                SELECT g, now(), 1, 'k-' || g, 0, now()
+                FROM generate_series(1, 200000) g
+                """);
+            st.execute("DELETE FROM varde.run_queue WHERE task_id % 50 <> 0");
+            st.execute("VACUUM ANALYZE varde.run_queue");
+        }
+        Map<String, IndexMaintenance.IndexStat> before = statsByName();
+        String expectedLargest = before.values().stream()
+            .filter(s -> !s.isLeftover() && s.estimatedBloat() >= 0.3)
+            .max(java.util.Comparator.comparingLong(IndexMaintenance.IndexStat::sizeBytes)
+                .thenComparing(IndexMaintenance.IndexStat::name, java.util.Comparator.reverseOrder()))
+            .orElseThrow()
+            .name();
+
+        try (Connection conn = ds.getConnection()) {
+            conn.setAutoCommit(true);
+            IndexMaintenance.Report report = IndexMaintenance.run(conn, 0.3, 0, 1);
+            assertThat(report.failed()).isEmpty();
+            assertThat(report.rebuilt()).containsExactly(expectedLargest);
+        }
+    }
+
+    @Test
     void healthyIndexesAreLeftAlone() throws Exception {
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
             st.execute("""
@@ -178,7 +205,7 @@ class IndexMaintenanceTest {
                 .contains("run_queue_pkey", "run_queue_fifo_ready_idx", "run_queue_shard_ready_idx");
             assertThat(stats).allMatch(VardeAdmin.IndexStats::valid);
 
-            // Small, healthy indexes are below the 8 MiB floor: nothing to rebuild, and the lease is released
+            // Small, healthy indexes are below the 64 MiB floor: nothing to rebuild, and the lease is released
             assertThat(((VardeEngine) varde).reindexOnce()).isEmpty();
             assertThat(leaseFinished("reindex")).isTrue();
         }

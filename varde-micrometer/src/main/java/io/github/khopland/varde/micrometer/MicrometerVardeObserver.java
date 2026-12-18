@@ -28,6 +28,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
     public static final String MDC_TASK_ID = "varde.task.id";
     public static final String MDC_IDENTIFIER = "varde.task.identifier";
     public static final String MDC_BATCH_SIZE = "varde.batch.size";
+    public static final String MDC_STEP = "varde.step";
 
     private final MeterRegistry registry;
     private final Map<String, Counter> counters = new ConcurrentHashMap<>();
@@ -82,6 +83,37 @@ public final class MicrometerVardeObserver implements VardeObserver {
             restoreMdc(MDC_TASK_ID, prevId);
             restoreMdc(MDC_IDENTIFIER, prevIdent);
             restoreMdc(MDC_BATCH_SIZE, prevBatch);
+        };
+    }
+
+    @Override
+    public Scope openStepScope(String topic, String stepName) {
+        String prevStep = MDC.get(MDC_STEP);
+        MDC.put(MDC_STEP, stepName);
+        long startNanos = System.nanoTime();
+        return new Scope() {
+            private boolean errored;
+
+            @Override
+            public void onError(Throwable error) {
+                errored = true;
+            }
+
+            @Override
+            public void close() {
+                try {
+                    String outcome = errored ? "error" : "ok";
+                    timers.computeIfAbsent("step:" + topic + ":" + stepName + ":" + outcome, _ ->
+                        Timer.builder("varde.pipeline.step.duration")
+                            .tag("topic", topic)
+                            .tag("step", stepName)
+                            .tag("outcome", outcome)
+                            .register(registry)
+                    ).record(Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos)));
+                } finally {
+                    restoreMdc(MDC_STEP, prevStep);
+                }
+            }
         };
     }
 

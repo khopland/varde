@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -13,17 +14,29 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.BatchContext;
 import io.github.khopland.varde.BatchSender;
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.ForwardingTask;
+import io.github.khopland.varde.KeyTopicHandler;
+import io.github.khopland.varde.KeyTopicSpec;
+import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.SpecResolver;
-import io.github.khopland.varde.Stage;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicHandlers;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.VardeObserver;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,8 +46,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class PipelineTest {
 
     record Order(String customer, int cents) {}
-    record Priced(Order order, String name) {}
-    record Scored(Priced priced, int a, int b) {}
+    record Customers(Map<String, String> byKey) {
+        @Nullable String nameOf(String customer) {
+            return byKey.get(customer);
+        }
+    }
+    record NameLen(int value) {}
+    record Cents(int value) {}
+
+    interface OrdersTopic extends TopicSpec<Order> {}
+    interface NotifyTopic extends KeyTopicSpec {}
+    interface ReceiptsTopic extends TopicSpec<String> {}
 
     private static final class Sender extends BatchSender<String> {
         final List<List<String>> sent = new ArrayList<>();
@@ -59,30 +81,68 @@ class PipelineTest {
     }
 
     @Test
-    void valuesFlowThroughEveryStepAndStoppedTasksLeave() throws Exception {
+    void stepsPassValuesThroughContextAndStoppedTasksLeave() throws Exception {
         List<Set<String>> lookups = new ArrayList<>();
         List<String> finished = new ArrayList<>();
         Sender sender = new Sender();
 
-        PipelineHandler<Order> handler = start -> start
-            .check((_, order) -> order.cents() > 0 ? Decision.success() : Decision.filtered("empty order"))
-            .fetchAll(Order::customer, keys -> {
-                lookups.add(Set.copyOf(keys));
-                return Map.of("ada", "Ada", "bo", "Bo");
-            }, Priced::new, Decision.filtered("no customer"))
-            .parallel((_, p) -> p.order().cents(), (_, p) -> p.name().length(), Scored::new)
-            .batch(items -> items.stream().map(i -> i.value().priced().name() + ":" + (i.value().a() + i.value().b())).toList())
-            .sendAtEnd(Sender.class, (task, text) -> task.id() == 5 ? null : task.id() + "=" + text)
-            .then((_, text) -> text.toUpperCase(Locale.ROOT))
-            .finish((task, text) -> {
-                finished.add(text);
+        PipelineHandler<Order> handler = steps -> steps
+            .withEach("validate", (task, _) -> task.payload().cents() > 0
+                ? Decision.success()
+                : Decision.filtered("empty order"))
+            .prefetch("customers", (tasks, ctx) -> {
+                Set<String> keys = Set.copyOf(tasks.stream().map(t -> t.payload().customer()).toList());
+                lookups.add(keys);
+                ctx.register(Customers.class, new Customers(Map.of("ada", "Ada", "bo", "Bo")));
+            })
+            .with("check-customer", (tasks, ctx) -> {
+                Customers customers = ctx.require(Customers.class);
+                Map<Long, Decision> out = new LinkedHashMap<>();
+                for (Task<Order> t : tasks) {
+                    if (customers.nameOf(t.payload().customer()) == null) {
+                        out.put(t.id(), Decision.filtered("no customer"));
+                    }
+                }
+                return out;
+            })
+            .parallel(
+                b -> b.doEach("name-len", (task, ctx) -> {
+                    String name = ctx.require(Customers.class).nameOf(task.payload().customer());
+                    ctx.register(task, NameLen.class, new NameLen(name.length()));
+                }),
+                b -> b.withEach("cents", (task, ctx) -> {
+                    ctx.register(task, Cents.class, new Cents(task.payload().cents()));
+                    return Decision.success("scored");
+                }))
+            .sendAtEnd(Sender.class, (task, ctx) -> {
+                if (task.id() == 5) {
+                    return null;
+                }
+                String name = ctx.require(Customers.class).nameOf(task.payload().customer());
+                int score = ctx.require(task, NameLen.class).value() + ctx.require(task, Cents.class).value();
+                return task.id() + "=" + name + ":" + score;
+            })
+            .withEach("finish", (task, ctx) -> {
+                String name = ctx.require(Customers.class).nameOf(task.payload().customer());
+                int score = ctx.require(task, NameLen.class).value() + ctx.require(task, Cents.class).value();
+                finished.add((name + ":" + score).toUpperCase(Locale.ROOT));
                 return task.id() == 4 ? Decision.later(Duration.ofMinutes(1)) : Decision.success("done");
-            });
-        List<TestTask<Order>> tasks = List.of(
-            task(1, "ada", 10).withContext(Sender.class, sender), task(2, "ada", 0), task(3, "nobody", 10),
-            task(4, "bo", 20).withContext(Sender.class, sender), task(5, "ada", 30));
+            })
+            .build();
 
-        Map<Long, Decision> decisions = run(handler, tasks);
+        Pipeline<Order> pipeline = Pipeline.of(handler);
+        assertThat(pipeline.stepNames()).containsExactly(
+            "validate", "customers", "check-customer", "name-len", "cents", "send:Sender", "finish");
+        assertThat(pipeline.requiredContexts()).containsExactly(Sender.class);
+
+        List<TestTask<Order>> tasks = List.of(
+            task(1, "ada", 10).withContext(Sender.class, sender),
+            task(2, "ada", 0),
+            task(3, "nobody", 10),
+            task(4, "bo", 20).withContext(Sender.class, sender),
+            task(5, "ada", 30).withContext(Sender.class, sender));
+
+        Map<Long, Decision> decisions = pipeline.handle(new ArrayList<>(tasks));
 
         assertThat(decisions).containsExactly(
             Map.entry(1L, Decision.success("done")),
@@ -99,26 +159,147 @@ class PipelineTest {
     }
 
     @Test
+    void stepNamesAreOptionalAndDefaultToSequentialNames() {
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .prefetch((_, ctx) -> ctx.register(Customers.class, new Customers(Map.of("a", "Alice"))))
+            .with((_, _) -> Map.of())
+            .parallel(
+                b -> b.withEach((_, _) -> Decision.success()),
+                b -> b.withEach((_, _) -> Decision.success()))
+            .withEach((task, ctx) -> ctx.probe(Customers.class).isPresent()
+                ? Decision.success()
+                : Decision.filtered("missing"))
+            .build();
+
+        assertThat(pipeline.stepNames()).containsExactly("step-1", "step-2", "step-3", "step-4", "step-5");
+        assertThat(pipeline.handle(List.of(task(1, "a", 1)))).containsExactly(Map.entry(1L, Decision.success()));
+    }
+
+    @Test
+    void contextProbeRequireAndDuplicateChecksWorkForBatchTaskAndBatchContext() {
+        Sender sender = new Sender();
+        TestTask<Order> foreignTask = task(99, "x", 1);
+
+        Map<Long, Decision> probeAndRequire = run(steps -> steps
+            .withEach((task, ctx) -> {
+                assertThat(ctx.probe(task, NameLen.class)).isEmpty();
+                assertThat(ctx.probe(Sender.class)).containsSame(sender);
+                assertThat(ctx.require(Sender.class)).isSameAs(sender);
+                if (task.id() == 1) {
+                    assertThat(ctx.probe(Customers.class)).isEmpty();
+                    ctx.register(Customers.class, new Customers(Map.of("a", "A")));
+                    ctx.register(task, NameLen.class, new NameLen(42));
+                } else {
+                    assertThat(ctx.probe(Customers.class)).isPresent();
+                }
+                return Decision.success();
+            })
+            .withEach((task, ctx) -> {
+                assertThat(ctx.probe(Customers.class)).isPresent();
+                if (task.id() == 1) {
+                    assertThat(ctx.require(task, NameLen.class)).isEqualTo(new NameLen(42));
+                } else {
+                    assertThat(ctx.probe(task, NameLen.class)).isEmpty();
+                }
+                return Decision.success();
+            })
+            .build(), List.of(task(1, "a", 1).withContext(Sender.class, sender), task(2, "b", 1).withContext(Sender.class, sender)));
+        assertThat(probeAndRequire).containsExactly(
+            Map.entry(1L, Decision.success()),
+            Map.entry(2L, Decision.success()));
+
+        // Duplicate batch registration, shadowing a BatchContext, and registering on a foreign task all fail clearly
+        Map<Long, Decision> dupBatch = run(steps -> steps
+            .withEach((_, ctx) -> {
+                ctx.register(Customers.class, new Customers(Map.of()));
+                ctx.register(Customers.class, new Customers(Map.of()));
+                return Decision.success();
+            }).build(), List.of(task(1, "a", 1)));
+        assertThat(retryCause(dupBatch.get(1L)))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("already registered");
+
+        Map<Long, Decision> shadowBatchContext = run(steps -> steps
+            .withEach((_, ctx) -> {
+                ctx.register(Sender.class, new Sender());
+                return Decision.success();
+            }).build(), List.of(task(1, "a", 1).withContext(Sender.class, sender)));
+        assertThat(retryCause(shadowBatchContext.get(1L)))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("already bound by BatchContext");
+
+        Map<Long, Decision> wrongTask = run(steps -> steps
+            .withEach((_, ctx) -> {
+                ctx.register(foreignTask, NameLen.class, new NameLen(1));
+                return Decision.success();
+            }).build(), List.of(task(1, "a", 1)));
+        assertThat(retryCause(wrongTask.get(1L)))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("does not belong to this batch");
+
+        Map<Long, Decision> missingRequire = run(steps -> steps
+            .withEach((task, ctx) -> {
+                ctx.require(task, NameLen.class);
+                return Decision.success();
+            }).build(), List.of(task(1, "a", 1)));
+        assertThat(retryCause(missingRequire.get(1L)))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("No context registered");
+    }
+
+    @Test
+    void applyBundlesReusableContextAndStep() {
+        List<String> recorded = new ArrayList<>();
+        class Helper implements BatchContext {
+            void record(String id) { recorded.add(id); }
+        }
+        java.util.function.Consumer<Pipeline.Builder<Order>> helperBundle = b -> b
+            .context(Helper.class, (_, _) -> new Helper())
+            .withEach("helper", (task, ctx) -> {
+                ctx.require(Helper.class).record(task.identifier());
+                return Decision.success();
+            });
+
+        PipelineHandler<Order> handler = Pipeline.forTopic(OrdersTopic.class)
+            .apply(helperBundle)
+            .build();
+        assertThat(run(handler, List.of(task(1, "a", 1)))).containsExactly(Map.entry(1L, Decision.success()));
+        assertThat(recorded).containsExactly("order-1");
+    }
+
+    @Test
+    void successDetailCarriesThroughLaterStepsWithoutDetail() {
+        PipelineHandler<Order> handler = steps -> steps
+            .withEach((_, _) -> Decision.success("from-first"))
+            .withEach((_, _) -> Decision.success())
+            .build();
+        Map<Long, Decision> decisions = run(handler, List.of(task(1, "a", 1)));
+        assertThat(decisions).containsExactly(Map.entry(1L, Decision.success("from-first")));
+    }
+
+    @Test
     void aFailureInATaskStepRetriesOnlyThatTask() {
         IllegalStateException boom = new IllegalStateException("boom");
         AssertionError error = new AssertionError("not fatal");
-        Map<Long, Decision> decisions = run(start -> start
-            .then((task, order) -> {
+        Map<Long, Decision> decisions = run(steps -> steps
+            .withEach("first", (task, _) -> {
                 if (task.id() == 1) {
                     throw boom;
                 }
                 if (task.id() == 2) {
                     throw error;
                 }
-                return order.cents();
+                return Decision.success();
             })
-            .<Integer, Integer, Integer>parallel((task, cents) -> {
-                if (task.id() == 3) {
-                    throw boom;
-                }
-                return cents;
-            }, (_, cents) -> cents, (_, a, b) -> a + b)
-            .finish((_, _) -> Decision.success()),
+            .parallel(
+                b -> b.withEach("branch-fail", (task, _) -> {
+                    if (task.id() == 3) {
+                        throw boom;
+                    }
+                    return Decision.success();
+                }),
+                b -> b.withEach("branch-ok", (_, _) -> Decision.success()))
+            .build(),
             List.of(task(1, "a", 1), task(2, "a", 1), task(3, "a", 1), task(4, "a", 1)));
 
         assertThat(retryCause(decisions.get(1L))).isSameAs(boom);
@@ -132,71 +313,256 @@ class PipelineTest {
         IllegalStateException down = new IllegalStateException("down");
         List<TestTask<Order>> tasks = List.of(task(1, "a", 0), task(2, "a", 1), task(3, "b", 1));
 
-        Map<Long, Decision> lookup = run(start -> start
-            .check((_, o) -> o.cents() > 0 ? Decision.success() : Decision.filtered("empty"))
-            .<String, String, Priced>fetchAll(Order::customer, _ -> {
+        Map<Long, Decision> lookup = run(steps -> steps
+            .withEach("validate", (t, _) -> t.payload().cents() > 0 ? Decision.success() : Decision.filtered("empty"))
+            .prefetch("lookup", (_, _) -> {
                 throw down;
-            }, Priced::new, Decision.filtered("missing"))
-            .finish((_, _) -> Decision.success()), tasks);
+            })
+            .build(), tasks);
         assertThat(lookup.get(1L)).isEqualTo(Decision.filtered("empty"));
         assertThat(retryCause(lookup.get(2L))).isSameAs(down);
         assertThat(retryCause(lookup.get(3L))).isSameAs(down);
 
-        Map<Long, Decision> shortResult = run(start -> start
-            .batch(_ -> List.of("only one"))
-            .finish((_, _) -> Decision.success()), tasks);
-        assertThat(shortResult.values()).allSatisfy(d ->
-            assertThat(retryCause(d)).hasMessageContaining("1 results for 3 tasks"));
+        Map<Long, Decision> nullMap = run(steps -> steps
+            .with("broken", (_, _) -> null)
+            .build(), tasks);
+        assertThat(nullMap.values()).allSatisfy(d ->
+            assertThat(retryCause(d)).hasMessageContaining("Pipeline step 'broken' returned null"));
+
+        Map<Long, Decision> nullEntry = run(steps -> steps
+            .with("partial-null", (batch, _) -> {
+                Map<Long, Decision> out = new HashMap<>();
+                out.put(batch.getFirst().id(), Decision.filtered("bad"));
+                out.put(batch.get(1).id(), null);
+                return out;
+            })
+            .build(), tasks);
+        // Validation rejects the bad map before mutating any slot
+        assertThat(nullEntry.values()).allSatisfy(d ->
+            assertThat(retryCause(d)).hasMessageContaining("Pipeline step 'partial-null' returned null for task 2"));
     }
 
     @Test
-    void batchAndLookupAreNotCalledWhenNoTaskIsLeft() {
+    void batchStepsAreNotCalledWhenNoTaskIsLeft() {
         AtomicBoolean called = new AtomicBoolean();
-        Map<Long, Decision> decisions = run(start -> start
-            .check((_, _) -> Decision.filtered("no"))
-            .<String, String, Priced>fetchAll(Order::customer, _ -> {
+        Map<Long, Decision> decisions = run(steps -> steps
+            .withEach("filter", (_, _) -> Decision.filtered("no"))
+            .prefetch("prefetch", (_, _) -> called.set(true))
+            .with("batch", (_, _) -> {
                 called.set(true);
                 return Map.of();
-            }, Priced::new, Decision.filtered("missing"))
-            .batch(items -> {
-                called.set(true);
-                return items;
             })
-            .finish((_, _) -> Decision.success()), List.of(task(1, "a", 1)));
+            .build(), List.of(task(1, "a", 1)));
         assertThat(decisions).containsExactly(Map.entry(1L, Decision.filtered("no")));
         assertThat(called).isFalse();
     }
 
     @Test
-    void parallelRunsBothCallsAtOnceInsideTheTasksScope() {
+    void parallelRunsBranchesConcurrentlyInsideStepScopesMergesDecisionsAndAttributesWinningStep() {
         CountDownLatch both = new CountDownLatch(2);
         List<Long> scoped = new CopyOnWriteArrayList<>();
-        Stage.Step<Order, Order, Boolean> call = (_, _) -> {
-            scoped.add(TopicScope.requireCurrent().id());
-            both.countDown();
-            return both.await(10, TimeUnit.SECONDS);
-        };
-        Map<Long, Decision> decisions = run(start -> start
-            .parallel(call, call, (_, a, b) -> a && b)
-            .finish((_, ok) -> ok ? Decision.success() : Decision.filtered("not parallel")),
-            List.of(task(7, "a", 1)));
-        assertThat(decisions).containsExactly(Map.entry(7L, Decision.success()));
+        List<String> joined = new CopyOnWriteArrayList<>();
+        var addressKey = Pipeline.Context.Key.of("address", String.class);
+        var statusKey = Pipeline.Context.Key.of("status", String.class);
+
+        Pipeline<Order> concurrent = Pipeline.<Order>builder()
+            .parallel(
+                b -> b.doEach("check-status", (task, ctx) -> {
+                    scoped.add(TopicScope.requireCurrent().id());
+                    both.countDown();
+                    assertThat(both.await(10, TimeUnit.SECONDS)).isTrue();
+                    ctx.register(task, statusKey, "active");
+                }),
+                b -> b
+                    .prefetch("load-address", (tasks, ctx) -> {
+                        both.countDown();
+                        assertThat(both.await(10, TimeUnit.SECONDS)).isTrue();
+                        for (Task<Order> t : tasks) {
+                            ctx.register(t, addressKey, "oslo-" + t.id());
+                        }
+                    })
+                    .withEach("validate-address", (task, ctx) -> {
+                        scoped.add(TopicScope.requireCurrent().id());
+                        return ctx.require(task, addressKey).startsWith("oslo-")
+                            ? Decision.success()
+                            : Decision.filtered("bad address");
+                    }))
+            .doEach("join", (task, ctx) ->
+                joined.add(task.id() + ":" + ctx.require(task, statusKey) + ":" + ctx.require(task, addressKey)))
+            .build();
+
+        assertThat(concurrent.stepNames()).containsExactly(
+            "check-status", "load-address", "validate-address", "join");
+        assertThat(concurrent.handle(List.of(task(7, "a", 1)))).containsExactly(Map.entry(7L, Decision.success()));
         assertThat(scoped).containsExactly(7L, 7L);
+        assertThat(joined).containsExactly("7:active:oslo-7");
+
+        // Merging decisions across 3 branches + nested parallel: winning severity sets outcomeStep,
+        // and a failure in one branch does not abort sibling branches.
+        AtomicBoolean siblingCompleted = new AtomicBoolean();
+        TestTask<Order> tMerged = task(8, "a", 1);
+        TestTask<Order> tRetryWins = task(9, "boom", 1);
+        Pipeline<Order> merging = Pipeline.<Order>builder()
+            .parallel(List.of(
+                b -> b.withEach("ok-branch", (task, _) -> {
+                    if (task.id() == 9) {
+                        siblingCompleted.set(true);
+                    }
+                    return Decision.success();
+                }),
+                b -> b.withEach("filter-branch", (_, _) -> Decision.filtered("skip")),
+                b -> b.parallel(
+                    nb -> nb.withEach("later-branch", (_, _) -> Decision.later(Duration.ofSeconds(5))),
+                    nb -> nb.withEach("retry-branch", (task, _) -> {
+                        if ("boom".equals(task.payload().customer())) {
+                            throw new IllegalStateException("downstream 503");
+                        }
+                        return Decision.success();
+                    }))))
+            .build();
+
+        Map<Long, Decision> merged = merging.handle(List.of(tMerged, tRetryWins));
+        assertThat(merged.get(8L)).isEqualTo(Decision.later(Duration.ofSeconds(5)));
+        assertThat(tMerged.outcomeStep()).isEqualTo("later-branch");
+        assertThat(retryCause(merged.get(9L))).hasMessage("downstream 503");
+        assertThat(tRetryWins.outcomeStep()).isEqualTo("retry-branch");
+        assertThat(siblingCompleted).isTrue();
+    }
+
+    @Test
+    void localContextsRunApplyAndCloseInReverseOrderInStandaloneRuns() {
+        List<String> events = new ArrayList<>();
+        class Tracker implements BatchContext {
+            private final String name;
+            private final boolean overrideSecond;
+
+            Tracker(String name, boolean overrideSecond) {
+                this.name = name;
+                this.overrideSecond = overrideSecond;
+                events.add("create:" + name);
+            }
+
+            void note(long id) {
+                events.add("use:" + name + ":" + id);
+            }
+
+            @Override
+            public Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) {
+                events.add("apply:" + name);
+                return overrideSecond ? Map.of(2L, Decision.filtered("overridden")) : Map.of();
+            }
+
+            @Override
+            public void close() {
+                events.add("close:" + name);
+            }
+        }
+        interface First {}
+        interface Second {}
+        final class FirstCtx extends Tracker implements First {
+            FirstCtx() { super("first", false); }
+        }
+        final class SecondCtx extends Tracker implements Second {
+            SecondCtx() { super("second", true); }
+        }
+
+        PipelineHandler<Order> handler = steps -> steps
+            .context(First.class, (_, _) -> new FirstCtx())
+            .context(Second.class, (_, _) -> new SecondCtx())
+            .withEach("use", (task, ctx) -> {
+                ((FirstCtx) ctx.require(First.class)).note(task.id());
+                ((SecondCtx) ctx.require(Second.class)).note(task.id());
+                return Decision.success();
+            })
+            .build();
+
+        Map<Long, Decision> decisions = run(handler, List.of(task(1, "a", 1), task(2, "b", 2)));
+
+        assertThat(decisions).containsExactly(
+            Map.entry(1L, Decision.success()),
+            Map.entry(2L, Decision.filtered("overridden")));
+        assertThat(events).containsExactly(
+            "create:first", "create:second",
+            "use:first:1", "use:second:1",
+            "use:first:2", "use:second:2",
+            "apply:first", "apply:second",
+            "close:second", "close:first");
+    }
+
+    @Test
+    void forTopicBindsSpecOptionsAndSteps() {
+        PipelineHandler<Order> handler = Pipeline.forTopic(OrdersTopic.class)
+            .configure(opts -> opts
+                .ordering(Ordering.SINGULAR)
+                .batchSize(50)
+                .concurrency(2)
+                .pollInterval(Duration.ofSeconds(1)))
+            .withEach("accept", (_, _) -> Decision.success("ok"))
+            .build();
+
+        assertThat(handler.topicSpec()).isEqualTo(OrdersTopic.class);
+        TopicOptions.Builder optionsBuilder = TopicOptions.builder();
+        handler.configure(optionsBuilder);
+        TopicOptions options = optionsBuilder.build();
+        assertThat(options.ordering()).isEqualTo(Ordering.SINGULAR);
+        assertThat(options.batchSize()).isEqualTo(50);
+        assertThat(options.concurrency()).isEqualTo(2);
+        assertThat(options.pollInterval()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(Pipeline.of(handler).stepNames()).containsExactly("accept");
+        assertThat(run(handler, List.of(task(1, "a", 1)))).containsExactly(Map.entry(1L, Decision.success("ok")));
+    }
+
+    @Test
+    void builderValidatesStepsNamesAndDuplicateLocalContexts() {
+        assertThatThrownBy(() -> Pipeline.<Order>builder().build())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("at least one step");
+        assertThatThrownBy(() -> Pipeline.<Order>builder().withEach("  ", (_, _) -> Decision.success()))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("blank");
+        assertThatThrownBy(() -> Pipeline.<Order>builder().parallel(List.of(b -> b.doEach((_, _) -> {}))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("at least 2");
+        assertThatThrownBy(() -> Pipeline.<Order>builder().parallel(_ -> {}, b -> b.doEach((_, _) -> {})))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("at least one step");
+        var leakedBranch = new java.util.concurrent.atomic.AtomicReference<Pipeline.Branch<Order>>();
+        Pipeline.Builder<Order> atomicBuilder = Pipeline.<Order>builder().doEach("before", (_, _) -> {});
+        assertThatThrownBy(() -> atomicBuilder.parallel(
+            b -> {
+                leakedBranch.set(b);
+                b.doEach("partial", (_, _) -> {});
+            },
+            _ -> {}))
+            .isInstanceOf(IllegalArgumentException.class);
+        // Failed parallel call leaves the parent builder untouched and closes the leaked branch
+        assertThat(atomicBuilder.build().stepNames()).containsExactly("before");
+        assertThatThrownBy(() -> leakedBranch.get().doEach("after-close", (_, _) -> {}))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("closed");
+        assertThatThrownBy(() -> Pipeline.<Order>builder()
+            .context(Sender.class, (_, _) -> new Sender())
+            .context(Sender.class, (_, _) -> new Sender())
+            .withEach((_, _) -> Decision.success())
+            .build())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("Duplicate pipeline BatchContext binding");
     }
 
     @Test
     void aCancelledTaskLeavesBeforeItsNextStep() {
         List<Long> finished = new ArrayList<>();
         List<TestTask<Order>> tasks = List.of(task(1, "a", 1), task(2, "a", 1));
-        Map<Long, Decision> decisions = run(start -> start
-            .then((_, order) -> {
+        Map<Long, Decision> decisions = run(steps -> steps
+            .withEach("first", (_, _) -> {
                 tasks.getFirst().requestCancel();
-                return order;
+                return Decision.success();
             })
-            .finish((task, _) -> {
+            .withEach("second", (task, _) -> {
                 finished.add(task.id());
                 return Decision.success();
-            }), tasks);
+            })
+            .build(), tasks);
         assertThat(decisions.get(1L)).isEqualTo(Decision.cancelled());
         assertThat(decisions.get(2L)).isEqualTo(Decision.success());
         assertThat(finished).containsExactly(2L);
@@ -205,15 +571,18 @@ class PipelineTest {
     @Test
     void anInterruptKeepsFinishedDecisionsAndRetriesTheRest() {
         try {
-            Map<Long, Decision> decisions = run(start -> start.finish((task, _) -> {
-                if (task.id() == 2) {
-                    Thread.currentThread().interrupt();
-                    throw new UncheckedIOException(new IOException("closed by interrupt"));
-                }
-                return Decision.success();
-            }), List.of(task(1, "a", 1), task(2, "a", 1), task(3, "a", 1)));
+            Map<Long, Decision> decisions = run(steps -> steps
+                .withEach("work", (task, _) -> {
+                    if (task.id() == 2) {
+                        Thread.currentThread().interrupt();
+                        throw new UncheckedIOException(new IOException("closed by interrupt"));
+                    }
+                    return Decision.success();
+                })
+                .build(), List.of(task(1, "a", 1), task(2, "a", 1), task(3, "a", 1)));
             assertThat(decisions.get(1L)).isEqualTo(Decision.success());
-            assertThat(retryCause(decisions.get(2L))).isInstanceOf(InterruptedException.class).hasRootCauseMessage("closed by interrupt");
+            assertThat(retryCause(decisions.get(2L))).isInstanceOf(InterruptedException.class)
+                .hasRootCauseMessage("closed by interrupt");
             assertThat(retryCause(decisions.get(3L))).isInstanceOf(InterruptedException.class);
             assertThat(Thread.currentThread().isInterrupted()).isTrue();
         } finally {
@@ -251,8 +620,8 @@ class PipelineTest {
 
     static class NightlyOrdersPipelineHandler implements PipelineHandler<Order> {
         @Override
-        public Pipeline<Order> pipeline(Stage<Order, Order> start) {
-            return start.finish((_, _) -> Decision.success());
+        public Pipeline<Order> pipeline(Pipeline.Builder<Order> steps) {
+            return steps.withEach((_, _) -> Decision.success()).build();
         }
     }
 
@@ -262,5 +631,464 @@ class PipelineTest {
         assertThat(SpecResolver.resolveTopic(NightlyOrdersPipelineHandler.class).payloadType().type()).isEqualTo(Order.class);
         assertThatThrownBy(() -> SpecResolver.resolveTopicRaw(PipelineHandler.class))
             .hasMessageContaining("SPI base interface PipelineHandler");
+    }
+
+    @Test
+    void deduplicateAndDeduplicateByKeepLatestAndIgnoreNullKeys() {
+        List<TestTask<Order>> byId = List.of(
+            TestTask.of("dup", new Order("a", 1)).withId(1),
+            TestTask.of("uniq", new Order("b", 2)).withId(2),
+            TestTask.of("dup", new Order("c", 3)).withId(3));
+
+        Pipeline<Order> dedupId = Pipeline.<Order>builder().deduplicate().build();
+        assertThat(dedupId.stepNames()).containsExactly("deduplicate");
+        assertThat(dedupId.handle(new ArrayList<>(byId))).containsExactly(
+            Map.entry(1L, Decision.filtered("duplicate in batch")),
+            Map.entry(2L, Decision.success()),
+            Map.entry(3L, Decision.success()));
+        assertThat(byId.getFirst().outcomeStep()).isEqualTo("deduplicate");
+
+        // Out-of-ID-order batch (e.g. priority claim): highest task.id() still wins
+        List<TestTask<Order>> outOfOrder = List.of(
+            TestTask.of("dup", new Order("newest", 30)).withId(30),
+            TestTask.of("dup", new Order("oldest", 10)).withId(10),
+            TestTask.of("dup", new Order("middle", 20)).withId(20));
+        assertThat(dedupId.handle(new ArrayList<>(outOfOrder))).containsExactly(
+            Map.entry(30L, Decision.success()),
+            Map.entry(10L, Decision.filtered("duplicate in batch")),
+            Map.entry(20L, Decision.filtered("duplicate in batch")));
+
+        // Derived key: null keys remain distinct; duplicate non-null keys filter older tasks; per-task failure stays isolated
+        Pipeline<Order> dedupCustomer = Pipeline.<Order>builder()
+            .deduplicateBy("by-customer", (task, _) -> {
+                if ("boom".equals(task.payload().customer())) {
+                    throw new IllegalStateException("bad key");
+                }
+                return task.payload().customer().isEmpty() ? null : task.payload().customer();
+            })
+            .build();
+        List<TestTask<Order>> byCustomer = List.of(
+            task(1, "", 1),
+            task(2, "", 2),
+            task(3, "ada", 3),
+            task(4, "boom", 4),
+            task(5, "ada", 5));
+        Map<Long, Decision> res = dedupCustomer.handle(new ArrayList<>(byCustomer));
+        assertThat(res.get(1L)).isEqualTo(Decision.success());
+        assertThat(res.get(2L)).isEqualTo(Decision.success());
+        assertThat(res.get(3L)).isEqualTo(Decision.filtered("duplicate in batch"));
+        assertThat(byCustomer.get(2).outcomeStep()).isEqualTo("by-customer");
+        assertThat(retryCause(res.get(4L))).hasMessage("bad key");
+        assertThat(res.get(5L)).isEqualTo(Decision.success());
+    }
+
+    @Test
+    void skipIfSupportsUnnamedNamedAndExplicitReason() {
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .skipIf((task, _) -> task.payload().cents() < 0)
+            .skipIf("zero", (task, _) -> task.payload().cents() == 0)
+            .skipIf("known", "unknown customer", (task, _) -> "ghost".equals(task.payload().customer()))
+            .build();
+
+        assertThat(pipeline.stepNames()).containsExactly("step-1", "zero", "known");
+        Map<Long, Decision> res = pipeline.handle(List.of(
+            task(1, "ada", -1),
+            task(2, "ada", 0),
+            task(3, "ghost", 10),
+            task(4, "ada", 10)));
+        assertThat(res).containsExactly(
+            Map.entry(1L, Decision.filtered("step-1")),
+            Map.entry(2L, Decision.filtered("zero")),
+            Map.entry(3L, Decision.filtered("unknown customer")),
+            Map.entry(4L, Decision.success()));
+    }
+
+    @Test
+    void doEachContinuesWithoutReturningDecisionAndIsolatesFailures() {
+        List<String> seen = new ArrayList<>();
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .doEach((task, ctx) -> {
+                if ("boom".equals(task.payload().customer())) {
+                    throw new IllegalStateException("enrich failed");
+                }
+                ctx.register(task, Cents.class, new Cents(task.payload().cents() * 2));
+            })
+            .doEach("record", (task, ctx) -> seen.add(task.identifier() + ":" + ctx.require(task, Cents.class).value()))
+            .build();
+
+        assertThat(pipeline.stepNames()).containsExactly("step-1", "record");
+        Map<Long, Decision> res = pipeline.handle(List.of(
+            task(1, "ada", 10),
+            task(2, "boom", 20),
+            task(3, "bo", 30)));
+        assertThat(res.get(1L)).isEqualTo(Decision.success());
+        assertThat(retryCause(res.get(2L))).hasMessage("enrich failed");
+        assertThat(res.get(3L)).isEqualTo(Decision.success());
+        assertThat(seen).containsExactly("order-1:20", "order-3:60");
+    }
+
+    @Test
+    void contextRequireGivesCrossScopeHintWhenRegisteredInOtherScope() {
+        record BatchTag(String name) {}
+        record TaskTag(String name) {}
+
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .prefetch((tasks, ctx) -> {
+                ctx.register(BatchTag.class, new BatchTag("b"));
+                ctx.register(tasks.getFirst(), TaskTag.class, new TaskTag("t"));
+            })
+            .withEach((task, ctx) -> {
+                assertThatThrownBy(() -> ctx.require(TaskTag.class))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("registered per-task")
+                    .hasMessageContaining("require(task, TaskTag.class)");
+                assertThatThrownBy(() -> ctx.require(task, BatchTag.class))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("registered batch-wide")
+                    .hasMessageContaining("require(BatchTag.class)");
+                return Decision.success();
+            })
+            .build();
+
+        assertThat(pipeline.handle(List.of(task(1, "ada", 1)))).containsExactly(Map.entry(1L, Decision.success()));
+    }
+
+    @Test
+    void stepScopesOpenAroundBatchAndPerTaskStepsAndReportErrors() {
+        List<String> events = new CopyOnWriteArrayList<>();
+        Task<Order> observed = new ForwardingTask<>() {
+            private final TestTask<Order> delegate = task(1, "ada", 10);
+
+            @Override
+            protected Task<?> delegate() {
+                return delegate;
+            }
+
+            @Override
+            public VardeObserver.Scope openStepScope(String stepName) {
+                events.add("open:" + stepName);
+                return new VardeObserver.Scope() {
+                    @Override
+                    public void onError(Throwable error) {
+                        events.add("error:" + stepName + ":" + error.getMessage());
+                    }
+
+                    @Override
+                    public void close() {
+                        events.add("close:" + stepName);
+                    }
+                };
+            }
+        };
+
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .prefetch("load", (_, _) -> events.add("run:load"))
+            .doEach("enrich", (_, _) -> events.add("run:enrich"))
+            .parallel(
+                b -> b.doEach("fanout-a", (_, _) -> events.add("run:fanout-a")),
+                b -> b.doEach("fanout-b", (_, _) -> events.add("run:fanout-b")))
+            .withEach("fail", (_, _) -> {
+                throw new IllegalStateException("kaboom");
+            })
+            .build();
+
+        Map<Long, Decision> res = pipeline.handle(List.of(observed));
+        assertThat(retryCause(res.get(1L))).hasMessage("kaboom");
+        assertThat(events.subList(0, 6)).containsExactly(
+            "open:load", "run:load", "close:load",
+            "open:enrich", "run:enrich", "close:enrich");
+        assertThat(events.subList(6, 12)).containsExactlyInAnyOrder(
+            "open:fanout-a", "run:fanout-a", "close:fanout-a",
+            "open:fanout-b", "run:fanout-b", "close:fanout-b");
+        assertThat(events.subList(12, 15)).containsExactly(
+            "open:fail", "error:fail:kaboom", "close:fail");
+    }
+
+    @Test
+    void sameKeyPushAndOnCommitStageForActiveTasksOnly() throws Exception {
+        List<String> committed = new ArrayList<>();
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .skipIf("empty", (task, _) -> task.payload().cents() <= 0)
+            .doEach((task, ctx) -> ctx.register(task, Cents.class, new Cents(task.payload().cents())))
+            .onCommit("save", (_, task, ctx) -> committed.add(task.identifier() + ":" + ctx.require(task, Cents.class).value()))
+            .sameKey(NotifyTopic.class)
+            .sameKey(ReceiptsTopic.class, (task, ctx) ->
+                ctx.require(task, Cents.class).value() >= 100 ? "big:" + task.payload().customer() : null)
+            .push("custom-push", (task, _) ->
+                "ada".equals(task.payload().customer())
+                    ? TaskDraft.builder(ReceiptsTopic.class, "vip-" + task.identifier()).payload("vip").build()
+                    : null)
+            .build();
+
+        assertThat(pipeline.stepNames()).containsExactly(
+            "empty", "step-2", "save", "push:notify", "push:receipts", "custom-push");
+
+        TestTask<Order> t1 = task(1, "ada", 150);
+        TestTask<Order> t2 = task(2, "bo", 50);
+        TestTask<Order> t3 = task(3, "ada", 0);
+        Map<Long, Decision> res = pipeline.handle(List.of(t1, t2, t3));
+
+        assertThat(res).containsExactly(
+            Map.entry(1L, Decision.success()),
+            Map.entry(2L, Decision.success()),
+            Map.entry(3L, Decision.filtered("empty")));
+
+        assertThat(t1.stagedPushes(NotifyTopic.class)).extracting(TaskDraft::identifier).containsExactly("order-1");
+        assertThat(t1.stagedPushes(ReceiptsTopic.class))
+            .extracting(TaskDraft::identifier, TaskDraft::payload)
+            .containsExactly(
+                org.assertj.core.groups.Tuple.tuple("order-1", "big:ada"),
+                org.assertj.core.groups.Tuple.tuple("vip-order-1", "vip"));
+        assertThat(t2.stagedPushes(NotifyTopic.class)).extracting(TaskDraft::identifier).containsExactly("order-2");
+        assertThat(t2.stagedPushes(ReceiptsTopic.class)).isEmpty();
+        assertThat(t3.stagedPushes()).isEmpty();
+        assertThat(t3.commitHooks()).isEmpty();
+
+        t1.commitHooks().getFirst().onCommit(null);
+        t2.commitHooks().getFirst().onCommit(null);
+        assertThat(committed).containsExactly("order-1:150", "order-2:50");
+    }
+
+    @Test
+    void forTopicBuildersAndTopicHandlersBindSpecsAndOptions() throws Exception {
+        TopicHandler<Order> single = TopicHandler.forTopic(OrdersTopic.class)
+            .configure(opts -> opts.concurrency(6).batchSize(25))
+            .handle(task -> Decision.success(task.payload().customer()));
+        KeyTopicHandler key = KeyTopicHandler.forTopic(NotifyTopic.class)
+            .configure(opts -> opts.ordering(Ordering.SINGULAR))
+            .handle(id -> Decision.success("key:" + id));
+        BatchTopicHandler<String> batch = BatchTopicHandler.forTopic(ReceiptsTopic.class)
+            .configure(opts -> opts.batchSize(40))
+            .handle(tasks -> Map.of(tasks.getFirst().id(), Decision.success("batch")));
+
+        assertThat(single.topicSpec()).isEqualTo(OrdersTopic.class);
+        assertThat(key.topicSpec()).isEqualTo(NotifyTopic.class);
+        assertThat(batch.topicSpec()).isEqualTo(ReceiptsTopic.class);
+
+        TopicOptions.Builder singleOpts = TopicOptions.builder();
+        single.configure(singleOpts);
+        assertThat(singleOpts.build().concurrency()).isEqualTo(6);
+        assertThat(singleOpts.build().batchSize()).isEqualTo(25);
+
+        TopicOptions.Builder keyOpts = TopicOptions.builder();
+        key.configure(keyOpts);
+        assertThat(keyOpts.build().ordering()).isEqualTo(Ordering.SINGULAR);
+
+        TopicOptions.Builder batchOpts = TopicOptions.builder();
+        batch.configure(batchOpts);
+        assertThat(batchOpts.build().batchSize()).isEqualTo(40);
+
+        assertThat(single.handle(task(1, "ada", 1))).isEqualTo(Decision.success("ada"));
+        assertThat(key.handle("k-1")).isEqualTo(Decision.success("key:k-1"));
+        assertThat(batch.handle(List.of(TestTask.of("r-1", "x").withId(9)))).containsEntry(9L, Decision.success("batch"));
+
+        TopicHandlers group = TopicHandlers.of(single, key, batch);
+        assertThat(group.size()).isEqualTo(3);
+        assertThat(group.asList()).containsExactly(single, key, batch);
+        assertThatThrownBy(() -> TopicHandlers.of(single, null)).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void contextQualifiersAndKeysShareSlotsAndGiveCrossScopeHints() {
+        var payerKey = Pipeline.Context.Key.of("payer", String.class);
+        var recipientKey = Pipeline.Context.Key.of("recipient", String.class);
+        var batchTagKey = Pipeline.Context.Key.of("source", String.class);
+
+        assertThat(payerKey).isEqualTo(Pipeline.Context.Key.of("payer", String.class));
+        assertThat(payerKey.hashCode()).isEqualTo(Pipeline.Context.Key.of("payer", String.class).hashCode());
+        assertThat(payerKey).isNotEqualTo(recipientKey);
+        assertThatThrownBy(() -> Pipeline.Context.Key.of("  ", String.class))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        List<String> observed = new ArrayList<>();
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .prefetch((tasks, ctx) -> {
+                ctx.register(String.class, "unqualified");
+                ctx.register(batchTagKey, "batch-src");
+                ctx.register(String.class, "env", "prod");
+                assertThatThrownBy(() -> ctx.register(String.class, "source", "dup"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("qualifier 'source'");
+                assertThatThrownBy(() -> ctx.register(String.class, " ", "blank"))
+                    .isInstanceOf(IllegalArgumentException.class);
+                for (Task<Order> t : tasks) {
+                    ctx.register(t, payerKey, "payer-" + t.payload().customer());
+                    ctx.register(t, String.class, "recipient", "rcpt-" + t.payload().cents());
+                    assertThatThrownBy(() -> ctx.register(t, String.class, "payer", "dup"))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("qualifier 'payer'");
+                }
+            })
+            .withEach((task, ctx) -> {
+                // String qualifier and Context.Key read the same slot
+                assertThat(ctx.require(String.class)).isEqualTo("unqualified");
+                assertThat(ctx.require(String.class, "source")).isEqualTo("batch-src");
+                assertThat(ctx.require(Pipeline.Context.Key.of("env", String.class))).isEqualTo("prod");
+                assertThat(ctx.probe(String.class, "missing")).isEmpty();
+                assertThat(ctx.probe(task, Pipeline.Context.Key.of("missing", String.class))).isEmpty();
+
+                String payer = ctx.require(task, String.class, "payer");
+                String recipient = ctx.require(task, recipientKey);
+                observed.add(payer + "->" + recipient);
+
+                // Cross-scope hints include the qualifier
+                assertThatThrownBy(() -> ctx.require(payerKey))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("registered per-task")
+                    .hasMessageContaining("require(task, String.class, \"payer\")");
+                assertThatThrownBy(() -> ctx.require(task, batchTagKey))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("registered batch-wide")
+                    .hasMessageContaining("require(String.class, \"source\")");
+                return Decision.success();
+            })
+            .build();
+
+        assertThat(pipeline.handle(List.of(task(1, "ada", 10), task(2, "bo", 20))))
+            .containsExactly(Map.entry(1L, Decision.success()), Map.entry(2L, Decision.success()));
+        assertThat(observed).containsExactly("payer-ada->rcpt-10", "payer-bo->rcpt-20");
+    }
+
+    @Test
+    void stepAttributionRecordsDecidingStepForDecisionsAndFailures() {
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .skipIf("empty-check", (task, _) -> task.payload().cents() == 0)
+            .withEach("wait-dep", (task, _) ->
+                "hold".equals(task.payload().customer())
+                    ? Decision.suspend("waiting")
+                    : Decision.success())
+            .withEach("explode-each", (task, _) -> {
+                if ("boom".equals(task.payload().customer())) {
+                    throw new IllegalStateException("bad customer");
+                }
+                return Decision.success();
+            })
+            .prefetch("bulk-load", (tasks, _) -> {
+                if (tasks.stream().anyMatch(t -> "bulk-boom".equals(t.payload().customer()))) {
+                    throw new IllegalStateException("bulk failed");
+                }
+            })
+            .build();
+
+        TestTask<Order> tFiltered = task(1, "ada", 0);
+        TestTask<Order> tSuspended = task(2, "hold", 10);
+        TestTask<Order> tEachFail = task(3, "boom", 10);
+        TestTask<Order> tOk = task(4, "ada", 10);
+        pipeline.handle(List.of(tFiltered, tSuspended, tEachFail, tOk));
+
+        assertThat(tFiltered.outcomeStep()).isEqualTo("empty-check");
+        assertThat(tSuspended.outcomeStep()).isEqualTo("wait-dep");
+        assertThat(tEachFail.outcomeStep()).isEqualTo("explode-each");
+        assertThat(tOk.outcomeStep()).isNull();
+
+        TestTask<Order> tPreFiltered = task(5, "ada", 0);
+        TestTask<Order> tBulkFail = task(6, "bulk-boom", 10);
+        pipeline.handle(List.of(tPreFiltered, tBulkFail));
+        assertThat(tPreFiltered.outcomeStep()).isEqualTo("empty-check");
+        assertThat(tBulkFail.outcomeStep()).isEqualTo("bulk-load");
+    }
+
+    @Test
+    void onCommitBatchRegistersLocalContextOnlyWhenUsed() {
+        Pipeline<Order> plain = Pipeline.<Order>builder()
+            .doEach((_, _) -> {})
+            .build();
+        assertThat(plain.localContexts()).isEmpty();
+
+        Pipeline<Order> withBatchCommit = Pipeline.<Order>builder()
+            .onCommitBatch("write-all", (_, _, _) -> {})
+            .build();
+        assertThat(withBatchCommit.localContexts()).hasSize(1);
+        assertThat(withBatchCommit.stepNames()).containsExactly("write-all");
+    }
+
+    @Test
+    void withEachConcurrentAndDoEachConcurrentBoundInFlightAndIsolateFailures() {
+        var inFlight = new AtomicInteger();
+        var peakInFlight = new AtomicInteger();
+        var twoEntered = new CountDownLatch(2);
+        var fetchedKey = Pipeline.Context.Key.of("fetched", String.class);
+
+        assertThatThrownBy(() -> Pipeline.<Order>builder().stepConcurrency(0))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Pipeline.<Order>builder().withEachConcurrent("bad", 0, (_, _) -> Decision.success()))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .stepConcurrency(2)
+            .withEachConcurrent("fetch", (task, ctx) -> {
+                int cur = inFlight.incrementAndGet();
+                peakInFlight.accumulateAndGet(cur, Math::max);
+                try {
+                    twoEntered.countDown();
+                    assertThat(twoEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                    if ("skip".equals(task.payload().customer())) {
+                        return Decision.filtered("skipped");
+                    }
+                    if ("boom".equals(task.payload().customer())) {
+                        throw new IllegalStateException("http 503");
+                    }
+                    ctx.register(task, fetchedKey, "ok:" + task.payload().customer());
+                    return Decision.success();
+                } finally {
+                    inFlight.decrementAndGet();
+                }
+            })
+            .doEachConcurrent("post", 3, (task, ctx) ->
+                ctx.register(task, String.class, "result", ctx.require(task, fetchedKey) + "!"))
+            .withEach("verify", (task, ctx) ->
+                Decision.success(ctx.require(task, String.class, "result")))
+            .build();
+
+        List<TestTask<Order>> batch = List.of(
+            task(1, "ada", 10),
+            task(2, "bo", 20),
+            task(3, "skip", 30),
+            task(4, "boom", 40),
+            task(5, "cy", 50),
+            task(6, "di", 60));
+
+        Map<Long, Decision> res = pipeline.handle(List.copyOf(batch));
+
+        assertThat(peakInFlight.get()).isEqualTo(2);
+        assertThat(res.get(1L)).isEqualTo(Decision.success("ok:ada!"));
+        assertThat(res.get(2L)).isEqualTo(Decision.success("ok:bo!"));
+        assertThat(res.get(3L)).isEqualTo(Decision.filtered("skipped"));
+        assertThat(retryCause(res.get(4L))).hasMessage("http 503");
+        assertThat(res.get(5L)).isEqualTo(Decision.success("ok:cy!"));
+        assertThat(res.get(6L)).isEqualTo(Decision.success("ok:di!"));
+
+        assertThat(batch.get(2).outcomeStep()).isEqualTo("fetch");
+        assertThat(batch.get(3).outcomeStep()).isEqualTo("fetch");
+        assertThat(batch.get(0).outcomeStep()).isNull();
+    }
+
+    @Test
+    void withEachConcurrentInterruptsWorkersWhenBatchThreadIsInterrupted() throws Exception {
+        var bothRunning = new CountDownLatch(2);
+        var never = new CountDownLatch(1);
+        Pipeline<Order> pipeline = Pipeline.<Order>builder()
+            .withEachConcurrent("slow-api", 2, (_, _) -> {
+                bothRunning.countDown();
+                never.await();
+                return Decision.success();
+            })
+            .build();
+
+        TestTask<Order> t1 = task(1, "ada", 10);
+        TestTask<Order> t2 = task(2, "bo", 20);
+        var resultRef = new java.util.concurrent.atomic.AtomicReference<Map<Long, Decision>>();
+        Thread runner = new Thread(() -> resultRef.set(pipeline.handle(List.of(t1, t2))));
+        runner.start();
+        assertThat(bothRunning.await(5, TimeUnit.SECONDS)).isTrue();
+        runner.interrupt();
+        runner.join(5_000);
+
+        assertThat(runner.isAlive()).isFalse();
+        Map<Long, Decision> res = resultRef.get();
+        assertThat(retryCause(res.get(1L))).isInstanceOf(InterruptedException.class);
+        assertThat(retryCause(res.get(2L))).isInstanceOf(InterruptedException.class);
+        assertThat(t1.outcomeStep()).isEqualTo("slow-api");
+        assertThat(t2.outcomeStep()).isEqualTo("slow-api");
     }
 }

@@ -2,51 +2,129 @@
 
 ## Pipelines
 
-Use a `PipelineHandler<T>` when a handler is a few steps and some should run once for the whole batch. Each step gets what
-the one before it returned, so the compiler checks the chain:
+Use a `PipelineHandler<T>` when a handler runs a sequence of steps and some steps should run once for the whole claimed
+batch. Every step receives a per-batch `Pipeline.Context` to pass values to later steps (`register`, `require`, `probe`)
+and read registered [`BatchContext`](#batch-contexts) helpers.
+
+You can declare a pipeline inline as a `@Bean` for a `TopicSpec<T>` interface with `Pipeline.forTopic(...)`:
+
+```java
+@VardeName("orders")
+public interface OrdersTopic extends TopicSpec<Order> {}
+
+record Customers(Map<String, Customer> byId) {}
+record RiskScore(int points) {}
+
+@Bean
+PipelineHandler<Order> ordersPipeline(CustomerClient customers, RiskScorer scorer) {
+    return Pipeline.forTopic(OrdersTopic.class)
+        .configure(opts -> opts.batchSize(100).pollInterval(Duration.ofSeconds(1)))
+        .skipIf("empty order", (task, _) -> task.payload().cents() <= 0)
+        .prefetch("customers", (tasks, ctx) -> {
+            Set<String> ids = tasks.stream().map(t -> t.payload().customerId()).collect(toSet());
+            ctx.register(Customers.class, new Customers(customers.findAll(ids)));
+        })
+        .with("require-customer", (tasks, ctx) -> {
+            Customers loaded = ctx.require(Customers.class);
+            Map<Long, Decision> decisions = new HashMap<>();
+            for (Task<Order> task : tasks) {
+                if (!loaded.byId().containsKey(task.payload().customerId())) {
+                    decisions.put(task.id(), Decision.filtered("no customer"));
+                }
+            }
+            return decisions;
+        })
+        .doEach("score", (task, ctx) ->
+            ctx.register(task, RiskScore.class, scorer.score(task.payload())))
+        .sendAtEnd(AuditSender.class, (task, ctx) ->
+            new AuditEvent(task.idempotencyKey(), ctx.require(task, RiskScore.class)))
+        .onCommit("persist", (conn, task, ctx) -> {
+            Customer c = ctx.require(Customers.class).byId().get(task.payload().customerId());
+            save(conn, task.payload(), c);
+        })
+        .build();
+}
+```
+
+Or implement `PipelineHandler<T>` directly on a `@Component` class when you do not need a separate `TopicSpec`
+interface. Step names are optional on every step method:
 
 ```java
 @Component
 public class OrdersHandler implements PipelineHandler<Order> {
-    record WithCustomer(Order order, Customer customer) {}
-    record Scored(Order order, Customer customer, Score score) {}
-
-    // constructor, configure(...) and @VardeName work as in any handler
+    @Override
+    public void configure(TopicOptions.Builder options) {
+        options.batchSize(100);
+    }
 
     @Override
-    public Pipeline<Order> pipeline(Stage<Order, Order> start) {
-        return start
-            .check((task, order) -> order.cents() > 0 ? Decision.success() : Decision.filtered("empty order"))
-            .fetchAll(Order::customerId, customers::findAll,               // one lookup per batch
-                WithCustomer::new, Decision.filtered("no customer"))
-            .then((task, x) -> new Scored(x.order(), x.customer(), scorer.score(x.order())))
-            .sendAtEnd(AuditSender.class, (task, x) -> new AuditEvent(task.idempotencyKey(), x.score()))
-            .finish((task, x) -> {
-                task.onCommit(conn -> save(conn, x));
+    public Pipeline<Order> pipeline(Pipeline.Builder<Order> steps) {
+        return steps
+            .withEach((task, _) -> task.payload().cents() > 0
+                ? Decision.success() : Decision.filtered("empty order"))
+            .withEach((task, _) -> {
+                task.onCommit(conn -> save(conn, task.payload()));
                 return Decision.success();
-            });
+            })
+            .build();
     }
 }
 ```
 
-| Step | What it does |
+| Builder method | What it does |
 |---|---|
-| `check` | Continues on `Decision.success()`; any other decision is final for that task |
-| `then` | Turns the current value into the next one |
-| `fetchAll` | Loads by key with one call for the batch; tasks whose key is missing get the decision you give |
-| `parallel` | Makes two calls for a task at the same time and combines the results |
-| `batch` | Makes one call for all tasks still active and returns one result per task, in order |
-| `sendAtEnd` | Hands a message to a [`BatchSender`](#sending-once-per-batch), sent once the batch is decided |
-| `finish` | Returns the final decision |
+| `withEach([name,] (task, ctx) -> decision)` | Runs once per active task. Continues on `Decision.success()`; any other decision stops that task |
+| `doEach([name,] (task, ctx) -> ...)` | Runs once per active task without returning a decision (always continues unless it throws) |
+| `withEachConcurrent([name,] [maxConcurrency,] (task, ctx) -> decision)` | Runs active tasks concurrently on virtual threads, capped at `maxConcurrency` per batch (defaults to `stepConcurrency`, `16`) |
+| `doEachConcurrent([name,] [maxConcurrency,] (task, ctx) -> ...)` | Concurrent void variant of `doEach`, capped at `maxConcurrency` per batch (defaults to `stepConcurrency`, `16`) |
+| `stepConcurrency(maxConcurrency)` | Sets the default per-batch cap for `withEachConcurrent` and `doEachConcurrent` steps in this pipeline (default `16`) |
+| `with([name,] (tasks, ctx) -> decisions)` | Runs once for all active tasks. Tasks absent from the map or mapped to `Decision.success()` continue |
+| `prefetch([name,] (tasks, ctx) -> ...)` | Runs once for all active tasks without changing decisions, typically to register batch data on `ctx` |
+| `deduplicate([name])` / `deduplicateBy([name,] (task, ctx) -> key)` | Keeps the latest active task (highest `task.id()`) for each non-null key and marks older duplicates in the batch filtered |
+| `skipIf([name, [reason,]] (task, ctx) -> skip)` | Marks active tasks where the predicate returns `true` as `Decision.filtered(reason)`; tasks returning `false` continue |
+| `parallel(branch -> ..., branch -> ...)` | Runs two or more branches concurrently on virtual threads over the active batch. Each branch has its own sequential steps; per-task decisions merge with `Decision.merge` at the join |
+| `onCommit([name,] (conn, task, ctx) -> ...)` | Registers a `Task.onCommit` hook for each active task, executed on Varde's completion transaction when the task succeeds |
+| `onCommitBatch([name,] (conn, tasks, ctx) -> ...)` | Runs once on Varde's completion transaction with every active task committing as `Decision.success()` (falls back to single-task lists if a batch commit fails) |
+| `sameKey([name,] Topic.class [, (task, ctx) -> payload])` | Stages a downstream push reusing each active task's identifier (returning `null` skips pushing) |
+| `push([name,] (task, ctx) -> draft)` | Stages a custom `TaskDraft` for each active task (returning `null` skips pushing) |
+| `sendAtEnd([name,] Sender.class, (task, ctx) -> msg)` | Hands a message to a [`BatchSender`](#sending-once-per-batch), sent once the batch is decided |
+| `context(Type.class, factory)` / `context(reg)` | Registers a pipeline-local `BatchContext` created once per claimed batch for this topic |
+| `requireContext(Type.class)` | Verifies at `Varde.start()` that an engine-level or pipeline-local registration provides `Type` |
+| `apply(builder -> ...)` | Runs a reusable helper that can register contexts and add steps in one call |
 
-- **Failures stay small.** An exception in a per-task step retries that task only. One in `fetchAll` or `batch` retries
-  the tasks still active.
-- **`concurrency` counts batches.** Per-task steps run one task at a time within a batch, so raise `concurrency` or use
-  `batch` when a step waits on a slow service.
-- **Steps are not durable.** A retry starts from the first one. Use a [workflow](workflows.md) when finished steps must
+`Pipeline.Context` methods:
+
+- `register(Type.class, value)`, `require(Type.class)`, `probe(Type.class)` for batch-wide values. `require` and `probe`
+  also resolve any registered `BatchContext`.
+- `register(task, Type.class, value)`, `require(task, Type.class)`, `probe(task, Type.class)` for per-task values.
+- When a pipeline stores multiple values of the same Java type, qualify them with a `String` qualifier
+  (`register(task, Part.class, "payer", p)` / `require(task, Part.class, "payer")`) or a reusable
+  `Pipeline.Context.Key<C>` (`var PAYER = Pipeline.Context.Key.of("payer", Part.class); ctx.register(task, PAYER, p)`).
+  A `Key` of `(name, type)` and the `(type, name)` overloads address the same slot.
+- Safe for concurrent calls from `parallel(...)`, `withEachConcurrent(...)`, and `doEachConcurrent(...)` steps.
+
+- **Step names power observability and failure diagnostics.** Every step opens
+  `VardeObserver.openStepScope(topic, stepName)`. With `varde-micrometer`, that sets MDC `varde.step`, times
+  `varde.pipeline.step.duration`, and opens a `varde.step` Micrometer Observation span. Non-success outcomes
+  (`TaskEvent.Retried`, `DeadLettered`, `Filtered`, `Suspended`, `Later`) carry the deciding `step()`, and persisted
+  retry and dead-letter errors are prefixed with `[step:<name>] `.
+- **Failures stay small.** An exception in a per-task step (`withEach`, `doEach`, `withEachConcurrent`,
+  `doEachConcurrent`, `deduplicateBy`, `skipIf`, `onCommit`, `sameKey`, `push`, `sendAtEnd`) retries that
+  task only. One in `with` or `prefetch` retries every task still active. Inside `parallel`, each branch follows
+  the same rules without aborting sibling branches, and per-task decisions merge with `Decision.merge` at the join
+  (recording the winning branch step on outcomes and errors).
+- **Concurrent steps and thread safety.** `Pipeline.Context` and `BatchSender` are thread-safe. If a
+  `withEachConcurrent`, `doEachConcurrent`, or `parallel` step calls a custom `BatchContext`, that `BatchContext` must
+  be thread-safe. Tasks in the same batch with identical identifiers can also run at the same time in a concurrent step,
+  so add `deduplicate()` beforehand when same-key work must not overlap.
+- **`concurrency` counts batches.** Sequential per-task steps run one task at a time within a batch, so raise
+  `concurrency`, use `with` / `prefetch`, or use `withEachConcurrent` / `doEachConcurrent` when a step waits on a slow
+  service.
+- **Steps are not durable.** A retry starts from the first step. Use a [workflow](workflows.md) when finished steps must
   not run again.
 - **Testing needs no database.**
-  `Pipeline.of(new OrdersHandler(...)).handle(List.of(TestTask.of("order-1", order)))` runs the steps.
+  `Pipeline.of(handler).handle(List.of(TestTask.of("order-1", order)))` runs the steps, including pipeline-local
+  `context(...)` lifecycles.
 
 ## Batch contexts
 
@@ -67,7 +145,7 @@ public final class AuditSender extends BatchSender<AuditEvent> {
     protected void send(List<AuditEvent> events) { client.sendAll(events); }
 }
 
-// On the builder, or as a Spring bean
+// On the builder, as a Spring bean, or via .context(...) on a pipeline
 builder.batchContext(BatchContextRegistration.of(AuditSender.class, (topic, tasks) -> new AuditSender(client)));
 
 // In a handler; a pipeline uses sendAtEnd
@@ -87,3 +165,7 @@ Implement `BatchContext` directly:
   is nothing to write, which keeps the cheaper single-statement commit.
 - `BatchContextRegistration.builder(name, factory).bind(...).topics(...)` limits it to some topics or exposes it under
   several types.
+- **Make custom contexts thread-safe.** Multiple virtual threads in the same batch can call a `BatchContext` at once
+  (for `TopicHandler` batches with `batchSize > 1`, and for `Pipeline` steps using `withEachConcurrent`,
+  `doEachConcurrent`, or `parallel`). Back mutable state with concurrent collections such as `ConcurrentHashMap`.
+

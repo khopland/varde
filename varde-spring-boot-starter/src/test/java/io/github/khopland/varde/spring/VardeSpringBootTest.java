@@ -10,16 +10,20 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContext;
 import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.KeyTopicHandler;
+import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
-import io.github.khopland.varde.Stage;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicHandlers;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
@@ -88,17 +92,26 @@ class VardeSpringBootTest {
     }
 
     static final List<String> PIPELINED = new CopyOnWriteArrayList<>();
+    static final List<String> ALERTS = new CopyOnWriteArrayList<>();
+    static final List<String> GROUPED_SINGLE = new CopyOnWriteArrayList<>();
+    static final List<String> GROUPED_KEY = new CopyOnWriteArrayList<>();
+    static final List<String> GROUPED_BATCH = new CopyOnWriteArrayList<>();
+
+    interface AlertsTopic extends TopicSpec<String> {}
+    interface GroupedSingleTopic extends TopicSpec<String> {}
+    interface GroupedKeyTopic extends KeyTopicSpec {}
+    interface GroupedBatchTopic extends TopicSpec<String> {}
 
     @Component
     static class RemindersHandler implements PipelineHandler<String> {
         @Override
-        public Pipeline<String> pipeline(Stage<String, String> start) {
-            return start
-                .then((_, text) -> text + "!")
-                .finish((_, text) -> {
-                    PIPELINED.add(text);
+        public Pipeline<String> pipeline(Pipeline.Builder<String> steps) {
+            return steps
+                .withEach("record", (task, _) -> {
+                    PIPELINED.add(task.payload() + "!");
                     return Decision.success();
-                });
+                })
+                .build();
         }
     }
 
@@ -177,11 +190,25 @@ class VardeSpringBootTest {
     @Test
     void pipelineHandlerBeansAreDiscovered() throws Exception {
         varde.push(RemindersHandler.class, "r-1", "hello");
+        varde.push(AlertsTopic.class, "a-1", "ping");
+        varde.push(GroupedSingleTopic.class, "gs-1", "one");
+        varde.push(GroupedKeyTopic.class, "gk-1");
+        varde.push(GroupedBatchTopic.class, "gb-1", "batch-one");
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline && PIPELINED.isEmpty()) {
+        while (System.nanoTime() < deadline && (PIPELINED.isEmpty() || ALERTS.isEmpty()
+            || GROUPED_SINGLE.isEmpty() || GROUPED_KEY.isEmpty() || GROUPED_BATCH.isEmpty()
+            || meterRegistry.find("varde.pipeline.step.duration")
+                .tag("topic", "reminders").tag("step", "record").tag("outcome", "ok").timer() == null)) {
             Thread.sleep(20);
         }
         assertThat(PIPELINED).containsExactly("hello!");
+        assertThat(ALERTS).containsExactly("ping!");
+        assertThat(GROUPED_SINGLE).containsExactly("one");
+        assertThat(GROUPED_KEY).containsExactly("gk-1");
+        assertThat(GROUPED_BATCH).containsExactly("batch-one");
+        assertThat(meterRegistry.get("varde.pipeline.step.duration")
+            .tag("topic", "reminders").tag("step", "record").tag("outcome", "ok").timer().count())
+            .isGreaterThanOrEqualTo(1L);
     }
 
     @Test
@@ -365,6 +392,41 @@ class VardeSpringBootTest {
         @Bean
         CustomCodecHandler customCodecHandler() {
             return new CustomCodecHandler();
+        }
+
+        @Bean
+        PipelineHandler<String> alertsPipeline() {
+            return Pipeline.forTopic(AlertsTopic.class)
+                .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
+                .doEach((task, _) -> ALERTS.add(task.payload() + "!"))
+                .build();
+        }
+
+        @Bean
+        TopicHandlers groupedHandlers() {
+            return TopicHandlers.of(
+                TopicHandler.forTopic(GroupedSingleTopic.class)
+                    .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
+                    .handle(task -> {
+                        GROUPED_SINGLE.add(task.payload());
+                        return Decision.success();
+                    }),
+                KeyTopicHandler.forTopic(GroupedKeyTopic.class)
+                    .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
+                    .handle(id -> {
+                        GROUPED_KEY.add(id);
+                        return Decision.success();
+                    }),
+                BatchTopicHandler.forTopic(GroupedBatchTopic.class)
+                    .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
+                    .handle(batch -> {
+                        var out = new java.util.LinkedHashMap<Long, Decision>();
+                        for (Task<String> t : batch) {
+                            GROUPED_BATCH.add(t.payload());
+                            out.put(t.id(), Decision.success());
+                        }
+                        return out;
+                    }));
         }
     }
 

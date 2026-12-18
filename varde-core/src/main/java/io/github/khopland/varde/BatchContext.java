@@ -28,9 +28,12 @@ import org.jspecify.annotations.Nullable;
  * <p>A batch with a context is committed as a whole, so its slowest task holds back the others and the next claim.
  * Use a small {@code batchSize} when a topic needs a context and its tasks vary a lot in duration.
  *
- * <p>When used with a {@link TaskHandler} whose topic has {@code batchSize > 1}, tasks in the same
- * claimed batch execute concurrently on virtual threads, so any mutable state staged in the context
- * must be thread-safe (for example a {@link java.util.concurrent.ConcurrentHashMap}).
+ * <p>When used with a {@link TaskHandler} whose topic has {@code batchSize > 1}, or with
+ * concurrent {@link Pipeline} steps ({@link Pipeline.Builder#withEachConcurrent},
+ * {@link Pipeline.Builder#doEachConcurrent}, {@link Pipeline.Builder#parallel}), multiple virtual
+ * threads in the same batch can call the context at the same time. Any mutable state staged in a
+ * {@code BatchContext} must therefore be thread-safe (for example a
+ * {@link java.util.concurrent.ConcurrentHashMap}).
  */
 public interface BatchContext extends AutoCloseable {
 

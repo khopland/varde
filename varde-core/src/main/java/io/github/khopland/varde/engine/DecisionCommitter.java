@@ -54,7 +54,7 @@ final class DecisionCommitter<T> {
         try {
             CommitResult result = commitDecisions(rows, handles, decisions, claimLimit, activeContexts);
             if (!runs.isEmpty()) {
-                emitOutcomes(rows, decisions, runs, durationNanos, EngineSupport.sinceNanos(commitStart), result);
+                emitOutcomes(rows, handles, decisions, runs, durationNanos, EngineSupport.sinceNanos(commitStart), result);
             }
             return result.next();
         } catch (RuntimeException e) {
@@ -85,7 +85,7 @@ final class DecisionCommitter<T> {
                 try {
                     CommitResult single = commitDecisions(singleRow, singleHandle, singleDecision, 0, activeContexts);
                     if (!runs.isEmpty()) {
-                        emitOutcomes(singleRow, singleDecision, runs, singleDur, EngineSupport.sinceNanos(singleStart), single);
+                        emitOutcomes(singleRow, singleHandle, singleDecision, runs, singleDur, EngineSupport.sinceNanos(singleStart), single);
                     }
                 } catch (RuntimeException singleErr) {
                     VardeEngine.log.warn("Failed to commit task {} on topic {}: {}",
@@ -212,14 +212,14 @@ final class DecisionCommitter<T> {
                     row.taskId(),
                     row.claimToken(),
                     (short) (r.counted() ? 0 : 1),
-                    EngineSupport.formatError(r.cause()),
+                    EngineSupport.formatError(outcomeStep(handles[i]), r.cause()),
                     r.retryAfter() != null ? EngineSupport.clampDelay(r.retryAfter()).toMillis() : null
                 ));
                 case Decision.DeadLetter dl -> failed.add(new FailedItem(
                     row.taskId(),
                     row.claimToken(),
                     (short) 2,
-                    EngineSupport.formatError(dl.cause()),
+                    EngineSupport.formatError(outcomeStep(handles[i]), dl.cause()),
                     null
                 ));
                 case Decision.Later l -> later.add(new LaterItem(row.taskId(), row.claimToken(), EngineSupport.clampDelay(l.delay())));
@@ -589,8 +589,13 @@ final class DecisionCommitter<T> {
         return due;
     }
 
+    private static @Nullable String outcomeStep(@Nullable ActiveTaskHandle<?> handle) {
+        return handle != null ? handle.outcomeStep() : null;
+    }
+
     void emitOutcomes(
         List<PostgresProtocol.ClaimedRow> rows,
+        @Nullable ActiveTaskHandle<T>[] handles,
         Decision[] decisions,
         Map<Long, TaskEvent.Run> runs,
         long @Nullable [] durationNanos,
@@ -613,6 +618,7 @@ final class DecisionCommitter<T> {
             }
             Decision d = decisions[i] != null ? decisions[i] : EngineSupport.MISSING_DECISION;
             Duration handler = durationNanos != null ? Duration.ofNanos(durationNanos[i]) : Duration.ZERO;
+            String step = outcomeStep(handles[i]);
             Outcomes outcomes = result.outcomes();
             if (outcomes.fenced.contains(row.taskId())) {
                 engine.emit(lost(run, handler, commitDuration, d));
@@ -627,17 +633,17 @@ final class DecisionCommitter<T> {
             TaskEvent event = switch (d) {
                 case Decision.Success s -> new TaskEvent.Completed(run, handler, commitDuration, s.detail());
                 case Decision.Cancelled _ -> new TaskEvent.Cancelled(run, handler, commitDuration);
-                case Decision.Filtered f -> new TaskEvent.Filtered(run, handler, commitDuration, f.reason());
-                case Decision.Later l -> new TaskEvent.Later(run, handler, commitDuration, EngineSupport.clampDelay(l.delay()));
-                case Decision.Suspend s -> new TaskEvent.Suspended(run, handler, commitDuration, s.reason());
+                case Decision.Filtered f -> new TaskEvent.Filtered(run, handler, commitDuration, f.reason(), step);
+                case Decision.Later l -> new TaskEvent.Later(run, handler, commitDuration, EngineSupport.clampDelay(l.delay()), step);
+                case Decision.Suspend s -> new TaskEvent.Suspended(run, handler, commitDuration, s.reason(), step);
                 case Decision.Retry r -> fo == null
                     ? lost(run, handler, commitDuration, d)
                     : fo.dead()
-                        ? new TaskEvent.DeadLettered(run, handler, commitDuration, r.cause(), true)
-                        : new TaskEvent.Retried(run, handler, commitDuration, r.cause(), r.counted(), fo.nextRun());
+                        ? new TaskEvent.DeadLettered(run, handler, commitDuration, r.cause(), true, step)
+                        : new TaskEvent.Retried(run, handler, commitDuration, r.cause(), r.counted(), fo.nextRun(), step);
                 case Decision.DeadLetter dl -> fo == null
                     ? lost(run, handler, commitDuration, d)
-                    : new TaskEvent.DeadLettered(run, handler, commitDuration, dl.cause(), false);
+                    : new TaskEvent.DeadLettered(run, handler, commitDuration, dl.cause(), false, step);
             };
             engine.emit(event);
         }

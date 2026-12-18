@@ -6,6 +6,8 @@ import java.time.Duration;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.VardeException;
 
+import org.jspecify.annotations.Nullable;
+
 /** Stateless helpers shared by the engine components. */
 final class EngineSupport {
     private EngineSupport() {}
@@ -35,8 +37,13 @@ final class EngineSupport {
 
     /** H1 fix: strips NUL characters rejected by Postgres text columns and bounds length. */
     static String formatError(Throwable t) {
+        return formatError(null, t);
+    }
+
+    static String formatError(@Nullable String step, Throwable t) {
         String msg = t.getMessage();
-        String base = t.getClass().getName() + (msg != null ? ": " + msg : "");
+        String prefix = step != null ? "[step:" + step + "] " : "";
+        String base = prefix + t.getClass().getName() + (msg != null ? ": " + msg : "");
         if (base.indexOf('\0') >= 0) {
             base = base.replace("\0", "");
         }

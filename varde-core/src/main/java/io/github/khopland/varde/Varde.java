@@ -171,6 +171,14 @@ public interface Varde extends AutoCloseable {
      */
     void register(TopicSpec<?> handler);
 
+    /** Registers every handler in {@code handlers} before {@link #start()}. */
+    default void register(TopicHandlers handlers) {
+        Objects.requireNonNull(handlers, "handlers");
+        for (TopicSpec<?> h : handlers) {
+            register(h);
+        }
+    }
+
     /**
      * Registers a non-owning producer-only topic before {@link #start()} (no local worker threads,
      * skips config drift checks).
@@ -572,6 +580,12 @@ public interface Varde extends AutoCloseable {
                 handler(h);
             }
             return this;
+        }
+
+        /** Registers every handler in {@code handlers}. */
+        public Builder handlers(TopicHandlers handlers) {
+            Objects.requireNonNull(handlers, "handlers");
+            return handlers(handlers.asList());
         }
 
         /**

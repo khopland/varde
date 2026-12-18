@@ -40,6 +40,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private volatile @Nullable List<CommitHook> hooks;
     private volatile @Nullable List<PushPath.StagedPush<?>> staged;
     private volatile @Nullable Map<Class<?>, Object> batchContexts;
+    private volatile @Nullable String outcomeStep;
 
     ActiveTaskHandle(
         VardeEngine engine,
@@ -84,6 +85,15 @@ final class ActiveTaskHandle<T> implements Task<T> {
 
     void bindBatchContexts(Map<Class<?>, Object> contexts) {
         this.batchContexts = contexts;
+    }
+
+    @Override
+    public void recordOutcomeStep(String stepName) {
+        this.outcomeStep = Objects.requireNonNull(stepName, "stepName");
+    }
+
+    @Nullable String outcomeStep() {
+        return outcomeStep;
     }
 
     @Override
@@ -228,8 +238,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
     /**
      * Opens this task's observer scope unless it is already open on the current thread (the engine
      * opens it around a single-task handler and a batch of one, so a {@code Pipeline} step on the
-     * same thread must not open a second span, while concurrent {@code Stage.parallel} branches
-     * on distinct virtual threads each open their own thread-local scope).
+     * same thread must not open a second span, while concurrent {@code Pipeline.Builder.parallel}
+     * branches on distinct virtual threads each open their own thread-local scope).
      */
     @Override
     public VardeObserver.Scope openScope() {
@@ -263,6 +273,15 @@ final class ActiveTaskHandle<T> implements Task<T> {
                 }
             }
         };
+    }
+
+    @Override
+    public VardeObserver.Scope openStepScope(String stepName) {
+        Objects.requireNonNull(stepName, "stepName");
+        if (VardeObserver.NOOP.equals(engine.observer)) {
+            return VardeObserver.Scope.NOOP;
+        }
+        return engine.safeOpenStepScope(topicName, stepName);
     }
 
     @Override

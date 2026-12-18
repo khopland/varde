@@ -78,6 +78,22 @@ class BatchObserverSpringTest {
     }
 
     @Test
+    void micrometerStepScopeSetsAndRestoresStepMdc() {
+        MicrometerVardeObserver observer = new MicrometerVardeObserver(new SimpleMeterRegistry());
+        MDC.put(MicrometerVardeObserver.MDC_STEP, "outer");
+
+        try (VardeObserver.Scope _ = observer.openStepScope("orders", "enrich")) {
+            assertThat(MDC.get(MicrometerVardeObserver.MDC_STEP)).isEqualTo("enrich");
+            try (VardeObserver.Scope _ = observer.openStepScope("orders", "inner")) {
+                assertThat(MDC.get(MicrometerVardeObserver.MDC_STEP)).isEqualTo("inner");
+            }
+            assertThat(MDC.get(MicrometerVardeObserver.MDC_STEP)).isEqualTo("enrich");
+        }
+
+        assertThat(MDC.get(MicrometerVardeObserver.MDC_STEP)).isEqualTo("outer");
+    }
+
+    @Test
     void observationBatchScopeContinuesASharedTraceAndStartsFreshOtherwise() {
         List<Observation.Context> started = new CopyOnWriteArrayList<>();
         ObservationRegistry registry = ObservationRegistry.create();

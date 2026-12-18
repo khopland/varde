@@ -56,6 +56,14 @@ public interface VardeObserver {
     }
 
     /**
+     * Opens a scoped execution context around one named {@link Pipeline} step (for example a child
+     * trace span, MDC {@code varde.step}, or per-step timer).
+     */
+    default Scope openStepScope(String topic, String stepName) {
+        return Scope.NOOP;
+    }
+
+    /**
      * Receives every task-level {@link TaskEvent}. The engine reports task activity only through
      * this method; the default implementation forwards each event to the matching per-topic
      * callback below ({@link #onPush}, {@link #onClaim}, {@link #onComplete}, ...), so observers
@@ -277,6 +285,11 @@ public interface VardeObserver {
                 List<Map<String, String>> systemMetas
             ) {
                 return openAll(obs -> obs.openBatchExecutionScope(topic, tasks, systemMetas));
+            }
+
+            @Override
+            public Scope openStepScope(String topic, String stepName) {
+                return openAll(obs -> obs.openStepScope(topic, stepName));
             }
 
             private Scope openAll(Function<VardeObserver, Scope> opener) {

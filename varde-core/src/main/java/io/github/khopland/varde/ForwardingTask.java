@@ -124,4 +124,14 @@ public abstract class ForwardingTask<T> implements Task<T> {
     public VardeObserver.Scope openScope() {
         return delegate().openScope();
     }
+
+    @Override
+    public VardeObserver.Scope openStepScope(String stepName) {
+        return delegate().openStepScope(stepName);
+    }
+
+    @Override
+    public void recordOutcomeStep(String stepName) {
+        delegate().recordOutcomeStep(stepName);
+    }
 }

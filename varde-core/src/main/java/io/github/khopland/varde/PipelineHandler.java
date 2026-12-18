@@ -1,30 +1,39 @@
 package io.github.khopland.varde;
 
 /**
- * Handler SPI for a topic whose work is easiest to read as a few named steps, some of them shared by
- * the whole claimed batch.
+ * Handler SPI for a topic whose work is built as a sequence of named steps, some per task and some
+ * shared by the whole claimed batch.
+ *
+ * <p>Implement this interface directly on a class (for example a Spring {@code @Component}), or build
+ * one inline for a {@link TopicSpec} interface with {@link Pipeline#forTopic(Class)}:
  *
  * {@snippet :
+ * @Component
  * public class OrdersHandler implements PipelineHandler<Order> {
- *     record WithCustomer(Order order, Customer customer) {}
+ *     @Override
+ *     public void configure(TopicOptions.Builder options) {
+ *         options.batchSize(100);
+ *     }
  *
  *     @Override
- *     public Pipeline<Order> pipeline(Stage<Order, Order> start) {
- *         return start
- *             .check((task, order) -> order.cents() > 0
+ *     public Pipeline<Order> pipeline(Pipeline.Builder<Order> steps) {
+ *         return steps
+ *             .withEach("validate", (task, _) -> task.payload().cents() > 0
  *                 ? Decision.success() : Decision.filtered("empty order"))
- *             .fetchAll(Order::customerId, customers::findAll,
- *                 WithCustomer::new, Decision.filtered("no customer"))
- *             .finish((task, x) -> {
- *                 task.onCommit(conn -> save(conn, x));
+ *             .prefetch("customers", (tasks, ctx) -> ctx.register(Customers.class, customers.findAll(tasks)))
+ *             .sendAtEnd(AuditSender.class, (task, _) -> new AuditEvent(task.idempotencyKey()))
+ *             .withEach("persist", (task, ctx) -> {
+ *                 Customer c = ctx.require(Customers.class).get(task.payload().customerId());
+ *                 task.onCommit(conn -> save(conn, task.payload(), c));
  *                 return Decision.success();
- *             });
+ *             })
+ *             .build();
  *     }
  * }
  * }
  *
- * <p>{@link #pipeline(Stage)} is called once, when the handler is registered, so it describes the steps
- * and must not do the work itself. See {@link Stage} for the steps and {@link Pipeline} for how they run.
+ * <p>{@link #pipeline(Pipeline.Builder)} is called once, when the handler is registered, so it
+ * describes the steps and must not do the work itself. See {@link Pipeline} for how the steps run.
  *
  * <p>A pipeline topic is a batch topic: {@code concurrency} is the number of batches in flight, and
  * per-task steps run one task at a time within a batch. A retry starts again from the first step; use
@@ -35,11 +44,12 @@ package io.github.khopland.varde;
 @FunctionalInterface
 public interface PipelineHandler<T> extends TopicSpec<T> {
 
-    /** Describes the steps, from {@code start} (whose value is the task's payload) to {@link Stage#finish}. */
-    Pipeline<T> pipeline(Stage<T, T> start);
+    /** Describes the steps of this pipeline. */
+    Pipeline<T> pipeline(Pipeline.Builder<T> steps);
 
     /**
      * Optional hook to customize this topic's {@link TopicOptions} starting from engine defaults.
+     * External overrides (such as Spring Boot {@code varde.topics.<name>.*}) apply afterwards.
      */
     default void configure(TopicOptions.Builder options) {}
 }

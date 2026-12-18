@@ -26,6 +26,7 @@ public final class ObservationVardeObserver implements VardeObserver {
     public static final String PUSH_OBSERVATION = "varde.push";
     public static final String TASK_OBSERVATION = "varde.task";
     public static final String BATCH_OBSERVATION = "varde.batch";
+    public static final String STEP_OBSERVATION = "varde.step";
 
     private final ObservationRegistry observations;
 
@@ -118,6 +119,30 @@ public final class ObservationVardeObserver implements VardeObserver {
         Observation obs = Observation.createNotStarted(BATCH_OBSERVATION, () -> context, observations)
             .lowCardinalityKeyValue("topic", topic)
             .highCardinalityKeyValue("batch.size", Integer.toString(tasks.size()));
+        obs.start();
+        Observation.Scope scope = obs.openScope();
+        return new Scope() {
+            @Override
+            public void onError(Throwable error) {
+                obs.error(error);
+            }
+
+            @Override
+            public void close() {
+                try {
+                    scope.close();
+                } finally {
+                    obs.stop();
+                }
+            }
+        };
+    }
+
+    @Override
+    public Scope openStepScope(String topic, String stepName) {
+        Observation obs = Observation.createNotStarted(STEP_OBSERVATION, observations)
+            .lowCardinalityKeyValue("topic", topic)
+            .lowCardinalityKeyValue("step", stepName);
         obs.start();
         Observation.Scope scope = obs.openScope();
         return new Scope() {

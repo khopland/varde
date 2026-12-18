@@ -12,9 +12,24 @@ Implement one of these, as a Spring bean or through `Varde.Builder.handler(...)`
 | `TopicHandler<T>` | One task at a time |
 | `KeyTopicHandler` | Tasks with an identifier and no payload |
 | `BatchTopicHandler<T>` | A whole claimed batch at once |
-| `PipelineHandler<T>` | Several typed steps, some of them once per batch; see [pipelines](pipelines.md) |
+| `PipelineHandler<T>` | Named per-task and batch steps built with `Pipeline.Builder` or `Pipeline.forTopic(...)`; see [pipelines](pipelines.md) |
 
-They are all `@FunctionalInterface`s: `configure(...)` is optional.
+They are all `@FunctionalInterface`s: `configure(...)` is optional. You can also bind a `TopicSpec` interface inline with
+`TopicHandler.forTopic(...)`, `KeyTopicHandler.forTopic(...)`, `BatchTopicHandler.forTopic(...)`, or
+`Pipeline.forTopic(...)`, and group related handlers into one `@Bean` or `Varde.Builder.handlers(...)` call with
+`TopicHandlers.of(...)`:
+
+```java
+@Bean
+TopicHandlers orderHandlers(OrderService orders) {
+    return TopicHandlers.of(
+        TopicHandler.forTopic(PersistOrderTopic.class)
+            .configure(opts -> opts.concurrency(8).batchSize(50))
+            .handle(task -> orders.persist(task.payload())),
+        KeyTopicHandler.forTopic(NotifyOrderTopic.class, orders::notifyKey)
+    );
+}
+```
 
 **Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
 `OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic

@@ -444,8 +444,8 @@ final class EngineLifecycle {
         }
 
         List<BatchContextRegistration<?>> matchingContexts = new ArrayList<>();
+        Map<Class<?>, String> boundBy = new HashMap<>();
         if (!engine.batchContexts.isEmpty()) {
-            Map<Class<?>, String> boundBy = new HashMap<>();
             for (BatchContextRegistration<?> ctxReg : engine.batchContexts) {
                 if (!ctxReg.appliesTo(topicName, options)) {
                     continue;
@@ -462,8 +462,19 @@ final class EngineLifecycle {
             }
         }
         if (reg.batchHandler() instanceof Pipeline<T> pipeline) {
+            for (BatchContextRegistration<?> ctxReg : pipeline.localContexts()) {
+                for (Class<?> type : ctxReg.types()) {
+                    String existing = boundBy.putIfAbsent(type, ctxReg.name());
+                    if (existing != null) {
+                        throw new IllegalStateException(
+                            "Duplicate BatchContext binding for " + type.getName() + " on topic '" + topicName
+                                + "' (registered by '" + existing + "' and '" + ctxReg.name() + "')");
+                    }
+                }
+                matchingContexts.add(ctxReg);
+            }
             for (Class<?> required : pipeline.requiredContexts()) {
-                if (matchingContexts.stream().noneMatch(ctxReg -> ctxReg.types().contains(required))) {
+                if (!boundBy.containsKey(required)) {
                     throw new IllegalStateException(
                         "The pipeline on topic '" + topicName + "' uses " + required.getName()
                             + ", but no BatchContextRegistration provides it for this topic");

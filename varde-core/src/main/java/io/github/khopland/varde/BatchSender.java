@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * // One sender per batch
  * builder.batchContext(BatchContextRegistration.of(AuditSender.class, (topic, tasks) -> new AuditSender(client)));
  *
- * // In any handler; in a pipeline, use Stage.sendAtEnd(AuditSender.class, ...)
+ * // In any handler; in a pipeline, use Pipeline.Builder.sendAtEnd(AuditSender.class, ...)
  * task.context(AuditSender.class).add(task, new AuditEvent(task.identifier()));
  * }
  *

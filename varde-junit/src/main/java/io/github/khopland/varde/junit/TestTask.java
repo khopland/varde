@@ -63,6 +63,7 @@ public final class TestTask<T> implements Task<T> {
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
     private final AtomicReference<Instant> deadline;
     private volatile boolean cancelRequested;
+    private volatile @Nullable String outcomeStep;
 
     private TestTask(
         long id,
@@ -361,6 +362,16 @@ public final class TestTask<T> implements Task<T> {
             }
         }
         stagedPushes.addAll(copy);
+    }
+
+    @Override
+    public void recordOutcomeStep(String stepName) {
+        this.outcomeStep = Objects.requireNonNull(stepName, "stepName");
+    }
+
+    /** The pipeline step name recorded for a non-success outcome, or {@code null} if none was recorded. */
+    public @Nullable String outcomeStep() {
+        return outcomeStep;
     }
 
     @Override

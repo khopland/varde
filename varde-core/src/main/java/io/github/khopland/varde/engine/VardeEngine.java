@@ -262,7 +262,8 @@ public final class VardeEngine implements Varde {
     @SuppressWarnings({"unchecked", "rawtypes"})
     public void register(TopicSpec<?> handler) {
         Objects.requireNonNull(handler, "handler");
-        SpecResolver.TopicDescriptor<?> desc = SpecResolver.resolveTopicRaw(handler.getClass());
+        Class<?> specClass = handler.topicSpec() != null ? handler.topicSpec() : handler.getClass();
+        SpecResolver.TopicDescriptor<?> desc = SpecResolver.resolveTopicRaw(specClass);
         TaskHandler<?> single = null;
         BatchHandler<?> batch = null;
         Consumer<TopicOptions.Builder> configurer;
@@ -939,6 +940,18 @@ public final class VardeEngine implements Varde {
                 throw (Error) t;
             }
             log.debug("Observer openExecutionScope failed: {}", t.getMessage());
+            return VardeObserver.Scope.NOOP;
+        }
+    }
+
+    VardeObserver.Scope safeOpenStepScope(String topic, String stepName) {
+        try {
+            return observer.openStepScope(topic, stepName);
+        } catch (Throwable t) {
+            if (EngineSupport.isFatalError(t)) {
+                throw (Error) t;
+            }
+            log.debug("Observer openStepScope failed: {}", t.getMessage());
             return VardeObserver.Scope.NOOP;
         }
     }

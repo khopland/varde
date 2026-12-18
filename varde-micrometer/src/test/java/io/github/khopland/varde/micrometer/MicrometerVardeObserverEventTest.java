@@ -46,4 +46,60 @@ class MicrometerVardeObserverEventTest {
         assertThat(handled(registry, topic, "dead_letter")).isEqualTo(1);
         assertThat(handled(registry, topic, "lost_claim")).isEqualTo(1);
     }
+
+    @Test
+    void stepScopeRecordsPerStepTimerForOkAndError() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MicrometerVardeObserver observer = new MicrometerVardeObserver(registry);
+
+        try (var _ = observer.openStepScope("orders", "enrich")) {
+            // ok path
+        }
+        try (var scope = observer.openStepScope("orders", "persist")) {
+            scope.onError(new IllegalStateException("boom"));
+        }
+
+        assertThat(registry.get("varde.pipeline.step.duration")
+            .tag("topic", "orders").tag("step", "enrich").tag("outcome", "ok").timer().count())
+            .isEqualTo(1L);
+        assertThat(registry.get("varde.pipeline.step.duration")
+            .tag("topic", "orders").tag("step", "persist").tag("outcome", "error").timer().count())
+            .isEqualTo(1L);
+    }
+
+    @Test
+    void observationStepScopeEmitsStepObservationWithTopicAndStepTags() {
+        java.util.List<io.micrometer.observation.Observation.Context> stopped =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+        io.micrometer.observation.ObservationRegistry obsRegistry =
+            io.micrometer.observation.ObservationRegistry.create();
+        obsRegistry.observationConfig().observationHandler(new io.micrometer.observation.ObservationHandler<>() {
+            @Override
+            public void onStop(io.micrometer.observation.Observation.Context context) {
+                stopped.add(context);
+            }
+
+            @Override
+            public boolean supportsContext(io.micrometer.observation.Observation.Context context) {
+                return true;
+            }
+        });
+        ObservationVardeObserver observer = new ObservationVardeObserver(obsRegistry);
+        IllegalStateException boom = new IllegalStateException("boom");
+
+        try (var _ = observer.openStepScope("orders", "enrich")) {
+            // ok
+        }
+        try (var scope = observer.openStepScope("orders", "persist")) {
+            scope.onError(boom);
+        }
+
+        assertThat(stopped).hasSize(2);
+        assertThat(stopped.get(0).getName()).isEqualTo(ObservationVardeObserver.STEP_OBSERVATION);
+        assertThat(stopped.get(0).getLowCardinalityKeyValue("topic").getValue()).isEqualTo("orders");
+        assertThat(stopped.get(0).getLowCardinalityKeyValue("step").getValue()).isEqualTo("enrich");
+        assertThat(stopped.get(0).getError()).isNull();
+        assertThat(stopped.get(1).getLowCardinalityKeyValue("step").getValue()).isEqualTo("persist");
+        assertThat(stopped.get(1).getError()).isSameAs(boom);
+    }
 }

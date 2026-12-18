@@ -9,6 +9,7 @@ import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicHandlers;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
@@ -114,35 +115,45 @@ public class VardeAutoConfiguration {
 
     /**
      * Registers all discovered {@link TopicHandler}, {@link KeyTopicHandler},
-     * {@link BatchTopicHandler}, {@link PipelineHandler}, and extension-handled {@link TopicSpec} beans on {@link Varde}
-     * after all singletons have been instantiated (preventing circular DI when handlers inject
-     * {@code Varde}) and before {@link VardeLifecycle#start()} freezes registrations.
+     * {@link BatchTopicHandler}, {@link PipelineHandler}, {@link TopicHandlers}, and
+     * extension-handled {@link TopicSpec} beans on {@link Varde} after all singletons have been
+     * instantiated (preventing circular DI when handlers inject {@code Varde}) and before
+     * {@link VardeLifecycle#start()} freezes registrations.
      */
     @Bean
     public SmartInitializingSingleton vardeTopicHandlerRegistrar(
         Varde varde,
         ObjectProvider<TopicSpec<?>> topicSpecs,
+        ObjectProvider<TopicHandlers> topicHandlerGroups,
         ObjectProvider<VardeTopicHandlerRegistrar> specializedRegistrars
     ) {
         return () -> {
             List<VardeTopicHandlerRegistrar> registrars = specializedRegistrars.orderedStream().toList();
             for (TopicSpec<?> spec : topicSpecs.orderedStream().toList()) {
-                boolean handled = false;
-                for (VardeTopicHandlerRegistrar registrar : registrars) {
-                    if (registrar.tryRegister(varde, spec)) {
-                        handled = true;
-                        break;
-                    }
-                }
-                if (handled) {
-                    continue;
-                }
-                if (spec instanceof TopicHandler<?> || spec instanceof KeyTopicHandler
-                    || spec instanceof BatchTopicHandler<?> || spec instanceof PipelineHandler<?>) {
-                    varde.register(spec);
+                registerSpec(varde, spec, registrars);
+            }
+            for (TopicHandlers group : topicHandlerGroups.orderedStream().toList()) {
+                for (TopicSpec<?> spec : group) {
+                    registerSpec(varde, spec, registrars);
                 }
             }
         };
+    }
+
+    private static void registerSpec(
+        Varde varde,
+        TopicSpec<?> spec,
+        List<VardeTopicHandlerRegistrar> registrars
+    ) {
+        for (VardeTopicHandlerRegistrar registrar : registrars) {
+            if (registrar.tryRegister(varde, spec)) {
+                return;
+            }
+        }
+        if (spec instanceof TopicHandler<?> || spec instanceof KeyTopicHandler
+            || spec instanceof BatchTopicHandler<?> || spec instanceof PipelineHandler<?>) {
+            varde.register(spec);
+        }
     }
 
     @Bean

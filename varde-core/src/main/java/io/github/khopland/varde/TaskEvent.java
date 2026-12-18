@@ -111,6 +111,11 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
 
         Duration commitDuration();
 
+        /** Name of the pipeline step that produced this outcome, or {@code null} when not attributed to a step. */
+        default @Nullable String step() {
+            return null;
+        }
+
         @Override
         default String topic() {
             return run().topic();
@@ -141,10 +146,22 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration commitDuration,
         Throwable error,
         boolean counted,
-        @Nullable Instant nextRunAt
+        @Nullable Instant nextRunAt,
+        @Nullable String step
     ) implements Outcome {
         public Retried {
             Objects.requireNonNull(error, "error");
+        }
+
+        public Retried(
+            Run run,
+            Duration handlerDuration,
+            Duration commitDuration,
+            Throwable error,
+            boolean counted,
+            @Nullable Instant nextRunAt
+        ) {
+            this(run, handlerDuration, commitDuration, error, counted, nextRunAt, null);
         }
     }
 
@@ -159,17 +176,38 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration handlerDuration,
         Duration commitDuration,
         Throwable error,
-        boolean exhausted
+        boolean exhausted,
+        @Nullable String step
     ) implements Outcome {
         public DeadLettered {
             Objects.requireNonNull(error, "error");
         }
+
+        public DeadLettered(
+            Run run,
+            Duration handlerDuration,
+            Duration commitDuration,
+            Throwable error,
+            boolean exhausted
+        ) {
+            this(run, handlerDuration, commitDuration, error, exhausted, null);
+        }
     }
 
     /** {@link Decision#later(Duration)} committed. */
-    record Later(Run run, Duration handlerDuration, Duration commitDuration, Duration delay) implements Outcome {
+    record Later(
+        Run run,
+        Duration handlerDuration,
+        Duration commitDuration,
+        Duration delay,
+        @Nullable String step
+    ) implements Outcome {
         public Later {
             Objects.requireNonNull(delay, "delay");
+        }
+
+        public Later(Run run, Duration handlerDuration, Duration commitDuration, Duration delay) {
+            this(run, handlerDuration, commitDuration, delay, null);
         }
     }
 
@@ -178,13 +216,28 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Run run,
         Duration handlerDuration,
         Duration commitDuration,
-        @Nullable String reason
-    ) implements Outcome {}
+        @Nullable String reason,
+        @Nullable String step
+    ) implements Outcome {
+        public Suspended(Run run, Duration handlerDuration, Duration commitDuration, @Nullable String reason) {
+            this(run, handlerDuration, commitDuration, reason, null);
+        }
+    }
 
     /** {@link Decision#filtered(String)} committed. */
-    record Filtered(Run run, Duration handlerDuration, Duration commitDuration, String reason) implements Outcome {
+    record Filtered(
+        Run run,
+        Duration handlerDuration,
+        Duration commitDuration,
+        String reason,
+        @Nullable String step
+    ) implements Outcome {
         public Filtered {
             Objects.requireNonNull(reason, "reason");
+        }
+
+        public Filtered(Run run, Duration handlerDuration, Duration commitDuration, String reason) {
+            this(run, handlerDuration, commitDuration, reason, null);
         }
     }
 

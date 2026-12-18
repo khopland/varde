@@ -27,8 +27,9 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** `varde-crypto` encrypts only topics declared with `EncryptedTopicSpec<T>`, `EncryptedTopicHandler<T>` or
   `EncryptedBatchTopicHandler<T>`. Those are `TopicSpec<byte[]>` to the rest of Varde, so pushing plaintext to one does
   not compile.
-- **Breaking:** the `io.github.khopland.varde.steps` package is gone, with its `Pipeline` builder, `TaskKey`, `BatchKey`,
-  `Steps` and modes. Use `PipelineHandler<T>` (see Added), where each step returns the value the next one gets.
+- **Breaking:** the `io.github.khopland.varde.steps` package is gone, with its old `Pipeline` builder, `TaskKey`,
+  `BatchKey`, `Steps` and modes. Use `PipelineHandler<T>` with `Pipeline.Builder<T>` or `Pipeline.forTopic(...)` (see
+  Added).
 - **Breaking:** `TaskDraft.Builder.build()` refuses options that contradict each other: `dedupKey` with `COALESCE` or
   `REPLACE`, and `suspended` with `COALESCE`. A `dedupKey` with `COALESCE` used to be dropped silently.
 - **Breaking:** removed fan-in batches (`BatchDraft`, `pushBatch`, `VardeAdmin.batch`, `QueueState.HELD`),
@@ -75,10 +76,21 @@ schema; the release's section says what changed and what to do about it.
 - `varde-bench`: `--batch-size` and `--concurrency` set how load and `cost` runs claim (16 and 64 by default).
 - `varde-bench`: `--handler-ms` makes each load-run handler call sleep, standing in for I/O.
 - `varde-bench`: `--handler=batch` runs load and `cost` runs on a `BatchHandler`, one call per claimed batch.
-- `varde-core`: pipelines. Implement `PipelineHandler<T>` and chain `check`, `then`, `fetchAll` (one lookup per batch),
-  `parallel`, `batch` (one call per batch), `sendAtEnd` and `finish`. The compiler checks that each step gets what the
-  one before it returned. A failing task retries alone, and `Pipeline.of(handler).handle(tasks)` runs the steps in a
-  test without a database.
+- `varde-core`, `varde-micrometer`: pipelines. Implement `PipelineHandler<T>` or build one inline with
+  `Pipeline.forTopic(MyTopic.class)` and chain `withEach`, `doEach`, `withEachConcurrent`, `doEachConcurrent`,
+  `stepConcurrency`, `with`, `prefetch`, `deduplicate`, `deduplicateBy`, `skipIf`, `parallel`, `onCommit`,
+  `onCommitBatch`, `sameKey`, `push`, `sendAtEnd`, `context`, `requireContext`, and `apply` (step names are optional).
+  Every step receives a per-batch `Pipeline.Context` with
+  `register`, `require`, and `probe` for batch-wide and per-task values (by type, by `(type, qualifier)`, or via
+  `Pipeline.Context.Key`) as well as registered `BatchContext`s. Steps open
+  `VardeObserver.openStepScope(topic, stepName)` (MDC `varde.step`, `varde.pipeline.step.duration`, and `varde.step`
+  observations in `varde-micrometer`), attribute non-success `TaskEvent.Outcome`s via `step()`, and prefix persisted
+  retry and dead-letter errors with `[step:<name>] `. A failing task retries alone, and
+  `Pipeline.of(handler).handle(tasks)` runs the steps (including pipeline-local contexts) in a test without a database.
+- `varde-core`, `varde-spring-boot-starter`: `TopicHandler.forTopic(...)`, `KeyTopicHandler.forTopic(...)` (backed by
+  `KeyHandler`), and `BatchTopicHandler.forTopic(...)` bind a `TopicSpec` interface and `configure(opts -> ...)` inline
+  without a dedicated handler class. `TopicHandlers.of(...)` groups related handlers for `Varde.Builder.handlers(...)`,
+  `Varde.register(...)`, or a single Spring `@Bean` factory method.
 - `varde-core`: `BatchSender<M>`, a `BatchContext` that collects messages while a batch runs and sends those of the
   successful tasks in one call at the end. Any handler can add to it; pipelines use `sendAtEnd`. It sends before the
   commit, so at least once. `Varde.start()` fails if a pipeline uses a sender that is not registered.

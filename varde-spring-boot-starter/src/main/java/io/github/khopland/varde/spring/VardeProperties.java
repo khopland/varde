@@ -400,6 +400,7 @@ public class VardeProperties {
         private @Nullable Duration batchDeadline;
         private @Nullable Integer settingsVersion;
         private @Nullable Boolean startPaused;
+        private @Nullable Boolean replaceable;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
 
@@ -475,6 +476,14 @@ public class VardeProperties {
             this.startPaused = startPaused;
         }
 
+        public @Nullable Boolean getReplaceable() {
+            return replaceable;
+        }
+
+        public void setReplaceable(@Nullable Boolean replaceable) {
+            this.replaceable = replaceable;
+        }
+
         public RetryOverride getRetry() {
             return retry;
         }
@@ -528,6 +537,9 @@ public class VardeProperties {
             }
             if (startPaused != null) {
                 b.startPaused(startPaused);
+            }
+            if (replaceable != null) {
+                b.replaceable(replaceable);
             }
         }
     }

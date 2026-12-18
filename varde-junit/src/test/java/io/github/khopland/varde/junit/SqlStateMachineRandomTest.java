@@ -69,6 +69,8 @@ class SqlStateMachineRandomTest {
                 .ordering(ordering)
                 .retryPolicy(rp)
                 .succeededRetentionDays(7)
+                // One FIFO and one SINGULAR topic index waiting tasks by key, so cancelPending runs both ways
+                .replaceable(name.equals("rnd-budget") || name.equals("rnd-sing-a"))
                 .settingsVersion(0)
                 .build();
         }

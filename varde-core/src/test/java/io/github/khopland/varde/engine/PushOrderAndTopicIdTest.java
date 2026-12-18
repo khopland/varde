@@ -245,7 +245,7 @@ class PushOrderAndTopicIdTest {
     void mixedBatchEqualsPushingTheDraftsOneByOne(Ordering ordering) throws Exception {
         Random random = new Random(42);
         String name = "order-random-" + ordering.name().toLowerCase(java.util.Locale.ROOT);
-        TopicOptions options = TopicOptions.builder().ordering(ordering).build();
+        TopicOptions options = TopicOptions.builder().ordering(ordering).replaceable(true).build();
         try (Varde varde = Varde.builder(ds).nodeName(name).migrateSchema(false).listenNotifications(false)
             .processingEnabled(false)
             .internalTopic(InternalTopic.producerOnly(name + "-batch", STRING, options))
@@ -334,7 +334,8 @@ class PushOrderAndTopicIdTest {
 
     private static Varde producer(String node, String topic) {
         return Varde.builder(ds).nodeName(node).migrateSchema(false).listenNotifications(false).processingEnabled(false)
-            .internalTopic(InternalTopic.producerOnly(topic, STRING, TopicOptions.builder().ordering(Ordering.FIFO).build()))
+            .internalTopic(InternalTopic.producerOnly(
+                topic, STRING, TopicOptions.builder().ordering(Ordering.FIFO).replaceable(true).build()))
             .build();
     }
 

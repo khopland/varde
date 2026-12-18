@@ -40,6 +40,11 @@ varde.topic(OrdersHandler.class).draft("order-42", order)
     .push();
 ```
 
+`replace` needs the topic declared with `TopicOptions.builder().replaceable(true)` (or
+`varde.topics.<name>.replaceable=true`). That indexes the topic's waiting tasks by key, which costs each of its pushes
+an index entry, so topics that never replace don't pay for it. Changing the setting is a stored-settings change: bump
+`settingsVersion` with it.
+
 A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
 or running) and `suspended(reason)`. `pushAll` sends many in one transaction.
 
@@ -48,7 +53,8 @@ With the Spring starter, a push joins the active `@Transactional`. Elsewhere, us
 
 **Withdrawing work.** `varde.cancelPending(topic, identifier)` cancels every ready or scheduled task for the identifier
 that was never claimed, in your transaction, and returns how many. Tasks that ran before, including those waiting to
-retry, are left alone.
+retry, are left alone. On a topic that isn't replaceable it scans the topic's waiting tasks, which is slow on a large
+backlog.
 
 ## Follow-up tasks
 

@@ -24,7 +24,7 @@ public enum PoisonPolicy {
      * The failing delivery is {@linkplain io.github.khopland.varde.feed.source.AckSource#reject
      * rejected} and the rest of the batch goes on. Use it only when the broker keeps rejected
      * messages: a RabbitMQ queue with a dead-letter exchange, or an SQS queue with a redrive
-     * policy; otherwise the broker drops them. Rejections are counted in
+     * policy, read by a source told to leave rejected messages to it; otherwise they are gone. Rejections are counted in
      * {@link PartitionStatus#itemsRejected()}.
      */
     DEAD_LETTER

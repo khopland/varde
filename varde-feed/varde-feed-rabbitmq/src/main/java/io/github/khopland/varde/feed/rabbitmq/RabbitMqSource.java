@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
 import com.rabbitmq.client.Channel;
@@ -30,6 +30,10 @@ import org.slf4j.LoggerFactory;
  * message is requeued until a fixed decoder is deployed or an operator skips it. A rejected
  * message ({@code DEAD_LETTER}, or a skip) is nacked without requeue: give the queue a
  * dead-letter exchange to keep it, or the broker drops it.
+ *
+ * <p>A delivery belongs to the channel it came on, and the broker requeues it itself when that channel
+ * closes. A receipt remembers its channel, so one from a channel that is gone is never used on the one
+ * that replaced it, where its tag is another message's.
  *
  * <pre>{@code
  * public class OrdersFeed implements FeedHandler<String> {
@@ -59,12 +63,19 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
 
     private static final Logger log = LoggerFactory.getLogger(RabbitMqSource.class);
 
+    /** A receipt is a delivery tag, which a channel counts from 1, below the number of its channel. */
+    private static final int TAG_BITS = 48;
+    private static final long TAG = (1L << TAG_BITS) - 1;
+    private static final long GENERATIONS = 0x7FFF;
+
     private final String queue;
     private final ChannelSupplier channelSupplier;
     private final Decoder<E> decoder;
     private final List<String> lanes;
-    private final AtomicInteger opens = new AtomicInteger();
+    private final AtomicLong channels = new AtomicLong();
     private final Map<String, ChannelSlot> slots = new ConcurrentHashMap<>();
+    private int opens;
+    private volatile boolean closed;
 
     private RabbitMqSource(Builder<E> builder) {
         this.queue = builder.queue;
@@ -97,18 +108,20 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
     }
 
     @Override
-    public void open() {
-        opens.incrementAndGet();
+    public synchronized void open() {
+        opens++;
+        closed = false;
     }
 
     @Override
-    public void close() {
-        if (opens.decrementAndGet() <= 0) {
-            opens.set(0);
-            for (ChannelSlot slot : slots.values()) {
+    public synchronized void close() {
+        opens = Math.max(0, opens - 1);
+        if (opens == 0) {
+            closed = true;
+            slots.values().removeIf(slot -> {
                 slot.closeQuietly();
-            }
-            slots.clear();
+                return true;
+            });
         }
     }
 
@@ -118,8 +131,12 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
         if (max < 1) {
             throw new IllegalArgumentException("max must be >= 1, not " + max);
         }
-        ChannelSlot slot = slots.computeIfAbsent(lane, _ -> new ChannelSlot(channelSupplier));
+        ChannelSlot slot = slots.computeIfAbsent(lane, _ -> new ChannelSlot());
         synchronized (slot) {
+            // Under the slot's lock, which closing it takes too, so no channel is opened after that.
+            if (closed) {
+                throw new IllegalStateException("The source of RabbitMQ queue " + queue + " is closed");
+            }
             Channel channel = slot.channel();
             List<Delivery<E, Long>> out = new ArrayList<>();
             List<Long> tagsSoFar = new ArrayList<>();
@@ -135,10 +152,10 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
                     try {
                         entry = Objects.requireNonNull(decoder.decode(RabbitMessage.from(resp)), "decoded entry");
                     } catch (Exception e) {
-                        out.add(Delivery.undecodable(tag, e));
+                        out.add(Delivery.undecodable(slot.receipt(tag), e));
                         continue;
                     }
-                    out.add(Delivery.of(entry, tag));
+                    out.add(Delivery.of(entry, slot.receipt(tag)));
                 }
                 return out;
             } catch (Throwable t) {
@@ -157,77 +174,97 @@ public final class RabbitMqSource<E> implements AckSource<E, Long> {
         }
     }
 
+    /**
+     * Acknowledges the messages.
+     *
+     * @throws IllegalStateException if the channel some came on is gone, after acknowledging the others:
+     *     the broker delivers those again
+     */
     @Override
     public void ack(String lane, List<Long> receipts) throws Exception {
-        Objects.requireNonNull(lane, "lane");
-        Objects.requireNonNull(receipts, "receipts");
-        if (receipts.isEmpty()) {
-            return;
-        }
-        ChannelSlot slot = slots.get(lane);
-        if (slot == null) {
-            throw new IllegalStateException("No open RabbitMQ channel for lane '" + lane + "'");
-        }
-        synchronized (slot) {
-            Channel channel = slot.channel();
-            for (long tag : receipts) {
-                channel.basicAck(tag, false);
-            }
+        int gone = settle(lane, receipts, (channel, tag) -> channel.basicAck(tag, false));
+        if (gone > 0) {
+            throw new IllegalStateException(gone(gone, lane, "acknowledged"));
         }
     }
 
+    /** Requeues the messages. The broker did so itself for those whose channel is gone. */
     @Override
     public void nack(String lane, List<Long> receipts) throws Exception {
-        Objects.requireNonNull(lane, "lane");
-        Objects.requireNonNull(receipts, "receipts");
-        if (receipts.isEmpty()) {
-            return;
-        }
-        ChannelSlot slot = slots.get(lane);
-        if (slot == null) {
-            return;
-        }
-        synchronized (slot) {
-            Channel channel = slot.channel();
-            for (long tag : receipts) {
-                channel.basicNack(tag, false, true);
-            }
+        int gone = settle(lane, receipts, (channel, tag) -> channel.basicNack(tag, false, true));
+        if (gone > 0) {
+            log.debug("{}", gone(gone, lane, "requeued"));
         }
     }
 
-    /** Nacks the messages without requeue, so the queue's dead-letter exchange gets them. */
+    /**
+     * Nacks the messages without requeue, so the queue's dead-letter exchange gets them.
+     *
+     * @throws IllegalStateException if the channel some came on is gone, after rejecting the others: the
+     *     broker delivers those again
+     */
     @Override
     public void reject(String lane, List<Long> receipts) throws Exception {
-        Objects.requireNonNull(lane, "lane");
-        Objects.requireNonNull(receipts, "receipts");
-        if (receipts.isEmpty()) {
-            return;
-        }
-        ChannelSlot slot = slots.get(lane);
-        if (slot == null) {
-            return;
-        }
-        synchronized (slot) {
-            Channel channel = slot.channel();
-            for (long tag : receipts) {
-                channel.basicNack(tag, false, false);
-            }
+        int gone = settle(lane, receipts, (channel, tag) -> channel.basicNack(tag, false, false));
+        if (gone > 0) {
+            throw new IllegalStateException(gone(gone, lane, "rejected"));
         }
     }
 
-    private static final class ChannelSlot {
-        private final ChannelSupplier supplier;
-        private @Nullable Channel channel;
+    private String gone(int count, String lane, String what) {
+        return count + " message(s) of RabbitMQ queue " + queue + " can't be " + what
+            + ": the channel lane '" + lane + "' received them on is closed, so the broker has requeued them";
+    }
 
-        ChannelSlot(ChannelSupplier supplier) {
-            this.supplier = supplier;
+    @FunctionalInterface
+    private interface Settling {
+        void settle(Channel channel, long tag) throws IOException;
+    }
+
+    /** Settles the messages whose channel is still open; returns how many others there were. */
+    private int settle(String lane, List<Long> receipts, Settling settling) throws IOException {
+        Objects.requireNonNull(lane, "lane");
+        Objects.requireNonNull(receipts, "receipts");
+        ChannelSlot slot = slots.get(lane);
+        if (slot == null) {
+            return receipts.size();
         }
+        int gone = 0;
+        synchronized (slot) {
+            for (long receipt : receipts) {
+                Channel channel = slot.channelOf(receipt);
+                if (channel == null) {
+                    gone++;
+                } else {
+                    settling.settle(channel, receipt & TAG);
+                }
+            }
+        }
+        return gone;
+    }
+
+    /** A lane's channel, and which of the source's channels it is. */
+    private final class ChannelSlot {
+        private @Nullable Channel channel;
+        private long generation;
 
         Channel channel() throws IOException {
-            if (channel == null || !channel.isOpen()) {
-                channel = Objects.requireNonNull(supplier.openChannel(), "channel");
+            Channel current = channel;
+            if (current == null || !current.isOpen()) {
+                current = Objects.requireNonNull(channelSupplier.openChannel(), "channel");
+                channel = current;
+                generation = channels.getAndIncrement() & GENERATIONS;
             }
-            return channel;
+            return current;
+        }
+
+        long receipt(long tag) {
+            return generation << TAG_BITS | tag;
+        }
+
+        /** The channel a receipt came on, if it is still open. */
+        @Nullable Channel channelOf(long receipt) {
+            return channel != null && channel.isOpen() && receipt >>> TAG_BITS == generation ? channel : null;
         }
 
         synchronized void closeQuietly() {

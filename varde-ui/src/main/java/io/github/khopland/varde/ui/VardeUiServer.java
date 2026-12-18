@@ -9,17 +9,23 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,10 +52,13 @@ import org.slf4j.LoggerFactory;
  *   <li>When an {@code authorizer} is configured, enforces it on ALL {@code /api/*} read and write routes.</li>
  *   <li>When bound to loopback without an authorizer, permits read-only {@code GET /api/*} (with Host/Origin checks)
  *       and rejects all {@code POST} mutations with HTTP 403.</li>
+ *   <li>Refuses to start on every interface ({@code 0.0.0.0}, {@code ::}) without
+ *       {@linkplain Builder#allowedHosts allowed hosts}.</li>
  *   <li>Validates {@code Host} and {@code Origin} headers (blocking DNS rebinding and cross-site requests)
  *       and requires a non-blank {@code X-Varde-Csrf} header on every {@code POST}.</li>
  *   <li>Serves strict CSP ({@code script-src 'self'}) with external JS assets and zero inline JS.</li>
  *   <li>Bounds concurrent API requests with a semaphore and aggregates topic stats in a single SQL query.</li>
+ *   <li>Bounds each request: its time, its queries' time, the rows they return and the body it may carry.</li>
  * </ul>
  */
 public final class VardeUiServer implements AutoCloseable {
@@ -61,12 +70,20 @@ public final class VardeUiServer implements AutoCloseable {
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
     private static final Duration DEFAULT_COUNTS_WINDOW = Duration.ofHours(24);
     private static final int UI_QUERY_TIMEOUT_SECONDS = 5;
+    /** The most of the outcome history one request scans, back from where it starts reading. */
+    private static final Duration MAX_OUTCOMES_WINDOW = Duration.ofDays(31);
+    private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
+    private static final Duration CAPABILITIES_TTL = Duration.ofSeconds(30);
+    static final Duration ADMIN_QUERY_TIMEOUT = Duration.ofSeconds(10);
 
     private final Varde varde;
     private final DataSource dataSource;
     private final @Nullable FlowsUiEndpoint flowsEndpoint;
     private final String host;
     private final boolean configuredIsLoopback;
+    private final List<String> allowedHosts;
+    private final UiHosts hosts;
+    private final Duration requestTimeout;
     private final int configuredPort;
     private final @Nullable Predicate<HttpExchange> authorizer;
     private final Semaphore inFlightRequests;
@@ -74,9 +91,38 @@ public final class VardeUiServer implements AutoCloseable {
     private final ConcurrentHashMap<String, byte[]> staticCache = new ConcurrentHashMap<>();
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
 
-    private @Nullable HttpServer server;
-    private @Nullable ExecutorService executor;
+    private volatile @Nullable HttpServer server;
+    private volatile @Nullable ExecutorService executor;
+    private volatile @Nullable ScheduledExecutorService deadlines;
     private volatile int boundPort;
+    private volatile @Nullable CachedCapabilities cachedCapabilities;
+
+    private record CachedCapabilities(UiQueries.Capabilities value, long readAtNanos) {}
+
+    /** Interrupts the thread it is made on if the request it handles runs out of time before {@link #finish}. */
+    private static final class Deadline {
+        private final Thread handler = Thread.currentThread();
+        private boolean finished;
+        private boolean expired;
+
+        synchronized void expire() {
+            if (!finished) {
+                expired = true;
+                handler.interrupt();
+            }
+        }
+
+        /** Called on the handler's thread, which is not interrupted from then on; whether time had run out. */
+        synchronized boolean finish() {
+            if (!finished) {
+                finished = true;
+                if (expired) {
+                    Thread.interrupted();
+                }
+            }
+            return expired;
+        }
+    }
 
     private VardeUiServer(Builder b) {
         this.varde = b.varde;
@@ -84,6 +130,9 @@ public final class VardeUiServer implements AutoCloseable {
         this.flowsEndpoint = b.flowsEndpoint;
         this.host = b.host;
         this.configuredIsLoopback = UiHttp.isLoopbackHost(b.host);
+        this.allowedHosts = b.allowedHosts;
+        this.hosts = new UiHosts(b.host, b.allowedHosts);
+        this.requestTimeout = b.requestTimeout;
         this.configuredPort = b.port;
         this.authorizer = b.authorizer;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
@@ -94,7 +143,7 @@ public final class VardeUiServer implements AutoCloseable {
         return new Builder(varde, dataSource);
     }
 
-    public void start() {
+    public synchronized void start() {
         if (server != null) {
             return;
         }
@@ -102,15 +151,24 @@ public final class VardeUiServer implements AutoCloseable {
             throw new IllegalStateException(
                 "Refusing to start VardeUiServer on non-loopback host '" + host + "' without an explicit authorizer");
         }
+        if (allowedHosts.isEmpty() && UiHosts.isWildcard(host)) {
+            throw new IllegalStateException("Refusing to start VardeUiServer on every interface ('" + host
+                + "') without allowedHosts: give the host names or addresses its users open it at"
+                + " (varde.ui.allowed-hosts in Spring)");
+        }
         try {
             HttpServer http = HttpServer.create(new InetSocketAddress(host, configuredPort), 0);
             ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
+            ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1,
+                Thread.ofPlatform().daemon().name("varde-ui-deadlines").factory());
+            timer.setRemoveOnCancelPolicy(true);
             http.setExecutor(exec);
-            http.createContext("/", this::handleRequest);
+            http.createContext("/", ex -> handleRequest(ex, timer));
             this.boundPort = http.getAddress().getPort();
             http.start();
             this.server = http;
             this.executor = exec;
+            this.deadlines = timer;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to start Varde UI server", e);
         }
@@ -125,7 +183,7 @@ public final class VardeUiServer implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         HttpServer s = this.server;
         this.server = null;
         if (s != null) {
@@ -144,59 +202,99 @@ public final class VardeUiServer implements AutoCloseable {
                 exec.shutdownNow();
             }
         }
+        ScheduledExecutorService timer = this.deadlines;
+        this.deadlines = null;
+        if (timer != null) {
+            timer.shutdownNow();
+        }
     }
 
-    private void handleRequest(HttpExchange ex) throws IOException {
-        boolean acquired = false;
+    private void handleRequest(HttpExchange ex, ScheduledExecutorService timer) throws IOException {
+        Deadline deadline = new Deadline();
+        Future<?> alarm = null;
         // Not try-with-resources: that would close the exchange before the catch blocks could send 400/500
         try {
-            // Validate Host & Origin headers on every request to block DNS rebinding & cross-site requests
-            if (!UiHttp.isAllowedHost(ex.getRequestHeaders().getFirst("Host"), host, configuredIsLoopback, boundPort)
-                || !UiHttp.isAllowedOrigin(ex.getRequestHeaders().getFirst("Origin"), host, configuredIsLoopback, boundPort)) {
-                UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
+            alarm = timer.schedule(deadline::expire, requestTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            dispatch(ex);
+        } catch (IllegalArgumentException | DateTimeParseException e) {
+            fail(ex, deadline, 400, "bad_request");
+        } catch (InterruptedException e) {
+            // Either the deadline, which fail() reports, or close()
+            fail(ex, deadline, 503, "service_unavailable");
+        } catch (RejectedExecutionException e) {
+            fail(ex, deadline, 503, "service_unavailable");
+        } catch (RuntimeException | IOException e) {
+            // Never echo raw SQL or internal error details to HTTP callers
+            log.warn("Varde UI request failed: {}", e.getMessage());
+            fail(ex, deadline, 500, "internal_error");
+        } finally {
+            deadline.finish();
+            if (alarm != null) {
+                alarm.cancel(false);
+            }
+            ex.close();
+        }
+    }
+
+    /** Answers with an error, unless an answer is already on its way. */
+    private static void fail(HttpExchange ex, Deadline deadline, int status, String error) throws IOException {
+        boolean timedOut = deadline.finish();
+        if (ex.getResponseCode() == -1) {
+            UiHttp.sendJson(ex, timedOut ? 503 : status, "{\"error\":\"" + (timedOut ? "timeout" : error) + "\"}");
+        }
+    }
+
+    private void dispatch(HttpExchange ex) throws IOException, InterruptedException {
+        // Validate Host & Origin headers on every request to block DNS rebinding & cross-site requests
+        if (!hosts.allowsHost(ex.getRequestHeaders().getFirst("Host"), boundPort)
+            || !hosts.allowsOrigin(ex.getRequestHeaders().getFirst("Origin"), boundPort)) {
+            UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
+            return;
+        }
+        // No endpoint reads a body: refuse one that would take long to drain before the connection is reused
+        if (ex.getRequestHeaders().containsKey("Transfer-Encoding")) {
+            UiHttp.sendJson(ex, 411, "{\"error\":\"length_required\"}");
+            return;
+        }
+        String length = ex.getRequestHeaders().getFirst("Content-Length");
+        if (length != null && Long.parseLong(length.strip()) > MAX_REQUEST_BODY_BYTES) {
+            UiHttp.sendJson(ex, 413, "{\"error\":\"body_too_large\"}");
+            return;
+        }
+
+        String method = ex.getRequestMethod();
+        String path = Objects.requireNonNullElse(ex.getRequestURI().getRawPath(), "");
+
+        if (!path.startsWith("/api/")) {
+            if ("GET".equals(method) && serveStatic(ex, path)) {
                 return;
             }
+            UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+            return;
+        }
 
-            String method = ex.getRequestMethod();
-            String path = ex.getRequestURI().getRawPath();
-
-            if (!path.startsWith("/api/")) {
-                if ("GET".equals(method) && serveStatic(ex, path)) {
-                    return;
-                }
-                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+        // Enforce authorizer on ALL /api/* reads and writes; require explicit authorizer + CSRF header for POST
+        if ("POST".equals(method)) {
+            String csrf = ex.getRequestHeaders().getFirst(CSRF_HEADER);
+            if (csrf == null || csrf.isBlank()) {
+                UiHttp.sendJson(ex, 403, "{\"error\":\"missing_csrf_header\"}");
                 return;
             }
-
-            // Enforce authorizer on ALL /api/* reads and writes; require explicit authorizer + CSRF header for POST
-            if ("POST".equals(method)) {
-                String csrf = ex.getRequestHeaders().getFirst(CSRF_HEADER);
-                if (csrf == null || csrf.isBlank()) {
-                    UiHttp.sendJson(ex, 403, "{\"error\":\"missing_csrf_header\"}");
-                    return;
-                }
-                if (authorizer == null || !authorizer.test(ex)) {
-                    UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden\"}");
-                    return;
-                }
-            } else if (authorizer != null && !authorizer.test(ex)) {
+            if (authorizer == null || !authorizer.test(ex)) {
                 UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden\"}");
                 return;
             }
+        } else if (authorizer != null && !authorizer.test(ex)) {
+            UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden\"}");
+            return;
+        }
 
-            // Bound concurrent API requests so dashboard refreshes can never starve the DB pool
-            try {
-                acquired = inFlightRequests.tryAcquire(2, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                UiHttp.sendJson(ex, 503, "{\"error\":\"service_unavailable\"}");
-                return;
-            }
-            if (!acquired) {
-                UiHttp.sendJson(ex, 503, "{\"error\":\"too_many_requests\"}");
-                return;
-            }
-
+        // Bound concurrent API requests so dashboard refreshes can never starve the DB pool
+        if (!inFlightRequests.tryAcquire(2, TimeUnit.SECONDS)) {
+            UiHttp.sendJson(ex, 503, "{\"error\":\"too_many_requests\"}");
+            return;
+        }
+        try {
             if ("GET".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handleGet(ex, path))
                     || handleGet(ex, path))) {
                 return;
@@ -206,18 +304,38 @@ public final class VardeUiServer implements AutoCloseable {
                 return;
             }
             UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
-        } catch (IllegalArgumentException e) {
-            UiHttp.sendJson(ex, 400, "{\"error\":\"bad_request\"}");
-        } catch (RuntimeException e) {
-            // Never echo raw SQL or internal error details to HTTP callers
-            log.warn("Varde UI request failed: {}", e.getMessage());
-            UiHttp.sendJson(ex, 500, "{\"error\":\"internal_error\"}");
         } finally {
-            if (acquired) {
-                inFlightRequests.release();
-            }
-            ex.close();
+            inFlightRequests.release();
         }
+    }
+
+    private VardeAdmin admin() {
+        return varde.admin().withQueryTimeout(ADMIN_QUERY_TIMEOUT);
+    }
+
+    /** Which modules have tables. Those found stay; the missing ones are looked for again after a while. */
+    private UiQueries.Capabilities capabilities() {
+        CachedCapabilities cached = cachedCapabilities;
+        if (cached != null) {
+            UiQueries.Capabilities found = cached.value();
+            if ((found.flow() && found.feed() && found.recurring())
+                || System.nanoTime() - cached.readAtNanos() < CAPABILITIES_TTL.toNanos()) {
+                return found;
+            }
+        }
+        UiQueries.Capabilities read = UiQueries.detectCapabilities(
+            dataSource, varde.schema(), authorizer != null, flowsEndpoint != null);
+        cachedCapabilities = new CachedCapabilities(read, System.nanoTime());
+        return read;
+    }
+
+    /** Where a scan of outcomes that reads back from {@code anchor} ends. */
+    static Instant outcomesFrom(@Nullable Instant asked, Instant anchor, Duration defaultWindow) {
+        if (asked == null) {
+            return anchor.minus(defaultWindow);
+        }
+        Instant earliest = anchor.minus(MAX_OUTCOMES_WINDOW);
+        return asked.isBefore(earliest) ? earliest : asked;
     }
 
     private boolean serveStatic(HttpExchange ex, String path) throws IOException {
@@ -261,8 +379,7 @@ public final class VardeUiServer implements AutoCloseable {
 
     private boolean handleGet(HttpExchange ex, String path) throws IOException {
         if ("/api/capabilities".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.capabilities(
-                UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null, flowsEndpoint != null)));
+            UiHttp.sendJson(ex, 200, UiJson.capabilities(capabilities()));
             return true;
         }
         if ("/api/health".equals(path)) {
@@ -274,32 +391,33 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         if ("/api/snapshots".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.snapshots(varde.admin().queueSnapshots()));
+            UiHttp.sendJson(ex, 200, UiJson.snapshots(admin().queueSnapshots()));
             return true;
         }
         if ("/api/index-stats".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.indexStats(varde.admin().indexStats()));
+            UiHttp.sendJson(ex, 200, UiJson.indexStats(admin().indexStats()));
             return true;
         }
         if ("/api/rate-limits".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.rateLimits(varde.admin().rateLimits()));
+            UiHttp.sendJson(ex, 200, UiJson.rateLimits(admin().rateLimits()));
             return true;
         }
         if ("/api/nodes".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.nodes(varde.admin().nodes()));
+            UiHttp.sendJson(ex, 200, UiJson.nodes(admin().nodes()));
             return true;
         }
         if ("/api/flows/counts".equals(path)) {
-            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            UiQueries.Capabilities caps = capabilities();
             if (!caps.flow()) {
                 UiHttp.sendJson(ex, 200, "[]");
                 return true;
             }
-            UiHttp.sendJson(ex, 200, UiJson.flowCounts(UiQueries.listFlowCounts(dataSource)));
+            UiHttp.sendJson(ex, 200, UiJson.flowCounts(UiQueries.listFlowCounts(dataSource,
+                flowsEndpoint != null ? flowsEndpoint.registeredWorkflows() : List.of())));
             return true;
         }
         if ("/api/flows".equals(path)) {
-            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            UiQueries.Capabilities caps = capabilities();
             if (!caps.flow()) {
                 UiHttp.sendJson(ex, 200, "[]");
                 return true;
@@ -313,7 +431,7 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         if (path.startsWith("/api/flows/") && path.indexOf('/', "/api/flows/".length()) < 0) {
-            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            UiQueries.Capabilities caps = capabilities();
             if (!caps.flow()) {
                 UiHttp.sendJson(ex, 404, "{\"error\":\"flow_not_enabled\"}");
                 return true;
@@ -328,7 +446,7 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         if ("/api/feeds".equals(path)) {
-            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            UiQueries.Capabilities caps = capabilities();
             if (!caps.feed()) {
                 UiHttp.sendJson(ex, 200, "[]");
                 return true;
@@ -337,7 +455,7 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         if (path.startsWith("/api/feeds/") && path.indexOf('/', "/api/feeds/".length()) < 0) {
-            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            UiQueries.Capabilities caps = capabilities();
             if (!caps.feed()) {
                 UiHttp.sendJson(ex, 404, "{\"error\":\"feed_not_enabled\"}");
                 return true;
@@ -352,7 +470,7 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         if ("/api/schedules".equals(path)) {
-            UiQueries.Capabilities caps = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null);
+            UiQueries.Capabilities caps = capabilities();
             if (!caps.recurring()) {
                 UiHttp.sendJson(ex, 200, "[]");
                 return true;
@@ -368,31 +486,30 @@ public final class VardeUiServer implements AutoCloseable {
                 return true;
             }
             int limit = UiHttp.parseQueryInt(query, "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(varde.admin().searchByIdentifier(ident, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(admin().searchByIdentifier(ident, limit)));
             return true;
         }
         String lineageId = UiHttp.extractMiddle(path, "/api/tasks/", "/lineage");
         if (lineageId != null) {
             long id = parseId(lineageId);
             int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 500);
-            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(varde.admin().lineage(id, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(admin().lineage(id, limit)));
             return true;
         }
         String attemptsId = UiHttp.extractMiddle(path, "/api/tasks/", "/attempts");
         if (attemptsId != null) {
             long id = parseId(attemptsId);
-            UiHttp.sendJson(ex, 200, UiJson.attempts(varde.admin().attemptErrors(id)));
+            UiHttp.sendJson(ex, 200, UiJson.attempts(admin().attemptErrors(id)));
             return true;
         }
         if (path.startsWith("/api/tasks/") && path.indexOf('/', "/api/tasks/".length()) < 0) {
             long id = parseId(path.substring("/api/tasks/".length()));
-            Optional<VardeAdmin.TaskSummary> summary = varde.admin().find(id);
+            Optional<VardeAdmin.TaskSummary> summary = admin().find(id);
             if (summary.isEmpty()) {
                 UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
                 return true;
             }
-            boolean hasFlow = UiQueries.detectCapabilities(dataSource, varde.schema(), authorizer != null).flow();
-            UiQueries.TaskPayload payload = UiQueries.loadTaskPayload(dataSource, id, summary.get().createdAt(), hasFlow);
+            UiQueries.TaskPayload payload = UiQueries.loadTaskPayload(dataSource, id, summary.get().createdAt());
             UiHttp.sendJson(ex, 200, UiJson.taskDetail(summary.get(), payload));
             return true;
         }
@@ -405,8 +522,8 @@ public final class VardeUiServer implements AutoCloseable {
                 ? VardeAdmin.SelectorScope.DEAD_LETTER
                 : VardeAdmin.SelectorScope.valueOf(scopeParam.toUpperCase(Locale.ROOT));
             VardeAdmin.Selector sel = buildSelectorFromQuery(topic, query, 20);
-            long count = varde.admin().count(scope, sel);
-            List<VardeAdmin.TaskSummary> samples = count > 0 ? varde.admin().preview(scope, sel) : List.of();
+            long count = admin().count(scope, sel);
+            List<VardeAdmin.TaskSummary> samples = count > 0 ? admin().preview(scope, sel) : List.of();
             UiHttp.sendJson(ex, 200, UiJson.preview(count, samples));
             return true;
         }
@@ -441,9 +558,9 @@ public final class VardeUiServer implements AutoCloseable {
             if (beforeAt != null && beforeAt.isBefore(anchor)) {
                 anchor = beforeAt;
             }
-            Instant from = rawFrom != null ? rawFrom : anchor.minus(DEFAULT_OUTCOMES_WINDOW);
+            Instant from = outcomesFrom(rawFrom, anchor, DEFAULT_OUTCOMES_WINDOW);
             Instant to = rawTo != null ? rawTo : OPEN_END;
-            UiHttp.sendJson(ex, 200, UiJson.outcomes(varde.admin().outcomes(topic, from, to, outcome, before, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.outcomes(admin().outcomes(topic, from, to, outcome, before, limit)));
             return true;
         }
         String countsTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcome-counts");
@@ -453,10 +570,10 @@ public final class VardeUiServer implements AutoCloseable {
             Instant rawFrom = UiHttp.parseQueryInstant(query, "from");
             Instant rawTo = UiHttp.parseQueryInstant(query, "to");
             Instant anchor = rawTo != null && rawTo.isBefore(now) ? rawTo : now;
-            Instant from = rawFrom != null ? rawFrom : anchor.minus(DEFAULT_COUNTS_WINDOW);
+            Instant from = outcomesFrom(rawFrom, anchor, DEFAULT_COUNTS_WINDOW);
             Instant to = rawTo != null ? rawTo : OPEN_END;
             UiHttp.sendJson(ex, 200, UiJson.outcomeCounts(
-                varde.admin().outcomeCounts(UiHttp.decodePathSegment(countsTopic), from, to)));
+                admin().outcomeCounts(UiHttp.decodePathSegment(countsTopic), from, to)));
             return true;
         }
         String tasksTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks");
@@ -470,14 +587,14 @@ public final class VardeUiServer implements AutoCloseable {
             String afterParam = UiHttp.parseQueryParam(query, "after");
             long after = afterParam == null || afterParam.isBlank() ? 0L : Long.parseLong(afterParam);
             int limit = UiHttp.parseQueryInt(query, "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.queuedTasks(varde.admin().queuedTasks(topic, state, after, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.queuedTasks(admin().queuedTasks(topic, state, after, limit)));
             return true;
         }
         return false;
     }
 
     private boolean handlePost(HttpExchange ex, String path) throws IOException {
-        VardeAdmin admin = varde.admin();
+        VardeAdmin admin = admin();
         // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
         // the request until it returns 0
         String bulkReviveTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters/revive");
@@ -513,12 +630,12 @@ public final class VardeUiServer implements AutoCloseable {
         String replayIdStr = UiHttp.extractMiddle(path, "/api/outcomes/", "/replay");
         if (replayIdStr != null) {
             long id = Long.parseLong(replayIdStr);
-            String completedAtStr = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "completedAt");
-            if (completedAtStr == null) {
+            Instant completedAt = UiHttp.parseQueryInstant(ex.getRequestURI().getRawQuery(), "completedAt");
+            if (completedAt == null) {
                 UiHttp.sendJson(ex, 400, "{\"error\":\"missing completedAt\"}");
                 return true;
             }
-            Optional<Long> newId = admin.replay(id, Instant.parse(completedAtStr));
+            Optional<Long> newId = admin.replay(id, completedAt);
             UiHttp.sendJson(ex, newId.isPresent() ? 200 : 404,
                 newId.map(v -> "{\"replayedTaskId\":" + v + "}").orElse("{\"error\":\"not_found\"}"));
             return true;
@@ -629,26 +746,18 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"replayed\":" + res.replayed() + ",\"lastTaskId\":" + res.lastTaskId() + "}");
             return true;
         }
-        String pauseFeed = UiHttp.extractMiddle(path, "/api/feeds/", "/pause");
-        if (pauseFeed != null) {
-            boolean ok = UiQueries.setFeedPaused(dataSource, UiHttp.decodePathSegment(pauseFeed), true);
-            UiHttp.sendJson(ex, 200, "{\"paused\":" + ok + "}");
-            return true;
-        }
-        String resumeFeed = UiHttp.extractMiddle(path, "/api/feeds/", "/resume");
-        if (resumeFeed != null) {
-            boolean ok = UiQueries.setFeedPaused(dataSource, UiHttp.decodePathSegment(resumeFeed), false);
-            UiHttp.sendJson(ex, 200, "{\"resumed\":" + ok + "}");
-            return true;
-        }
         if (path.startsWith("/api/feeds/") && (path.endsWith("/pause") || path.endsWith("/resume"))) {
             boolean pause = path.endsWith("/pause");
-            String inner = path.substring("/api/feeds/".length(), path.length() - (pause ? "/pause".length() : "/resume".length()));
+            String inner = path.substring("/api/feeds/".length(), path.length() - (pause ? "/pause" : "/resume").length());
             int marker = inner.indexOf("/partitions/");
-            if (marker > 0) {
-                String feedName = UiHttp.decodePathSegment(inner.substring(0, marker));
-                String partName = UiHttp.decodePathSegment(inner.substring(marker + "/partitions/".length()));
-                boolean ok = UiQueries.setFeedPartitionPaused(dataSource, feedName, partName, pause);
+            String feed = marker < 0 ? inner : inner.substring(0, marker);
+            String partition = marker < 0 ? null : inner.substring(marker + "/partitions/".length());
+            if (!feed.isEmpty() && feed.indexOf('/') < 0
+                && (partition == null || (!partition.isEmpty() && partition.indexOf('/') < 0))) {
+                String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
+                boolean ok = UiQueries.setFeedPaused(dataSource, varde, UiHttp.decodePathSegment(feed),
+                    partition == null ? null : UiHttp.decodePathSegment(partition), pause,
+                    reason == null || reason.isBlank() ? null : reason.strip());
                 UiHttp.sendJson(ex, 200, "{\"" + (pause ? "paused" : "resumed") + "\":" + ok + "}");
                 return true;
             }
@@ -713,8 +822,11 @@ public final class VardeUiServer implements AutoCloseable {
             CompletableFuture<List<UiJson.TopicRow>> existing = topicsInFlight.get();
             if (existing != null) {
                 try {
-                    return existing.join();
-                } catch (CompletionException e) {
+                    return existing.get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new VardeException("Interrupted while listing topics", e);
+                } catch (ExecutionException e) {
                     if (e.getCause() instanceof RuntimeException re) {
                         throw re;
                     }
@@ -832,6 +944,8 @@ public final class VardeUiServer implements AutoCloseable {
         private int port = 8085;
         private @Nullable Predicate<HttpExchange> authorizer;
         private int maxConcurrentRequests = 8;
+        private List<String> allowedHosts = List.of();
+        private Duration requestTimeout = Duration.ofSeconds(30);
 
         private Builder(Varde varde, DataSource dataSource) {
             this.varde = Objects.requireNonNull(varde, "varde");
@@ -840,6 +954,39 @@ public final class VardeUiServer implements AutoCloseable {
 
         public Builder host(String host) {
             this.host = Objects.requireNonNull(host, "host");
+            return this;
+        }
+
+        /**
+         * Further hosts that the dashboard is opened at, as the browser shows them: {@code varde.example.com},
+         * {@code 10.0.0.5:8085}, {@code [2001:db8::1]}. One without a port is allowed with any. A request
+         * whose {@code Host} or {@code Origin} is neither one of these nor the {@linkplain #host host} and
+         * port it is bound to is refused, which keeps other sites out.
+         *
+         * <p>Needed behind a proxy that passes on the name its users give, and when {@code host} is
+         * {@code 0.0.0.0} or {@code ::}, which says nothing about the names the server has.
+         */
+        public Builder allowedHosts(Collection<String> allowedHosts) {
+            List<String> copy = List.copyOf(allowedHosts);
+            copy.forEach(UiHosts::check);
+            this.allowedHosts = copy;
+            return this;
+        }
+
+        /** The same as {@link #allowedHosts(Collection)}. */
+        public Builder allowedHosts(String... allowedHosts) {
+            return allowedHosts(List.of(allowedHosts));
+        }
+
+        /**
+         * The longest a request may take, 30 seconds by default, until it is given up with HTTP 503 and its
+         * database connection is let go. An action given up on may still have taken effect.
+         */
+        public Builder requestTimeout(Duration requestTimeout) {
+            if (!Objects.requireNonNull(requestTimeout, "requestTimeout").isPositive()) {
+                throw new IllegalArgumentException("requestTimeout must be positive");
+            }
+            this.requestTimeout = requestTimeout;
             return this;
         }
 

@@ -45,9 +45,9 @@ import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
  *
  * <p>A message that can't be decoded comes back as {@link Delivery#undecodable}, and the feed's
  * {@link io.github.khopland.varde.feed.PoisonPolicy} decides. A halted message is made visible
- * again at once. A rejected one ({@code DEAD_LETTER}, or a skip) is left hidden: it comes back
- * after the visibility timeout, and the queue's redrive policy moves it to its dead-letter queue
- * after {@code maxReceiveCount} receives. Without a redrive policy it keeps coming back.
+ * again at once. A rejected one ({@code DEAD_LETTER}, or a skip) is deleted, as SQS has no way to send a
+ * single message to the dead-letter queue. To have the queue's redrive policy do it instead, set
+ * {@link Builder#leaveRejectedToRedrive}.
  *
  * @param <E> what a message becomes
  */
@@ -62,6 +62,7 @@ public final class SqsSource<E> implements AckSource<E, String> {
     private final int lanes;
     private final Duration waitTime;
     private final @Nullable Duration visibilityTimeout;
+    private final boolean leaveRejectedToRedrive;
 
     private SqsSource(Builder<E> builder) {
         this.client = builder.client;
@@ -70,6 +71,7 @@ public final class SqsSource<E> implements AckSource<E, String> {
         this.lanes = builder.lanes;
         this.waitTime = builder.waitTime;
         this.visibilityTimeout = builder.visibilityTimeout;
+        this.leaveRejectedToRedrive = builder.leaveRejectedToRedrive;
     }
 
     /** Starts a source for the queue at this URL, giving each {@link Message} as it is. */
@@ -96,89 +98,116 @@ public final class SqsSource<E> implements AckSource<E, String> {
     /**
      * Receives up to {@code max} messages, ten per call: the first call long-polls, the rest
      * don't wait and stop once SQS gives fewer than asked for, so a backlog drains a page at a time
-     * rather than ten messages per poll interval.
+     * rather than ten messages per poll interval. If a call fails, what the ones before it gave is made
+     * visible again at once, and the receive fails.
      */
     @Override
     public List<Delivery<E, String>> receive(String lane, int max) {
         int limit = Math.max(1, max);
-        List<Delivery<E, String>> received = new ArrayList<>();
-        boolean first = true;
-        int fetched = 0;
-        while (fetched < limit) {
-            int want = Math.min(MAX_BATCH, limit - fetched);
-            ReceiveMessageRequest.Builder request = ReceiveMessageRequest.builder()
-                .queueUrl(queueUrl)
-                .maxNumberOfMessages(want)
-                .waitTimeSeconds(first ? (int) waitTime.toSeconds() : 0)
-                .messageAttributeNames("All")
-                .messageSystemAttributeNames(MessageSystemAttributeName.ALL);
-            if (visibilityTimeout != null) {
-                request.visibilityTimeout((int) visibilityTimeout.toSeconds());
-            }
-            first = false;
-            List<Message> messages = client.receiveMessage(request.build()).messages();
-            fetched += messages.size();
-            for (Message message : messages) {
-                E entry;
-                try {
-                    entry = Objects.requireNonNull(decode.apply(message), "decoded message");
-                } catch (RuntimeException e) {
-                    received.add(Delivery.undecodable(message.receiptHandle(), e));
-                    continue;
+        List<Message> received = new ArrayList<>();
+        try {
+            while (received.size() < limit) {
+                int want = Math.min(MAX_BATCH, limit - received.size());
+                ReceiveMessageRequest.Builder request = ReceiveMessageRequest.builder()
+                    .queueUrl(queueUrl)
+                    .maxNumberOfMessages(want)
+                    .waitTimeSeconds(received.isEmpty() ? (int) waitTime.toSeconds() : 0)
+                    .messageAttributeNames("All")
+                    .messageSystemAttributeNames(MessageSystemAttributeName.ALL);
+                if (visibilityTimeout != null) {
+                    request.visibilityTimeout((int) visibilityTimeout.toSeconds());
                 }
-                received.add(Delivery.of(entry, message.receiptHandle()));
+                List<Message> messages = client.receiveMessage(request.build()).messages();
+                received.addAll(messages);
+                if (messages.size() < want) {
+                    break;
+                }
             }
-            if (messages.size() < want) {
-                break;
+            List<Delivery<E, String>> deliveries = new ArrayList<>();
+            for (Message message : received) {
+                deliveries.add(decoded(message));
             }
+            return deliveries;
+        } catch (Throwable t) {
+            try {
+                nack(lane, received.stream().map(Message::receiptHandle).toList());
+            } catch (RuntimeException e) {
+                t.addSuppressed(e);
+            }
+            throw t;
         }
-        return received;
+    }
+
+    private Delivery<E, String> decoded(Message message) {
+        try {
+            return Delivery.of(Objects.requireNonNull(decode.apply(message), "decoded message"), message.receiptHandle());
+        } catch (RuntimeException e) {
+            return Delivery.undecodable(message.receiptHandle(), e);
+        }
     }
 
     /**
-     * Leaves the messages hidden until their visibility timeout runs out, so the queue's redrive
-     * policy counts the receive and dead-letters a message that keeps failing.
+     * Deletes the messages, or leaves them hidden until their visibility timeout runs out if they are
+     * {@linkplain Builder#leaveRejectedToRedrive left to the queue's redrive policy}.
+     *
+     * @throws IllegalStateException naming the messages SQS didn't delete
      */
     @Override
     public void reject(String lane, List<String> receipts) {
-        // Nothing to do: making them visible at once would only hand them straight back.
+        if (!leaveRejectedToRedrive) {
+            ack(lane, receipts);
+        }
     }
 
     /**
-     * Deletes the messages, ten at a time.
+     * Deletes the messages, ten at a time. A batch that fails doesn't keep the others from being deleted.
      *
      * @throws IllegalStateException naming the messages SQS didn't delete
      */
     @Override
     public void ack(String lane, List<String> receipts) {
-        List<String> failed = new ArrayList<>();
-        for (List<String> batch : batches(receipts)) {
+        eachBatch(receipts, "delete", "", batch -> {
             List<DeleteMessageBatchRequestEntry> entries = new ArrayList<>();
             for (int i = 0; i < batch.size(); i++) {
                 entries.add(DeleteMessageBatchRequestEntry.builder().id(String.valueOf(i)).receiptHandle(batch.get(i)).build());
             }
-            client.deleteMessageBatch(request -> request.queueUrl(queueUrl).entries(entries)).failed().stream()
-                .map(SqsSource::describe).forEach(failed::add);
-        }
-        if (!failed.isEmpty()) {
-            throw new IllegalStateException("SQS didn't delete " + failed.size() + " message(s) of " + queueUrl + ": " + failed);
-        }
+            return client.deleteMessageBatch(request -> request.queueUrl(queueUrl).entries(entries)).failed();
+        });
     }
 
-    /** Makes the messages visible again at once, ten at a time. */
+    /** Makes the messages visible again at once, ten at a time. A batch that fails doesn't keep the others from it. */
     @Override
     public void nack(String lane, List<String> receipts) {
-        List<String> failed = new ArrayList<>();
-        for (List<String> batch : batches(receipts)) {
+        eachBatch(receipts, "make", " visible again", batch -> {
             List<ChangeMessageVisibilityBatchRequestEntry> entries = new ArrayList<>();
             for (int i = 0; i < batch.size(); i++) {
                 entries.add(ChangeMessageVisibilityBatchRequestEntry.builder().id(String.valueOf(i)).receiptHandle(batch.get(i)).visibilityTimeout(0).build());
             }
-            client.changeMessageVisibilityBatch(request -> request.queueUrl(queueUrl).entries(entries)).failed().stream()
-                .map(SqsSource::describe).forEach(failed::add);
+            return client.changeMessageVisibilityBatch(request -> request.queueUrl(queueUrl).entries(entries)).failed();
+        });
+    }
+
+    /** Sends every batch, then fails if SQS didn't do it for some of the messages. */
+    private void eachBatch(List<String> receipts, String verb, String rest, Function<List<String>, List<BatchResultErrorEntry>> send) {
+        int failed = 0;
+        List<String> reasons = new ArrayList<>();
+        List<RuntimeException> failures = new ArrayList<>();
+        for (List<String> batch : batches(receipts)) {
+            try {
+                List<BatchResultErrorEntry> errors = send.apply(batch);
+                failed += errors.size();
+                errors.forEach(error -> reasons.add(describe(error)));
+            } catch (RuntimeException e) {
+                failed += batch.size();
+                reasons.add(String.valueOf(e.getMessage()));
+                failures.add(e);
+            }
         }
-        if (!failed.isEmpty()) {
-            throw new IllegalStateException("SQS didn't make " + failed.size() + " message(s) of " + queueUrl + " visible again: " + failed);
+        if (failed > 0) {
+            IllegalStateException failure = new IllegalStateException(
+                "SQS didn't " + verb + " " + failed + " message(s) of " + queueUrl + rest + ": " + reasons, failures.isEmpty() ? null : failures.getFirst());
+            failures.stream().skip(1).forEach(failure::addSuppressed);
+            throw failure;
         }
     }
 
@@ -212,6 +241,7 @@ public final class SqsSource<E> implements AckSource<E, String> {
         private int lanes = 1;
         private Duration waitTime = Duration.ofSeconds(10);
         private @Nullable Duration visibilityTimeout;
+        private boolean leaveRejectedToRedrive;
 
         private Builder(SqsClient client, String queueUrl, Function<Message, E> decode) {
             this.client = Objects.requireNonNull(client, "client");
@@ -225,6 +255,7 @@ public final class SqsSource<E> implements AckSource<E, String> {
             decoding.lanes = lanes;
             decoding.waitTime = waitTime;
             decoding.visibilityTimeout = visibilityTimeout;
+            decoding.leaveRejectedToRedrive = leaveRejectedToRedrive;
             return decoding;
         }
 
@@ -254,6 +285,18 @@ public final class SqsSource<E> implements AckSource<E, String> {
                 throw new IllegalArgumentException("SQS hides a message for 1 second to 12 hours, not " + timeout);
             }
             this.visibilityTimeout = timeout;
+            return this;
+        }
+
+        /**
+         * Leaves rejected messages hidden instead of deleting them. They come back after the visibility
+         * timeout, and are rejected again, until the queue's redrive policy moves them to its dead-letter
+         * queue after {@code maxReceiveCount} receives. Set it only on a queue with such a policy: on
+         * any other a message that can't be taken keeps coming back, whatever the poison policy or an
+         * operator's skip says.
+         */
+        public Builder<E> leaveRejectedToRedrive() {
+            this.leaveRejectedToRedrive = true;
             return this;
         }
 

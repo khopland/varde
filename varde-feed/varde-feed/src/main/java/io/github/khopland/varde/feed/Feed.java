@@ -38,6 +38,8 @@ public final class Feed<E> {
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}");
     private static final Set<Class<?>> FEED_SPI_BASES = Set.of(FeedHandler.class);
 
+    private static final Duration DEDUP_REFRESH = Duration.ofDays(1);
+
     private final String name;
     private final String topicName;
     private final FeedHandler<E> handler;
@@ -181,6 +183,17 @@ public final class Feed<E> {
 
     public PoisonPolicy poisonPolicy() {
         return options.poisonPolicy();
+    }
+
+    /** How long after an entry was last seen its deduplication key is kept. */
+    public Duration dedupRetention() {
+        return options.dedupRetention();
+    }
+
+    /** How long a key goes unrefreshed while its entry is still seen, so that seeing it isn't a write each time. */
+    Duration dedupRefresh() {
+        Duration half = dedupRetention().dividedBy(2);
+        return half.compareTo(DEDUP_REFRESH) < 0 ? half : DEDUP_REFRESH;
     }
 
     public @Nullable Boolean startPaused() {

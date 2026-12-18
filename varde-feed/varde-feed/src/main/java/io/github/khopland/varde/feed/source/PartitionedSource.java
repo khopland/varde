@@ -52,12 +52,25 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
         AutoCloseable subscribe(Consumer<Set<K>> listener);
     }
 
-    private record ActivePartition<K, E, C>(
-        K key,
-        String partition,
-        CursorSource<E, C> source,
-        String childPartition
-    ) {}
+    /** A partition's child source. The lock guards how many reads use it, and whether it is to be closed after them. */
+    private static final class ActivePartition<E, C> {
+        private final String partition;
+        private final CursorSource<E, C> source;
+        private final String childPartition;
+        private int users;
+        private boolean retired;
+
+        ActivePartition(String partition, CursorSource<E, C> source, String childPartition) {
+            this.partition = partition;
+            this.source = source;
+            this.childPartition = childPartition;
+        }
+    }
+
+    @FunctionalInterface
+    private interface ChildCall<E, C, T> {
+        T apply(CursorSource<E, C> source, String childPartition) throws Exception;
+    }
 
     private final Supplier<Set<K>> keysSupplier;
     private final @Nullable KeySubscription<K> keySubscription;
@@ -66,7 +79,7 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
     private volatile @Nullable CursorCodec<C> cursorCodec;
 
     private final ReentrantLock lock = new ReentrantLock();
-    private final Map<String, ActivePartition<K, E, C>> activePartitions = new LinkedHashMap<>();
+    private final Map<String, ActivePartition<E, C>> activePartitions = new LinkedHashMap<>();
     private final Map<String, K> knownKeysByPartition = new ConcurrentHashMap<>();
     private final List<Consumer<PartitionChange>> changeListeners = new CopyOnWriteArrayList<>();
     private final List<Runnable> resetRunnables = new CopyOnWriteArrayList<>();
@@ -277,8 +290,8 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
             if (codec != null) {
                 return codec;
             }
-            for (ActivePartition<K, E, C> ap : activePartitions.values()) {
-                codec = ap.source().cursors();
+            for (ActivePartition<E, C> ap : activePartitions.values()) {
+                codec = ap.source.cursors();
                 this.cursorCodec = codec;
                 return codec;
             }
@@ -291,14 +304,12 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
 
     @Override
     public C beginning(String partition) throws Exception {
-        ActivePartition<K, E, C> ap = requireActivePartition(partition);
-        return ap.source().beginning(ap.childPartition());
+        return withChild(partition, CursorSource::beginning);
     }
 
     @Override
     public Page<E, C> read(String partition, C cursor, int max) throws Exception {
-        ActivePartition<K, E, C> ap = requireActivePartition(partition);
-        return ap.source().read(ap.childPartition(), cursor, max);
+        return withChild(partition, (source, childPartition) -> source.read(childPartition, cursor, max));
     }
 
     @Override
@@ -372,6 +383,7 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
         return change;
     }
 
+    /** Opens what is new before it changes anything, so a child that can't be opened leaves everything as it was. */
     private PartitionChange applyKeysLocked(Set<K> desiredKeys) {
         Map<String, K> desiredByPartition = new LinkedHashMap<>(desiredKeys.size());
         Function<K, String> naming = this.partitionNaming;
@@ -381,36 +393,42 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
             if (desiredByPartition.putIfAbsent(partition, key) != null) {
                 throw new IllegalArgumentException("Duplicate partition name '" + partition + "' for key " + key);
             }
-            knownKeysByPartition.put(partition, key);
         }
 
-        Set<String> added = new LinkedHashSet<>();
-        Set<String> removed = new LinkedHashSet<>();
-
-        // Remove deactivated partitions first
-        List<String> toRemove = new ArrayList<>();
-        for (String existing : activePartitions.keySet()) {
-            if (!desiredByPartition.containsKey(existing)) {
-                toRemove.add(existing);
+        Map<String, ActivePartition<E, C>> added = new LinkedHashMap<>();
+        CursorCodec<C> codec = this.cursorCodec;
+        try {
+            for (Map.Entry<String, K> entry : desiredByPartition.entrySet()) {
+                if (!activePartitions.containsKey(entry.getKey())) {
+                    added.put(entry.getKey(), openChild(entry.getValue(), entry.getKey()));
+                }
             }
-        }
-        for (String partition : toRemove) {
-            ActivePartition<K, E, C> removedEntry = activePartitions.remove(partition);
-            if (removedEntry != null) {
-                removed.add(partition);
-                closeChildQuietly(removedEntry);
+            if (codec == null && !added.isEmpty()) {
+                codec = added.values().iterator().next().source.cursors();
             }
+        } catch (RuntimeException | Error e) {
+            added.values().forEach(child -> closeChildQuietly(child.source, child.partition));
+            throw e;
         }
 
-        // Add newly activated partitions
-        for (Map.Entry<String, K> entry : desiredByPartition.entrySet()) {
-            String partition = entry.getKey();
-            if (activePartitions.containsKey(partition)) {
-                continue;
+        this.cursorCodec = codec;
+        knownKeysByPartition.putAll(desiredByPartition);
+        Set<String> removed = new LinkedHashSet<>(activePartitions.keySet());
+        removed.removeAll(desiredByPartition.keySet());
+        for (String partition : removed) {
+            ActivePartition<E, C> child = activePartitions.remove(partition);
+            if (child != null) {
+                retireLocked(child);
             }
-            K key = entry.getValue();
-            CursorSource<E, C> child = Objects.requireNonNull(
-                sourceFactory.apply(key), "sourceFactory returned null for key " + key);
+        }
+        activePartitions.putAll(added);
+        return new PartitionChange(added.keySet(), removed);
+    }
+
+    private ActivePartition<E, C> openChild(K key, String partition) {
+        CursorSource<E, C> child = Objects.requireNonNull(
+            sourceFactory.apply(key), "sourceFactory returned null for key " + key);
+        try {
             if (opened) {
                 try {
                     child.open();
@@ -418,27 +436,47 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
                     throw new VardeException("Failed to open child feed source for partition '" + partition + "'", e);
                 }
             }
-            String childPartition = resolveChildPartition(child, partition);
-            if (this.cursorCodec == null) {
-                this.cursorCodec = child.cursors();
-            }
-            activePartitions.put(partition, new ActivePartition<>(key, partition, child, childPartition));
-            added.add(partition);
+            return new ActivePartition<>(partition, child, resolveChildPartition(child, partition));
+        } catch (RuntimeException | Error e) {
+            closeChildQuietly(child, partition);
+            throw e;
         }
-
-        return new PartitionChange(added, removed);
     }
 
-    private ActivePartition<K, E, C> requireActivePartition(String partition) {
+    /** Calls the partition's child source, which isn't closed before the call returns. */
+    private <T> T withChild(String partition, ChildCall<E, C, T> call) throws Exception {
+        ActivePartition<E, C> child;
         lock.lock();
         try {
-            ActivePartition<K, E, C> ap = activePartitions.get(partition);
-            if (ap == null) {
+            child = activePartitions.get(partition);
+            if (child == null) {
                 throw new IllegalStateException("Partition '" + partition + "' is not active");
             }
-            return ap;
+            child.users++;
         } finally {
             lock.unlock();
+        }
+        try {
+            return call.apply(child.source, child.childPartition);
+        } finally {
+            boolean close;
+            lock.lock();
+            try {
+                close = --child.users == 0 && child.retired;
+            } finally {
+                lock.unlock();
+            }
+            if (close) {
+                closeChildQuietly(child.source, child.partition);
+            }
+        }
+    }
+
+    /** Closes a child that is no longer active, or leaves that to the last read still using it. */
+    private void retireLocked(ActivePartition<E, C> child) {
+        child.retired = true;
+        if (child.users == 0) {
+            closeChildQuietly(child.source, child.partition);
         }
     }
 
@@ -453,18 +491,18 @@ public final class PartitionedSource<K, E, C> implements CursorSource<E, C> {
                 log.warn("Failed to close family key subscription on PartitionedSource", e);
             }
         }
-        List<ActivePartition<K, E, C>> entries = new ArrayList<>(activePartitions.values());
+        List<ActivePartition<E, C>> entries = new ArrayList<>(activePartitions.values());
         activePartitions.clear();
-        for (ActivePartition<K, E, C> ap : entries) {
-            closeChildQuietly(ap);
+        for (ActivePartition<E, C> ap : entries) {
+            retireLocked(ap);
         }
     }
 
-    private void closeChildQuietly(ActivePartition<K, E, C> ap) {
+    private static void closeChildQuietly(CursorSource<?, ?> child, String partition) {
         try {
-            ap.source().close();
+            child.close();
         } catch (Exception e) {
-            log.warn("Failed to close child feed source for partition '{}'", ap.partition(), e);
+            log.warn("Failed to close child feed source for partition '{}'", partition, e);
         }
     }
 

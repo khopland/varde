@@ -36,7 +36,7 @@ public final class KafkaFeeds {
 
     /** Reads a Kafka topic with UTF-8 string keys and values and custom consumer config. */
     public static KafkaSource<String, String> strings(String topic, Map<String, ?> config) {
-        return KafkaSource.builder(topic, config, new StringDeserializer(), new StringDeserializer()).build();
+        return KafkaSource.builder(topic, config, StringDeserializer::new, StringDeserializer::new).build();
     }
 
     /** Reads a Kafka topic with UTF-8 string keys and raw {@code byte[]} values. */
@@ -46,7 +46,7 @@ public final class KafkaFeeds {
 
     /** Reads a Kafka topic with UTF-8 string keys and raw {@code byte[]} values and custom consumer config. */
     public static KafkaSource<String, byte[]> bytes(String topic, Map<String, ?> config) {
-        return KafkaSource.builder(topic, config, new StringDeserializer(), new ByteArrayDeserializer()).build();
+        return KafkaSource.builder(topic, config, StringDeserializer::new, ByteArrayDeserializer::new).build();
     }
 
     /** Reads a Kafka topic with custom deserializers. */

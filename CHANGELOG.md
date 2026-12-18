@@ -33,6 +33,17 @@ schema; the release's section says what changed and what to do about it.
   `Varde.Builder.defaultRetention(...)` or `TopicOptions.retention(...)` to keep them for history and replay.
 - **Breaking:** `varde-spring-boot-starter` no longer brings in `varde-micrometer`. Add it yourself to keep the metrics
   and tracing.
+- **Breaking:** `varde-ui` refuses to start on every interface (`0.0.0.0` or `::`) unless `varde.ui.allowed-hosts`, or
+  `VardeUiServer.Builder.allowedHosts`, names the hosts it is opened at. Before, it started and then refused nearly every
+  request.
+- **Breaking:** `varde-feed-sqs`: a rejected message is deleted, as `PoisonPolicy` and `skipFailing` promise. It used to
+  be left to come back after its visibility timeout. `leaveRejectedToRedrive()` restores that for queues with a redrive
+  policy.
+- **Breaking:** `varde-feed-web`: links to older entries are followed only on the feed's own origin, unless you set
+  `followOtherOrigins()`. A source with headers refuses an `HttpClient` that follows redirects, which would send them
+  anywhere; sources follow redirects themselves.
+- **Breaking:** `varde-feed`: the keys of `FeedHandler.dedupKey` are forgotten 90 days after they were last seen
+  instead of never. Set `FeedOptions.dedupRetention`, or `dedup-retention` in `varde.feed.*`, for longer.
 - `varde-core`: invalid settings are refused when they are set instead of causing trouble later: a blank node name, a
   negative drain timeout, retry delay or `Decision.later` delay, a `NaN` or infinite retry multiplier or jitter, and
   null header keys or values.
@@ -99,6 +110,12 @@ schema; the release's section says what changed and what to do about it.
   (`AtomFormat` and `JsonFeedFormat` in `varde-feed-web`). The starter registers `FeedPublication` beans. It opens
   no endpoints: expose the documents behind your own access checks with `PublishedFeedEndpoints`.
 - `varde-ui`: a new React dashboard with task lineage, workflow and feed views.
+- `varde-ui`: `allowedHosts` lets the dashboard be opened at other names than the host it listens on, as behind a proxy,
+  and `requestTimeout` limits how long a request may take. In Spring, `varde.ui.allowed-hosts`.
+- `varde-core`, `varde-flow`: `VardeAdmin.withQueryTimeout` and `FlowAdmin.withQueryTimeout` limit how long each
+  statement may run. `FlowAdmin` has `cancel`, and `journal`, `signals`, `state` and `children` take a limit.
+- `varde-feed`: `JdbcFeedSource.Builder.lagTimeout`, `KafkaSource.Builder.maxIdleConsumers`, deserializer suppliers for
+  Kafka sources, and size limits for HTTP API responses and server-sent events.
 - `varde-core`: `ExtensionContext.codecs()` and `transactionBinding()` expose the engine's codecs and
   transaction binding to companion modules, and `Task.revivedFrom()` names the dead letter a revived
   task came from.
@@ -161,6 +178,33 @@ schema; the release's section says what changed and what to do about it.
   and housekeeping statements now run on their generic plans with bitmap scans off, set
   transaction-locally in the same round trip, so the settings never reach the application's pooled
   connections. With `preferQueryMode=simple` the settings are not applied.
+- `varde-feed`: a seek, or a reset to a position, of a `BACKWARD_THEN_FORWARD` feed that was still scanning backward went
+  on backward from there. It now reads forward; `resetAndRestart` starts the scan over.
+- `varde-feed`: replays. One whose poll could not be pushed, or was cancelled later, was left running forever. Replays
+  now wait while their feed or partition is paused.
+- `varde-feed`: `skipFailing` credit is spent in the same transaction as the skip, and one delivery's pushes are no
+  longer announced before they are committed.
+- `varde-feed`: a `LiveSource` no longer writes its cursor on every empty poll, unsubscribes from partitions that are no
+  longer read even if the node reads no others, and can be opened again after a failed start. `PartitionedSource` closes
+  a child source only when its last read has ended.
+- `varde-feed`: a database table source accepts a schema together with an alias, starts below negative keys, and gives up
+  counting its lag after 5 seconds.
+- `varde-feed-web`: configured headers, such as `Authorization`, are not sent to another host that a feed redirects or links
+  to. Responses, events and the work of one poll are bounded, and `file:` links and redirects from HTTPS to HTTP are
+  refused.
+- `varde-feed-kafka`: at most 8 idle consumers are kept, a consumer is no longer leaked when giving it back fails, it
+  fetches no more records than the page takes, and closing one no longer closes the deserializers of the rest.
+- `varde-feed-rabbitmq`: acknowledging a message received before a reconnect could acknowledge another one. It is now
+  refused, and the message comes again.
+- `varde-feed-sqs`: one failed batch no longer keeps the others from being acknowledged, and messages received before a
+  failed call in the same read are given back at once.
+- `varde-ui`: pausing or resuming a feed in the dashboard changed only a flag, so a poll under way could commit over it and
+  a resume waited for the next one. It now does what `VardeFeeds.pause` and `resume` do, in one transaction.
+- `varde-ui`: requests to an IPv6 address are accepted, and requests have limits on their time, their queries, the rows
+  they return and their body.
+- `varde-ui`: workflow counts include workflows without a handler on the node, the first run is no longer missing from
+  `/api/flows/runs`, paging goes past 500 runs, and the buttons on a run are those that apply to its state. A bad
+  `completedAt` gives HTTP 400 and a business key in use HTTP 409.
 - `varde-spring-boot-starter`: a push joins the `@Transactional` transaction when Varde and the transaction manager see
   the same database through different `DataSource` wrappers, such as `LazyConnectionDataSourceProxy`. A push made while
   Varde's after-commit work runs gets a transaction of its own instead of using the one that just committed.

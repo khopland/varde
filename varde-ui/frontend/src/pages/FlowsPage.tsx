@@ -21,6 +21,7 @@ import { api } from '@/api/client';
 import type { FlowAction, FlowEvent, FlowRunSummary } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
 import type { DagNodeData } from '@/lib/dag-layout';
+import { availableActions } from '@/lib/flow-actions';
 import { formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -71,27 +72,6 @@ function runDurationMs(run: FlowRunSummary): number | null {
   return end - start;
 }
 
-function availableActions(state: string): FlowAction[] {
-  const s = state.toUpperCase();
-  const actions: FlowAction[] = [];
-  if (s === 'FAILED' || s === 'STUCK' || s === 'COMPENSATION_FAILED' || s === 'CANCELLED' || s === 'TERMINATED') {
-    actions.push('revive');
-  }
-  if (s === 'FAILED' || s === 'STUCK' || s === 'COMPENSATION_FAILED') {
-    actions.push('retry');
-  }
-  if (TERMINAL_STATES.has(s)) {
-    actions.push('rerun');
-  }
-  if (s === 'RUNNING' || s === 'WAITING') {
-    actions.push('cancel');
-  }
-  if (s === 'RUNNING' || s === 'WAITING' || s === 'COMPENSATING' || s === 'STUCK') {
-    actions.push('terminate');
-  }
-  return actions;
-}
-
 const ACTION_META: Record<
   FlowAction,
   {
@@ -104,14 +84,14 @@ const ACTION_META: Record<
 > = {
   revive: {
     label: 'Revive',
-    description: 'Resume this run from its saved journal without discarding completed steps.',
+    description: 'Resume this stuck run, or its failed compensations, after a fix has been deployed.',
     needsReason: false,
     variant: 'default',
     icon: Play,
   },
   retry: {
-    label: 'Retry failed step',
-    description: 'Discard the failed journal entry and re-run from the point of failure.',
+    label: 'Retry from failure',
+    description: 'Reopen this ended run and go on from where it stopped, keeping its completed steps.',
     needsReason: false,
     variant: 'secondary',
     icon: RefreshCw,

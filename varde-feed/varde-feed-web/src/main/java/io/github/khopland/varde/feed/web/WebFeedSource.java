@@ -3,7 +3,6 @@ package io.github.khopland.varde.feed.web;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
@@ -59,6 +58,11 @@ import org.slf4j.LoggerFactory;
  * be handled. An item with an earlier time than one already read, as a back-dated item has, is
  * never read. Items with no date are left out, with a warning.
  *
+ * <p>What a document links to is the feed's say, so links are followed only over HTTP and to the origin
+ * of the feed or of the document itself, unless {@linkplain Builder#followOtherOrigins told otherwise}.
+ * The source's {@linkplain Builder#header headers} are only ever sent to the feed's own origin, also
+ * when it redirects or links elsewhere.
+ *
  * <p>Each partition is one feed: one, {@value FeedSource#SINGLE}, for {@link #builder(URI)}, or
  * one per address for {@link #builder(Map)}.
  */
@@ -68,13 +72,13 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
     /** How many documents a read walks through unless set: the newest and nine older. */
     public static final int DEFAULT_MAX_PAGES = 10;
     /** How large a document may be unless set: 8 MiB. */
-    public static final int DEFAULT_MAX_DOCUMENT_SIZE = 8 * 1024 * 1024;
+    public static final int DEFAULT_MAX_DOCUMENT_SIZE = Http.DEFAULT_MAX_BODY_SIZE;
 
     private static final Logger LOGGER = LoggerFactory.getLogger(WebFeedSource.class);
     private static final String ACCEPT = "application/atom+xml, application/rss+xml, application/feed+json, application/json;q=0.9, "
         + "application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5";
     private static final Comparator<FeedItem> ORDER = Comparator.comparing(FeedItem::cursor);
-    private static final int UNDATED_REMEMBERED = 1000;
+    private static final int WARNINGS_REMEMBERED = 1000;
 
     private final Map<String, URI> feeds;
     private final List<String> partitions;
@@ -83,22 +87,24 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
     private final Duration timeout;
     private final int maxPages;
     private final int maxDocumentSize;
+    private final boolean followOtherOrigins;
     private final Consumer<FeedGap> onGap;
     private final Map<URI, Cached> newest = new ConcurrentHashMap<>();
-    private final Set<String> undatedWarned = Collections.synchronizedSet(Collections.newSetFromMap(new LinkedHashMap<>() {
+    private final Set<String> warned = Collections.synchronizedSet(Collections.newSetFromMap(new LinkedHashMap<>() {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
-            return size() > UNDATED_REMEMBERED;
+            return size() > WARNINGS_REMEMBERED;
         }
     }));
 
     private WebFeedSource(Builder builder) {
         this.feeds = Map.copyOf(builder.feeds);
-        this.client = new Http.Client(builder.client, builder.timeout);
+        this.client = new Http.Client(builder.client, builder.timeout, builder.headers);
         this.headers = Map.copyOf(builder.headers);
         this.timeout = builder.timeout;
         this.maxPages = builder.maxPages;
         this.maxDocumentSize = builder.maxDocumentSize;
+        this.followOtherOrigins = builder.followOtherOrigins;
         this.onGap = builder.onGap;
         this.partitions = List.copyOf(builder.feeds.keySet());
     }
@@ -162,7 +168,7 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
         int pages = 0;
         boolean reached = false;
         while (next != null && pages < maxPages && visited.add(next)) {
-            FeedDocument document = fetch(next, pages == 0);
+            FeedDocument document = fetch(feed, next, pages == 0);
             pages++;
             document.items().forEach(item -> byId.merge(item.id(), item, (first, second) -> first.time().isAfter(second.time()) ? first : second));
             if (document.items().isEmpty()) {
@@ -174,7 +180,7 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
                 reached = true;
                 break;
             }
-            next = document.older();
+            next = older(feed, document);
         }
         List<FeedItem> fresh = byId.values().stream().filter(cursor::before).sorted(ORDER).toList();
         if (!reached && cursor.afterItem() && !fresh.isEmpty()) {
@@ -207,24 +213,38 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
     /** After the newest item of the feed's newest document. */
     @Override
     public ItemCursor latest(String partition) throws Exception {
-        return fetch(feed(partition), true).items().stream().map(FeedItem::cursor).max(Comparator.naturalOrder()).orElse(ItemCursor.BEGINNING);
+        return fetch(feed(partition), feed(partition), true).items().stream().map(FeedItem::cursor).max(Comparator.naturalOrder()).orElse(ItemCursor.BEGINNING);
+    }
+
+    /** The document with older items this one links to, or null if there is none or it isn't one to follow. */
+    private @Nullable URI older(URI feed, FeedDocument document) {
+        URI older = document.older();
+        if (older == null || (Http.isHttp(older)
+            && (followOtherOrigins || Http.sameOrigin(older, feed) || Http.sameOrigin(older, document.address())))) {
+            return older;
+        }
+        if (warned.add("link " + feed + " " + (Http.isHttp(older) ? Http.origin(older) : older.getScheme()))) {
+            LOGGER.warn("Feed {} links to older items at {}, which isn't followed: {}", Describe.safe(feed), Describe.safe(older),
+                Http.isHttp(older) ? "it is another origin; see WebFeedSource.Builder.followOtherOrigins()" : "it isn't an HTTP address");
+        }
+        return null;
     }
 
     private record Cached(@Nullable String etag, @Nullable String lastModified, FeedDocument document) {
     }
 
-    private FeedDocument fetch(URI address, boolean newestDocument) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(address).timeout(timeout).header("Accept", ACCEPT).GET();
-        headers.forEach(request::header);
+    private FeedDocument fetch(URI feed, URI address, boolean newestDocument) throws Exception {
         Cached cached = newestDocument ? newest.get(address) : null;
-        if (cached != null && cached.etag() != null) {
-            request.header("If-None-Match", cached.etag());
-        }
-        if (cached != null && cached.lastModified() != null) {
-            request.header("If-Modified-Since", cached.lastModified());
-        }
-        HttpClient http = client.get();
-        HttpResponse<InputStream> response = http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+        Map<String, String> sent = Http.sameOrigin(feed, address) ? headers : Map.of();
+        HttpResponse<InputStream> response = Http.get(client.get(), address, timeout, sent, request -> {
+            request.header("Accept", ACCEPT);
+            if (cached != null && cached.etag() != null) {
+                request.header("If-None-Match", cached.etag());
+            }
+            if (cached != null && cached.lastModified() != null) {
+                request.header("If-Modified-Since", cached.lastModified());
+            }
+        });
         if (response.statusCode() == 304 && cached != null) {
             Http.discard(response);
             return cached.document();
@@ -243,7 +263,7 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
             }
         }
         for (String id : document.undated()) {
-            if (undatedWarned.add(address + " " + id)) {
+            if (warned.add("undated " + address + " " + id)) {
                 LOGGER.warn("Item {} of feed {} has no date, so it can't be placed among the others and isn't read", id, address);
             }
         }
@@ -264,6 +284,7 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
         private Duration timeout = Duration.ofSeconds(30);
         private int maxPages = DEFAULT_MAX_PAGES;
         private int maxDocumentSize = DEFAULT_MAX_DOCUMENT_SIZE;
+        private boolean followOtherOrigins;
         private Consumer<FeedGap> onGap = gap -> LOGGER.warn("{}", gap);
 
         private Builder(Map<String, URI> feeds) {
@@ -277,13 +298,17 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
             this.feeds = copy;
         }
 
-        /** The HTTP client to fetch with. One of the source's own, following redirects, unless set; it is shut down when the source closes. */
+        /**
+         * The HTTP client to fetch with. One of the source's own unless set, which is shut down when the
+         * source closes. The source follows redirects itself, so with a {@link #header} the client may
+         * not: it would send the header along to other origins.
+         */
         public Builder client(HttpClient client) {
             this.client = Objects.requireNonNull(client, "client");
             return this;
         }
 
-        /** A header every request carries, such as {@code Authorization}. */
+        /** A header every request to the feed's own origin carries, such as {@code Authorization}. Others never get it. */
         public Builder header(String name, String value) {
             headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
             Http.checkHeaders(headers);
@@ -317,6 +342,16 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
                 throw new IllegalArgumentException("A document is at least a byte, not " + bytes);
             }
             this.maxDocumentSize = bytes;
+            return this;
+        }
+
+        /**
+         * Also follows links to older documents on other origins, for a feed that keeps its archive on
+         * another host. They are chosen by whoever writes the feed and fetched from this node's network,
+         * so set it only for feeds you trust. The source's {@linkplain #header headers} aren't sent there.
+         */
+        public Builder followOtherOrigins() {
+            this.followOtherOrigins = true;
             return this;
         }
 

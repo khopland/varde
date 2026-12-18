@@ -1,6 +1,7 @@
 package io.github.khopland.varde.flow;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
@@ -22,9 +23,39 @@ public final class FlowAdmin {
     private static final String UNIQUE_VIOLATION = "23505";
 
     private final VardeFlows flows;
+    private final @Nullable Duration queryTimeout;
 
     FlowAdmin(VardeFlows flows) {
+        this(flows, null);
+    }
+
+    private FlowAdmin(VardeFlows flows, @Nullable Duration queryTimeout) {
         this.flows = Objects.requireNonNull(flows, "flows");
+        this.queryTimeout = queryTimeout;
+    }
+
+    /**
+     * This API with a limit on how long each of its statements may run, rounded up to whole seconds; one
+     * that takes longer fails with a {@link VardeException}. For callers that shouldn't wait on a slow
+     * query, or keep the database busy with it, such as a dashboard.
+     */
+    public FlowAdmin withQueryTimeout(Duration timeout) {
+        if (!Objects.requireNonNull(timeout, "timeout").isPositive()) {
+            throw new IllegalArgumentException("A query timeout must be positive, not " + timeout);
+        }
+        return new FlowAdmin(flows, timeout);
+    }
+
+    private FlowStore store() {
+        FlowStore store = flows.runtime().flowStore();
+        return queryTimeout == null ? store : store.withQueryTimeout(queryTimeout);
+    }
+
+    private static int checkLimit(int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1");
+        }
+        return limit;
     }
 
     // -------------------------------------------------------------------------
@@ -40,7 +71,7 @@ public final class FlowAdmin {
     public Optional<RunInfo> run(UUID runId) {
         Objects.requireNonNull(runId, "runId");
         try {
-            return Optional.ofNullable(flows.runtime().flowStore().readRunInfo(runId));
+            return Optional.ofNullable(store().readRunInfo(runId));
         } catch (SQLException e) {
             throw new VardeException("Failed to read run " + runId, e);
         }
@@ -50,7 +81,7 @@ public final class FlowAdmin {
     public List<RunInfo> runs(RunQuery query) {
         Objects.requireNonNull(query, "query");
         try {
-            return flows.runtime().flowStore().listRuns(query);
+            return store().listRuns(query);
         } catch (SQLException e) {
             throw new VardeException("Failed to list workflow runs", e);
         }
@@ -60,7 +91,7 @@ public final class FlowAdmin {
     public long countRuns(RunQuery query) {
         Objects.requireNonNull(query, "query");
         try {
-            return flows.runtime().flowStore().countRuns(query);
+            return store().countRuns(query);
         } catch (SQLException e) {
             throw new VardeException("Failed to count workflow runs", e);
         }
@@ -72,7 +103,7 @@ public final class FlowAdmin {
      */
     public Map<RunStatus, Long> statusCounts(@Nullable String workflowName) {
         try {
-            return flows.runtime().flowStore().statusCounts(workflowName);
+            return store().statusCounts(workflowName);
         } catch (SQLException e) {
             throw new VardeException("Failed to count workflow runs by status", e);
         }
@@ -82,12 +113,12 @@ public final class FlowAdmin {
     public List<JournalEntry> journal(UUID runId) {
         Objects.requireNonNull(runId, "runId");
         try {
-            FlowStore store = flows.runtime().flowStore();
+            FlowStore store = store();
             RunInfo info = store.readRunInfo(runId);
             if (info == null) {
                 return List.of();
             }
-            return store.readJournal(runId, info.generation());
+            return store.readJournal(runId, info.generation(), Integer.MAX_VALUE);
         } catch (SQLException e) {
             throw new VardeException("Failed to read journal of run " + runId, e);
         }
@@ -95,12 +126,18 @@ public final class FlowAdmin {
 
     /** Journal entries of {@code runId} for {@code generation}, ordered by branch path and sequence number. */
     public List<JournalEntry> journal(UUID runId, int generation) {
+        return journal(runId, generation, Integer.MAX_VALUE);
+    }
+
+    /** The first {@code limit} of {@link #journal(UUID, int)}. */
+    public List<JournalEntry> journal(UUID runId, int generation, int limit) {
         Objects.requireNonNull(runId, "runId");
         if (generation < 0) {
             throw new IllegalArgumentException("generation must be >= 0");
         }
+        checkLimit(limit);
         try {
-            return flows.runtime().flowStore().readJournal(runId, generation);
+            return store().readJournal(runId, generation, limit);
         } catch (SQLException e) {
             throw new VardeException("Failed to read journal of run " + runId + " generation " + generation, e);
         }
@@ -108,9 +145,15 @@ public final class FlowAdmin {
 
     /** Signals sent to {@code runId} (pending and consumed), oldest first. */
     public List<SignalInfo> signals(UUID runId) {
+        return signals(runId, Integer.MAX_VALUE);
+    }
+
+    /** The first {@code limit} of {@link #signals(UUID)}. */
+    public List<SignalInfo> signals(UUID runId, int limit) {
         Objects.requireNonNull(runId, "runId");
+        checkLimit(limit);
         try {
-            return flows.runtime().flowStore().readSignals(runId);
+            return store().readSignals(runId, limit);
         } catch (SQLException e) {
             throw new VardeException("Failed to read signals of run " + runId, e);
         }
@@ -118,9 +161,15 @@ public final class FlowAdmin {
 
     /** Live state entries currently published on {@code runId}. */
     public List<StateEntry> state(UUID runId) {
+        return state(runId, Integer.MAX_VALUE);
+    }
+
+    /** The first {@code limit} of {@link #state(UUID)}, by key. */
+    public List<StateEntry> state(UUID runId, int limit) {
         Objects.requireNonNull(runId, "runId");
+        checkLimit(limit);
         try {
-            return flows.runtime().flowStore().readStateEntries(runId);
+            return store().readStateEntries(runId, limit);
         } catch (SQLException e) {
             throw new VardeException("Failed to read state of run " + runId, e);
         }
@@ -128,9 +177,15 @@ public final class FlowAdmin {
 
     /** Direct child runs of {@code parentRunId}, oldest first. */
     public List<RunInfo> children(UUID parentRunId) {
+        return children(parentRunId, Integer.MAX_VALUE);
+    }
+
+    /** The first {@code limit} of {@link #children(UUID)}. */
+    public List<RunInfo> children(UUID parentRunId, int limit) {
         Objects.requireNonNull(parentRunId, "parentRunId");
+        checkLimit(limit);
         try {
-            return flows.runtime().flowStore().readChildren(parentRunId);
+            return store().readChildren(parentRunId, limit);
         } catch (SQLException e) {
             throw new VardeException("Failed to read children of run " + parentRunId, e);
         }
@@ -139,6 +194,11 @@ public final class FlowAdmin {
     // -------------------------------------------------------------------------
     // Lifecycle & recovery actions
     // -------------------------------------------------------------------------
+
+    /** Requests cancellation of run {@code runId}, as {@link VardeFlows#cancel(UUID, String)} does. */
+    public boolean cancel(UUID runId, @Nullable String reason) {
+        return flows.cancel(queryTimeout, runId, reason);
+    }
 
     /** Immediately terminates an open run without running compensations. */
     public boolean terminate(UUID runId) {
@@ -153,7 +213,7 @@ public final class FlowAdmin {
      */
     public boolean terminate(UUID runId, @Nullable String reason) {
         Objects.requireNonNull(runId, "runId");
-        return flows.inAdminTransaction("terminate run " + runId, (rt, conn, pusher) -> {
+        return flows.inAdminTransaction(queryTimeout, "terminate run " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
             FlowStore.RunState run = store.runState(conn, runId);
             if (run == null || run.status().isTerminal()) {
@@ -195,7 +255,7 @@ public final class FlowAdmin {
      */
     public boolean revive(UUID runId) {
         Objects.requireNonNull(runId, "runId");
-        return flows.inAdminTransaction("revive run " + runId, (rt, conn, pusher) -> {
+        return flows.inAdminTransaction(queryTimeout, "revive run " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
             FlowStore.RunState run = store.runState(conn, runId);
             if (run == null || (run.status() != RunStatus.STUCK && run.status() != RunStatus.COMPENSATION_FAILED)) {
@@ -224,7 +284,7 @@ public final class FlowAdmin {
      */
     public boolean retryFromFailure(UUID runId) {
         Objects.requireNonNull(runId, "runId");
-        return flows.inAdminTransaction("retry run " + runId, (rt, conn, pusher) -> {
+        return flows.inAdminTransaction(queryTimeout, "retry run " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
             RunInfo run = store.readRunInfo(conn, runId);
             if (run == null || !isRetryable(run.status())) {
@@ -258,7 +318,7 @@ public final class FlowAdmin {
      */
     public boolean rerunFromStart(UUID runId) {
         Objects.requireNonNull(runId, "runId");
-        return flows.inAdminTransaction("rerun from start " + runId, (rt, conn, pusher) -> {
+        return flows.inAdminTransaction(queryTimeout, "rerun from start " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
             FlowStore.RunState run = store.runState(conn, runId);
             if (run == null || (!isRetryable(run.status()) && run.status() != RunStatus.STUCK)) {
@@ -301,7 +361,7 @@ public final class FlowAdmin {
         if (upToSeq < 0) {
             throw new IllegalArgumentException("upToSeq must be >= 0");
         }
-        return flows.inAdminTransaction("reset run " + runId + " to seq " + upToSeq, (rt, conn, pusher) -> {
+        return flows.inAdminTransaction(queryTimeout, "reset run " + runId + " to seq " + upToSeq, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
             RunInfo info = store.readRunInfo(conn, runId);
             if (info == null || (!isRetryable(info.status()) && info.status() != RunStatus.STUCK)) {

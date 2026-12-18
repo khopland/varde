@@ -44,8 +44,13 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
     public static final int DEFAULT_MAX_RECORD_SIZE = 16 * 1024 * 1024;
 
     private static final Logger LOGGER = LoggerFactory.getLogger(LogSource.class);
+    /** How many chunks a read skips, finding no record in them, before it hands back how far it came. */
+    private static final int SKIPPED_CHUNKS = 64;
     /** Room for a frame's framing around its record. */
     private static final int FRAMING = 64;
+
+    private static final CursorCodec<Long> OFFSETS = CursorCodec.of(
+        offset -> CursorCodec.number().encode(checkOffset(offset)), text -> checkOffset(CursorCodec.number().decode(text)));
 
     private final ByteLog log;
     private final Framing framing;
@@ -92,10 +97,18 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
         log.close();
     }
 
-    /** Byte offsets. */
+    /** Byte offsets: 0 or more. */
     @Override
     public CursorCodec<Long> cursors() {
-        return CursorCodec.number();
+        return OFFSETS;
+    }
+
+    /** {@code offset}, or a failure if it is none. */
+    static long checkOffset(long offset) {
+        if (offset < 0) {
+            throw new IllegalArgumentException("An offset is 0 or more, not " + offset);
+        }
+        return offset;
     }
 
     /** Offset 0. */
@@ -106,10 +119,11 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
 
     @Override
     public Page<Framed<E>, Long> read(String partition, Long cursor, int max) throws Exception {
-        long position = cursor;
+        long position = checkOffset(cursor);
         List<Framed<E>> records = new ArrayList<>();
         int chunk = chunkSize;
         boolean more = false;
+        long skipped = 0;
         while (true) {
             byte[] bytes = log.read(partition, position, chunk);
             boolean atEnd = bytes.length < chunk;
@@ -119,14 +133,15 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
                 if (frame == null) {
                     break;
                 }
-                if (frame.next() <= at || frame.next() > bytes.length || (frame.isRecord() && frame.start() < at)) {
-                    throw new IllegalStateException(framing + " found " + frame + " from " + at + " in " + bytes.length + " bytes");
-                }
+                checkFrame(frame, at, bytes.length);
                 if (frame.isRecord()) {
                     E value = decoder.decode(Arrays.copyOfRange(bytes, frame.start(), frame.end()));
                     records.add(Framed.of(position + at, position + frame.next(), Objects.requireNonNull(value, "decoded record")));
-                } else if (frame.skipped() != null) {
-                    LOGGER.warn("Skipped bytes {} to {} of partition {} of {}: {}", position + at, position + frame.next(), partition, log, frame.skipped());
+                } else {
+                    skipped += frame.next() - at;
+                    if (frame.skipped() != null) {
+                        LOGGER.warn("Skipped bytes {} to {} of partition {} of {}: {}", position + at, position + frame.next(), partition, log, frame.skipped());
+                    }
                 }
                 at = frame.next();
             }
@@ -146,9 +161,19 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
                 chunk = (int) Math.min((long) chunk * 2, maxChunk);
             } else if (atEnd) {
                 break;
+            } else if (skipped >= (long) chunkSize * SKIPPED_CHUNKS) {
+                // A long stretch without records: the cursor moves past it, and the next read goes on from there.
+                more = true;
+                break;
             }
         }
         return Page.of(records, position, more);
+    }
+
+    private void checkFrame(Framing.Frame frame, int at, int length) {
+        if (frame.next() <= at || frame.next() > length || (frame.isRecord() && frame.start() < at)) {
+            throw new IllegalStateException(framing + " found " + frame + " from " + at + " in " + length + " bytes");
+        }
     }
 
     /** {@link Framed#end()}. */
@@ -205,6 +230,7 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
                 if (frame == null) {
                     break;
                 }
+                checkFrame(frame, at, bytes.length);
                 at = frame.next();
             }
             position += at;

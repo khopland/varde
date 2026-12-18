@@ -58,6 +58,16 @@ feeds and schedules, set rate limits and delete retired topics.
 It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on anything but loopback without one.
 `Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
 
+The server only answers to the host and port it listens on. If people open it at another name, as they do behind a proxy,
+list that name in `varde.ui.allowed-hosts`, written as the browser shows it: `varde.example.com`, `10.0.0.5:8443` or
+`[2001:db8::1]`. An entry without a port is allowed with any port. To listen on every interface (`0.0.0.0` or `::`) you must
+list at least one.
+
+A request is given up with HTTP 503 after 30 seconds (`requestTimeout` on the builder), and each of its queries after 5 or 10.
+An action that timed out may still have taken effect, so look before you repeat it. Lists are cut off at a fixed length, and
+outcomes are read at most 31 days back from where the request starts. To also limit how long a client may take to send its
+request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
+
 Without Spring, build a `VardeUiServer` with your own `authorizer`. Actions on workflow runs need its builder's
 `.flows(flows)`. The starter doesn't set that, so in Spring define the `VardeUiServer` bean yourself if you want them.
 

@@ -40,10 +40,10 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 | `source()` | What to read |
 | `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL and `ctx.push(...)` for tasks |
 | `accept` | Drop entries in memory, before any database work |
-| `dedupKey` | Skip entries already seen, across pages |
+| `dedupKey` | Skip entries already seen, across pages, for `dedupRetention` after they were last seen |
 | `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` or `BACKWARD_THEN_FORWARD`; backward needs a `ReverseCursorSource` |
 | `stopWhen` | End the pass at the first matching entry |
-| `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused` |
+| `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days) |
 
 ## Sources
 
@@ -61,8 +61,30 @@ Write your own by implementing one of these:
 - **`CursorSource`** can seek and replay. The cursor is stored with your writes.
 - **`AckSource`** is for brokers. Messages are acknowledged after Postgres commits, so they can arrive twice but are never
   lost. A message that keeps failing stops its partition by default until you deploy a fix or call `skipFailing`.
-  `PoisonPolicy.DEAD_LETTER` rejects it and moves on; use that only if the broker keeps rejected messages.
+  `PoisonPolicy.DEAD_LETTER` rejects it and moves on; use that only if you can do without the message or the broker keeps
+  rejected ones. SQS doesn't: a rejected message is deleted, unless you build the source with `leaveRejectedToRedrive()` and
+  the queue has a redrive policy.
 - **`LiveSource`** pushes entries as they happen.
+
+### Web feeds
+
+A source reads only from the address you give it. It follows redirects itself, at most five and never from HTTPS to HTTP, and
+leaves out the headers you configured, such as `Authorization`, once a redirect leads to another host. For that reason it
+refuses an `HttpClient` of yours that follows redirects if you also configure headers. Links to older entries are followed
+only on the feed's own origin; `followOtherOrigins()` allows others, without your headers.
+
+Documents, API responses and server-sent events may each be 8 MiB, and records of a log 16 MiB. Raise it with
+`maxDocumentSize`, `maxResponseSize`, `maxEventSize` or `maxRecordSize`.
+
+### Kafka
+
+Consumers are pooled and not shared between threads. Give your own deserializers as suppliers, so that each consumer gets its
+own. Instances you pass are used by all of them at the same time, and closed with the source.
+
+### Database tables
+
+`SqlFeeds.table` takes a table with its schema and an alias, such as `shop.orders o`. Counting how far a feed is behind gives
+up after `lagTimeout` (5 seconds).
 
 ## Operating feeds
 
@@ -72,6 +94,9 @@ Write your own by implementing one of these:
 - **Position:** `seek`, `seekToTime`, `resetToBeginning`, `resetToLatest`
 - **Look without moving:** `peekBeginning`, `peekCurrent`, `peekLatest`, `peekAt`, `peekBackward`, `status`, `history`
 - **Run again:** `replay` over a range of cursors or times, and `inject` to run entries of your own through the handler
+
+After a seek or a reset, a `BACKWARD_THEN_FORWARD` feed reads forward from the new position; only `resetAndRestart` makes it
+scan backward again. A replay waits while its feed or partition is paused.
 
 The [dashboard](operations.md#dashboard-varde-ui) shows feeds, and [`varde.admin.enabled`](operations.md#http-endpoints)
 exposes these actions over HTTP.

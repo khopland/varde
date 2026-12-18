@@ -2,6 +2,7 @@ package io.github.khopland.varde.feed;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +47,9 @@ final class FeedReplayRunner {
             return Decision.success();
         }
         FeedStore.ReplayRow row = opt.get();
+        if (store.isPaused(feed.name(), row.partition())) {
+            return Decision.later(feed.pollInterval());
+        }
         CursorSource<E, C> source = feed.cursorSource();
         if (!(source instanceof Bounded<?, ?> rawBounded)) {
             throw new UnsupportedOperationException("Feed '" + feed.name() + "' does not implement Bounded");
@@ -55,7 +59,7 @@ final class FeedReplayRunner {
         C current = source.cursors().decode(row.currentCursor());
         C to = source.cursors().decode(row.toCursor());
         if (bounded.compare(row.partition(), current, to) >= 0) {
-            task.onCommit(conn -> store.advanceReplay(conn, replayId, row.version(), row.currentCursor(), 0, true, clock.instant()));
+            task.onCommit(conn -> advance(store, conn, row, row.currentCursor(), 0, true, clock.instant()));
             return Decision.success();
         }
 
@@ -82,7 +86,6 @@ final class FeedReplayRunner {
         String nextText = FeedCursors.encodeChecked(source.cursors(), nextCursor);
         List<E> accepted = feed.applyFilter(inBounds);
 
-        final long expectedVersion = row.version();
         feed.sendIfRelay(accepted);
         Varde engine = vardeSupplier.get();
         DataSource ds = dataSourceSupplier.get();
@@ -99,9 +102,7 @@ final class FeedReplayRunner {
                         pusher.push(tagReplayDraft(draft, replayId));
                     }
                 }
-                if (!store.advanceReplay(conn, replayId, expectedVersion, nextText, accepted.size(), finished, clock.instant())) {
-                    throw new FeedChangedException("Replay changed concurrently: " + replayId);
-                }
+                advance(store, conn, row, nextText, accepted.size(), finished, clock.instant());
                 conn.commit();
                 pusher.afterCommit();
             } catch (Throwable t) {
@@ -127,6 +128,15 @@ final class FeedReplayRunner {
             task.push(nextReplay.build());
         }
         return Decision.success();
+    }
+
+    /** Fails if the replay moved, was cancelled or was paused since {@code row} was read: the next poll sees which. */
+    private static void advance(
+        FeedStore store, Connection conn, FeedStore.ReplayRow row, String cursor, int items, boolean finished, Instant now
+    ) throws SQLException {
+        if (!store.advanceReplay(conn, row.id(), row.version(), cursor, items, finished, now)) {
+            throw new FeedChangedException("Replay changed concurrently: " + row.id());
+        }
     }
 
     private static <T> TaskDraft<T> tagReplayDraft(TaskDraft<T> draft, String replayId) {

@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -30,6 +29,9 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
     public static final Duration DEFAULT_TAKEOVER_AFTER = Duration.ofSeconds(10);
     public static final Duration DEFAULT_IDLE_TIMEOUT = Duration.ofMinutes(5);
 
+    private static final long MIN_EVICTION_INTERVAL_MS = 10;
+    private static final long MAX_EVICTION_INTERVAL_MS = 60_000;
+
     private final LiveSource<E> source;
     private final int bufferSize;
     private final Duration waitTime;
@@ -37,9 +39,11 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
     private final Duration idleTimeout;
     private final Clock clock;
     private final String instanceId = UUID.randomUUID().toString();
-    private final AtomicInteger opens = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong();
     private final Map<String, Slot<E>> slots = new ConcurrentHashMap<>();
+    private int opens;
+    private @Nullable Thread evictor;
+    private volatile boolean closed;
 
     private LiveBridge(Builder<E> b) {
         this.source = b.source;
@@ -65,22 +69,33 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
     }
 
     @Override
-    public void open() throws Exception {
-        if (opens.getAndIncrement() == 0) {
+    public synchronized void open() throws Exception {
+        if (opens == 0) {
             source.open();
+            closed = false;
+            evictor = Thread.ofVirtual().name("varde-live-evictor").start(this::evictUntilInterrupted);
         }
+        opens++;
     }
 
     @Override
-    public void close() throws Exception {
-        if (opens.decrementAndGet() <= 0) {
-            opens.set(0);
-            for (Slot<E> slot : slots.values()) {
-                slot.closeQuietly();
-            }
-            slots.clear();
-            source.close();
+    public synchronized void close() throws Exception {
+        if (opens > 1) {
+            opens--;
+            return;
         }
+        opens = 0;
+        closed = true;
+        Thread thread = evictor;
+        evictor = null;
+        if (thread != null) {
+            thread.interrupt();
+        }
+        slots.values().removeIf(slot -> {
+            slot.closeQuietly();
+            return true;
+        });
+        source.close();
     }
 
     @Override
@@ -107,39 +122,64 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
         }
 
         Instant now = clock.instant();
-        evictIdle(now);
-
         ParsedCursor parsed = ParsedCursor.parse(cursor);
-        if (parsed != null && !instanceId.equals(parsed.owner)) {
-            if (Duration.between(parsed.at, now).compareTo(takeoverAfter) < 0) {
-                Slot<E> existing = slots.remove(partition);
-                if (existing != null) {
-                    existing.closeQuietly();
-                }
-                return Page.empty(cursor);
+        ParsedCursor own = parsed != null && instanceId.equals(parsed.owner) ? parsed : null;
+        if (parsed != null && own == null && Duration.between(parsed.at, now).compareTo(takeoverAfter) < 0) {
+            Slot<E> existing = slots.remove(partition);
+            if (existing != null) {
+                existing.closeQuietly();
             }
+            return Page.empty(cursor);
         }
 
-        Slot<E> slot = slots.computeIfAbsent(partition, _ -> new Slot<>(bufferSize, dropped));
-        slot.ensureSubscribed(source, partition, now);
-
-        List<E> drained = slot.drain(max, waitTime, now);
-        long seq = parsed != null && instanceId.equals(parsed.owner) ? parsed.seq + drained.size() : drained.size();
-        String next = instanceId + "|" + seq + "|" + clock.instant().toEpochMilli();
-        if (drained.isEmpty()) {
-            return Page.last(List.of(), next);
+        Slot<E> slot = subscribed(partition, now);
+        List<E> drained;
+        try {
+            drained = slot.drain(max, waitTime);
+        } finally {
+            slot.endRead(clock.instant());
         }
-        return Page.of(drained, next, slot.hasMore());
+        Instant at = clock.instant();
+        // Nothing came, so there is nothing to commit: the cursor stays as it is, except that it has to
+        // say now and then that this instance still reads the partition, or another one takes it over.
+        if (drained.isEmpty() && own != null && Duration.between(own.at, at).compareTo(takeoverAfter.dividedBy(2)) < 0) {
+            return Page.empty(cursor);
+        }
+        long seq = (own != null ? own.seq : 0) + drained.size();
+        String next = instanceId + "|" + seq + "|" + at.toEpochMilli();
+        return drained.isEmpty() ? Page.last(List.of(), next) : Page.of(drained, next, slot.hasMore());
     }
 
-    private void evictIdle(Instant now) {
-        slots.entrySet().removeIf(e -> {
-            if (Duration.between(e.getValue().lastReadAt(), now).compareTo(idleTimeout) >= 0) {
-                e.getValue().closeQuietly();
-                return true;
+    /** The partition's slot, subscribed and marked as being read. */
+    private Slot<E> subscribed(String partition, Instant now) throws Exception {
+        while (true) {
+            Slot<E> slot = slots.computeIfAbsent(partition, _ -> new Slot<>(bufferSize, dropped, now));
+            if (slot.beginRead(source, partition, now)) {
+                if (closed) {
+                    // Closed meanwhile, perhaps before this slot was there to be closed with the others.
+                    slots.remove(partition, slot);
+                    slot.closeQuietly();
+                    throw new IllegalStateException(description() + " is closed");
+                }
+                return slot;
             }
-            return false;
-        });
+            slots.remove(partition, slot); // evicted between the two
+        }
+    }
+
+    /** Ends the subscriptions of partitions this instance no longer reads, whether or not it reads any other. */
+    private void evictUntilInterrupted() {
+        long half = idleTimeout.toMillis() / 2;
+        long interval = Math.clamp(half, MIN_EVICTION_INTERVAL_MS, MAX_EVICTION_INTERVAL_MS);
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                Thread.sleep(interval);
+            } catch (InterruptedException e) {
+                return;
+            }
+            Instant now = clock.instant();
+            slots.values().removeIf(slot -> slot.closeIfIdle(now, idleTimeout));
+        }
     }
 
     private record ParsedCursor(String owner, long seq, Instant at) {
@@ -165,21 +205,40 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
         private final ReentrantLock lock = new ReentrantLock();
         private final Condition notEmpty = lock.newCondition();
         private final Deque<E> buffer = new ArrayDeque<>();
-        private volatile Instant lastReadAt = Instant.EPOCH;
+        private Instant lastReadAt;
+        private int reading;
+        private boolean closed;
         private @Nullable AutoCloseable handle;
 
-        Slot(int capacity, AtomicLong dropped) {
+        Slot(int capacity, AtomicLong dropped, Instant now) {
             this.capacity = capacity;
             this.dropped = dropped;
+            this.lastReadAt = now;
         }
 
-        void ensureSubscribed(LiveSource<E> source, String partition, Instant now) throws Exception {
+        /** Subscribes unless it is already; false if the slot was closed, and another has to take its place. */
+        boolean beginRead(LiveSource<E> source, String partition, Instant now) throws Exception {
             lock.lock();
             try {
-                this.lastReadAt = now;
+                if (closed) {
+                    return false;
+                }
                 if (handle == null) {
                     handle = source.subscribe(partition, this::offer);
                 }
+                lastReadAt = now;
+                reading++;
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        void endRead(Instant now) {
+            lock.lock();
+            try {
+                reading--;
+                lastReadAt = now;
             } finally {
                 lock.unlock();
             }
@@ -189,6 +248,10 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
             Objects.requireNonNull(item, "item");
             lock.lock();
             try {
+                if (closed) {
+                    dropped.incrementAndGet();
+                    return;
+                }
                 if (buffer.size() >= capacity) {
                     buffer.pollFirst();
                     dropped.incrementAndGet();
@@ -200,10 +263,9 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
             }
         }
 
-        List<E> drain(int max, Duration wait, Instant now) throws InterruptedException {
+        List<E> drain(int max, Duration wait) throws InterruptedException {
             lock.lock();
             try {
-                this.lastReadAt = now;
                 long remainingNanos = wait.toNanos();
                 while (buffer.isEmpty() && remainingNanos > 0) {
                     remainingNanos = notEmpty.awaitNanos(remainingNanos);
@@ -230,14 +292,26 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
             }
         }
 
-        Instant lastReadAt() {
-            return lastReadAt;
+        /** Closes the slot if it is not being read, and hasn't been for {@code timeout}; true if so. */
+        boolean closeIfIdle(Instant now, Duration timeout) {
+            lock.lock();
+            try {
+                if (reading > 0 || Duration.between(lastReadAt, now).compareTo(timeout) < 0) {
+                    return false;
+                }
+                closed = true;
+            } finally {
+                lock.unlock();
+            }
+            closeQuietly();
+            return true;
         }
 
         void closeQuietly() {
             AutoCloseable h;
             lock.lock();
             try {
+                closed = true;
                 h = handle;
                 handle = null;
                 dropped.addAndGet(buffer.size());

@@ -85,5 +85,8 @@ public class VardeFeedAutoConfiguration {
         if (override.getStartPaused() != null) {
             b.startPaused(override.getStartPaused());
         }
+        if (override.getDedupRetention() != null) {
+            b.dedupRetention(override.getDedupRetention());
+        }
     }
 }

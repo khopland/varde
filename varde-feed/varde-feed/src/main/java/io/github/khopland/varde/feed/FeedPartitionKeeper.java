@@ -142,6 +142,24 @@ final class FeedPartitionKeeper {
     void seedFeedPartitions(Feed<?> feed, Varde engine, FeedStore store, Instant now, boolean onlyMissing) {
         List<String> partitions = FeedCursors.readPartitions(feed);
         seedPartitions(feed, partitions, engine, store, now, onlyMissing);
+        seedReplays(feed, engine, store);
+    }
+
+    /** Pushes a poll for each running replay that has no task, as when its task was cancelled or dead-lettered. */
+    private static void seedReplays(Feed<?> feed, Varde engine, FeedStore store) {
+        if (feed.acknowledged()) {
+            return;
+        }
+        List<ReplayStatus> running = store.listReplays(feed.name(), false);
+        if (running.isEmpty()) {
+            return;
+        }
+        Set<String> queued = queuedIdentifiers(engine, feed);
+        for (ReplayStatus replay : running) {
+            if (!queued.contains(VardeFeeds.REPLAY_LANE_PREFIX + replay.id())) {
+                engine.push(VardeFeeds.replayPoll(feed, replay.id()));
+            }
+        }
     }
 
     private void seedSinglePartition(

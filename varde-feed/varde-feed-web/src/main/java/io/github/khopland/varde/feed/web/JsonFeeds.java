@@ -46,7 +46,7 @@ final class JsonFeeds {
             items.add(FeedItem.builder(id, time).published(published).title(title).link(link).summary(summary).content(content)
                 .raw(item.toString()).build());
         }
-        return new FeedDocument(items, undated, FeedDocument.older(address, text(feed, "next_url")));
+        return new FeedDocument(items, undated, address, FeedDocument.older(address, text(feed, "next_url")));
     }
 
     /** A string member, or a number written as one (some feeds number their ids). */

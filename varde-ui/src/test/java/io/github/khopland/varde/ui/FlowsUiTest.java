@@ -11,8 +11,10 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.flow.Flow;
 import io.github.khopland.varde.flow.FlowTester;
+import io.github.khopland.varde.flow.KeyUniqueness;
 import io.github.khopland.varde.flow.RunHandle;
 import io.github.khopland.varde.flow.RunStatus;
+import io.github.khopland.varde.flow.StartOptions;
 import io.github.khopland.varde.flow.VardeFlows;
 import io.github.khopland.varde.flow.WorkflowHandler;
 import io.github.khopland.varde.flow.WorkflowOptions;
@@ -92,5 +94,49 @@ class FlowsUiTest {
             assertThat(terminate.body()).isEqualTo("{\"updated\":true}");
             assertThat(flows.admin().run(run.id()).orElseThrow().status()).isEqualTo(RunStatus.TERMINATED);
         }
+    }
+
+    @Test
+    void countsEveryWorkflowAndListsFromTheFirstRun() throws Exception {
+        RunHandle<String> run = flows.start(OrderWorkflow.class, "ord-1", "1");
+        FlowTester.of(flows, ext.tester()).drive(run);
+        // As a workflow that runs in another application, or was removed from this one
+        try (var conn = ext.dataSource().getConnection(); var st = conn.createStatement()) {
+            st.execute("UPDATE " + ext.varde().schema() + ".flow_run SET workflow_name = 'elsewhere'");
+        }
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient client = new UiClient(server)) {
+                assertThat(client.get("/api/flows/counts").body()).isEqualTo(
+                    "[{\"workflow\":\"elsewhere\",\"counts\":{\"WAITING\":1}},{\"workflow\":\"order\",\"counts\":{}}]");
+                assertThat(client.get("/api/flows/runs?offset=0").body()).contains(run.id().toString());
+                assertThat(client.get("/api/flows/runs?offset=1").body()).isEqualTo("[]");
+            }
+        }
+    }
+
+    @Test
+    void aBusinessKeyTakenByAnotherRunIsAConflict() throws Exception {
+        StartOptions whileOpen = StartOptions.builder().keyUniqueness(KeyUniqueness.WHILE_OPEN).build();
+        RunHandle<String> first = flows.start(OrderWorkflow.class, "ord-1", "1", whileOpen);
+        flows.admin().terminate(first.id(), "stop");
+        flows.start(OrderWorkflow.class, "ord-1", "2", whileOpen);
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient client = new UiClient(server)) {
+                for (String action : new String[] {"retry", "rerun"}) {
+                    HttpResponse<String> response = client.post("/api/flows/runs/" + first.id() + "/" + action);
+                    assertThat(response.statusCode()).isEqualTo(409);
+                    assertThat(response.body()).contains("already claims its business key");
+                }
+                HttpResponse<String> cancel = client.post("/api/flows/runs/" + first.id() + "/cancel");
+                assertThat(cancel.body()).isEqualTo("{\"updated\":false}");
+            }
+        }
+        assertThat(first.status()).isEqualTo(RunStatus.TERMINATED);
+    }
+
+    private VardeUiServer server() {
+        return VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).authorizer(_ -> true).flows(flows).build();
     }
 }

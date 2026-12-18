@@ -123,7 +123,7 @@ final class FeedPoller {
             String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
             row = store.ensurePartition(feed.name(), partition, initial, forward, now);
             if (row.cursor() == null) {
-                store.seekPartition(feed.name(), partition, initial, forward, false, "INIT", now);
+                store.seekPartition(feed.name(), partition, initial, forward, false, false, "INIT", now);
                 row = store.findPartition(feed.name(), partition)
                     .orElseThrow(() -> new VardeException("Partition disappeared: " + feed.name() + "/" + partition));
             }
@@ -250,7 +250,8 @@ final class FeedPoller {
         if (keysToClaim.isEmpty()) {
             return pageUnique;
         }
-        Set<String> claimed = store.claimUnseenKeys(conn, feed.name(), partition, keysToClaim, now);
+        Set<String> claimed = store.claimUnseenKeys(
+            conn, feed.name(), partition, keysToClaim, now.minus(feed.dedupRefresh()), now);
         List<E> unseen = new ArrayList<>(pageUnique.size());
         for (int i = 0; i < pageUnique.size(); i++) {
             @Nullable String key = entryKeys.get(i);
@@ -289,10 +290,11 @@ final class FeedPoller {
 
         // Run each delivery under a savepoint inside the commit transaction so poison deliveries
         // roll back their SQL writes, dedup keys, and drafts without losing earlier healthy deliveries.
+        // Each has a pusher of its own, so nothing announces what one pushed before it was rolled back.
         try (Connection conn = ds.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
-            Varde.Pusher pusher = engine.on(conn);
+            List<Varde.Pusher> pushers = new ArrayList<>();
             try {
                 Instant commitTime = clock.instant();
                 for (int i = 0; i < deliveries.size(); i++) {
@@ -307,12 +309,16 @@ final class FeedPoller {
                                 List<TaskDraft<?>> deliveryDrafts = new ArrayList<>();
                                 FeedContext ctx = new FeedContext(lane, conn, deliveryDrafts);
                                 feed.processPage(unseen, ctx);
+                                Varde.Pusher pusher = engine.on(conn);
                                 for (TaskDraft<?> draft : deliveryDrafts) {
                                     pusher.push(draft);
                                 }
+                                conn.releaseSavepoint(sp);
+                                pushers.add(pusher);
                                 ingestedCount += unseen.size();
+                            } else {
+                                conn.releaseSavepoint(sp);
                             }
-                            conn.releaseSavepoint(sp);
                         } catch (Exception e) {
                             conn.rollback(sp);
                             failure = e;
@@ -325,7 +331,7 @@ final class FeedPoller {
                             rejected.add(d.receipt());
                             continue;
                         }
-                        if (store.takeSkipFailing(feed.name(), lane, detail, clock.instant())) {
+                        if (store.takeSkipFailing(conn, feed.name(), lane, detail, clock.instant())) {
                             log.warn("Feed {}/{}: {}; rejecting it as allowed by skipFailing", feed.name(), lane, detail, failure);
                             rejected.add(d.receipt());
                             continue;
@@ -349,7 +355,7 @@ final class FeedPoller {
                         throw new FeedChangedException("Ack lane changed concurrently: " + feed.name() + "/" + lane);
                     }
                     conn.commit();
-                    pusher.afterCommit();
+                    pushers.forEach(Varde.Pusher::afterCommit);
                 }
             } catch (Throwable t) {
                 try {

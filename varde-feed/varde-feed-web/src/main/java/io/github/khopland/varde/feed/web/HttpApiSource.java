@@ -1,9 +1,8 @@
 package io.github.khopland.varde.feed.web;
 
-import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -50,6 +49,7 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
     private final Http.Client client;
     private final Map<String, String> headers;
     private final Duration timeout;
+    private final int maxResponseSize;
     private final @Nullable String description;
 
     private HttpApiSource(Builder<E, C> b) {
@@ -57,9 +57,10 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
         this.codec = b.codec;
         this.beginning = b.beginning;
         this.parser = b.parser;
-        this.client = new Http.Client(b.client, b.timeout);
+        this.client = new Http.Client(b.client, b.timeout, b.headers);
         this.headers = Map.copyOf(b.headers);
         this.timeout = b.timeout;
+        this.maxResponseSize = b.maxResponseSize;
         this.description = b.description;
     }
 
@@ -95,20 +96,18 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
     @Override
     public Page<E, C> read(String partition, C cursor, int max) throws Exception {
         URI uri = Objects.requireNonNull(uriFactory.uri(cursor, max), "uri");
-        HttpRequest.Builder req = HttpRequest.newBuilder(uri)
-            .timeout(timeout)
-            .header("Accept", "application/json")
-            .GET();
-        headers.forEach(req::header);
-        HttpResponse<String> response = client.get().send(req.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<InputStream> response = Http.get(
+            client.get(), uri, timeout, headers, request -> request.header("Accept", "application/json"));
         int status = response.statusCode();
         if (status == 204 || status == 304) {
+            Http.discard(response);
             return Page.empty(cursor);
         }
         if (status < 200 || status >= 300) {
-            throw new IOException("GET " + uri.getPath() + " returned HTTP " + status);
+            throw Http.failed(response);
         }
-        return Objects.requireNonNull(parser.parse(response.body(), cursor), "parsed page");
+        String body = new String(Http.body(response, maxResponseSize), StandardCharsets.UTF_8);
+        return Objects.requireNonNull(parser.parse(body, cursor), "parsed page");
     }
 
     public static final class Builder<E, C> {
@@ -119,6 +118,7 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
         private @Nullable HttpClient client;
         private final Map<String, String> headers = new LinkedHashMap<>();
         private Duration timeout = Duration.ofSeconds(15);
+        private int maxResponseSize = Http.DEFAULT_MAX_BODY_SIZE;
         private @Nullable String description;
 
         private Builder(UriFactory<C> uriFactory, CursorCodec<C> codec, C beginning, PageParser<E, C> parser) {
@@ -128,13 +128,20 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
             this.parser = Objects.requireNonNull(parser, "parser");
         }
 
+        /**
+         * The HTTP client to read with, one of the source's own unless set. The source follows redirects
+         * itself, so with a {@link #header} the client may not: it would send the header along to other
+         * origins.
+         */
         public Builder<E, C> client(HttpClient client) {
             this.client = Objects.requireNonNull(client, "client");
             return this;
         }
 
+        /** A header every request carries, such as {@code Authorization}, except after a redirect to another origin. */
         public Builder<E, C> header(String name, String value) {
             headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
+            Http.checkHeaders(headers);
             return this;
         }
 
@@ -144,6 +151,15 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
                 throw new IllegalArgumentException("timeout must be > 0");
             }
             this.timeout = timeout;
+            return this;
+        }
+
+        /** How large a response may be, in bytes; a larger one fails the read. 8 MiB unless set. */
+        public Builder<E, C> maxResponseSize(int bytes) {
+            if (bytes < 1) {
+                throw new IllegalArgumentException("A response may be at least a byte, not " + bytes);
+            }
+            this.maxResponseSize = bytes;
             return this;
         }
 

@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.time.Duration;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.TopicSpec;
@@ -50,6 +51,17 @@ class VardeFeedAutoConfigurationTest {
             SimpleMeterRegistry registry = ctx.getBean(SimpleMeterRegistry.class);
             assertThat(registry.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
         });
+    }
+
+    @Test
+    void configuresHowLongDeduplicationKeysAreKept() {
+        runner.withPropertyValues("varde.feed.defaults.dedup-retention=10d").run(ctx ->
+            assertThat(ctx.getBean(VardeFeeds.class).feeds().getFirst().options().dedupRetention()).isEqualTo(Duration.ofDays(10)));
+        runner.withPropertyValues(
+            "varde.feed.defaults.dedup-retention=10d",
+            "varde.feed.feeds.sample.dedup-retention=2d"
+        ).run(ctx ->
+            assertThat(ctx.getBean(VardeFeeds.class).feeds().getFirst().options().dedupRetention()).isEqualTo(Duration.ofDays(2)));
     }
 
     @Test

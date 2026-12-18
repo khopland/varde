@@ -36,7 +36,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "varde.dedicated-heartbeat-pool=true",
         "varde.ui.enabled=true",
         "varde.ui.port=0",
-        "varde.ui.bearer-token=top-secret"
+        "varde.ui.bearer-token=top-secret",
+        "varde.ui.allowed-hosts=varde.example.com,10.0.0.5:8443"
     }
 )
 @DirtiesContext
@@ -100,6 +101,12 @@ class VardeAddonsAutoConfigTest {
         assertThat(health.statusCode()).isEqualTo(200);
         assertThat(health.body()).contains("\"status\":\"UP\"");
 
+        // Opened through a proxy at an allowed host, and from a page of some other site
+        assertThat(client.send(healthFrom(base, "https://varde.example.com"), HttpResponse.BodyHandlers.ofString())
+            .statusCode()).isEqualTo(200);
+        assertThat(client.send(healthFrom(base, "https://evil.example"), HttpResponse.BodyHandlers.ofString())
+            .statusCode()).isEqualTo(403);
+
         HttpResponse<String> denied = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/999/revive"))
                 .header("X-Varde-Csrf", "1")
@@ -119,6 +126,13 @@ class VardeAddonsAutoConfigTest {
         );
         assertThat(allowed.statusCode()).isEqualTo(200);
         assertThat(allowed.body()).contains("\"revived\":0");
+    }
+
+    private static HttpRequest healthFrom(String base, String origin) {
+        return HttpRequest.newBuilder(URI.create(base + "/api/health"))
+            .header("Authorization", "Bearer top-secret")
+            .header("Origin", origin)
+            .GET().build();
     }
 
     @SpringBootApplication

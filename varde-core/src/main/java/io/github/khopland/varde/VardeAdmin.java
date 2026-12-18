@@ -27,6 +27,16 @@ import org.jspecify.annotations.Nullable;
  */
 public interface VardeAdmin {
 
+    /**
+     * This API with a limit on how long each of its statements may run, rounded up to whole seconds; one
+     * that takes longer fails with a {@link VardeException}. For callers that shouldn't wait on a slow
+     * query, or keep the database busy with it, such as a dashboard. Without this there is no limit but
+     * the database's.
+     */
+    default VardeAdmin withQueryTimeout(Duration timeout) {
+        throw new UnsupportedOperationException("This VardeAdmin has no query timeouts");
+    }
+
     default TopicStats stats(Class<? extends TopicSpec<?>> topic) {
         return stats(SpecResolver.topicName(topic));
     }

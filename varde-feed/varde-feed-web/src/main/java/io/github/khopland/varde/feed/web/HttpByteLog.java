@@ -5,7 +5,6 @@ import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -36,6 +35,8 @@ public final class HttpByteLog implements ByteLog {
 
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes\\s+(?:(\\d+)-\\d+|\\*)/(\\d+|\\*)");
 
+    private static final int SKIP_BUFFER = 64 * 1024;
+
     private final Map<String, URI> logs;
     private final List<String> partitions;
     private final Http.Client client;
@@ -45,7 +46,7 @@ public final class HttpByteLog implements ByteLog {
     private HttpByteLog(Builder builder) {
         this.logs = Map.copyOf(builder.logs);
         this.partitions = List.copyOf(builder.logs.keySet());
-        this.client = new Http.Client(builder.client, builder.timeout);
+        this.client = new Http.Client(builder.client, builder.timeout, builder.headers);
         this.headers = Map.copyOf(builder.headers);
         this.timeout = builder.timeout;
     }
@@ -82,39 +83,62 @@ public final class HttpByteLog implements ByteLog {
     @Override
     public byte[] read(String partition, long offset, int max) throws Exception {
         URI log = log(partition);
-        HttpResponse<InputStream> response = get(log, "bytes=" + offset + "-" + (offset + max - 1));
+        LogSource.checkOffset(offset);
+        long last = offset > Long.MAX_VALUE - max ? Long.MAX_VALUE : offset + max - 1;
+        HttpResponse<InputStream> response = get(log, "bytes=" + offset + "-" + last);
         // Closed however the read ends: a body left open, as when a Content-Range can't be read, holds its connection.
         try (InputStream in = response.body()) {
             return switch (response.statusCode()) {
                 case 206 -> {
                     long start = contentRange(response.headers()).start();
                     if (start != offset) {
-                        throw new IOException("GET " + log + " sent bytes from " + start + " when asked for " + offset);
+                        throw new IOException("GET " + Describe.safe(log) + " sent bytes from " + start + " when asked for " + offset);
                     }
                     yield Http.body(response, max);
                 }
                 case 416 -> {
                     long length = contentRange(response.headers()).length();
                     if (length >= 0 && offset > length) {
-                        throw new IllegalStateException("The cursor, " + offset + ", is past the end of " + log + ", " + length
-                            + " bytes: was it cut or replaced? Seek partition " + partition + " to read it again");
+                        throw pastTheEnd(partition, log, offset, length);
                     }
                     yield new byte[0];
                 }
                 case 200 -> {
-                    long skipped = in.skip(offset);
-                    while (skipped < offset && in.read() >= 0) {
-                        skipped++;
+                    long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+                    if (length >= 0 && offset >= length) {
+                        if (offset > length) {
+                            throw pastTheEnd(partition, log, offset, length);
+                        }
+                        yield new byte[0];
                     }
+                    long skipped = skip(in, offset);
                     if (skipped < offset) {
-                        throw new IllegalStateException("The cursor, " + offset + ", is past the end of " + log + ", " + skipped
-                            + " bytes: was it cut or replaced? Seek partition " + partition + " to read it again");
+                        throw pastTheEnd(partition, log, offset, skipped);
                     }
                     yield in.readNBytes(max);
                 }
                 default -> throw Http.failed(response);
             };
         }
+    }
+
+    private static IllegalStateException pastTheEnd(String partition, URI log, long offset, long length) {
+        return new IllegalStateException("The cursor, " + offset + ", is past the end of " + Describe.safe(log) + ", " + length
+            + " bytes: was it cut or replaced? Seek partition " + partition + " to read it again");
+    }
+
+    /** Reads past {@code count} bytes; returns how many there were, fewer if the stream ended first. */
+    static long skip(InputStream in, long count) throws IOException {
+        byte[] buffer = new byte[(int) Math.min(count, SKIP_BUFFER)];
+        long skipped = 0;
+        while (skipped < count) {
+            int read = in.read(buffer, 0, (int) Math.min(buffer.length, count - skipped));
+            if (read < 0) {
+                break;
+            }
+            skipped += read;
+        }
+        return skipped;
     }
 
     @Override
@@ -134,13 +158,12 @@ public final class HttpByteLog implements ByteLog {
                 return length.getAsLong();
             }
         }
-        throw new IOException("GET " + log + " answered " + response.statusCode() + " without saying how long it is");
+        throw new IOException("GET " + Describe.safe(log) + " answered " + response.statusCode() + " without saying how long it is");
     }
 
     private HttpResponse<InputStream> get(URI log, String range) throws IOException, InterruptedException {
-        HttpRequest.Builder request = HttpRequest.newBuilder(log).timeout(timeout).header("Range", range).header("Cache-Control", "no-cache").GET();
-        headers.forEach(request::header);
-        return client.get().send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+        return Http.get(client.get(), log, timeout, headers,
+            request -> request.header("Range", range).header("Cache-Control", "no-cache"));
     }
 
     private record ContentRange(long start, long length) {
@@ -154,7 +177,11 @@ public final class HttpByteLog implements ByteLog {
         }
         String start = matcher.group(1);
         String length = matcher.group(2);
-        return new ContentRange(start == null ? -1 : Long.parseLong(start), length.equals("*") ? -1 : Long.parseLong(length));
+        try {
+            return new ContentRange(start == null ? -1 : Long.parseLong(start), length.equals("*") ? -1 : Long.parseLong(length));
+        } catch (NumberFormatException e) {
+            throw new IOException("Not a Content-Range: '" + header + "'", e);
+        }
     }
 
     private URI log(String partition) {
@@ -184,13 +211,17 @@ public final class HttpByteLog implements ByteLog {
             this.logs = copy;
         }
 
-        /** The HTTP client to read with. One of the log's own, following redirects, unless set; it is shut down when the log closes. */
+        /**
+         * The HTTP client to read with. One of the log's own unless set, which is shut down when the log
+         * closes. The log follows redirects itself, so with a {@link #header} the client may not: it would
+         * send the header along to other origins.
+         */
         public Builder client(HttpClient client) {
             this.client = Objects.requireNonNull(client, "client");
             return this;
         }
 
-        /** A header every request carries, such as {@code Authorization}. */
+        /** A header every request carries, such as {@code Authorization}, except after a redirect to another origin. */
         public Builder header(String name, String value) {
             headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
             Http.checkHeaders(headers);

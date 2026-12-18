@@ -10,6 +10,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,6 +22,7 @@ import java.util.UUID;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.QueryTimeouts;
 import io.github.khopland.varde.engine.SqlSchema;
 
 import org.jspecify.annotations.Nullable;
@@ -367,7 +369,7 @@ final class FlowStore {
         "SELECT " + RUN_INFO_COLUMNS + " FROM varde.flow_run WHERE id = ?";
 
     private static final String READ_CHILDREN =
-        "SELECT " + RUN_INFO_COLUMNS + " FROM varde.flow_run WHERE parent_run_id = ? ORDER BY created_at ASC, id ASC";
+        "SELECT " + RUN_INFO_COLUMNS + " FROM varde.flow_run WHERE parent_run_id = ? ORDER BY created_at ASC, id ASC LIMIT ?";
 
     private static final String STATUS_COUNTS_ALL = """
         SELECT status, count(*) FROM varde.flow_run GROUP BY status
@@ -386,6 +388,7 @@ final class FlowStore {
           FROM varde.flow_event
          WHERE run_id = ? AND generation = ?
          ORDER BY branch_path ASC, seq ASC
+         LIMIT ?
         """;
 
     private static final String READ_SIGNALS = """
@@ -395,6 +398,7 @@ final class FlowStore {
           FROM varde.flow_signal
          WHERE run_id = ?
          ORDER BY id ASC
+         LIMIT ?
         """;
 
     private static final String READ_STATE_ENTRIES = """
@@ -402,6 +406,7 @@ final class FlowStore {
           FROM varde.flow_state
          WHERE run_id = ?
          ORDER BY state_key ASC
+         LIMIT ?
         """;
 
     /** Immediately terminates an open run, fencing out any in-flight activation and notifying awaiters. */
@@ -501,6 +506,11 @@ final class FlowStore {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.schema = Objects.requireNonNull(schema, "schema");
         this.doneChannel = Objects.requireNonNull(doneChannel, "doneChannel");
+    }
+
+    /** The same store, whose statements fail once they have run for {@code timeout}. */
+    FlowStore withQueryTimeout(Duration timeout) {
+        return new FlowStore(QueryTimeouts.wrap(dataSource, timeout), schema, doneChannel);
     }
 
     /** Creates the flow tables (idempotent), serialized across nodes by an advisory lock. */
@@ -1252,11 +1262,12 @@ final class FlowStore {
         }
     }
 
-    List<FlowAdmin.RunInfo> readChildren(UUID parentRunId) throws SQLException {
+    List<FlowAdmin.RunInfo> readChildren(UUID parentRunId, int limit) throws SQLException {
         List<FlowAdmin.RunInfo> result = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(READ_CHILDREN))) {
             ps.setObject(1, parentRunId);
+            ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     result.add(mapRunInfo(rs));
@@ -1317,12 +1328,13 @@ final class FlowStore {
         return counts;
     }
 
-    List<FlowAdmin.JournalEntry> readJournal(UUID runId, int generation) throws SQLException {
+    List<FlowAdmin.JournalEntry> readJournal(UUID runId, int generation, int limit) throws SQLException {
         List<FlowAdmin.JournalEntry> entries = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(READ_JOURNAL))) {
             ps.setObject(1, runId);
             ps.setInt(2, generation);
+            ps.setInt(3, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String errType = rs.getString("error_type");
@@ -1350,11 +1362,12 @@ final class FlowStore {
         return entries;
     }
 
-    List<FlowAdmin.SignalInfo> readSignals(UUID runId) throws SQLException {
+    List<FlowAdmin.SignalInfo> readSignals(UUID runId, int limit) throws SQLException {
         List<FlowAdmin.SignalInfo> signals = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(READ_SIGNALS))) {
             ps.setObject(1, runId);
+            ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Timestamp consumedAt = rs.getTimestamp("consumed_at");
@@ -1375,11 +1388,12 @@ final class FlowStore {
         return signals;
     }
 
-    List<FlowAdmin.StateEntry> readStateEntries(UUID runId) throws SQLException {
+    List<FlowAdmin.StateEntry> readStateEntries(UUID runId, int limit) throws SQLException {
         List<FlowAdmin.StateEntry> entries = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(READ_STATE_ENTRIES))) {
             ps.setObject(1, runId);
+            ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     entries.add(new FlowAdmin.StateEntry(

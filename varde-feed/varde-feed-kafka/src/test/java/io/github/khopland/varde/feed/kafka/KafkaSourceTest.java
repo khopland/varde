@@ -1,17 +1,29 @@
 package io.github.khopland.varde.feed.kafka;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.feed.source.Page;
 
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.serialization.Deserializer;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class KafkaSourceTest {
 
@@ -48,5 +60,121 @@ class KafkaSourceTest {
             assertThat(source.after("0", page.entries().getLast())).isEqualTo(3L);
             assertThat(source.description()).isEqualTo("Kafka topic orders");
         }
+    }
+
+    private static MockConsumer<String, String> mock(String topic) {
+        TopicPartition tp = new TopicPartition(topic, 0);
+        MockConsumer<String, String> mock = new MockConsumer<>("earliest");
+        mock.updatePartitions(topic, List.of(new PartitionInfo(topic, 0, null, null, null)));
+        mock.updateBeginningOffsets(Map.of(tp, 0L));
+        mock.updateEndOffsets(Map.of(tp, 0L));
+        return mock;
+    }
+
+    @Test
+    void aConsumerThatCannotBeResetIsClosedAndReplaced() throws Exception {
+        List<MockConsumer<String, String>> made = new ArrayList<>();
+        try (KafkaSource<String, String> source = KafkaFeeds.custom("orders", () -> {
+            MockConsumer<String, String> consumer = made.isEmpty() ? new MockConsumer<>("earliest") {
+                @Override
+                public synchronized void unsubscribe() {
+                    throw new IllegalStateException("can't unsubscribe");
+                }
+            } : mock("orders");
+            consumer.updatePartitions("orders", List.of(new PartitionInfo("orders", 0, null, null, null)));
+            made.add(consumer);
+            return consumer;
+        })) {
+            source.open();
+            assertThatThrownBy(source::partitions).hasMessage("can't unsubscribe");
+            assertThat(made.getFirst().closed()).isTrue();
+            assertThat(source.partitions()).containsExactly("0");
+            assertThat(made).hasSize(2);
+        }
+        assertThat(made.getLast().closed()).isTrue();
+    }
+
+    @Test
+    void keepsNoMoreIdleConsumersThanAllowed() throws Exception {
+        List<MockConsumer<String, String>> made = Collections.synchronizedList(new ArrayList<>());
+        int readers = 6;
+        CountDownLatch allIn = new CountDownLatch(readers);
+        KafkaSource<String, String> source = KafkaSource.<String, String>builder("orders", () -> {
+            MockConsumer<String, String> consumer = mock("orders");
+            made.add(consumer);
+            allIn.countDown();
+            try {
+                allIn.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return consumer;
+        }).maxIdleConsumers(2).build();
+        source.open();
+        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < readers; i++) {
+                threads.submit(source::partitions);
+            }
+        }
+        assertThat(made).hasSize(readers);
+        assertThat(made.stream().filter(MockConsumer::closed)).hasSize(readers - 2);
+        source.close();
+        assertThat(made).allMatch(MockConsumer::closed);
+    }
+
+    @Test
+    void consumersPollAPageAtATimeUnlessSetOtherwise() {
+        assertThat(KafkaSource.consumerConfig(Map.of(), 25)).containsEntry(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 25)
+            .containsEntry(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        assertThat(KafkaSource.consumerConfig(Map.of(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 7), 25))
+            .containsEntry(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 7);
+        assertThat(KafkaSource.consumerConfig(Map.of(), 0)).doesNotContainKey(ConsumerConfig.MAX_POLL_RECORDS_CONFIG);
+    }
+
+    /** Fails if it is used after it was closed. */
+    private static final class Closable implements Deserializer<String> {
+        private final AtomicInteger closes = new AtomicInteger();
+
+        @Override
+        public String deserialize(String topic, byte[] data) {
+            assertThat(closes).hasValue(0);
+            return new String(data, StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public void close() {
+            closes.incrementAndGet();
+        }
+    }
+
+    private static final Map<String, Object> NOWHERE = Map.of(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "127.0.0.1:1");
+
+    @Test
+    void sharedDeserializersAreClosedWithTheSourceNotWithAConsumer() {
+        Closable keys = new Closable();
+        Closable values = new Closable();
+        KafkaSource<String, String> source = KafkaSource.builder("orders", NOWHERE, keys, values).requestTimeout(Duration.ofMillis(50)).build();
+        source.open();
+        // The call fails, for want of a broker, and the consumer is closed.
+        assertThatThrownBy(source::partitions).isInstanceOf(TimeoutException.class);
+        assertThat(keys.closes).hasValue(0);
+        assertThat(values.closes).hasValue(0);
+        source.close();
+        assertThat(keys.closes).hasValue(1);
+        assertThat(values.closes).hasValue(1);
+    }
+
+    @Test
+    void suppliedDeserializersBelongToOneConsumerEach() {
+        List<Closable> keys = new ArrayList<>();
+        KafkaSource<String, String> source = KafkaSource.<String, String>builder("orders", NOWHERE, () -> {
+            keys.add(new Closable());
+            return keys.getLast();
+        }, Closable::new).requestTimeout(Duration.ofMillis(50)).build();
+        source.open();
+        assertThatThrownBy(source::partitions).isInstanceOf(TimeoutException.class);
+        assertThatThrownBy(source::partitions).isInstanceOf(TimeoutException.class);
+        assertThat(keys).hasSize(2).allMatch(key -> key.closes.get() == 1);
+        source.close();
     }
 }

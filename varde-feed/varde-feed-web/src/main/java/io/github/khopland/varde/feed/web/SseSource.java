@@ -1,14 +1,18 @@
 package io.github.khopland.varde.feed.web;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -56,8 +60,11 @@ import org.jspecify.annotations.Nullable;
  */
 public final class SseSource implements CursorSource<ServerSentEvent, String> {
 
-    /** How many lines a read lets the client receive ahead of what it has parsed. */
-    private static final int LINES_AHEAD = 1024;
+    /** How large an event may be unless set: 8 MiB. */
+    public static final int DEFAULT_MAX_EVENT_SIZE = Http.DEFAULT_MAX_BODY_SIZE;
+
+    /** How many chunks, of a few KiB each, a read lets the client receive ahead of what it has parsed. */
+    private static final int CHUNKS_AHEAD = 8;
     /** How long a read waits for the next event once it has some, before it returns them. */
     private static final Duration PAUSE = Duration.ofMillis(200);
 
@@ -67,14 +74,16 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
     private final Map<String, String> headers;
     private final Duration timeout;
     private final Duration waitTime;
+    private final int maxEventSize;
 
     private SseSource(Builder builder) {
         this.streams = Map.copyOf(builder.streams);
         this.partitions = List.copyOf(builder.streams.keySet());
-        this.client = new Http.Client(builder.client, builder.timeout);
+        this.client = new Http.Client(builder.client, builder.timeout, builder.headers);
         this.headers = Map.copyOf(builder.headers);
         this.timeout = builder.timeout;
         this.waitTime = builder.waitTime;
+        this.maxEventSize = builder.maxEventSize;
     }
 
     /** Starts a source for one stream, read as the partition {@value FeedSource#SINGLE}. */
@@ -130,52 +139,71 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
     @Override
     public Page<ServerSentEvent, String> read(String partition, String cursor, int max) throws Exception {
         URI stream = stream(partition);
-        HttpRequest.Builder request = HttpRequest.newBuilder(stream).timeout(timeout)
-            .header("Accept", "text/event-stream").header("Cache-Control", "no-cache").GET();
-        if (!cursor.isEmpty()) {
-            request.header("Last-Event-ID", cursor);
-        }
-        headers.forEach(request::header);
-        Lines lines = new Lines();
-        HttpClient http = client.get();
-        CompletableFuture<HttpResponse<Void>> response = http.sendAsync(request.build(), info -> {
-            lines.answered(info);
-            return info.statusCode() == 200
-                ? HttpResponse.BodySubscribers.fromLineSubscriber(lines, subscriber -> null, StandardCharsets.UTF_8, null)
-                : HttpResponse.BodySubscribers.replacing(null);
-        });
-        // A failure to connect reaches the read through the lines, as a failure of the body does.
-        CompletableFuture<?> _ = response.whenComplete((_, failure) -> {
-            if (failure != null) {
-                lines.onError(failure);
+        URI at = stream;
+        boolean trusted = true;
+        // The whole of connecting and being answered, redirects included. The request has no timeout of its
+        // own, which could end it while the stream is being read.
+        long deadline = System.nanoTime() + timeout.toNanos();
+        for (int hops = 0; ; hops++) {
+            HttpRequest.Builder request = HttpRequest.newBuilder(at)
+                .header("Accept", "text/event-stream").header("Cache-Control", "no-cache").GET();
+            if (!cursor.isEmpty()) {
+                request.header("Last-Event-ID", cursor);
             }
-        });
-        try {
-            return read(stream, cursor, max, lines);
-        } finally {
-            lines.cancel();
-            response.cancel(true);
+            if (trusted) {
+                headers.forEach(request::header);
+            }
+            Lines lines = new Lines(maxEventSize);
+            CompletableFuture<HttpResponse<Void>> response = client.get().sendAsync(request.build(), info -> {
+                lines.answered(info);
+                return info.statusCode() == 200
+                    ? HttpResponse.BodySubscribers.fromSubscriber(lines, _ -> null)
+                    : HttpResponse.BodySubscribers.replacing(null);
+            });
+            // A failure to connect reaches the read through the lines, as a failure of the body does.
+            CompletableFuture<?> _ = response.whenComplete((_, failure) -> {
+                if (failure != null) {
+                    lines.onError(failure);
+                }
+            });
+            try {
+                HttpResponse.ResponseInfo info = answer(at, lines, deadline);
+                URI target = Http.redirect(at, info.statusCode(), info.headers(), hops);
+                if (target == null) {
+                    return read(at, info, cursor, max, lines);
+                }
+                trusted = trusted && Http.sameOrigin(stream, target);
+                at = target;
+            } finally {
+                lines.cancel();
+                response.cancel(true);
+            }
         }
     }
 
-    private Page<ServerSentEvent, String> read(URI stream, String cursor, int max, Lines lines) throws Exception {
-        Object first = lines.poll(timeout.toNanos());
+    private HttpResponse.ResponseInfo answer(URI stream, Lines lines, long deadline) throws Exception {
+        Object first = lines.poll(deadline - System.nanoTime());
         if (first == null) {
-            throw new HttpTimeoutException("GET " + stream + " wasn't answered in " + timeout);
+            throw new HttpTimeoutException("GET " + Describe.safe(stream) + " wasn't answered in " + timeout);
         }
         if (first instanceof Throwable failure) {
             throw failed(failure);
         }
-        HttpResponse.ResponseInfo info = (HttpResponse.ResponseInfo) first;
+        return (HttpResponse.ResponseInfo) first;
+    }
+
+    private Page<ServerSentEvent, String> read(
+        URI stream, HttpResponse.ResponseInfo info, String cursor, int max, Lines lines
+    ) throws Exception {
         if (info.statusCode() == 204) {
             return Page.empty(cursor);
         }
         if (info.statusCode() != 200) {
-            throw new IOException("GET " + stream + " answered " + info.statusCode());
+            throw new IOException("GET " + Describe.safe(stream) + " answered " + info.statusCode());
         }
         String type = info.headers().firstValue("Content-Type").orElse("text/event-stream");
         if (!type.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
-            throw new IOException("GET " + stream + " answered with " + type + ", not an event stream");
+            throw new IOException("GET " + Describe.safe(stream) + " answered with " + type + ", not an event stream");
         }
         Parser parser = new Parser(cursor);
         List<ServerSentEvent> events = new ArrayList<>();
@@ -183,23 +211,26 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
         long deadline = end;
         boolean more = false;
         while (true) {
-            long wait = deadline - System.nanoTime();
-            Object item = wait <= 0 ? null : lines.poll(wait);
-            if (item == null || item == Lines.END) {
-                break;
-            }
-            if (item instanceof Throwable failure) {
+            String line;
+            try {
+                line = lines.next(deadline);
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
                 if (events.isEmpty() && parser.lastId().equals(cursor)) {
-                    throw failed(failure);
+                    throw e;
                 }
                 break;
             }
-            lines.taken();
-            if (parser.line((String) item)) {
+            if (line == null) {
+                break;
+            }
+            if (parser.line(line)) {
+                lines.eventEnded();
                 ServerSentEvent event = parser.event();
                 if (event != null) {
                     events.add(event);
-                    if (events.size() >= max) {
+                    if (events.size() >= max || lines.bytesRead() >= maxEventSize) {
                         more = true;
                         break;
                     }
@@ -207,7 +238,8 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
                 }
             }
         }
-        return Page.of(events, parser.lastId(), more);
+        // Without a new id, the next read gets the same events again: there is no hurry.
+        return Page.of(events, parser.lastId(), more && !parser.lastId().equals(cursor));
     }
 
     private static Exception failed(Throwable failure) {
@@ -220,14 +252,30 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
         return "SseSource" + streams;
     }
 
-    /** The lines of a response, handed from the client's threads to the read. */
-    private static final class Lines implements Flow.Subscriber<String> {
+    /**
+     * The lines of a response. The client's threads hand over what they receive, a few chunks ahead at
+     * most, and the read takes it apart, so neither a line that never ends nor a server that sends
+     * faster than it is read fills the memory.
+     */
+    static final class Lines implements Flow.Subscriber<List<ByteBuffer>> {
 
-        static final Object END = new Object();
+        private static final Object END = new Object();
 
+        private final int maxEventSize;
         private final BlockingQueue<Object> queue = new LinkedBlockingQueue<>();
         private volatile Flow.@Nullable Subscription subscription;
         private volatile boolean cancelled;
+
+        // Only the read's thread uses these.
+        private final Deque<ByteBuffer> chunk = new ArrayDeque<>();
+        private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+        private boolean afterCarriageReturn;
+        private long eventBytes;
+        private long bytesRead;
+
+        Lines(int maxEventSize) {
+            this.maxEventSize = maxEventSize;
+        }
 
         void answered(HttpResponse.ResponseInfo info) {
             queue.add(info);
@@ -239,13 +287,13 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
             if (cancelled) {
                 subscription.cancel();
             } else {
-                subscription.request(LINES_AHEAD);
+                subscription.request(CHUNKS_AHEAD);
             }
         }
 
         @Override
-        public void onNext(String line) {
-            queue.add(line);
+        public void onNext(List<ByteBuffer> received) {
+            queue.add(received);
         }
 
         @Override
@@ -259,15 +307,63 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
         }
 
         @Nullable Object poll(long nanos) throws InterruptedException {
-            return queue.poll(nanos, TimeUnit.NANOSECONDS);
+            return nanos <= 0 ? null : queue.poll(nanos, TimeUnit.NANOSECONDS);
         }
 
-        /** A line was parsed: the client may receive another. */
-        void taken() {
-            Flow.Subscription current = subscription;
-            if (current != null) {
-                current.request(1);
+        /**
+         * The next line, or null if the stream ended or none came before {@code deadline}.
+         *
+         * @throws IOException if the event it is part of is larger than it may be
+         */
+        @SuppressWarnings("unchecked")
+        @Nullable String next(long deadline) throws Exception {
+            while (true) {
+                ByteBuffer bytes = chunk.peek();
+                if (bytes == null) {
+                    Object item = poll(deadline - System.nanoTime());
+                    if (item == null || item == END) {
+                        return null;
+                    }
+                    if (item instanceof Throwable failure) {
+                        throw failed(failure);
+                    }
+                    chunk.addAll((List<ByteBuffer>) item);
+                    Flow.Subscription current = subscription;
+                    if (current != null) {
+                        current.request(1);
+                    }
+                    continue;
+                }
+                while (bytes.hasRemaining()) {
+                    byte next = bytes.get();
+                    bytesRead++;
+                    boolean secondOfPair = afterCarriageReturn && next == '\n';
+                    afterCarriageReturn = next == '\r';
+                    if (secondOfPair) {
+                        continue;
+                    }
+                    if (next == '\n' || next == '\r') {
+                        String text = line.toString(StandardCharsets.UTF_8);
+                        line.reset();
+                        return text;
+                    }
+                    if (++eventBytes > maxEventSize) {
+                        throw new IOException("The stream sent an event larger than " + maxEventSize + " bytes");
+                    }
+                    line.write(next);
+                }
+                chunk.remove();
             }
+        }
+
+        /** The last line ended an event: the next one is counted from here. */
+        void eventEnded() {
+            eventBytes = 0;
+        }
+
+        /** How many bytes {@link #next} went through. */
+        long bytesRead() {
+            return bytesRead;
         }
 
         void cancel() {
@@ -356,6 +452,7 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
         private @Nullable HttpClient client;
         private Duration timeout = Duration.ofSeconds(30);
         private Duration waitTime = Duration.ofSeconds(1);
+        private int maxEventSize = DEFAULT_MAX_EVENT_SIZE;
 
         private Builder(Map<String, URI> streams) {
             Map<String, URI> copy = new LinkedHashMap<>();
@@ -368,13 +465,17 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
             this.streams = copy;
         }
 
-        /** The HTTP client to connect with. One of the source's own, following redirects, unless set; it is shut down when the source closes. */
+        /**
+         * The HTTP client to connect with. One of the source's own unless set, which is shut down when the
+         * source closes. The source follows redirects itself, so with a {@link #header} the client may
+         * not: it would send the header along to other origins.
+         */
         public Builder client(HttpClient client) {
             this.client = Objects.requireNonNull(client, "client");
             return this;
         }
 
-        /** A header every request carries, such as {@code Authorization}. */
+        /** A header every request carries, such as {@code Authorization}, except after a redirect to another origin. */
         public Builder header(String name, String value) {
             headers.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
             Http.checkHeaders(headers);
@@ -400,6 +501,18 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
                 throw new IllegalArgumentException("A wait time must be positive, not " + waitTime);
             }
             this.waitTime = waitTime;
+            return this;
+        }
+
+        /**
+         * How large an event may be, in bytes, comments before it included; a larger one fails the read. A
+         * page ends early once this much is read. 8 MiB unless set.
+         */
+        public Builder maxEventSize(int bytes) {
+            if (bytes < 1) {
+                throw new IllegalArgumentException("An event may be at least a byte, not " + bytes);
+            }
+            this.maxEventSize = bytes;
             return this;
         }
 

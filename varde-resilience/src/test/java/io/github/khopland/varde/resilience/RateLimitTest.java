@@ -593,8 +593,12 @@ class RateLimitTest {
             .syncFromDatabase(Duration.ofMillis(20))
             .build();
         private final AtomicInteger handled = new AtomicInteger();
-        /** Claim attempts the rate limit turned away: the probe gate runs first and is unwound with 0. */
-        private final AtomicInteger deferred = new AtomicInteger();
+        /** Claim attempts, seen by a probe before the rate limit. */
+        private final AtomicInteger attempts = new AtomicInteger();
+        /** Claim attempts the rate limit let through, seen by a probe after it; the rest it deferred. */
+        private final AtomicInteger grants = new AtomicInteger();
+        /** Claim attempts not yet settled; one may hold a token it will hand back. */
+        private final AtomicInteger inFlight = new AtomicInteger();
         /** How many tasks have run once the deferred one has. */
         private volatile int expectedHandled;
 
@@ -625,19 +629,40 @@ class RateLimitTest {
                     return new ClaimGate() {
                         @Override
                         public ClaimPermit beforeClaim(int maxTasks) {
+                            inFlight.incrementAndGet();
+                            attempts.incrementAndGet();
                             return ClaimPermit.allow(maxTasks);
                         }
 
                         @Override
                         public void afterClaim(int allowed, int claimed) {
-                            if (claimed == 0) {
-                                deferred.incrementAndGet();
-                            }
+                            inFlight.decrementAndGet();
                         }
                     };
                 }
             })
             .extension(limit)
+            .extension(new TopicExtension() {
+                @Override
+                public String name() {
+                    return "grant-probe";
+                }
+
+                @Override
+                public ClaimGate claimGate(String topic, TopicOptions options) {
+                    return new ClaimGate() {
+                        @Override
+                        public ClaimPermit beforeClaim(int maxTasks) {
+                            grants.incrementAndGet();
+                            return ClaimPermit.allow(maxTasks);
+                        }
+
+                        @Override
+                        public void afterClaim(int allowed, int claimed) {
+                        }
+                    };
+                }
+            })
             .handler(new RlCrossNodeWakeHandler()));
 
         @Test
@@ -664,21 +689,27 @@ class RateLimitTest {
             String topicName = SpecResolver.topicName(RlCrossNodeWakeTopic.class);
             ext.varde().admin().setRateLimit(topicName, 1, Duration.ofHours(1), 1);
             limit.refreshOverrides();
-            // A claim granted under the old rate may still hand a token back: spend whatever the bucket holds
-            int pushed = 0;
-            do {
-                int expected = ++pushed;
-                ext.varde().push(TaskDraft.of(RlCrossNodeWakeTopic.class, "spend-" + expected, "x"));
-                await(() -> handled.get() == expected, "the bucket's token is spent");
-            } while (limit.available(topicName) > 0);
+            // Tokens granted under the old rate, or held by an empty claim that hands them back, let tasks through:
+            // push until one waits with no claim in flight and the bucket empty, so only new tokens can run it
+            for (int pushed = 1; ; pushed++) {
+                int handledBefore = handled.get();
+                int deferredBefore = deferred();
+                ext.varde().push(TaskDraft.of(RlCrossNodeWakeTopic.class, "task-" + pushed, "x"));
+                await(() -> handled.get() > handledBefore
+                        || (deferred() > deferredBefore && inFlight.get() == 0 && limit.available(topicName) == 0),
+                    "the task runs or the rate limit defers it");
+                if (handled.get() == handledBefore && ext.varde().admin().stats(topicName).active() == 0) {
+                    expectedHandled = handledBefore + 1;
+                    return topicName;
+                }
+                // claimed after all: let it finish before the next push
+                await(() -> handled.get() > handledBefore, "the claimed task runs");
+            }
+        }
 
-            int deferredBefore = deferred.get();
-            int handledBefore = handled.get();
-            ext.varde().push(TaskDraft.of(RlCrossNodeWakeTopic.class, "deferred", "x"));
-            await(() -> deferred.get() > deferredBefore, "the rate limit defers the next task for an hour");
-            assertThat(handled.get()).isEqualTo(handledBefore);
-            expectedHandled = handledBefore + 1;
-            return topicName;
+        private int deferred() {
+            int granted = grants.get(); // read first: a grant always follows its attempt
+            return attempts.get() - granted;
         }
 
         /** A node that runs no workers and never registered the topic itself. */

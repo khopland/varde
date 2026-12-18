@@ -14,8 +14,6 @@ answer within a week. Once a fix is ready, the advisory is published together wi
 
 Reports are especially welcome for:
 
-- `varde-crypto`: key handling, envelope encryption, identifier tokenization, crypto-shredding, and PII leaking
-  into errors or logs.
 - `varde-ui`: authentication, CSRF, Host/Origin checks, and anything that lets a request read or change tasks it
   should not.
 - SQL injection or schema escape through topic names, identifiers, selectors, or the `schema` setting.

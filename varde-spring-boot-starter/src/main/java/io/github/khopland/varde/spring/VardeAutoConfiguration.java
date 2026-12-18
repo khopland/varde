@@ -1,6 +1,5 @@
 package io.github.khopland.varde.spring;
 
-import java.util.List;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContextRegistration;
@@ -115,41 +114,29 @@ public class VardeAutoConfiguration {
 
     /**
      * Registers all discovered {@link TopicHandler}, {@link KeyTopicHandler},
-     * {@link BatchTopicHandler}, {@link PipelineHandler}, {@link TopicHandlers}, and
-     * extension-handled {@link TopicSpec} beans on {@link Varde} after all singletons have been
-     * instantiated (preventing circular DI when handlers inject {@code Varde}) and before
-     * {@link VardeLifecycle#start()} freezes registrations.
+     * {@link BatchTopicHandler}, {@link PipelineHandler}, and {@link TopicHandlers} beans on
+     * {@link Varde} after all singletons have been instantiated (preventing circular DI when
+     * handlers inject {@code Varde}) and before {@link VardeLifecycle#start()} freezes registrations.
      */
     @Bean
     public SmartInitializingSingleton vardeTopicHandlerRegistrar(
         Varde varde,
         ObjectProvider<TopicSpec<?>> topicSpecs,
-        ObjectProvider<TopicHandlers> topicHandlerGroups,
-        ObjectProvider<VardeTopicHandlerRegistrar> specializedRegistrars
+        ObjectProvider<TopicHandlers> topicHandlerGroups
     ) {
         return () -> {
-            List<VardeTopicHandlerRegistrar> registrars = specializedRegistrars.orderedStream().toList();
             for (TopicSpec<?> spec : topicSpecs.orderedStream().toList()) {
-                registerSpec(varde, spec, registrars);
+                registerSpec(varde, spec);
             }
             for (TopicHandlers group : topicHandlerGroups.orderedStream().toList()) {
                 for (TopicSpec<?> spec : group) {
-                    registerSpec(varde, spec, registrars);
+                    registerSpec(varde, spec);
                 }
             }
         };
     }
 
-    private static void registerSpec(
-        Varde varde,
-        TopicSpec<?> spec,
-        List<VardeTopicHandlerRegistrar> registrars
-    ) {
-        for (VardeTopicHandlerRegistrar registrar : registrars) {
-            if (registrar.tryRegister(varde, spec)) {
-                return;
-            }
-        }
+    private static void registerSpec(Varde varde, TopicSpec<?> spec) {
         if (spec instanceof TopicHandler<?> || spec instanceof KeyTopicHandler
             || spec instanceof BatchTopicHandler<?> || spec instanceof PipelineHandler<?>) {
             varde.register(spec);

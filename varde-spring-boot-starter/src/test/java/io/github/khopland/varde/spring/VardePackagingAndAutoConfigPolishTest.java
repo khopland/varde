@@ -3,7 +3,6 @@ package io.github.khopland.varde.spring;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,9 +17,6 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
-import io.github.khopland.varde.crypto.KeyWrapper;
-import io.github.khopland.varde.crypto.PostgresKeyStore;
-import io.github.khopland.varde.crypto.VardeCrypto;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.flow.Flow;
 import io.github.khopland.varde.flow.VardeFlows;
@@ -64,8 +60,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class VardePackagingAndAutoConfigPolishTest {
 
-    private static final String TEST_KEY_32B = Base64.getEncoder().encodeToString(new byte[32]);
-
     @Test
     void springConfigurationMetadataIsGeneratedAndDocumentsVardeProperties() throws Exception {
         try (InputStream in = getClass().getClassLoader()
@@ -82,8 +76,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 "varde.auto-start",
                 "varde.topics",
                 "varde.flow.workflows",
-                "varde.feed.feeds",
-                "varde.crypto.keks"
+                "varde.feed.feeds"
             );
         }
     }
@@ -102,17 +95,14 @@ class VardePackagingAndAutoConfigPolishTest {
                 VardeFeedMetricsAutoConfiguration.class,
                 VardeFlowMetricsAutoConfiguration.class,
                 VardeRecurringAutoConfiguration.class,
-                VardeUiAutoConfiguration.class,
-                VardeCryptoAutoConfiguration.class
+                VardeUiAutoConfiguration.class
             ))
             .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
             .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
             .withBean(ObservationRegistry.class, ObservationRegistry::create)
             .withPropertyValues(
                 "varde.enabled=false",
-                "varde.ui.enabled=true",
-                "varde.crypto.keks.k1=" + TEST_KEY_32B,
-                "varde.crypto.subject-hash-key=" + TEST_KEY_32B
+                "varde.ui.enabled=true"
             )
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
@@ -120,9 +110,6 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).doesNotHaveBean(VardeHeartbeatPool.class);
                 assertThat(ctx).doesNotHaveBean(VardeFeeds.class);
                 assertThat(ctx).doesNotHaveBean(VardeFlows.class);
-                assertThat(ctx).doesNotHaveBean(VardeCrypto.class);
-                assertThat(ctx).doesNotHaveBean(KeyWrapper.class);
-                assertThat(ctx).doesNotHaveBean(PostgresKeyStore.class);
                 assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(MicrometerVardeObserver.class);
@@ -134,14 +121,13 @@ class VardePackagingAndAutoConfigPolishTest {
     }
 
     @Test
-    void multiDataSourceResolvesVardeDataSourceInRecurringUiAndCrypto() {
+    void multiDataSourceResolvesVardeDataSourceInRecurringAndUi() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(
                     VardeAutoConfiguration.class,
                     VardeRecurringAutoConfiguration.class,
-                    VardeUiAutoConfiguration.class,
-                    VardeCryptoAutoConfiguration.class
+                    VardeUiAutoConfiguration.class
                 ))
                 .withUserConfiguration(MultiDataSourceConfig.class)
                 .withBean("vardeDb", DataSource.class, db::dataSource)
@@ -150,17 +136,13 @@ class VardePackagingAndAutoConfigPolishTest {
                     "varde.auto-start=false",
                     "varde.dedicated-heartbeat-pool=false",
                     "varde.ui.enabled=true",
-                    "varde.ui.port=0",
-                    "varde.crypto.keks.k1=" + TEST_KEY_32B,
-                    "varde.crypto.subject-hash-key=" + TEST_KEY_32B
+                    "varde.ui.port=0"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     assertThat(ctx).hasSingleBean(Varde.class);
                     assertThat(ctx).hasSingleBean(VardeScheduler.class);
                     assertThat(ctx).hasSingleBean(VardeUiServer.class);
-                    assertThat(ctx).hasSingleBean(PostgresKeyStore.class);
-                    assertThat(ctx).hasSingleBean(VardeCrypto.class);
                 });
         }
     }
@@ -290,7 +272,7 @@ class VardePackagingAndAutoConfigPolishTest {
         @Bean
         @Primary
         DataSource appDataSource() {
-            // Unreachable primary DataSource: if recurring/ui/crypto pick this instead of vardeDb, startup fails
+            // Unreachable primary DataSource: if recurring/ui pick this instead of vardeDb, startup fails
             return new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/wrong");
         }
     }

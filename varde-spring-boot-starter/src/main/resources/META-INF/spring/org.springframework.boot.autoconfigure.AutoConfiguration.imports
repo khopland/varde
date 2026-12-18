@@ -13,4 +13,3 @@ io.github.khopland.varde.spring.VardeFlowMetricsAutoConfiguration
 io.github.khopland.varde.spring.VardeRecurringAutoConfiguration
 io.github.khopland.varde.spring.VardeUiAutoConfiguration
 io.github.khopland.varde.spring.VardeAdminAutoConfiguration
-io.github.khopland.varde.spring.VardeCryptoAutoConfiguration

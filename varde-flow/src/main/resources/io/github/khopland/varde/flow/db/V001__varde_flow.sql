@@ -1,8 +1,8 @@
 -- Varde Flow schema V001: durable workflow runs.
 -- Pure DDL (zero PL/pgSQL functions); rewritten to the engine's schema by SqlSchema.
 --
--- Every bytea payload column is written through Varde's PayloadCodecs, so an encrypting codec (for example
--- VardeCrypto.sealingCodecs) protects it. error_json columns hold plain-text diagnostics only.
+-- Every bytea payload column is written through Varde's PayloadCodecs, so a custom codec can transform or encrypt it.
+-- error_json columns hold plain-text diagnostics only.
 
 -- 1. Workflow runs (one row per workflow execution)
 CREATE TABLE IF NOT EXISTS varde.flow_run (

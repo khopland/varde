@@ -11,9 +11,9 @@ import io.github.khopland.varde.TypeRef;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Internal/SPI topic descriptor used by companion modules ({@code varde-feed}, {@code varde-flow},
- * {@code varde-crypto}) and the core engine to register topics without a {@link
- * io.github.khopland.varde.TopicSpec} class.
+ * Internal/SPI topic descriptor used by companion modules ({@code varde-feed}, {@code varde-flow})
+ * and the core engine to register topics without a {@link io.github.khopland.varde.TopicSpec}
+ * class.
  *
  * @param options    final options, used as they are
  * @param configurer applied on top of the engine's default options in {@code start()}; exclusive with {@code options}

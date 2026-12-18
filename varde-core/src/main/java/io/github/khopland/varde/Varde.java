@@ -192,8 +192,8 @@ public interface Varde extends AutoCloseable {
     void registerProducer(Class<? extends TopicSpec<?>> topic, Consumer<TopicOptions.Builder> options);
 
     /**
-     * Internal/SPI hook for companion modules ({@code varde-feed}, {@code varde-flow},
-     * {@code varde-crypto}) to register framework-managed topics before {@link #start()}.
+     * Internal/SPI hook for companion modules ({@code varde-feed}, {@code varde-flow}) to register
+     * framework-managed topics before {@link #start()}.
      */
     <T> void registerInternal(InternalTopic<T> topic);
 
@@ -610,7 +610,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Internal/SPI registration for companion modules ({@code varde-feed}, {@code varde-flow}, {@code varde-crypto}). */
+        /** Internal/SPI registration for companion modules ({@code varde-feed}, {@code varde-flow}). */
         public Builder internalTopic(InternalTopic<?> topic) {
             this.internalTopics.add(Objects.requireNonNull(topic, "topic"));
             return this;

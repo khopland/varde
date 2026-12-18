@@ -5,7 +5,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
@@ -16,8 +15,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.crypto.EncryptedTopicHandler;
-import io.github.khopland.varde.crypto.VardeCrypto;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.FeedContext;
@@ -37,12 +34,9 @@ import io.github.khopland.varde.spring.test.VardeTest;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.annotation.DirtiesContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,9 +44,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Verifies zero-circular-dependency Spring Boot auto-discovery for the Handler-Class SPI:
  * {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, {@link FeedHandler},
- * {@link WorkflowHandler}, {@link VoidWorkflowHandler}, YAML defaults/overrides across topics,
- * feeds, and workflows, and fail-fast when an {@link EncryptedTopicHandler} bean exists without
- * {@link VardeCrypto}.
+ * {@link WorkflowHandler}, {@link VoidWorkflowHandler}, and YAML defaults/overrides across topics,
+ * feeds, and workflows.
  */
 @SpringBootTest(
     classes = VardeBindingAutoConfigTest.TestApp.class,
@@ -160,24 +153,6 @@ class VardeBindingAutoConfigTest {
         TopicOptions greetDriverOpts = engine.registeredTopicOptions("flow.spring-greet");
         assertThat(greetDriverOpts).isNotNull();
         assertThat(greetDriverOpts.concurrency()).isEqualTo(2);
-    }
-
-    @Test
-    void failsFastWhenEncryptedTopicHandlerBeanExistsWithoutVardeCrypto() {
-        new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(
-                VardeAutoConfiguration.class,
-                VardeCryptoAutoConfiguration.class
-            ))
-            .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
-            .withBean(SecretNoteHandler.class, SecretNoteHandler::new)
-            .withPropertyValues("varde.auto-start=false")
-            .run(ctx -> {
-                assertThat(ctx).hasFailed();
-                assertThat(ctx).getFailure()
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("requires a VardeCrypto bean");
-            });
     }
 
     /** Producer repository depending on {@link Varde} — zero dependency on handler beans. */
@@ -311,14 +286,6 @@ class VardeBindingAutoConfigTest {
 
         List<String> received() {
             return received;
-        }
-    }
-
-    @VardeName("secret-notes")
-    static final class SecretNoteHandler implements EncryptedTopicHandler<String> {
-        @Override
-        public Decision handle(VardeCrypto.DecryptedTask<String> task) {
-            return Decision.success();
         }
     }
 

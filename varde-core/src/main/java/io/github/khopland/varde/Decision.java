@@ -113,7 +113,7 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
      * Finishes the task without doing its work, because it turned out not to apply. It is recorded
      * as outcome {@code FILTERED} with the reason, is never retried, and its
      * {@link Task#onCommit commit hooks} do not run. The reason is stored as plain text in the
-     * outcome log, also under varde-crypto, so keep personal data out of it.
+     * outcome log, so keep personal data out of it.
      */
     static Decision filtered(String reason) {
         return new Filtered(Objects.requireNonNull(reason, "reason"));

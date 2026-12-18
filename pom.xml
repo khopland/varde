@@ -39,7 +39,6 @@
     <module>varde-core</module>
     <module>varde-junit</module>
     <module>varde-spring-boot-starter</module>
-    <module>varde-crypto</module>
     <module>varde-recurring</module>
     <module>varde-feed</module>
     <module>varde-flow</module>
@@ -121,11 +120,6 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-spring-boot-starter</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.github.khopland.varde</groupId>
-        <artifactId>varde-crypto</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

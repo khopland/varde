@@ -296,7 +296,7 @@ public final class SpecResolver {
         Set<Class<?>> out
     ) {
         for (Class<?> iface : current.getInterfaces()) {
-            // A generic interface (EncryptedTopicHandler<T>, or an application's own base) leaves its payload
+            // A generic interface (such as an application's own base) leaves its payload
             // type open, so it is a reusable SPI base rather than the identity of one topic
             if (rootSpec.isAssignableFrom(iface)
                 && iface.getTypeParameters().length == 0

@@ -15,7 +15,7 @@ Requires **Java 25**, **Postgres 17+** and, for the optional modules that use th
 - **No connection held while a handler runs.** Every change to a running task is fenced, so a node that lost its lease
   can't complete work another node took over.
 - **Plain SQL.** The schema is tables and indexes, with no stored procedures, and `varde.task_view` shows every task.
-- **More on top.** Pipelines, durable workflows, feeds, cron schedules, encryption and rate limits are there
+- **More on top.** Pipelines, durable workflows, feeds, cron schedules and rate limits are there
   when you need them.
 
 ## Quick start (Spring Boot)
@@ -100,7 +100,6 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-flow`) |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
-| [Encryption](docs/encryption.md) | Encrypted topics and crypto-shredding (`varde-crypto`) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |
@@ -122,7 +121,6 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 | `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits |
 | `varde-recurring` | Cron and fixed-rate schedules |
 | `varde-resilience` | `RateLimit` and `CircuitBreaker` |
-| `varde-crypto` | Payload encryption and crypto-shredding |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
 

@@ -55,7 +55,7 @@ class OrderFlowTest {
   and test properties override them.
 - **Reset after each test** clears tasks, dead letters, outcomes, captured pushes and the clock, and resumes paused
   topics, so tests share one Spring context. It also deletes workflow runs, feed positions and history (feeds then
-  start again from their configured state) and keys in a `PostgresKeyStore`. It does not touch your own tables. Turn it
+  start again from their configured state). It does not touch your own tables. Turn it
   off with `resetAfterEach = false`.
 - **`FlowTester`** is a bean when `varde-flow` is on the classpath.
 

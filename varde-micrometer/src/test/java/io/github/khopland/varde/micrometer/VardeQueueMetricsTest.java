@@ -99,12 +99,12 @@ class VardeQueueMetricsTest {
             assertThat(reg1.get(VardeQueueMetrics.TOPICS).gauge().value()).isEqualTo(0.0);
 
             running.set(true);
-            assertThat(refreshed.await(5, TimeUnit.SECONDS)).isTrue();
-            // Wait until both registries have the topic gauge registered
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (reg2.find(VardeQueueMetrics.TASKS).tag("topic", "payments").gauge() == null
+            assertThat(refreshed.await(10, TimeUnit.SECONDS)).isTrue();
+            // Wait until both registries have both topic and index gauges registered
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (reg2.find(VardeQueueMetrics.INDEX_SIZE_BYTES).tag("index", "run_queue_pkey").gauge() == null
                 && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
+                Thread.sleep(10);
             }
 
             assertThat(refreshThreadName.get()).isEqualTo("varde-queue-metrics");

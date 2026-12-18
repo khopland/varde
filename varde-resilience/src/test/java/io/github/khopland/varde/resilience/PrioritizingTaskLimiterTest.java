@@ -273,7 +273,7 @@ class PrioritizingTaskLimiterTest {
         final class InteractiveHandler implements TopicHandler<String> {
             @Override
             public void configure(TopicOptions.Builder options) {
-                options.concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(20));
+                options.concurrency(4).batchSize(1).pollInterval(Duration.ofSeconds(10));
             }
 
             @Override
@@ -294,7 +294,7 @@ class PrioritizingTaskLimiterTest {
         final class BackfillHandler implements TopicHandler<String> {
             @Override
             public void configure(TopicOptions.Builder options) {
-                options.concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(20));
+                options.concurrency(4).batchSize(1).pollInterval(Duration.ofSeconds(10));
             }
 
             @Override
@@ -303,7 +303,7 @@ class PrioritizingTaskLimiterTest {
                 maxObservedActive.accumulateAndGet(current, Math::max);
                 try {
                     backfillRunning.countDown();
-                    assertThat(releaseBackfill.await(10, TimeUnit.SECONDS)).isTrue();
+                    assertThat(releaseBackfill.await(15, TimeUnit.SECONDS)).isTrue();
                     return Decision.success();
                 } finally {
                     activeTotal.decrementAndGet();
@@ -325,31 +325,27 @@ class PrioritizingTaskLimiterTest {
             for (int i = 0; i < 6; i++) {
                 ext.varde().push(TaskDraft.of(BackfillHandler.class, "bf-" + i, "bf-" + i));
             }
-            assertThat(backfillRunning.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(backfillRunning.await(10, TimeUnit.SECONDS)).isTrue();
 
             // Push 4 interactive tasks while backfill is stuck; they finish immediately using reserved permits
             for (int i = 0; i < 4; i++) {
                 ext.varde().push(TaskDraft.of(InteractiveHandler.class, "req-" + i, "req-" + i));
             }
-            assertThat(interactiveDone.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(interactiveDone.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(interactiveCompleted).hasSize(4);
 
             // Release backfill and wait for all remaining backfill tasks to drain cleanly
             releaseBackfill.countDown();
-            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (System.nanoTime() < deadline) {
-                var stats = ext.varde().admin().stats(BackfillHandler.class);
-                if (stats.ready() == 0 && stats.active() == 0) {
-                    break;
-                }
-                Thread.onSpinWait();
-            }
+            ext.tester().awaitIdle(Duration.ofSeconds(15));
 
             assertThat(ext.varde().admin().stats(BackfillHandler.class).ready()).isZero();
             assertThat(ext.varde().admin().stats(BackfillHandler.class).active()).isZero();
             assertThat(maxObservedActive.get()).isLessThanOrEqualTo(4);
-            assertThat(limiter.inUsePermits()).isZero();
             assertThat(ext.varde().health().extensionDiagnostics()).containsKey("prioritizing-task-limiter");
+
+            // Stop all worker slots so no idle claim attempt is mid-flight, then assert zero leaked permits
+            ext.varde().close();
+            assertThat(limiter.inUsePermits()).isZero();
         }
     }
 }

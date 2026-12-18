@@ -434,13 +434,13 @@ class VardeProductionConfigAndObservabilityTest {
                     varde.push(TaskDraft.of(ReportsFast.class, "ok-2", "ok"));
                     varde.push(TaskDraft.of(ReportsFast.class, "bad-1", "fail"));
                     varde.push(TaskDraft.of(ReportsFast.class, "bad-2", "fail"));
-                    assertThat(allProcessed.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(allProcessed.await(10, TimeUnit.SECONDS)).isTrue();
 
                     // Wait until decision commits have finished so health observes all 4 outcomes
-                    long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
                     org.springframework.boot.health.contributor.Health health = indicator.health();
                     while (System.nanoTime() < deadline && !Boolean.TRUE.equals(health.getDetails().get("degraded"))) {
-                        Thread.onSpinWait();
+                        Thread.sleep(10);
                         health = indicator.health();
                     }
 

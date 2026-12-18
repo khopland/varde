@@ -13,7 +13,7 @@ import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
 
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -68,7 +68,8 @@ class VardeTestFeedResetTest {
 
     @Autowired VardeFeeds feeds;
 
-    @BeforeEach
+    /** Runs before the reset after each test: the context's first start, and each reset, may deliver before a test begins. */
+    @AfterEach
     void clear() {
         SEEN.clear();
     }

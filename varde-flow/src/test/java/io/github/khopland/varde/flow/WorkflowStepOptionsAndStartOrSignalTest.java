@@ -8,7 +8,6 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
@@ -176,9 +175,7 @@ class WorkflowStepOptionsAndStartOrSignalTest {
             .build();
         body.set((flow, in) -> flow.step("stubborn", opts, () -> {
             if (attempts.incrementAndGet() == 1) {
-                while (release.getCount() > 0) {
-                    LockSupport.parkNanos(Duration.ofMillis(10).toNanos());
-                }
+                awaitUninterruptibly(release);
             }
             return "ok";
         }));
@@ -197,5 +194,21 @@ class WorkflowStepOptionsAndStartOrSignalTest {
         tester.runToEnd(run);
         assertThat(run.awaitOutcome(Duration.ofSeconds(Long.MAX_VALUE))).isEqualTo(new RunOutcome.Completed<>("x"));
         assertThat(run.awaitOutcome(Duration.ofSeconds(Long.MIN_VALUE))).isEqualTo(new RunOutcome.Completed<>("x"));
+    }
+
+    /** Ignores interrupts by parking again, not by spinning: a spin would hold a carrier thread under -Pstress. */
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                latch.await();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

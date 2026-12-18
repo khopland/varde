@@ -24,8 +24,8 @@ from Spring, define a `VardeConfigurer` bean.
 | `varde.dedicated-heartbeat-pool` | `true` | Give heartbeats their own two connections |
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
 | `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers |
-| `varde.reindex-interval` | `1d` | How often bloated `run_queue` indexes are rebuilt concurrently (`0` turns it off) |
-| `varde.reindex-bloat-threshold` | `0.3` | Estimated dead space at which an index of at least 8 MiB is rebuilt |
+| `varde.reindex-interval` | `1d` | How often bloated `run_queue` indexes are rebuilt concurrently (`0` turns it off); at most one bloated index is rebuilt per pass |
+| `varde.reindex-bloat-threshold` | `0.7` | Estimated dead space at which an index of at least 64 MiB is rebuilt |
 
 ## Topics
 

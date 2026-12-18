@@ -31,8 +31,8 @@ public class VardeProperties {
     private boolean synchronousCommit = true;
     /** How often to rebuild bloated run_queue indexes concurrently (0 disables). */
     private Duration reindexInterval = Duration.ofDays(1);
-    /** Estimated dead-space fraction (0..1) at which an index of at least 8 MiB is rebuilt. */
-    private double reindexBloatThreshold = 0.3;
+    /** Estimated dead-space fraction (0..1) at which an index of at least 64 MiB is rebuilt. */
+    private double reindexBloatThreshold = 0.7;
     private boolean listenNotifications = true;
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);

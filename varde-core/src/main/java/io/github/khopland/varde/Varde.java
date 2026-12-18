@@ -238,7 +238,7 @@ public interface Varde extends AutoCloseable {
         private boolean synchronousCommit = true;
         private @Nullable DataSource maintenanceDataSource;
         private Duration reindexInterval = Duration.ofDays(1);
-        private double reindexBloatThreshold = 0.3;
+        private double reindexBloatThreshold = 0.7;
         private boolean listenNotifications = true;
         private boolean processingEnabled = true;
         private boolean startNewTopicsPaused = false;
@@ -337,7 +337,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Estimated dead-space fraction (0..1, default 0.3) at which an index of at least 8 MiB is rebuilt. */
+        /** Estimated dead-space fraction (0..1, default 0.7) at which an index of at least 64 MiB is rebuilt. */
         public Builder reindexBloatThreshold(double reindexBloatThreshold) {
             if (!(reindexBloatThreshold > 0.0 && reindexBloatThreshold < 1.0)) {
                 throw new IllegalArgumentException("reindexBloatThreshold must be in (0, 1)");

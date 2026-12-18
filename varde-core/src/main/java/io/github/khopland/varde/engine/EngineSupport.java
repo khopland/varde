@@ -59,8 +59,12 @@ final class EngineSupport {
     /** A maintenance lease older than this is presumed abandoned (its node died mid-run) and is taken over. */
     static final Duration MAINTENANCE_LEASE_STALE_AFTER = Duration.ofHours(6);
 
-    /** Indexes smaller than this are never rebuilt for bloat alone: the space is not worth the work. */
-    static final long REINDEX_MIN_BYTES = 8L * 1024 * 1024;
+    /**
+     * Indexes smaller than this are never rebuilt for bloat alone: a high-churn queue's normal working set
+     * sits in the tens of MiB while {@code reltuples} is tiny, so rebuilding below this floor buys nothing
+     * and stalls concurrent claims.
+     */
+    static final long REINDEX_MIN_BYTES = 64L * 1024 * 1024;
     /** Stand-in decision reported for a row the handler never decided (it is retried uncounted). */
     static final Decision MISSING_DECISION =
         Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));

@@ -271,7 +271,7 @@ final class Housekeeper {
      * another node's run in progress). Returns the names of the rebuilt indexes.
      */
     public List<String> reindexOnce() {
-        return reindex(Duration.ZERO).rebuilt();
+        return reindex(Duration.ZERO, Integer.MAX_VALUE).rebuilt();
     }
 
     /** Current size, estimated bloat and validity of every {@code run_queue} index. */
@@ -280,6 +280,10 @@ final class Housekeeper {
     }
 
     IndexMaintenance.Report reindex(Duration minInterval) {
+        return reindex(minInterval, 1);
+    }
+
+    IndexMaintenance.Report reindex(Duration minInterval, int maxBloatedRebuilds) {
         long me = engine.nodeId.get();
         boolean leased = engine.tx.inAutoCommit(engine.dataSource, conn -> IndexMaintenance.tryAcquire(
             conn, IndexMaintenance.REINDEX_LEASE, me, minInterval, EngineSupport.MAINTENANCE_LEASE_STALE_AFTER));
@@ -288,7 +292,7 @@ final class Housekeeper {
         }
         try {
             return engine.tx.inAutoCommitDirect(engine.maintenanceDataSource,
-                conn -> IndexMaintenance.run(conn, engine.reindexBloatThreshold, EngineSupport.REINDEX_MIN_BYTES));
+                conn -> IndexMaintenance.run(conn, engine.reindexBloatThreshold, EngineSupport.REINDEX_MIN_BYTES, maxBloatedRebuilds));
         } finally {
             releaseLease(IndexMaintenance.REINDEX_LEASE, me);
         }

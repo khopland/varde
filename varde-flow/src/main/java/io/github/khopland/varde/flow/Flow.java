@@ -58,7 +58,8 @@ public interface Flow {
      * The deterministic idempotency key of the step running on this thread, or empty outside a step.
      *
      * <p>Inside a workflow step the key is {@code "<workflow>/<runId>/<seq>"}: the same on every retry of the same
-     * step, and different for every step of the run. Pass it to external APIs that deduplicate requests (payment
+     * step, and different for every step of the run. A parallel branch adds its path and a later generation of the run
+     * ({@link #continueAsNew}) its number, as in {@code "<workflow>/<runId>/g1/<seq>"}. Pass it to external APIs that deduplicate requests (payment
      * providers, e-mail services) so a step that ran but whose result was not recorded is not applied twice.
      *
      * <p>Bound with a {@link ScopedValue}, so it is visible to code the step calls on the same thread, and to
@@ -360,6 +361,9 @@ public interface Flow {
     /**
      * Runs {@code branches} concurrently and returns the result of the first branch to complete. The winning branch
      * index is recorded in the journal so replays deterministically return the same winner.
+     *
+     * <p>The other branches are interrupted and not waited for. They can record nothing more, but steps they had
+     * recorded stay done: a {@link #compensate} registered in a losing branch still runs if this run fails.
      */
     <T> @Nullable T race(List<ThrowingFunction<Flow, T>> branches) throws Exception;
 
@@ -439,8 +443,8 @@ public interface Flow {
      * Restarts this run in a fresh journal generation with {@code nextInput}, keeping the same {@link #runId()},
      * {@link #businessKey()}, and any unconsumed signals.
      *
-     * <p>Use this in long-running entity or loop workflows so the journal stays bounded. This method never returns
-     * normally.
+     * <p>Use this in long-running entity or loop workflows so the journal stays bounded: the previous generations'
+     * journal and consumed signals are deleted. This method never returns normally.
      */
     void continueAsNew(@Nullable Object nextInput);
 }

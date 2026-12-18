@@ -42,7 +42,7 @@ public interface KeyWrapper {
     final class AesGcmKeyWrapper implements KeyWrapper {
         private static final int IV_LENGTH = 12;
         private static final int GCM_TAG_BITS = 128;
-        private static final SecureRandom RNG = new SecureRandom();
+        private static final ThreadLocal<SecureRandom> RNG = ThreadLocal.withInitial(SecureRandom::new);
 
         private final String activeKekId;
         private final Map<String, byte[]> keks;
@@ -73,7 +73,7 @@ public interface KeyWrapper {
         public byte[] wrap(String kekId, String subjectHash, int keyVersion, byte[] plainDek) {
             byte[] kek = requireKek(kekId);
             byte[] iv = new byte[IV_LENGTH];
-            RNG.nextBytes(iv);
+            RNG.get().nextBytes(iv);
             byte[] aad = wrapAad(kekId, subjectHash, keyVersion);
             try {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");

@@ -140,7 +140,8 @@ public final class VardeCrypto {
         PayloadCodec<T> codec = resolveCodec(desc.payloadType());
         byte[] plainPayload = payload != null ? codec.encode(payload) : null;
         KeyProvider.SubjectKey subjectKey = keyProvider.activeKeyFor(subjectId);
-        String token = tokenizeIdentifier(subjectId, rawIdentifier);
+        String token = EnvelopeCrypto.tokenizeIdentifier(
+            keyProvider.tokenizationKeyFor(subjectId, subjectKey), rawIdentifier);
         byte[] sealed = EnvelopeCrypto.seal(
             subjectKey,
             subjectId,
@@ -313,7 +314,9 @@ public final class VardeCrypto {
      * payload) are decided here, exactly as {@link #decryptingHandler} decides them, and never reach
      * the handler. Every decision the handler returns has its error scrubbed and any filtered reason
      * redacted. If the handler
-     * throws or returns {@code null}, every task it was given retries with a scrubbed error.
+     * throws or returns {@code null}, every task it was given retries with a scrubbed error, and so does a single
+     * task it leaves out of the returned map. A plaintext {@link BatchHandler} differs there: the engine counts a
+     * task it leaves out as a success.
      */
     public <T> BatchHandler<byte[]> decryptingBatchHandler(Class<? extends EncryptedTopicSpec<T>> logicalTopic, BatchHandler<T> handler) {
         return decryptingBatchHandler(resolveEncryptedTopic(logicalTopic), handler);
@@ -345,12 +348,12 @@ public final class VardeCrypto {
                 }
                 return decisions;
             }
-            // Only tasks the handler was given; one it leaves out falls back to the engine's retry.
+            // Only tasks the handler was given. The engine would commit one that is left out as a success.
             for (Task<T> task : opened) {
                 Decision decision = handled.get(task.id());
-                if (decision != null) {
-                    decisions.put(task.id(), scrubDecision(decision));
-                }
+                decisions.put(task.id(), decision != null
+                    ? scrubDecision(decision)
+                    : Decision.retry(new RedactedException("Batch handler returned no decision for this task")));
             }
             return decisions;
         };

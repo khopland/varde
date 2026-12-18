@@ -752,13 +752,30 @@ final class UiQueries {
         }
     }
 
+    /**
+     * Resuming skips the times that passed while the schedule was paused, as {@code VardeScheduler.resume} does. An
+     * overdue fixed rate moves to its next slot here; an overdue cron schedule gets the {@code epoch} marker, and the
+     * scheduler works out its next time after {@code updated_at} (this module cannot evaluate cron).
+     */
     static boolean setSchedulePaused(DataSource ds, String name, boolean paused) {
-        String sql = "UPDATE varde.schedule SET paused = ?, updated_at = now() WHERE name = ?";
+        String sql = paused
+            ? "UPDATE varde.schedule SET paused = true, updated_at = now() WHERE name = ?"
+            : """
+                UPDATE varde.schedule
+                   SET paused = false,
+                       next_fire_at = CASE
+                           WHEN NOT paused OR next_fire_at > now() THEN next_fire_at
+                           WHEN interval_ms IS NULL THEN 'epoch'::timestamptz
+                           ELSE next_fire_at + interval '1 millisecond' * (interval_ms
+                               * (floor(extract(epoch FROM now() - next_fire_at) * 1000 / interval_ms) + 1))
+                       END,
+                       updated_at = now()
+                 WHERE name = ?
+                """;
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setBoolean(1, paused);
-            ps.setString(2, name);
+            ps.setString(1, name);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new VardeException("Failed to update schedule pause state", e);

@@ -40,7 +40,10 @@ public final class StepOptions {
         return retryPolicy;
     }
 
-    /** Maximum wall-clock duration for a single attempt of this step, or null for no step-level timeout. */
+    /**
+     * Maximum wall-clock duration for a single attempt of this step, or null for no step-level timeout. An attempt that
+     * takes longer is interrupted but not waited for, so one that ignores the interrupt can overlap the next attempt.
+     */
     public @Nullable Duration timeout() {
         return timeout;
     }

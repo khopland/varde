@@ -2,7 +2,9 @@ package io.github.khopland.varde.flow;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -10,12 +12,15 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.flow.FlowFn.ThrowingFunction;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,12 +35,23 @@ class WorkflowParallelTest {
     @FunctionalInterface
     interface RaceWorkflow extends WorkflowHandler<String, String> {}
 
+    @VardeName("deadline")
+    @FunctionalInterface
+    interface DeadlineWorkflow extends WorkflowHandler<String, String> {}
+
+    record Ping(String message) {}
+
     private final AtomicReference<WorkflowHandler<List<String>, List<String>>> batchBody =
         new AtomicReference<>((flow, in) -> in);
     private final AtomicReference<WorkflowHandler<String, String>> raceBody =
         new AtomicReference<>((flow, in) -> in);
 
+    private final AtomicReference<WorkflowHandler<String, String>> deadlineBody =
+        new AtomicReference<>((flow, in) -> in);
+
     private final VardeFlows flows = VardeFlows.builder()
+        .handler((DeadlineWorkflow) (flow, in) -> deadlineBody.get().run(flow, in))
+        .overrideWorkflowOptions(DeadlineWorkflow.class, o -> o.activationDeadline(Duration.ofMillis(300)))
         .handler((BatchWorkflow) (flow, in) -> batchBody.get().run(flow, in))
         .overrideWorkflowOptions(BatchWorkflow.class, o -> o.retryPolicy(RetryPolicy.standard()))
         .handler((RaceWorkflow) (flow, in) -> raceBody.get().run(flow, in))
@@ -151,5 +167,125 @@ class WorkflowParallelTest {
         RunHandle<String> run = tester.start(RaceWorkflow.class, "race-1", "ok");
         assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("fast-1:ok"));
         assertThat(winnerCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void raceDoesNotWaitForALoserThatIgnoresItsInterrupt() throws Exception {
+        CountDownLatch loserStarted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Throwable> loserEnded = new CompletableFuture<>();
+        raceBody.set((flow, in) -> flow.race(List.of(
+            b -> {
+                try {
+                    b.run("stubborn", () -> {
+                        loserStarted.countDown();
+                        awaitUninterruptibly(release);
+                    });
+                    throw new AssertionError("recorded a step after the race was decided");
+                } catch (Throwable t) {
+                    loserEnded.complete(t);
+                    throw t;
+                }
+            },
+            b -> b.step("fast", () -> {
+                loserStarted.await();
+                return "fast";
+            })
+        )));
+
+        RunHandle<String> run = tester.start(RaceWorkflow.class, "stubborn-loser", "x");
+        try {
+            assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("fast"));
+        } finally {
+            release.countDown();
+        }
+        assertThat(loserEnded.get(10, TimeUnit.SECONDS)).isInstanceOf(ActivationExit.class);
+        assertThat(flows.admin().journal(run.id())).extracting(FlowAdmin.JournalEntry::name)
+            .containsExactlyInAnyOrder("race", "fast");
+    }
+
+    @Test
+    void activationDeadlineEndsABlockWhoseBranchIgnoresItsInterrupt() {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        ThrowingFunction<Flow, String> branch = b -> b.step("hangs-once", () -> {
+            if (attempts.incrementAndGet() == 1) {
+                awaitUninterruptibly(release);
+            }
+            return "done";
+        });
+        deadlineBody.set((flow, in) -> flow.all(List.of(branch)).getFirst());
+
+        RunHandle<String> run = tester.start(DeadlineWorkflow.class, "hanging-branch", "x");
+        try {
+            assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("done"));
+        } finally {
+            release.countDown();
+        }
+        assertThat(attempts.get()).isEqualTo(2);
+    }
+
+    @Test
+    void branchesWaitingForTheSameSignalEachTakeTheirOwn() {
+        CyclicBarrier bothSeeTheFirst = new CyclicBarrier(2);
+        ThrowingFunction<Flow, String> branch = b -> {
+            AtomicBoolean first = new AtomicBoolean(true);
+            return b.await(Ping.class, ping -> {
+                if (first.compareAndSet(true, false)) {
+                    try {
+                        bothSeeTheFirst.await(10, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return true;
+            }, Duration.ofDays(1)).orElseThrow().message();
+        };
+        batchBody.set((flow, in) -> flow.all(List.of(branch, branch)));
+
+        RunHandle<List<String>> run = tester.start(BatchWorkflow.class, "same-signal", List.of());
+        run.signal(new Ping("one"));
+        run.signal(new Ping("two"));
+
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(((RunOutcome.Completed<List<String>>) run.outcome().orElseThrow()).output())
+            .containsExactlyInAnyOrder("one", "two");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancelDoesNotRunBlocksTheRunHadNotReached(boolean race) {
+        raceBody.set((flow, in) -> {
+            flow.sleep(Duration.ofHours(1));
+            if (race) {
+                flow.race(List.of(_ -> "a", _ -> "b"));
+            } else {
+                flow.all(List.of());
+            }
+            return "done";
+        });
+
+        RunHandle<String> run = tester.start(RaceWorkflow.class, "cancel-before-block", "x");
+        tester.drive(run);
+        run.cancel("stop");
+        tester.advance(Duration.ofHours(2)); // the replay gets past the timer
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Cancelled.class);
+        assertThat(flows.admin().journal(run.id())).extracting(FlowAdmin.JournalEntry::kind)
+            .containsExactly(EventKind.TIMER);
+    }
+
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                latch.await();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

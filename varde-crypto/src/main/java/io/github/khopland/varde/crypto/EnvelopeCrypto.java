@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -31,7 +32,8 @@ final class EnvelopeCrypto {
     private static final byte VERSION_2 = 2;
     private static final int IV_LENGTH = 12;
     private static final int GCM_TAG_BITS = 128;
-    private static final SecureRandom RNG = new SecureRandom();
+    /** One per thread: a shared instance serializes every push on its monitor. */
+    private static final ThreadLocal<SecureRandom> RNG = ThreadLocal.withInitial(SecureRandom::new);
 
     private EnvelopeCrypto() {}
 
@@ -57,19 +59,23 @@ final class EnvelopeCrypto {
     ) {
         byte[] subjectHashBytes = subjectKey.subjectHash().getBytes(StandardCharsets.UTF_8);
         byte[] header = buildHeader(subjectKey.keyVersion(), subjectHashBytes);
-        byte[] plaintext = encodeInner(subjectId, rawIdentifier, sensitiveHeaders, payloadBytes);
         byte[] iv = new byte[IV_LENGTH];
-        RNG.nextBytes(iv);
+        RNG.get().nextBytes(iv);
         byte[] aad = buildAad(header, topic, tokenizedIdentifier);
 
         byte[] ciphertext;
+        byte[] plaintext = encodeInner(subjectId, rawIdentifier, sensitiveHeaders, payloadBytes);
+        byte[] aesKey = subjectKey.aesKey();
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(subjectKey.aesKey(), "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
             cipher.updateAAD(aad);
             ciphertext = cipher.doFinal(plaintext);
         } catch (GeneralSecurityException e) {
             throw new VardeException("Failed to encrypt Varde envelope", e);
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
+            Arrays.fill(aesKey, (byte) 0);
         }
 
         ByteBuffer out = ByteBuffer.allocate(header.length + IV_LENGTH + ciphertext.length);
@@ -140,6 +146,9 @@ final class EnvelopeCrypto {
             return decodeInner(plaintext);
         } catch (BufferUnderflowException e) {
             throw new EnvelopeFormatException("Truncated decrypted envelope payload", e);
+        } finally {
+            // decodeInner copied everything it returns
+            Arrays.fill(plaintext, (byte) 0);
         }
     }
 

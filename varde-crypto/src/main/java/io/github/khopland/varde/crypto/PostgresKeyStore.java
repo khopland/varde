@@ -10,6 +10,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Objects;
 import javax.crypto.Mac;
@@ -18,6 +19,8 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+
+import org.jspecify.annotations.Nullable;
 
 /**
  * Postgres-backed per-subject key store using {@code varde.crypto_key}.
@@ -35,7 +38,23 @@ import io.github.khopland.varde.VardeException;
 public final class PostgresKeyStore implements KeyProvider {
 
     private static final String SCHEMA_RESOURCE = "/io/github/khopland/varde/crypto/db/V001__varde_crypto.sql";
-    private static final SecureRandom RNG = new SecureRandom();
+    /** A shredded row wins over any key, so one query answers both "shredded?" and "which key?". */
+    private static final String READ_ACTIVE = """
+        SELECT key_version, kek_id, wrapped_key, shredded_at
+          FROM varde.crypto_key
+         WHERE subject_hash = ?
+         ORDER BY (shredded_at IS NOT NULL) DESC, key_version DESC
+         LIMIT 1
+        """;
+    private static final String READ_VERSION = """
+        SELECT key_version, kek_id, wrapped_key, shredded_at
+          FROM varde.crypto_key
+         WHERE subject_hash = ? AND (key_version = ? OR shredded_at IS NOT NULL)
+         ORDER BY (shredded_at IS NOT NULL) DESC
+         LIMIT 1
+        """;
+    /** One per thread: a shared instance serializes every caller on its monitor. */
+    private static final ThreadLocal<SecureRandom> RNG = ThreadLocal.withInitial(SecureRandom::new);
     private static final byte[] TOKEN_DERIVATION_CONTEXT = "varde:tok-key:v1".getBytes(StandardCharsets.UTF_8);
 
     private final DataSource dataSource;
@@ -88,31 +107,38 @@ public final class PostgresKeyStore implements KeyProvider {
         return hmacBase64Url(subjectHashKey, "varde:subj:v1:" + subjectId);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>An existing key costs one read. Only a subject's first use takes the per-subject lock that {@link #rotate}
+     * and {@link #shred} hold, so a subject can never end up with a live key next to its tombstone.
+     */
     @Override
     public SubjectKey activeKeyFor(String subjectId) {
         String hash = subjectHash(subjectId);
-        byte[] candidateDek = new byte[32];
-        RNG.nextBytes(candidateDek);
-        String kekId = keyWrapper.activeKekId();
-        byte[] wrappedCandidate = keyWrapper.wrap(kekId, hash, 1, candidateDek);
+        StoredKey stored;
+        try (Connection conn = dataSource.getConnection()) {
+            stored = readActive(conn, hash);
+        } catch (SQLException e) {
+            throw new VardeException("Failed to fetch subject key", e);
+        }
+        if (stored == null) {
+            return provision(hash);
+        }
+        return new SubjectKey(hash, stored.version(), unwrap(hash, stored));
+    }
 
+    private SubjectKey provision(String hash) {
         try (Connection conn = dataSource.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement ins = conn.prepareStatement("""
-                    INSERT INTO varde.crypto_key (subject_hash, key_version, kek_id, wrapped_key)
-                    SELECT ?, 1, ?, ?
-                    WHERE NOT EXISTS (SELECT 1 FROM varde.crypto_key WHERE subject_hash = ?)
-                    ON CONFLICT (subject_hash, key_version) DO NOTHING
-                    """)) {
-                    ins.setString(1, hash);
-                    ins.setString(2, kekId);
-                    ins.setBytes(3, wrappedCandidate);
-                    ins.setString(4, hash);
-                    ins.executeUpdate();
-                }
-                SubjectKey key = readLatestKey(conn, hash);
+                lockSubject(conn, hash);
+                // Another caller may have created, rotated or shredded the subject before this one got the lock.
+                StoredKey stored = readActive(conn, hash);
+                SubjectKey key = stored != null
+                    ? new SubjectKey(hash, stored.version(), unwrap(hash, stored))
+                    : insertNewKey(conn, hash, 1);
                 conn.commit();
                 return key;
             } catch (Throwable t) {
@@ -122,7 +148,7 @@ public final class PostgresKeyStore implements KeyProvider {
                 restoreAutoCommit(conn, prevAuto);
             }
         } catch (SQLException e) {
-            throw new VardeException("Failed to fetch or create subject key", e);
+            throw new VardeException("Failed to create subject key", e);
         }
     }
 
@@ -132,20 +158,39 @@ public final class PostgresKeyStore implements KeyProvider {
         if (keyVersion < 1) {
             throw new IllegalArgumentException("keyVersion must be >= 1");
         }
-        try (Connection conn = dataSource.getConnection()) {
-            return readKeyVersion(conn, subjectHash, keyVersion);
+        StoredKey stored;
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(READ_VERSION)) {
+            ps.setString(1, subjectHash);
+            ps.setInt(2, keyVersion);
+            stored = readKey(ps);
         } catch (SQLException e) {
             throw new VardeException("Failed to fetch existing subject key", e);
         }
+        if (stored == null) {
+            throw new SubjectShreddedException(subjectHash);
+        }
+        return unwrap(subjectHash, stored);
     }
 
     @Override
     public byte[] tokenizationKeyFor(String subjectId) {
-        SubjectKey active = activeKeyFor(subjectId);
+        return tokenizationKeyFor(subjectId, activeKeyFor(subjectId));
+    }
+
+    @Override
+    public byte[] tokenizationKeyFor(String subjectId, SubjectKey active) {
         byte[] v1Dek = active.keyVersion() == 1
             ? active.aesKey()
             : keyForHash(active.subjectHash(), 1);
-        return hmacBytes(v1Dek, TOKEN_DERIVATION_CONTEXT);
+        try {
+            return hmacBytes(v1Dek, TOKEN_DERIVATION_CONTEXT);
+        } finally {
+            if (active.keyVersion() == 1) {
+                // This method's own copy; a wrapper may cache what it unwraps, so that array is left alone.
+                Arrays.fill(v1Dek, (byte) 0);
+            }
+        }
     }
 
     @Override
@@ -156,32 +201,14 @@ public final class PostgresKeyStore implements KeyProvider {
             conn.setAutoCommit(false);
             try {
                 lockSubject(conn, hash);
-                if (isShredded(conn, hash)) {
+                StoredKey latest = readActive(conn, hash);
+                if (latest != null && latest.shredded()) {
                     throw new SubjectShreddedException(hash);
                 }
-                int nextVersion;
-                try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT COALESCE(max(key_version), 0) + 1 FROM varde.crypto_key WHERE subject_hash = ?")) {
-                    ps.setString(1, hash);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        rs.next();
-                        nextVersion = rs.getInt(1);
-                    }
-                }
-                byte[] newDek = new byte[32];
-                RNG.nextBytes(newDek);
-                String kekId = keyWrapper.activeKekId();
-                byte[] wrapped = keyWrapper.wrap(kekId, hash, nextVersion, newDek);
-                try (PreparedStatement ins = conn.prepareStatement(
-                    "INSERT INTO varde.crypto_key (subject_hash, key_version, kek_id, wrapped_key) VALUES (?, ?, ?, ?)")) {
-                    ins.setString(1, hash);
-                    ins.setInt(2, nextVersion);
-                    ins.setString(3, kekId);
-                    ins.setBytes(4, wrapped);
-                    ins.executeUpdate();
-                }
+                int nextVersion = latest == null ? 1 : latest.version() + 1;
+                SubjectKey rotated = insertNewKey(conn, hash, nextVersion);
                 conn.commit();
-                return new SubjectKey(hash, nextVersion, newDek);
+                return rotated;
             } catch (Throwable t) {
                 rollbackQuietly(conn, t);
                 throw t;
@@ -225,61 +252,56 @@ public final class PostgresKeyStore implements KeyProvider {
         }
     }
 
-    private SubjectKey readLatestKey(Connection conn, String hash) throws SQLException {
-        if (isShredded(conn, hash)) {
-            throw new SubjectShreddedException(hash);
-        }
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT key_version, kek_id, wrapped_key FROM varde.crypto_key "
-                + "WHERE subject_hash = ? AND shredded_at IS NULL ORDER BY key_version DESC LIMIT 1")) {
+    /** The newest live key, or null for a subject never seen. The caller decides whether to create one. */
+    private static @Nullable StoredKey readActive(Connection conn, String hash) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(READ_ACTIVE)) {
             ps.setString(1, hash);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new SubjectShreddedException(hash);
-                }
-                int version = rs.getInt(1);
-                String kekId = rs.getString(2);
-                byte[] wrapped = rs.getBytes(3);
-                if (kekId == null || wrapped == null) {
-                    throw new SubjectShreddedException(hash);
-                }
-                byte[] dek = keyWrapper.unwrap(kekId, hash, version, wrapped);
-                return new SubjectKey(hash, version, dek);
-            }
+            return readKey(ps);
         }
     }
 
-    private byte[] readKeyVersion(Connection conn, String hash, int keyVersion) throws SQLException {
-        if (isShredded(conn, hash)) {
-            throw new SubjectShreddedException(hash);
-        }
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT kek_id, wrapped_key, shredded_at FROM varde.crypto_key WHERE subject_hash = ? AND key_version = ?")) {
-            ps.setString(1, hash);
-            ps.setInt(2, keyVersion);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new SubjectShreddedException(hash);
-                }
-                String kekId = rs.getString(1);
-                byte[] wrapped = rs.getBytes(2);
-                if (kekId == null || wrapped == null || rs.getTimestamp(3) != null) {
-                    throw new SubjectShreddedException(hash);
-                }
-                return keyWrapper.unwrap(kekId, hash, keyVersion, wrapped);
+    private static @Nullable StoredKey readKey(PreparedStatement ps) throws SQLException {
+        try (ResultSet rs = ps.executeQuery()) {
+            if (!rs.next()) {
+                return null;
             }
+            return new StoredKey(rs.getInt(1), rs.getString(2), rs.getBytes(3), rs.getTimestamp(4) != null);
         }
     }
 
-    private static boolean isShredded(Connection conn, String hash) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-            "SELECT 1 FROM varde.crypto_key WHERE subject_hash = ? AND shredded_at IS NOT NULL LIMIT 1")) {
-            ps.setString(1, hash);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next();
+    /** Runs after the read's connection is back in the pool where possible: unwrapping may call a remote KMS. */
+    private byte[] unwrap(String hash, StoredKey stored) {
+        String kekId = stored.kekId();
+        byte[] wrapped = stored.wrappedKey();
+        if (stored.shredded() || kekId == null || wrapped == null) {
+            throw new SubjectShreddedException(hash);
+        }
+        return keyWrapper.unwrap(kekId, hash, stored.version(), wrapped);
+    }
+
+    /** Generates, wraps and stores one key. The caller holds the subject's lock, so the version cannot be taken. */
+    private SubjectKey insertNewKey(Connection conn, String hash, int version) throws SQLException {
+        byte[] dek = new byte[32];
+        try {
+            RNG.get().nextBytes(dek);
+            String kekId = keyWrapper.activeKekId();
+            byte[] wrapped = keyWrapper.wrap(kekId, hash, version, dek);
+            try (PreparedStatement ins = conn.prepareStatement(
+                "INSERT INTO varde.crypto_key (subject_hash, key_version, kek_id, wrapped_key) VALUES (?, ?, ?, ?)")) {
+                ins.setString(1, hash);
+                ins.setInt(2, version);
+                ins.setString(3, kekId);
+                ins.setBytes(4, wrapped);
+                ins.executeUpdate();
             }
+            return new SubjectKey(hash, version, dek);
+        } finally {
+            Arrays.fill(dek, (byte) 0);
         }
     }
+
+    @SuppressWarnings("ArrayRecordComponent")
+    private record StoredKey(int version, @Nullable String kekId, byte @Nullable [] wrappedKey, boolean shredded) {}
 
     private static void lockSubject(Connection conn, String hash) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_advisory_xact_lock(1003, hashtext(?))")) {

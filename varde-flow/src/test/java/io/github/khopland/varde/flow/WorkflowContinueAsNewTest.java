@@ -2,10 +2,14 @@ package io.github.khopland.varde.flow;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
@@ -124,5 +128,81 @@ class WorkflowContinueAsNewTest {
         assertThat(outcome).isInstanceOf(RunOutcome.Failed.class);
         assertThat(((RunOutcome.Failed<Integer>) outcome).error().type())
             .isEqualTo(IllegalStateException.class.getName());
+    }
+
+    @Test
+    void dropsTheJournalAndConsumedSignalsOfEarlierGenerations() throws Exception {
+        entityBody.set((flow, state) -> {
+            String sig = flow.await(Event.class).value();
+            List<String> updated = new ArrayList<>(state.seen());
+            updated.add(sig);
+            if (updated.size() < state.target()) {
+                flow.continueAsNew(new CounterState(state.count() + 1, state.target(), updated));
+            }
+            return updated;
+        });
+
+        RunHandle<List<String>> run = flows.start(EntityWorkflow.class, "pruned", new CounterState(0, 3, List.of()));
+        run.signal(new Event("a"));
+        run.signal(Event.class, new Event("b"), "b-key");
+        tester.drive(run);
+        assertThat(flows.admin().run(run.id()).orElseThrow().generation()).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM varde.flow_event WHERE generation < 2")).isZero();
+        assertThat(flows.admin().signals(run.id())).extracting(FlowAdmin.SignalInfo::dedupKey).containsExactly("b-key");
+
+        // the key is still known, so a late redelivery of "b" is not taken for a new signal
+        assertThat(run.signal(Event.class, new Event("b"), "b-key")).isEqualTo(SignalDelivery.DUPLICATE);
+        run.signal(new Event("c"));
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>(List.of("a", "b", "c")));
+    }
+
+    @Test
+    void idempotencyKeysDifferBetweenGenerations() {
+        List<String> keys = Collections.synchronizedList(new ArrayList<>());
+        loopBody.set((flow, n) -> {
+            flow.callVoid("charge", keys::add);
+            flow.all(List.of(b -> b.call("charge-in-branch", key -> {
+                keys.add(key);
+                return "";
+            })));
+            if (n == 0) {
+                flow.continueAsNew(1);
+            }
+            return n;
+        });
+
+        RunHandle<Integer> run = flows.start(LoopWorkflow.class, "keys", 0);
+        tester.runToEnd(run);
+        String prefix = "loop/" + run.id();
+        assertThat(keys).containsExactly(prefix + "/1", prefix + "/2/0/1", prefix + "/g1/1", prefix + "/g1/2/0/1");
+    }
+
+    @Test
+    void continuesThoughTheGenerationsLastCommitWasLost() {
+        AtomicInteger steps = new AtomicInteger();
+        loopBody.set((flow, n) -> {
+            int next = flow.step("inc", () -> {
+                steps.incrementAndGet();
+                return n + 1;
+            });
+            if (next < 3) {
+                flow.continueAsNew(next);
+            }
+            return next;
+        });
+
+        ext.tester().deliverTwice("flow.loop");
+        RunHandle<Integer> run = flows.start(LoopWorkflow.class, "lost-commit", 0);
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>(3));
+        assertThat(steps.get()).isEqualTo(3);
+    }
+
+    private long count(String query) throws Exception {
+        try (Connection conn = ext.dataSource().getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(query)) {
+            rs.next();
+            return rs.getLong(1);
+        }
     }
 }

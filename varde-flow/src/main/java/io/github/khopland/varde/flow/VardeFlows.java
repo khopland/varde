@@ -59,6 +59,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
     static final Duration DEFAULT_RUN_PRUNE_INTERVAL = Duration.ofHours(1);
     private static final int PRUNE_BATCH = 1_000;
+    private static final Duration FIRST_RUN_PRUNE = Duration.ofMinutes(1);
 
     private static final Logger log = LoggerFactory.getLogger(VardeFlows.class);
 
@@ -75,6 +76,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
     private volatile @Nullable FlowRuntime runtime;
     private final AtomicReference<Instant> nextRunPrune = new AtomicReference<>(Instant.MIN);
+    private volatile @Nullable Thread pruner;
 
     private VardeFlows(Builder builder) {
         this.migrateSchema = builder.migrateSchema;
@@ -485,7 +487,11 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         return cancel(runId, null);
     }
 
-    /** Requests cancellation of run {@code runId}. */
+    /**
+     * Requests cancellation of run {@code runId}. A {@link RunStatus#COMPENSATION_FAILED} run compensates again from
+     * where it stopped. A {@link RunStatus#STUCK} run is replayed to find its compensations, so it stays stuck unless
+     * the code matches its journal again; {@link FlowAdmin#terminate} ends it as it is.
+     */
     public boolean cancel(UUID runId, @Nullable String reason) {
         Objects.requireNonNull(runId, "runId");
         return inTransaction("cancel run " + runId,
@@ -681,7 +687,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                     }
                     throw e;
                 } finally {
-                    conn.setAutoCommit(autoCommit);
+                    FlowStore.restoreAutoCommit(conn, autoCommit);
                 }
             }
         } catch (SQLException e) {
@@ -818,22 +824,55 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         return total;
     }
 
+    /**
+     * Prunes one batch after an activation, at most once per interval while nothing is left behind. The
+     * {@link #pruneLoop} does the rest; this keeps nodes that process tasks by hand clean too.
+     */
     void maybePruneRuns(FlowRuntime rt) {
         if (runPruneInterval.isZero()) {
             return;
         }
         Instant now = rt.now();
         Instant due = nextRunPrune.get();
-        if (now.isBefore(due) || !nextRunPrune.compareAndSet(due, now.plus(runPruneInterval))) {
+        Instant next = now.plus(runPruneInterval);
+        if (now.isBefore(due) || !nextRunPrune.compareAndSet(due, next)) {
             return;
         }
+        if (pruneBatch(rt) == PRUNE_BATCH) {
+            nextRunPrune.compareAndSet(next, now);
+        }
+    }
+
+    /** Deletes every expired run once per interval, in small transactions, for as long as {@code rt} is running. */
+    private void pruneLoop(FlowRuntime rt) {
+        Duration wait = runPruneInterval.compareTo(FIRST_RUN_PRUNE) < 0 ? runPruneInterval : FIRST_RUN_PRUNE;
         try {
-            int deleted = rt.flowStore().pruneExpiredRuns(now, PRUNE_BATCH);
+            while (true) {
+                Thread.sleep(wait);
+                wait = runPruneInterval;
+                do {
+                    if (!rt.equals(runtime)) {
+                        return;
+                    }
+                } while (pruneBatch(rt) == PRUNE_BATCH);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); // closed
+        }
+    }
+
+    private int pruneBatch(FlowRuntime rt) {
+        try {
+            int deleted = rt.flowStore().pruneExpiredRuns(rt.now(), PRUNE_BATCH);
             if (deleted > 0) {
                 log.debug("Pruned {} expired flow runs", deleted);
             }
+            return deleted;
         } catch (SQLException | RuntimeException e) {
-            log.warn("Pruning expired flow runs failed: {}", e.toString());
+            if (rt.equals(runtime)) {
+                log.warn("Pruning expired flow runs failed: {}", e.toString());
+            }
+            return 0;
         }
     }
 
@@ -850,6 +889,10 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     public void close() {
         FlowRuntime rt = runtime;
         runtime = null;
+        Thread pruning = pruner;
+        if (pruning != null) {
+            pruning.interrupt();
+        }
         if (rt != null) {
             rt.watcher().close();
         }
@@ -895,9 +938,13 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 flowStore.migrate();
             }
             Varde varde = context.varde();
-            runtime = new FlowRuntime(flowStore, values,
+            FlowRuntime started = new FlowRuntime(flowStore, values,
                 context.codecs(), context.clock(), context.transactionBinding(),
                 varde, new RunWatcher(context.dataSource(), doneChannel), workflows::get);
+            runtime = started;
+            if (context.nodeId() != 0 && !runPruneInterval.isZero()) {
+                pruner = Thread.ofVirtual().name("varde-flow-prune").start(() -> pruneLoop(started));
+            }
         }
 
         @Override
@@ -977,6 +1024,10 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             return this;
         }
 
+        /**
+         * How often each processing node deletes runs past their workflow's retention (default one hour). Zero turns
+         * it off; {@link VardeFlows#pruneExpiredRuns} still works.
+         */
         public Builder runPruneInterval(Duration interval) {
             Objects.requireNonNull(interval, "interval");
             if (interval.isNegative()) {

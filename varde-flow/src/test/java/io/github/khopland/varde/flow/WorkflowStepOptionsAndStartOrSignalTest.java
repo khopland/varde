@@ -2,9 +2,13 @@ package io.github.khopland.varde.flow;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
@@ -139,5 +143,59 @@ class WorkflowStepOptionsAndStartOrSignalTest {
 
         RunOutcome<String> outcome = tester.runToEnd(h1);
         assertThat(outcome).isEqualTo(new RunOutcome.Completed<>("init:msg1+msg2"));
+    }
+
+    @Test
+    void stepIsNotRetriedWhenItsResultCannotBeRecorded() {
+        AtomicInteger calls = new AtomicInteger();
+        StepOptions opts = StepOptions.builder()
+            .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), Duration.ofMillis(1)).attempts(5))
+            .catchable(true)
+            .build();
+        body.set((flow, in) -> flow.step("charge", opts, () -> {
+            calls.incrementAndGet();
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                st.execute("UPDATE varde.flow_run SET activation = activation + 1"); // a newer activation took over
+            }
+            return "charged";
+        }));
+
+        RunHandle<String> run = flows.start(StepOptsWorkflow.class, "fenced-step", "x");
+        tester.drive(run);
+        assertThat(calls.get()).isEqualTo(1);
+        assertThat(flows.admin().journal(run.id())).isEmpty();
+    }
+
+    @Test
+    void stepTimeoutDoesNotWaitForAStepThatIgnoresItsInterrupt() {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        StepOptions opts = StepOptions.builder()
+            .timeout(Duration.ofMillis(100))
+            .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), Duration.ofMillis(1)).attempts(2))
+            .build();
+        body.set((flow, in) -> flow.step("stubborn", opts, () -> {
+            if (attempts.incrementAndGet() == 1) {
+                while (release.getCount() > 0) {
+                    LockSupport.parkNanos(Duration.ofMillis(10).toNanos());
+                }
+            }
+            return "ok";
+        }));
+
+        RunHandle<String> run = flows.start(StepOptsWorkflow.class, "stubborn-step", "x");
+        try {
+            assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("ok"));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void awaitOutcomeAcceptsAnyTimeout() throws Exception {
+        RunHandle<String> run = flows.start(StepOptsWorkflow.class, "long-timeout", "x");
+        tester.runToEnd(run);
+        assertThat(run.awaitOutcome(Duration.ofSeconds(Long.MAX_VALUE))).isEqualTo(new RunOutcome.Completed<>("x"));
+        assertThat(run.awaitOutcome(Duration.ofSeconds(Long.MIN_VALUE))).isEqualTo(new RunOutcome.Completed<>("x"));
     }
 }

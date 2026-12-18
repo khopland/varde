@@ -149,13 +149,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         if (replayFailure != null) {
             return replayFailure;
         }
-        if (!replayFlow.hasCompensations()) {
-            return outcome.cancelled();
-        }
-        if (!rt.flowStore().beginCompensation(runId, activation.activation(), activation.generation(), null, rt.now())) {
-            return outcome.superseded();
-        }
-        return executeCompensations(replayFlow, outcome, true, null);
+        return outcome.end(replayFlow, true, null);
     }
 
     private Decision runCompensationActivation(FlowRuntime rt, Task<String> task, UUID runId,
@@ -229,7 +223,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         if (cancelled) {
             return outcome.cancelled();
         }
-        return outcome.finishFailed(forwardError != null ? forwardError : errorOf(new IllegalStateException("Run failed")));
+        return outcome.finishFailed(orUnknown(forwardError));
     }
 
     @SuppressWarnings({"unchecked", "NullAway"}) // a workflow's input may be null
@@ -255,33 +249,64 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             this.generation = generation;
         }
 
-        Decision completed(CheckpointValues.@Nullable Stored output) throws SQLException {
-            Instant now = rt.now();
-            FlowStore.FinishResult result = rt.flowStore().finish(runId, activation, RunStatus.COMPLETED, output, null,
-                now, expiry(now));
-            if (!result.finished()) {
-                return superseded();
-            }
-            wakeParent(result.parent());
+        Decision completed(CheckpointValues.@Nullable Stored output) {
+            return finish(RunStatus.COMPLETED, output, null);
+        }
+
+        Decision cancelled() {
+            return finish(RunStatus.CANCELLED, null, null);
+        }
+
+        Decision finishFailed(FlowError error) {
+            return finish(RunStatus.FAILED, null, error);
+        }
+
+        /**
+         * Finishes the run in the driver task's completion transaction, with the wake-ups of its parent and cancelled
+         * children. Finished on its own, a crash before the task completes would lose them: the next activation finds
+         * a finished run and does nothing.
+         */
+        private Decision finish(RunStatus status, CheckpointValues.@Nullable Stored output, @Nullable FlowError error) {
+            FlowStore store = rt.flowStore();
+            task.onCommit(conn -> {
+                Instant now = rt.now();
+                FlowStore.FinishResult result = store.finish(conn, runId, activation, status, output, error, now,
+                    now.plus(def.options().retention()));
+                if (!result.finished()) {
+                    logSuperseded();
+                    return;
+                }
+                if (status == RunStatus.CANCELLED) {
+                    String reason = store.cancelReason(conn, runId);
+                    for (FlowStore.RunRef child : store.propagateCancel(conn, runId, reason, now)) {
+                        WorkflowDefinition<?, ?> childDef = rt.definition(child.workflow());
+                        if (childDef != null) {
+                            task.push(childDef.wakeUp(child.id()).build());
+                        }
+                    }
+                }
+                wakeParent(result.parent());
+            });
             return Decision.success();
         }
 
-        Decision cancelled() throws SQLException {
-            Instant now = rt.now();
-            FlowStore.FinishResult result = rt.flowStore().finish(runId, activation, RunStatus.CANCELLED, null, null,
-                now, expiry(now));
-            if (!result.finished()) {
+        /** Ends a run that goes no further: compensates first if anything it did needs that. */
+        Decision end(FlowContext flow, boolean cancelled, @Nullable FlowError error) throws Exception {
+            boolean compensate;
+            try {
+                compensate = flow.hasCompensations();
+            } catch (FenceLostException lost) {
+                return fenceLost(lost);
+            } catch (CheckpointException code) {
+                return stuck(code);
+            }
+            if (compensate && !rt.flowStore().beginCompensation(runId, activation, generation, error, rt.now())) {
                 return superseded();
             }
-            String reason = rt.flowStore().cancelReason(runId);
-            for (FlowStore.RunRef child : rt.flowStore().propagateCancel(runId, reason, now)) {
-                WorkflowDefinition<?, ?> childDef = rt.definition(child.workflow());
-                if (childDef != null) {
-                    task.push(childDef.wakeUp(child.id()).build());
-                }
+            if (compensate) {
+                return executeCompensations(flow, this, cancelled, error);
             }
-            wakeParent(result.parent());
-            return Decision.success();
+            return cancelled ? cancelled() : finishFailed(orUnknown(error));
         }
 
         /**
@@ -296,23 +321,22 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
                 return Decision.retryUncounted(Duration.ZERO, new IllegalStateException(exit.getMessage()));
             }
             if (rt.flowStore().isCancelRequested(runId)) {
-                if (flow.hasCompensations()) {
-                    if (!rt.flowStore().beginCompensation(runId, activation, generation, null, rt.now())) {
-                        return superseded();
-                    }
-                    return executeCompensations(flow, this, true, null);
-                }
-                return cancelled();
+                return end(flow, true, null);
             }
             if (exit.isContinueAsNew()) {
                 CheckpointValues.Stored nextInput = exit.continueAsNewInput();
                 if (nextInput == null) {
                     throw new IllegalStateException("continueAsNew exit missing input");
                 }
-                if (!rt.flowStore().continueAsNew(runId, activation, nextInput, rt.now())) {
-                    return superseded();
-                }
-                task.push(def.wakeUp(runId).build());
+                task.onCommit(conn -> {
+                    Instant now = rt.now();
+                    if (rt.flowStore().continueAsNew(conn, runId, activation, generation, nextInput, now,
+                        now.minus(def.options().retention()))) {
+                        task.push(def.wakeUp(runId).build());
+                    } else {
+                        logSuperseded();
+                    }
+                });
                 return Decision.success();
             }
             Instant now = rt.now();
@@ -339,13 +363,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
 
         Decision failed(Exception e, FlowContext flow) throws Exception {
             if (rt.flowStore().isCancelRequested(runId)) {
-                if (flow.hasCompensations()) {
-                    if (!rt.flowStore().beginCompensation(runId, activation, generation, null, rt.now())) {
-                        return superseded();
-                    }
-                    return executeCompensations(flow, this, true, null);
-                }
-                return cancelled();
+                return end(flow, true, null);
             }
             RetryPolicy policy = def.options().retryPolicy();
             RetryPolicy.FailureKind kind = policy.classify(e);
@@ -360,26 +378,9 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             if (kind == RetryPolicy.FailureKind.DEAD_LETTER || exhausted) {
                 log.warn("Run {} of workflow '{}' failed after {} failed activation(s): {}", runId, def.name(),
                     failures, error);
-                if (flow.hasCompensations()) {
-                    if (!rt.flowStore().beginCompensation(runId, activation, generation, error, now)) {
-                        return superseded();
-                    }
-                    return executeCompensations(flow, this, false, error);
-                }
-                return finishFailed(error);
+                return end(flow, false, error);
             }
             return Decision.retryUncounted(backoff(policy, Math.max(1, failures)), e);
-        }
-
-        Decision finishFailed(FlowError error) throws SQLException {
-            Instant now = rt.now();
-            FlowStore.FinishResult result = rt.flowStore().finish(runId, activation, RunStatus.FAILED, null, error,
-                now, expiry(now));
-            if (!result.finished()) {
-                return superseded();
-            }
-            wakeParent(result.parent());
-            return Decision.success();
         }
 
         Decision compensationFailed(Exception e) throws SQLException {
@@ -416,14 +417,18 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         }
 
         private Decision superseded() {
-            log.info("Activation {} of run {} of workflow '{}' was superseded; leaving the run to the newer one",
-                activation, runId, def.name());
+            logSuperseded();
             return Decision.success();
         }
 
-        private Instant expiry(Instant now) {
-            return now.plus(def.options().retention());
+        private void logSuperseded() {
+            log.info("Activation {} of run {} of workflow '{}' was superseded; leaving the run to the newer one",
+                activation, runId, def.name());
         }
+    }
+
+    private static FlowError orUnknown(@Nullable FlowError error) {
+        return error != null ? error : errorOf(new IllegalStateException("Run failed"));
     }
 
     /** The policy's backoff before retry number {@code failures}, with its jitter. */

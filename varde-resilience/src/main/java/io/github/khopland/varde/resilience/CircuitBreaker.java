@@ -3,6 +3,7 @@ package io.github.khopland.varde.resilience;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,7 +12,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
-import java.util.function.Function;
 import java.util.function.Predicate;
 
 import io.github.khopland.varde.Decision;
@@ -49,7 +49,8 @@ import org.jspecify.annotations.Nullable;
  *   <li><b>open</b>: workers do not claim (they sleep until the open period ends, without polling
  *       Postgres). Tasks stay queued; nothing is failed or dead-lettered on their behalf.</li>
  *   <li><b>half-open</b>: after {@link Builder#openDuration}, one worker claims one task. If it succeeds
- *       the circuit closes and every worker is woken; if it fails the circuit opens again.</li>
+ *       the circuit closes and every worker is woken; if it fails the circuit opens again. A probe that ends
+ *       without an outcome (its payload did not decode, or it was released on a pause) is replaced by another.</li>
  * </ul>
  *
  * <p>Tasks already claimed when the circuit opens still run, and their outcomes still count. Decisions
@@ -133,6 +134,11 @@ public final class CircuitBreaker implements TopicExtension {
             public void afterClaim(int allowed, int claimed) {
                 circuit.afterClaim(claimed);
             }
+
+            @Override
+            public void onBatchFinished(int claimed) {
+                circuit.onBatchFinished();
+            }
         };
     }
 
@@ -143,9 +149,9 @@ public final class CircuitBreaker implements TopicExtension {
             Decision decision;
             try {
                 decision = next.proceed();
-            } catch (Exception e) {
-                circuit.record(failureWhen.test(e) ? Outcome.FAILURE : Outcome.NEUTRAL);
-                throw e;
+            } catch (Throwable t) {
+                circuit.record(classify(t));
+                throw t;
             }
             circuit.record(classify(decision));
             return decision;
@@ -158,12 +164,17 @@ public final class CircuitBreaker implements TopicExtension {
         return (batch, next) -> {
             Map<Long, Decision> decisions;
             try {
-                decisions = next.proceed();
-            } catch (Exception e) {
-                circuit.record(failureWhen.test(e) ? Outcome.FAILURE : Outcome.NEUTRAL);
-                throw e;
+                // A null result fails the whole batch in the engine, so count it here as the same failure
+                decisions = Objects.requireNonNull(next.proceed(), "BatchHandler returned null");
+            } catch (Throwable t) {
+                circuit.record(classify(t));
+                throw t;
             }
-            circuit.recordAll(batch, decisions, this::classify);
+            List<Outcome> outcomes = new ArrayList<>(batch.size());
+            for (Task<?> task : batch) {
+                outcomes.add(classify(decisions.get(task.id())));
+            }
+            circuit.recordAll(outcomes);
             return decisions;
         };
     }
@@ -182,12 +193,16 @@ public final class CircuitBreaker implements TopicExtension {
         return circuits.computeIfAbsent(topic, Circuit::new);
     }
 
+    private Outcome classify(Throwable failure) {
+        return failureWhen.test(failure) ? Outcome.FAILURE : Outcome.NEUTRAL;
+    }
+
     private Outcome classify(@Nullable Decision decision) {
         return switch (decision) {
             case null -> Outcome.SUCCESS;
             case Decision.Success _ -> Outcome.SUCCESS;
-            case Decision.Retry r -> failureWhen.test(r.cause()) ? Outcome.FAILURE : Outcome.NEUTRAL;
-            case Decision.DeadLetter d -> failureWhen.test(d.cause()) ? Outcome.FAILURE : Outcome.NEUTRAL;
+            case Decision.Retry r -> classify(r.cause());
+            case Decision.DeadLetter d -> classify(d.cause());
             case Decision.Filtered _, Decision.Later _, Decision.Cancelled _, Decision.Suspend _ -> Outcome.NEUTRAL;
         };
     }
@@ -237,25 +252,40 @@ public final class CircuitBreaker implements TopicExtension {
             }
         }
 
-        void record(Outcome outcome) {
-            if (apply(outcome)) {
-                wake();
+        /**
+         * A probe can finish without an outcome: its payload did not decode, its batch context could not be created,
+         * or it was released on a pause or drain. Nothing else would give the slot back, and the topic would never
+         * claim again.
+         */
+        void onBatchFinished() {
+            synchronized (this) {
+                if (state != State.HALF_OPEN || !probeClaimed) {
+                    return;
+                }
+                probeClaimed = false;
             }
+            wake();
         }
 
-        void recordAll(List<? extends Task<?>> batch, Map<Long, Decision> decisions,
-                       Function<@Nullable Decision, Outcome> classify) {
-            boolean closed = false;
-            for (Task<?> task : batch) {
-                closed |= apply(classify.apply(decisions.get(task.id())));
+        void record(Outcome outcome) {
+            recordAll(List.of(outcome));
+        }
+
+        /** Counts one batch as a unit: workers are woken only if the circuit is closed after the last outcome. */
+        void recordAll(List<Outcome> outcomes) {
+            boolean closed;
+            synchronized (this) {
+                boolean wasClosed = state == State.CLOSED;
+                outcomes.forEach(this::apply);
+                closed = !wasClosed && state == State.CLOSED;
             }
             if (closed) {
                 wake();
             }
         }
 
-        /** Returns true when the circuit closed from open or half-open, so workers must be woken. */
-        private synchronized boolean apply(Outcome outcome) {
+        /** Caller holds the monitor. */
+        private void apply(Outcome outcome) {
             switch (outcome) {
                 case SUCCESS -> {
                     consecutiveFailures = 0;
@@ -263,7 +293,6 @@ public final class CircuitBreaker implements TopicExtension {
                         state = State.CLOSED;
                         openUntil = null;
                         probeClaimed = false;
-                        return true;
                     }
                 }
                 case FAILURE -> {
@@ -281,7 +310,6 @@ public final class CircuitBreaker implements TopicExtension {
                     }
                 }
             }
-            return false;
         }
 
         private void wake() {

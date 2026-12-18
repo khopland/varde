@@ -31,6 +31,17 @@ public interface KeyProvider {
      */
     byte[] tokenizationKeyFor(String subjectId);
 
+    /**
+     * Same key as {@link #tokenizationKeyFor(String)}, for a caller that already holds {@code active}, the result of
+     * {@link #activeKeyFor(String)} for the same subject. Override it to derive the key without fetching
+     * {@code active} again; the default ignores it.
+     *
+     * @throws SubjectShreddedException if the subject has been shredded
+     */
+    default byte[] tokenizationKeyFor(String subjectId, SubjectKey active) {
+        return tokenizationKeyFor(subjectId);
+    }
+
     /** Rotates a subject's active encryption key to a new version (existing versions stay readable until shredded). */
     SubjectKey rotate(String subjectId);
 

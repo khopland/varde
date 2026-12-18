@@ -3,7 +3,10 @@ package io.github.khopland.varde.flow;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -17,6 +20,8 @@ import io.github.khopland.varde.junit.VardeExtension;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 class WorkflowChildTest {
@@ -199,5 +204,126 @@ class WorkflowChildTest {
         String result = tester.crashAfterEachStep(ParentWorkflow.class, "crash-child-1", "x");
         assertThat(result).isEqualTo("xxxx");
         assertThat(childExecs.get()).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void parentWakesThoughTheChildsFinishingCommitWasLost(boolean childFails) {
+        childBody.set((flow, input) -> {
+            if (childFails) {
+                throw new IllegalStateException("boom");
+            }
+            return input;
+        });
+        parentBody.set((flow, input) ->
+            flow.awaitChildOutcome(flow.startChild(ChildWorkflow.class, input)).getClass().getSimpleName());
+
+        ext.tester().deliverTwice("flow.child");
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "lost-commit", "x");
+        tester.drive(parent);
+
+        assertThat(parent.outcome()).contains(new RunOutcome.Completed<>(childFails ? "Failed" : "Completed"));
+    }
+
+    @Test
+    void cancelReachesChildrenThoughTheParentsFinishingCommitWasLost() {
+        childBody.set((flow, input) -> flow.await(Go.class).token());
+        parentBody.set((flow, input) -> {
+            // cancelled before the child exists, so only the parent's own driver can pass it on
+            flow.run("cancel-self", () -> flows.cancel(flow.runId(), "stop"));
+            return flow.awaitChild(flow.startChild(ChildWorkflow.class, input, ChildOptions.withKey("cancel-child")));
+        });
+
+        ext.tester().deliverTwice("flow.parent");
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "cancel-lost-commit", "x");
+        tester.drive(parent);
+        RunHandle<String> child = flows.run(ChildWorkflow.class, "cancel-child").orElseThrow();
+        tester.drive(child);
+
+        assertThat(parent.status()).isEqualTo(RunStatus.CANCELLED);
+        assertThat(child.status()).isEqualTo(RunStatus.CANCELLED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void parentLearnsTheOutcomeOfAChildItDidNotStart(boolean awaitAny) {
+        childBody.set((flow, input) -> input + ":" + flow.await(Go.class).token());
+        parentBody.set((flow, input) -> {
+            ChildHandle<String> child = flow.startChild(ChildWorkflow.class, input, ChildOptions.withKey("shared"));
+            if (awaitAny) {
+                flow.awaitAny(Wait.child(child), Wait.timer(Duration.ofDays(1)));
+            }
+            return awaitAny ? "finished at " + flow.now() : flow.awaitChild(child);
+        });
+
+        RunHandle<String> child = flows.start(ChildWorkflow.class, "shared", "mine");
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "foreign-child", "ignored");
+        Instant started = flows.runtime().now();
+        assertThat(tester.drive(parent)).isEqualTo(RunStatus.WAITING);
+        child.signal(new Go("go"));
+        tester.drive(child);
+
+        RunOutcome<String> outcome = tester.runToEnd(parent);
+        if (awaitAny) {
+            String finished = ((RunOutcome.Completed<String>) outcome).output();
+            assertThat(Instant.parse(finished.substring("finished at ".length())))
+                .isBefore(started.plus(Duration.ofHours(1)));
+        } else {
+            assertThat(outcome).isEqualTo(new RunOutcome.Completed<>("mine:go"));
+        }
+    }
+
+    @Test
+    void parentFailsWhenItsChildNoLongerExists() throws Exception {
+        childBody.set((flow, input) -> flow.await(Go.class).token());
+        parentBody.set((flow, input) -> flow.awaitChild(flow.startChild(ChildWorkflow.class, input,
+            ChildOptions.withKey("gone"))));
+
+        flows.start(ChildWorkflow.class, "gone", "x");
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "child-gone", "x");
+        tester.drive(parent);
+        sql("DELETE FROM varde.flow_run WHERE business_key = 'gone'");
+
+        assertThat(((RunOutcome.Failed<String>) tester.runToEnd(parent)).error().message())
+            .contains("no longer exists");
+    }
+
+    @Test
+    void everyGenerationStartsItsOwnChild() {
+        childBody.set((flow, input) -> "child-of-" + input);
+        parentBody.set((flow, input) -> {
+            String result = flow.runChild(ChildWorkflow.class, input);
+            if (input.equals("first")) {
+                flow.continueAsNew("second");
+            }
+            return result;
+        });
+
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "generations", "first");
+        assertThat(tester.runToEnd(parent)).isEqualTo(new RunOutcome.Completed<>("child-of-second"));
+        assertThat(flows.admin().children(parent.id())).hasSize(2);
+    }
+
+    @Test
+    void expiredParentIsPrunedBeforeItsChild() throws Exception {
+        childBody.set((flow, input) -> flow.await(Go.class).token());
+        parentBody.set((flow, input) -> flow.startChild(ChildWorkflow.class, input,
+            ChildOptions.builder().businessKey("orphan").onParentCancel(OnParentCancel.ABANDON).build()).businessKey());
+
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "expired-parent", "x");
+        tester.runToEnd(parent);
+        sql("UPDATE varde.flow_run SET expires_at = created_at WHERE id = '" + parent.id() + "'");
+
+        assertThat(flows.pruneExpiredRuns()).isEqualTo(1);
+        RunHandle<String> child = flows.run(ChildWorkflow.class, "orphan").orElseThrow();
+        assertThat(flows.admin().run(child.id()).orElseThrow().parentRunId()).isNull();
+        child.signal(new Go("still-alive"));
+        assertThat(tester.runToEnd(child)).isEqualTo(new RunOutcome.Completed<>("still-alive"));
+    }
+
+    private void sql(String statement) throws Exception {
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            st.execute(statement);
+        }
     }
 }

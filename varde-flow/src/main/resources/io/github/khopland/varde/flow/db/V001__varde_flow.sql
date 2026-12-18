@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS varde.flow_run (
     activation          bigint NOT NULL DEFAULT 0,   -- monotonic fencing token
     generation          integer NOT NULL DEFAULT 0,  -- incremented on RERUN_FROM_START / continueAsNew
     workflow_version    integer NOT NULL DEFAULT 1,
-    parent_run_id       uuid REFERENCES varde.flow_run (id),
+    parent_run_id       uuid REFERENCES varde.flow_run (id) ON DELETE SET NULL, -- a parent may expire before its children
     parent_branch_path  text,
     parent_seq          integer,
     on_parent_cancel    smallint NOT NULL DEFAULT 0, -- 0=PROPAGATE, 1=ABANDON
@@ -45,6 +45,13 @@ CREATE INDEX IF NOT EXISTS flow_run_lookup_idx
 
 CREATE INDEX IF NOT EXISTS flow_run_status_updated_idx
     ON varde.flow_run (workflow_name, status, updated_at DESC);
+
+-- The admin API and dashboard list the newest runs of all workflows, with and without a status filter
+CREATE INDEX IF NOT EXISTS flow_run_updated_idx
+    ON varde.flow_run (updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS flow_run_any_status_updated_idx
+    ON varde.flow_run (status, updated_at DESC);
 
 CREATE INDEX IF NOT EXISTS flow_run_parent_idx
     ON varde.flow_run (parent_run_id)
@@ -83,12 +90,19 @@ CREATE TABLE IF NOT EXISTS varde.flow_signal (
     payload             bytea NOT NULL,
     received_at         timestamptz NOT NULL DEFAULT now(),
     consumed_at         timestamptz,
+    -- The journal entry that recorded it (generation, branch_path, seq)
+    consumed_generation integer,
+    consumed_branch_path text,
     consumed_seq        integer
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS flow_signal_dedup_uidx
     ON varde.flow_signal (run_id, signal_name, dedup_key)
     WHERE dedup_key IS NOT NULL;
+
+-- Also serves the ON DELETE CASCADE of expired runs
+CREATE INDEX IF NOT EXISTS flow_signal_run_idx
+    ON varde.flow_signal (run_id, id);
 
 CREATE INDEX IF NOT EXISTS flow_signal_pending_idx
     ON varde.flow_signal (run_id, signal_name, id ASC)

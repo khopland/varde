@@ -51,7 +51,12 @@ final class RunWatcher implements AutoCloseable {
     CompletableFuture<Void> register(UUID runId) {
         ensureStarted();
         CompletableFuture<Void> future = new CompletableFuture<>();
-        waiters.computeIfAbsent(runId, _ -> new CopyOnWriteArrayList<>()).add(future);
+        // adds inside the map's lock: unregister drops a list it emptied, which must not be the one added to here
+        waiters.compute(runId, (_, existing) -> {
+            List<CompletableFuture<Void>> list = existing != null ? existing : new CopyOnWriteArrayList<>();
+            list.add(future);
+            return list;
+        });
         return future;
     }
 

@@ -1,11 +1,19 @@
 package io.github.khopland.varde.resilience;
 
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.SpecResolver;
@@ -18,6 +26,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.ClaimGate.ClaimPermit;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.junit.ExtensionHarness;
@@ -203,6 +212,103 @@ class RateLimitTest {
             assertThat(h.claim("a", 10, 10).deferred()).isTrue();
             assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("rate", "shared");
         }
+    }
+
+    @Test
+    void refundedTokensWakeTheTopicsThatWereDeferredMeanwhile() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofHours(1)).shared().build();
+        TopicOptions options = TopicOptions.builder().build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("a").topic("b").start()) {
+            ClaimGate a = Objects.requireNonNull(limit.claimGate("a", options));
+            ClaimGate b = Objects.requireNonNull(limit.claimGate("b", options));
+
+            // a's claim holds every token while b looks; a finds nothing and gives them back
+            assertThat(a.beforeClaim(10)).isEqualTo(ClaimPermit.allow(10));
+            assertThat(a.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+            assertThat(b.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+            a.afterClaim(10, 0);
+            // a has no work for its other workers either: waking it would start the same empty claim again
+            assertThat(h.woken()).containsExactly("b");
+            assertThat(b.beforeClaim(10)).isEqualTo(ClaimPermit.allow(10));
+
+            // b did find work, so its own deferred workers may have some too
+            assertThat(b.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+            h.clearWoken();
+            b.afterClaim(10, 4);
+            assertThat(h.woken()).containsExactly("b");
+
+            // nobody waits: a refund wakes no one
+            h.clearWoken();
+            h.claim("a", 2, 1);
+            assertThat(h.woken()).isEmpty();
+        }
+    }
+
+    @Test
+    void askingForAnUnknownTopicDoesNotCreateABucket() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(4).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            assertThat(limit.available("no-such-topic")).isEqualTo(4);
+            assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("rate");
+        }
+    }
+
+    /** With a slow count, taking the interval from before the query would leave the next one already due. */
+    @Test
+    void theNextNodeCountIsDueAnIntervalAfterTheLastOneFinished() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).acrossNodes(Duration.ofSeconds(5)).build();
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
+        AtomicInteger counts = new AtomicInteger();
+        VardeAdmin admin = (VardeAdmin) Proxy.newProxyInstance(VardeAdmin.class.getClassLoader(),
+            new Class<?>[] {VardeAdmin.class}, (proxy, method, args) -> {
+                assertThat(method.getName()).isEqualTo("nodes");
+                counts.incrementAndGet();
+                now.updateAndGet(t -> t.plusSeconds(8));  // slower than the interval
+                return List.of();
+            });
+        limit.onStart(new StubContext(now::get, admin));
+        ClaimGate gate = Objects.requireNonNull(limit.claimGate("emails", TopicOptions.builder().build()));
+
+        for (int i = 0; i < 5; i++) {
+            gate.beforeClaim(1);
+        }
+        assertThat(counts).hasValue(1);
+        now.updateAndGet(t -> t.plusSeconds(5));
+        gate.beforeClaim(1);
+        assertThat(counts).hasValue(2);
+    }
+
+    private record StubContext(InstantSource clock, VardeAdmin admin) implements ExtensionContext {
+        @Override
+        public DataSource dataSource() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long nodeId() {
+            return 1;
+        }
+
+        @Override
+        public Duration clockOffset() {
+            return Duration.ZERO;
+        }
+
+        @Override
+        public boolean migrateSchema() {
+            return false;
+        }
+
+        @Override
+        public Map<String, TopicOptions> workerTopics() {
+            return Map.of();
+        }
+
+        @Override
+        public void wakeTopic(String topic) {}
+
+        @Override
+        public void announceReady(String topic) {}
     }
 
     @Test
@@ -394,6 +500,23 @@ class RateLimitTest {
 
             limit.refreshOverrides();
             assertThat(limit.hasOverride(topicName)).isFalse();
+        }
+
+        @Test
+        void aMalformedOverrideIsSkippedAndTheOthersStillSync() throws Exception {
+            String topicName = SpecResolver.topicName(RlDbOverrideTopic.class);
+            ext.varde().admin().setRateLimit(RlDbOverrideTopic.class, 5, Duration.ofSeconds(2), 3);
+            // Passes the table's checks, but the period does not fit in a long of nanoseconds
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                st.execute("INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst) "
+                    + "VALUES ('a-broken-topic', 1, " + Long.MAX_VALUE + ", 1)");
+            }
+
+            limit.refreshOverrides();
+
+            assertThat(limit.hasOverride("a-broken-topic")).isFalse();
+            assertThat(limit.hasOverride(topicName)).isTrue();
+            assertThat(limit.available(topicName)).isEqualTo(3);
         }
     }
 

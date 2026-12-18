@@ -133,15 +133,16 @@ final class DecisionCommitter<T> {
             }
         }
         List<CommitHook> precomputedContextHooks = null;
+        List<ActiveTaskHandle<T>> fastPathHandles = null;
         if (allSucceededPlain && activeContexts != null) {
-            List<ActiveTaskHandle<T>> allHandles = new ArrayList<>(n);
+            fastPathHandles = new ArrayList<>(n);
             for (int i = 0; i < n; i++) {
                 ActiveTaskHandle<T> h = handles[i];
                 if (h != null) {
-                    allHandles.add(h);
+                    fastPathHandles.add(h);
                 }
             }
-            precomputedContextHooks = collectContextHooks(activeContexts, allHandles);
+            precomputedContextHooks = collectContextHooks(activeContexts, fastPathHandles);
             if (!precomputedContextHooks.isEmpty()) {
                 allSucceededPlain = false;
             }
@@ -171,6 +172,9 @@ final class DecisionCommitter<T> {
                     ? completeAndClaimOrComplete(rows, prefetchLimit)
                     : completeOnly(rows);
                 prefetchedCount = result.next().rows().size();
+                if (!result.rolledBack() && activeContexts != null && fastPathHandles != null && !fastPathHandles.isEmpty()) {
+                    runAfterCommit(activeContexts, fastPathHandles);
+                }
                 return result;
             } finally {
                 if (grant != null) {
@@ -265,11 +269,45 @@ final class DecisionCommitter<T> {
                 rows, succeeded, succeededDetails, hasSucceededDetail, succeededHandles, contextHooks,
                 cancelled, filtered, failed, later, suspended, prefetchLimit);
             prefetchedCount = result.next().rows().size();
+            if (!result.rolledBack() && activeContexts != null && !succeededHandles.isEmpty()) {
+                runAfterCommit(activeContexts, succeededHandles);
+            }
             return result;
         } finally {
             if (grant != null) {
                 grant.release(prefetchedCount);
             }
+        }
+    }
+
+    private void runAfterCommit(
+        @Nullable BatchContext @Nullable [] activeContexts,
+        List<ActiveTaskHandle<T>> succeededHandles
+    ) {
+        if (activeContexts == null || succeededHandles.isEmpty()) {
+            return;
+        }
+        List<Task<?>> view = Collections.unmodifiableList(succeededHandles);
+        Error fatal = null;
+        for (BatchContext ctx : activeContexts) {
+            if (ctx == null) {
+                continue;
+            }
+            try {
+                ctx.afterCommit(view);
+            } catch (RuntimeException e) {
+                VardeEngine.log.warn("BatchContext.afterCommit failed on topic {}: {}",
+                    worker.topicName, e.getMessage(), e);
+            } catch (Error e) {
+                if (fatal == null) {
+                    fatal = e;
+                } else {
+                    fatal.addSuppressed(e);
+                }
+            }
+        }
+        if (fatal != null) {
+            throw fatal;
         }
     }
 

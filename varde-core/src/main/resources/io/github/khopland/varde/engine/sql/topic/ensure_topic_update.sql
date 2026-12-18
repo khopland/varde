@@ -13,5 +13,7 @@ SET ordering                   = ?,
     discarded_retention_days   = ?,
     dead_letter_retention_days = ?,
     replaceable                = ?,
+    dead_letter_auto_revive_ms = ?,
+    dead_letter_max_revives    = ?,
     settings_version           = ?
 WHERE id = ?

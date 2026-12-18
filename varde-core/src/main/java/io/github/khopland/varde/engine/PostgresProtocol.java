@@ -311,6 +311,10 @@ public final class PostgresProtocol {
         return housekeepingStore.purgeExpiredDeadLetters(conn, limit);
     }
 
+    public TopicEffect autoReviveDeadLetters(Connection conn, int limit) throws SQLException {
+        return housekeepingStore.autoReviveDeadLetters(conn, limit);
+    }
+
     public int pruneAttemptErrors(Connection conn, int limit) throws SQLException {
         return housekeepingStore.pruneAttemptErrors(conn, limit);
     }
@@ -376,6 +380,12 @@ public final class PostgresProtocol {
 
     public TopicEffect discardDeadLetters(Connection conn, AdminTarget target) throws SQLException {
         return adminStore.discardDeadLetters(conn, target);
+    }
+
+    public TopicEffect discardDeadLetters(
+        Connection conn, AdminTarget target, @Nullable String reason, @Nullable String discardedBy
+    ) throws SQLException {
+        return adminStore.discardDeadLetters(conn, target, reason, discardedBy);
     }
 
     public TopicEffect runNow(Connection conn, long[] taskIds) throws SQLException {
@@ -560,6 +570,10 @@ public final class PostgresProtocol {
 
     List<VardeAdmin.RateLimitOverride> rateLimits(Connection conn) throws SQLException {
         return adminQueries.rateLimits(conn);
+    }
+
+    Optional<VardeAdmin.RateLimitOverride> rateLimit(Connection conn, String topic) throws SQLException {
+        return adminQueries.rateLimit(conn, topic);
     }
 
     // --- Shared helpers & records ---

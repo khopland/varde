@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
@@ -403,6 +404,7 @@ public class VardeProperties {
         private @Nullable Boolean replaceable;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
+        private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
 
         public @Nullable Ordering getOrdering() {
             return ordering;
@@ -492,10 +494,15 @@ public class VardeProperties {
             return retention;
         }
 
+        public DeadLetterAutoReviveOverride getDeadLetterAutoRevive() {
+            return deadLetterAutoRevive;
+        }
+
         TopicOptions applyTo(TopicOptions base) {
             TopicOptions.Builder b = base.toBuilder()
                 .retryPolicy(retry.applyTo(base.retryPolicy()))
-                .retention(retention.applyTo(base.retention()));
+                .retention(retention.applyTo(base.retention()))
+                .deadLetterAutoRevive(deadLetterAutoRevive.applyTo(base.deadLetterAutoRevive()));
             applyFields(b);
             return b.build();
         }
@@ -506,6 +513,9 @@ public class VardeProperties {
             }
             if (retention.hasAnyOverride()) {
                 b.retention(retention.applyTo(Retention.defaults()));
+            }
+            if (deadLetterAutoRevive.hasAnyOverride()) {
+                b.deadLetterAutoRevive(deadLetterAutoRevive.applyTo(null));
             }
             applyFields(b);
         }
@@ -631,6 +641,82 @@ public class VardeProperties {
                 r = r.withDeadLetters(deadLetters);
             }
             return r;
+        }
+    }
+
+    /**
+     * Per-topic dead-letter auto-revive overrides under {@code varde.defaults.dead-letter-auto-revive.*} and
+     * {@code varde.topics.<name>.dead-letter-auto-revive.*}.
+     */
+    public static final class DeadLetterAutoReviveOverride {
+        private @Nullable Boolean enabled;
+        private @Nullable Duration after;
+        private @Nullable Integer maxRevives;
+        private @Nullable Boolean forever;
+
+        public @Nullable Boolean getEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(@Nullable Boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public @Nullable Duration getAfter() {
+            return after;
+        }
+
+        public void setAfter(@Nullable Duration after) {
+            this.after = after;
+        }
+
+        public @Nullable Integer getMaxRevives() {
+            return maxRevives;
+        }
+
+        public void setMaxRevives(@Nullable Integer maxRevives) {
+            this.maxRevives = maxRevives;
+        }
+
+        public @Nullable Boolean getForever() {
+            return forever;
+        }
+
+        public void setForever(@Nullable Boolean forever) {
+            this.forever = forever;
+        }
+
+        boolean hasAnyOverride() {
+            return enabled != null || after != null || maxRevives != null || forever != null;
+        }
+
+        @Nullable DeadLetterAutoRevive applyTo(@Nullable DeadLetterAutoRevive base) {
+            if (!hasAnyOverride()) {
+                return base;
+            }
+            if (Boolean.FALSE.equals(enabled)) {
+                return null;
+            }
+            if (Boolean.TRUE.equals(forever) && maxRevives != null) {
+                throw new IllegalArgumentException(
+                    "dead-letter-auto-revive cannot set both forever=true and max-revives");
+            }
+            Duration effectiveAfter = after != null ? after : (base != null ? base.after() : null);
+            if (effectiveAfter == null) {
+                throw new IllegalArgumentException(
+                    "dead-letter-auto-revive.after must be set when enabling dead-letter auto-revive");
+            }
+            Integer effectiveMax;
+            if (Boolean.TRUE.equals(forever)) {
+                effectiveMax = null;
+            } else if (maxRevives != null) {
+                effectiveMax = maxRevives;
+            } else if (base != null) {
+                effectiveMax = base.maxRevives();
+            } else {
+                effectiveMax = null;
+            }
+            return new DeadLetterAutoRevive(effectiveAfter, effectiveMax);
         }
     }
 

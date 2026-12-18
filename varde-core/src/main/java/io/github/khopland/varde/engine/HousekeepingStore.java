@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 
 import io.github.khopland.varde.engine.PostgresProtocol.HousekeepResult;
+import io.github.khopland.varde.engine.PostgresProtocol.TopicEffect;
 
 import org.jspecify.annotations.Nullable;
 
@@ -262,4 +264,69 @@ final class HousekeepingStore {
             return ps.executeUpdate();
         }
     }
+
+    /**
+     * Automatically revives up to {@code limit} due dead letters across unpaused topics configured with a
+     * dead-letter auto-revive policy. One node revives at a time; others find the advisory lock taken.
+     */
+    TopicEffect autoReviveDeadLetters(Connection conn, int limit) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 6)");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            if (!rs.getBoolean(1)) {
+                return new TopicEffect(0, Set.of());
+            }
+        }
+        Instant now = clock.txNow(conn);
+        List<AutoRevivePolicy> policies = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, dead_letter_auto_revive_ms, dead_letter_max_revives FROM varde.topic "
+                    + "WHERE dead_letter_auto_revive_ms IS NOT NULL AND paused_at IS NULL ORDER BY id");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                policies.add(new AutoRevivePolicy(
+                    rs.getInt(1),
+                    rs.getLong(2),
+                    rs.getObject(3, Integer.class)
+                ));
+            }
+        }
+        if (policies.isEmpty()) {
+            return new TopicEffect(0, Set.of());
+        }
+        String sql = Sql.load("housekeeping/auto_revive_dead_letters");
+        Timestamp nowTs = Timestamp.from(now);
+        int total = 0;
+        Set<Integer> wokenTopics = new LinkedHashSet<>();
+        for (AutoRevivePolicy policy : policies) {
+            if (total >= limit) {
+                break;
+            }
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setInt(1, policy.topicId());
+                ps.setTimestamp(2, Timestamp.from(now.minusMillis(policy.afterMs())));
+                if (policy.maxRevives() != null) {
+                    ps.setInt(3, policy.maxRevives());
+                    ps.setInt(4, policy.maxRevives());
+                } else {
+                    ps.setNull(3, Types.INTEGER);
+                    ps.setNull(4, Types.INTEGER);
+                }
+                ps.setInt(5, limit - total);
+                ps.setTimestamp(6, nowTs);
+                ps.setTimestamp(7, nowTs);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    int revived = rs.getInt(1);
+                    if (revived > 0) {
+                        total += revived;
+                        wokenTopics.add(policy.topicId());
+                    }
+                }
+            }
+        }
+        return new TopicEffect(total, wokenTopics);
+    }
+
+    private record AutoRevivePolicy(int topicId, long afterMs, @Nullable Integer maxRevives) {}
 }

@@ -723,13 +723,14 @@ public final class VardeEngine implements Varde {
         }
     }
 
-    /** Executes one immediate promote/expire pass synchronously (useful in tests). */
+    /** Executes one immediate promote/expire/auto-revive pass synchronously (useful in tests). */
     public int runHousekeepingOnce() {
         housekeepExecLock.lock();
         try {
             PostgresProtocol.HousekeepResult res = tx.inAutoCommit(dataSource, conn -> protocol.promoteAndExpire(conn, 500));
             announceTopics(res.topicIds());
-            return res.promoted() + res.expiredTtl() + res.requeued();
+            int autoRevived = housekeeper.autoReviveDeadLettersOnce();
+            return res.promoted() + res.expiredTtl() + res.requeued() + autoRevived;
         } finally {
             housekeepExecLock.unlock();
         }
@@ -752,6 +753,11 @@ public final class VardeEngine implements Varde {
     /** Deletes dead letters older than their topic's dead-letter retention. Returns the number deleted. */
     public int purgeExpiredDeadLettersOnce() {
         return housekeeper.purgeExpiredDeadLettersOnce();
+    }
+
+    /** Automatically revives due dead letters across unpaused topics with an auto-revive policy. */
+    public int autoReviveDeadLettersOnce() {
+        return housekeeper.autoReviveDeadLettersOnce();
     }
 
     public int pruneStoppedNodesOnce() {

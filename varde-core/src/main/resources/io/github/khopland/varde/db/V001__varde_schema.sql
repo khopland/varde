@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     expired_retention_days    int NOT NULL DEFAULT 7,
     discarded_retention_days  int NOT NULL DEFAULT 7,
     dead_letter_retention_days int,
+    dead_letter_auto_revive_ms bigint,
+    dead_letter_max_revives   int,
     settings_version          int,
     paused_at                 timestamptz,
     paused_reason             text,
@@ -51,7 +53,11 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     CONSTRAINT topic_retention_chk CHECK (
         succeeded_retention_days >= 0 AND filtered_retention_days >= 0 AND cancelled_retention_days >= 0
         AND expired_retention_days >= 0 AND discarded_retention_days >= 0
-        AND (dead_letter_retention_days IS NULL OR dead_letter_retention_days >= 1))
+        AND (dead_letter_retention_days IS NULL OR dead_letter_retention_days >= 1)),
+    CONSTRAINT topic_dead_letter_auto_revive_chk CHECK (
+        (dead_letter_auto_revive_ms IS NULL AND dead_letter_max_revives IS NULL)
+        OR (dead_letter_auto_revive_ms >= 1000
+            AND (dead_letter_max_revives IS NULL OR dead_letter_max_revives >= 1)))
 );
 
 -- ---------------------------------------------------------------------------
@@ -344,7 +350,9 @@ SELECT tp.name AS topic,
        q.content_type,
        COALESCE(q.headers, '{}'::jsonb) AS headers,
        CASE WHEN q.state = 3 THEN q.suspend_reason END AS last_error,
-       q.cancel_requested_at
+       q.cancel_requested_at,
+       NULL::text AS discard_reason,
+       NULL::text AS discarded_by
 FROM varde.run_queue q
 JOIN varde.topic tp ON tp.id = q.topic_id
 LEFT JOIN varde.node n ON n.id = q.node_id
@@ -366,7 +374,9 @@ SELECT tp.name AS topic,
        d.content_type,
        COALESCE(d.headers, '{}'::jsonb) AS headers,
        d.last_error,
-       NULL::timestamptz AS cancel_requested_at
+       NULL::timestamptz AS cancel_requested_at,
+       NULL::text AS discard_reason,
+       NULL::text AS discarded_by
 FROM varde.dead_letter d
 JOIN varde.topic tp ON tp.id = d.topic_id
 UNION ALL
@@ -394,7 +404,9 @@ SELECT tp.name AS topic,
        o.content_type,
        COALESCE(o.headers, '{}'::jsonb) AS headers,
        o.last_error,
-       NULL::timestamptz AS cancel_requested_at
+       NULL::timestamptz AS cancel_requested_at,
+       o.system_meta->>'discard_reason' AS discard_reason,
+       o.system_meta->>'discarded_by' AS discarded_by
 FROM varde.task_outcome o
 JOIN varde.topic tp ON tp.id = o.topic_id;
 

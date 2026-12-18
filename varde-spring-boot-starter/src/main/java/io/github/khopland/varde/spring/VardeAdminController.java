@@ -4,9 +4,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Varde;
@@ -14,6 +17,7 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -23,6 +27,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -146,11 +151,13 @@ public class VardeAdminController {
     @PostMapping("/topics/{topic}/dead-letters/discard")
     public Map<String, Integer> discardDeadLetters(
         @PathVariable String topic,
-        @RequestBody(required = false) @Nullable BulkActionRequest body
+        @RequestBody(required = false) @Nullable DiscardDeadLettersRequest body
     ) {
+        String reason = body != null ? body.reason() : null;
+        String discardedBy = body != null ? body.discardedBy() : null;
         int discarded = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.discardDeadLetters(topic, toLongArray(body.taskIds()))
-            : admin.discardDeadLetters(toSelector(topic, body));
+            ? admin.discardDeadLetters(topic, reason, discardedBy, toLongArray(body.taskIds()))
+            : admin.discardDeadLetters(toSelector(topic, body), reason, discardedBy);
         return Map.of("discarded", discarded);
     }
 
@@ -281,24 +288,90 @@ public class VardeAdminController {
         return admin.rateLimits();
     }
 
-    @PutMapping("/rate-limits/{topic}")
-    public VardeAdmin.RateLimitOverride setRateLimit(
+    @GetMapping("/rate-limits/{topic}")
+    public ResponseEntity<VardeAdmin.RateLimitOverride> rateLimit(
         @PathVariable String topic,
+        @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) @Nullable String ifNoneMatch
+    ) {
+        Optional<VardeAdmin.RateLimitOverride> found = admin.rateLimit(topic);
+        if (found.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        VardeAdmin.RateLimitOverride override = found.get();
+        String etag = formatEtag(override.revision());
+        if (ifNoneMatch != null && !ifNoneMatch.isBlank()) {
+            ParsedIfHeader parsed = parseIfHeader(ifNoneMatch, HttpHeaders.IF_NONE_MATCH);
+            if (parsed.matchesWeak(override.revision())) {
+                return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
+            }
+        }
+        return ResponseEntity.ok().eTag(etag).body(override);
+    }
+
+    @PutMapping("/rate-limits/{topic}")
+    public ResponseEntity<VardeAdmin.RateLimitOverride> setRateLimit(
+        @PathVariable String topic,
+        @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) @Nullable String ifMatch,
+        @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) @Nullable String ifNoneMatch,
         @RequestBody RateLimitRequest body
     ) {
         if (body == null || body.per() == null) {
             throw new IllegalArgumentException("per is required");
         }
+        String ifMatchHeader = (ifMatch != null && !ifMatch.isBlank()) ? ifMatch : null;
+        String ifNoneMatchHeader = (ifNoneMatch != null && !ifNoneMatch.isBlank()) ? ifNoneMatch : null;
+        if (ifMatchHeader != null && ifNoneMatchHeader != null) {
+            throw new IllegalArgumentException("Cannot specify both If-Match and If-None-Match");
+        }
+        Long expectedRevision = body.expectedRevision();
+        if (ifMatchHeader != null) {
+            expectedRevision = resolveIfMatchRevision(topic, ifMatchHeader, expectedRevision);
+        } else if (ifNoneMatchHeader != null) {
+            expectedRevision = resolveIfNoneMatchForWrite(topic, ifNoneMatchHeader, expectedRevision);
+        }
         int burst = body.burst() != null ? body.burst() : body.permits();
-        return admin.setRateLimit(topic, body.permits(), body.per(), burst, body.updatedBy(), body.expectedRevision());
+        try {
+            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(
+                topic, body.permits(), body.per(), burst, body.updatedBy(), expectedRevision);
+            return ResponseEntity.ok().eTag(formatEtag(saved.revision())).body(saved);
+        } catch (VardeAdmin.RateLimitConflictException ex) {
+            if (ifMatchHeader != null || ifNoneMatchHeader != null) {
+                throw new PreconditionFailedException(
+                    ex.getMessage() != null ? ex.getMessage() : "Rate limit precondition failed");
+            }
+            throw ex;
+        }
     }
 
     @DeleteMapping("/rate-limits/{topic}")
     public Map<String, Boolean> clearRateLimit(
         @PathVariable String topic,
+        @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) @Nullable String ifMatch,
         @RequestParam(required = false) @Nullable Long expectedRevision
     ) {
-        return Map.of("cleared", admin.clearRateLimit(topic, expectedRevision));
+        String ifMatchHeader = (ifMatch != null && !ifMatch.isBlank()) ? ifMatch : null;
+        Long effectiveRevision = ifMatchHeader != null
+            ? resolveIfMatchRevision(topic, ifMatchHeader, expectedRevision)
+            : expectedRevision;
+        try {
+            boolean cleared = admin.clearRateLimit(topic, effectiveRevision);
+            if (ifMatchHeader != null && !cleared) {
+                throw new PreconditionFailedException("No rate limit override exists for topic '" + topic + "'");
+            }
+            return Map.of("cleared", cleared);
+        } catch (VardeAdmin.RateLimitConflictException ex) {
+            if (ifMatchHeader != null) {
+                throw new PreconditionFailedException(
+                    ex.getMessage() != null ? ex.getMessage() : "Rate limit precondition failed");
+            }
+            throw ex;
+        }
+    }
+
+    @ExceptionHandler(PreconditionFailedException.class)
+    ResponseEntity<Map<String, String>> handlePreconditionFailed(PreconditionFailedException ex) {
+        String message = ex.getMessage() != null ? ex.getMessage() : "Precondition failed";
+        return ResponseEntity.status(HttpStatus.PRECONDITION_FAILED).body(Map.of("error", message));
     }
 
     @ExceptionHandler(VardeAdmin.RateLimitConflictException.class)
@@ -326,6 +399,29 @@ public class VardeAdminController {
     }
 
     private static VardeAdmin.Selector toSelector(String topic, @Nullable BulkActionRequest body) {
+        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
+            .limit(body != null && body.limit() != null ? body.limit() : 100);
+        if (body != null) {
+            if (body.identifier() != null) {
+                b.identifier(body.identifier());
+            }
+            if (body.errorContains() != null) {
+                b.errorContains(body.errorContains());
+            }
+            if (body.headers() != null && !body.headers().isEmpty()) {
+                b.headers(body.headers());
+            }
+            if (body.createdAfter() != null) {
+                b.createdAfter(body.createdAfter());
+            }
+            if (body.createdBefore() != null) {
+                b.createdBefore(body.createdBefore());
+            }
+        }
+        return b.build();
+    }
+
+    private static VardeAdmin.Selector toSelector(String topic, @Nullable DiscardDeadLettersRequest body) {
         VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
             .limit(body != null && body.limit() != null ? body.limit() : 100);
         if (body != null) {
@@ -439,7 +535,181 @@ public class VardeAdminController {
         return b.build();
     }
 
+    private static String formatEtag(long revision) {
+        return "\"" + revision + "\"";
+    }
+
+    private Long resolveIfMatchRevision(String topic, String header, @Nullable Long expectedRevision) {
+        ParsedIfHeader parsed = parseIfHeader(header, HttpHeaders.IF_MATCH);
+        if (parsed.wildcard()) {
+            if (expectedRevision != null && expectedRevision == 0L) {
+                throw new IllegalArgumentException("If-Match: * conflicts with expectedRevision=0");
+            }
+            if (expectedRevision != null) {
+                return expectedRevision;
+            }
+            return admin.rateLimit(topic)
+                .map(VardeAdmin.RateLimitOverride::revision)
+                .orElseThrow(() -> new PreconditionFailedException(
+                    "No rate limit override exists for topic '" + topic + "'"));
+        }
+        Set<Long> strongRevisions = parsed.strongPositiveRevisions();
+        if (strongRevisions.isEmpty()) {
+            throw new PreconditionFailedException("If-Match header does not match any valid rate limit revision");
+        }
+        if (strongRevisions.size() == 1) {
+            long rev = strongRevisions.iterator().next();
+            if (expectedRevision != null && !expectedRevision.equals(rev)) {
+                throw new IllegalArgumentException("If-Match header conflicts with expectedRevision");
+            }
+            return rev;
+        }
+        if (expectedRevision != null && !strongRevisions.contains(expectedRevision)) {
+            throw new IllegalArgumentException("If-Match header conflicts with expectedRevision");
+        }
+        Optional<VardeAdmin.RateLimitOverride> current = admin.rateLimit(topic);
+        if (current.isEmpty() || !strongRevisions.contains(current.get().revision())) {
+            throw new PreconditionFailedException("Rate limit revision does not match If-Match header");
+        }
+        long currentRev = current.get().revision();
+        if (expectedRevision != null && !expectedRevision.equals(currentRev)) {
+            throw new PreconditionFailedException("Rate limit revision does not match expectedRevision");
+        }
+        return currentRev;
+    }
+
+    private @Nullable Long resolveIfNoneMatchForWrite(String topic, String header, @Nullable Long expectedRevision) {
+        ParsedIfHeader parsed = parseIfHeader(header, HttpHeaders.IF_NONE_MATCH);
+        if (parsed.wildcard()) {
+            if (expectedRevision != null && expectedRevision != 0L) {
+                throw new IllegalArgumentException("If-None-Match: * conflicts with expectedRevision=" + expectedRevision);
+            }
+            return 0L;
+        }
+        Optional<VardeAdmin.RateLimitOverride> current = admin.rateLimit(topic);
+        if (current.isPresent() && parsed.matchesWeak(current.get().revision())) {
+            throw new PreconditionFailedException(
+                "Rate limit revision " + current.get().revision() + " matched If-None-Match");
+        }
+        return expectedRevision;
+    }
+
+    private static ParsedIfHeader parseIfHeader(String raw, String headerName) {
+        String trimmed = raw.trim();
+        if (trimmed.equals("*")) {
+            return new ParsedIfHeader(true, List.of());
+        }
+        List<EntityTag> tags = new ArrayList<>();
+        int i = 0;
+        int len = trimmed.length();
+        while (i < len) {
+            while (i < len && (trimmed.charAt(i) == ' ' || trimmed.charAt(i) == '\t')) {
+                i++;
+            }
+            if (i >= len) {
+                throw new IllegalArgumentException("Invalid " + headerName + " header");
+            }
+            boolean weak = false;
+            if (trimmed.startsWith("W/", i)) {
+                weak = true;
+                i += 2;
+            }
+            if (i >= len || trimmed.charAt(i) != '"') {
+                throw new IllegalArgumentException("Invalid " + headerName + " header: expected quoted entity-tag");
+            }
+            int close = trimmed.indexOf('"', i + 1);
+            if (close < 0) {
+                throw new IllegalArgumentException("Invalid " + headerName + " header: unterminated entity-tag");
+            }
+            String value = trimmed.substring(i + 1, close);
+            tags.add(new EntityTag(weak, value));
+            i = close + 1;
+            while (i < len && (trimmed.charAt(i) == ' ' || trimmed.charAt(i) == '\t')) {
+                i++;
+            }
+            if (i < len) {
+                if (trimmed.charAt(i) != ',') {
+                    throw new IllegalArgumentException("Invalid " + headerName + " header: expected ',' between entity-tags");
+                }
+                i++;
+                if (i >= len) {
+                    throw new IllegalArgumentException("Invalid " + headerName + " header: trailing ','");
+                }
+            }
+        }
+        if (tags.isEmpty()) {
+            throw new IllegalArgumentException("Invalid " + headerName + " header");
+        }
+        return new ParsedIfHeader(false, tags);
+    }
+
+    private record EntityTag(boolean weak, String value) {
+        @Nullable Long strongPositiveRevision() {
+            if (weak || value.isEmpty()) {
+                return null;
+            }
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c < '0' || c > '9') {
+                    return null;
+                }
+            }
+            try {
+                long rev = Long.parseLong(value);
+                return rev >= 1 ? rev : null;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+    }
+
+    private record ParsedIfHeader(boolean wildcard, List<EntityTag> tags) {
+        boolean matchesWeak(long revision) {
+            if (wildcard) {
+                return true;
+            }
+            String rev = Long.toString(revision);
+            for (EntityTag tag : tags) {
+                if (tag.value().equals(rev)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        Set<Long> strongPositiveRevisions() {
+            Set<Long> out = new LinkedHashSet<>();
+            for (EntityTag tag : tags) {
+                Long rev = tag.strongPositiveRevision();
+                if (rev != null) {
+                    out.add(rev);
+                }
+            }
+            return out;
+        }
+    }
+
+    static final class PreconditionFailedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        PreconditionFailedException(String message) {
+            super(message);
+        }
+    }
+
     public record PauseRequest(@Nullable String reason, @Nullable String pausedBy) {}
+
+    public record DiscardDeadLettersRequest(
+        @Nullable List<@Nullable Long> taskIds,
+        @Nullable String identifier,
+        @Nullable String errorContains,
+        @Nullable Integer limit,
+        @Nullable Map<String, String> headers,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore,
+        @Nullable String reason,
+        @Nullable String discardedBy
+    ) {}
 
     public record ManualTaskRequest(
         @Nullable String identifier,

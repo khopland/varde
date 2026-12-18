@@ -70,6 +70,19 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde-core`: `BatchContext.afterCommit(succeeded)` runs after a batch's completion transaction commits and before
+  `close()`, for best-effort post-commit side effects like cache invalidation or notifications. Runtime exceptions are
+  logged without rolling back the commit or skipping remaining contexts.
+- `varde-core`, `varde-spring-boot-starter`: audited dead-letter dismissal. `VardeAdmin.discardDeadLetters` overloads
+  and `POST /varde/admin/topics/{topic}/dead-letters/discard` accept optional `reason` and `discardedBy` fields, stored
+  in `task_outcome.system_meta` and exposed on `CompletedTask`, `TaskSummary`, and `varde.task_view`.
+- `varde-core`, `varde-spring-boot-starter`: per-topic `DeadLetterAutoRevive` policy
+  (`TopicOptions.Builder.deadLetterAutoRevive(...)`, Spring `varde.defaults.dead-letter-auto-revive.*` and
+  `varde.topics.<name>.dead-letter-auto-revive.*`). Housekeeping revives due dead letters automatically after the
+  configured delay up to `maxRevives` (or forever), skips paused topics, and resets the counter on manual revive.
+- `varde-core`, `varde-spring-boot-starter`: `VardeAdmin.rateLimit(topic)` and HTTP `ETag`, `If-Match`, and
+  `If-None-Match` support on `/varde/admin/rate-limits/{topic}` (`GET` returns `ETag` and `304 Not Modified`; `PUT` and
+  `DELETE` return `412 Precondition Failed` on header mismatch while preserving `409 Conflict` for `expectedRevision`).
 - `varde-bench`: `report --out=<file.html> <bundle>...` renders bundles as one self-contained HTML page with inline SVG
   charts, the commit and each run's environment fingerprint. `docs/benchmark-report.html` is generated with it.
 - `varde-bench`: `--batch-size` and `--concurrency` set how load and `cost` runs claim (16 and 64 by default).

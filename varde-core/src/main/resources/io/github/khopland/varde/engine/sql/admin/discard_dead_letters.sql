@@ -1,4 +1,7 @@
 WITH target AS (%s),
+audit AS (
+    SELECT ?::jsonb AS meta
+),
 del AS (
     DELETE FROM varde.dead_letter d
     WHERE d.task_id IN (SELECT task_id FROM target)
@@ -12,8 +15,13 @@ ins AS (
     )
     SELECT del.task_id, del.created_at, ?, del.topic_id, del.identifier, 4,
            del.claims, del.failures, del.last_error,
-           del.content_type, del.payload, del.headers, del.system_meta, del.parent_id, del.root_id
+           del.content_type, del.payload, del.headers,
+           CASE WHEN audit.meta IS NULL THEN del.system_meta
+                ELSE COALESCE(del.system_meta, '{}'::jsonb) || audit.meta
+           END,
+           del.parent_id, del.root_id
     FROM del
+    CROSS JOIN audit
     JOIN varde.topic t ON t.id = del.topic_id
     WHERE t.discarded_retention_days > 0
 )

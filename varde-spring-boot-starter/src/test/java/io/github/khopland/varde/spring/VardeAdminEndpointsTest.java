@@ -5,8 +5,10 @@ import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
@@ -27,15 +29,18 @@ import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -277,6 +282,252 @@ class VardeAdminEndpointsTest {
                 Health health = healthIndicator.health();
                 assertThat(health.getStatus()).isEqualTo(Status.UP);
             });
+    }
+
+    @VardeName("dlq-audit-demo")
+    static final class DlqAuditHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.pollInterval(Duration.ofMillis(20)).retryPolicy(RetryPolicy.none());
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.deadLetter(new IllegalStateException("downstream failed for " + task.identifier()));
+        }
+    }
+
+    @VardeName("ar-prop-default")
+    static final class AutoReviveDefaultHandler implements TopicHandler<String> {
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @VardeName("ar-prop-disabled")
+    static final class AutoReviveDisabledHandler implements TopicHandler<String> {
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @VardeName("ar-prop-forever")
+    static final class AutoReviveForeverHandler implements TopicHandler<String> {
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @Test
+    void rateLimitEndpointsSupportEtagIfMatchAndIfNoneMatch() throws Exception {
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+            .withUserConfiguration(BaseConfig.class)
+            .withPropertyValues(
+                "varde.admin.enabled=true",
+                "varde.dedicated-heartbeat-pool=false",
+                "varde.processing.enabled=false"
+            )
+            .run(ctx -> {
+                VardeAdminController controller = ctx.getBean(VardeAdminController.class);
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+                String url = "/varde/admin/rate-limits/etag-topic";
+
+                // Absent -> 404; DELETE with If-Match fails with 412; DELETE without header stays 200 cleared=false
+                mvc.perform(get(url))
+                    .andExpect(status().isNotFound());
+                mvc.perform(delete(url).header(HttpHeaders.IF_MATCH, "*"))
+                    .andExpect(status().isPreconditionFailed());
+                mvc.perform(delete(url))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cleared").value(false));
+
+                // Create-only with If-None-Match: * succeeds with ETag "1"; repeating returns 412
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_NONE_MATCH, "*")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":10,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string(HttpHeaders.ETAG, "\"1\""))
+                    .andExpect(jsonPath("$.revision").value(1));
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_NONE_MATCH, "*")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":20,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isPreconditionFailed());
+
+                // GET returns ETag and honours If-None-Match (strong, weak, wildcard, mismatch)
+                mvc.perform(get(url))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string(HttpHeaders.ETAG, "\"1\""))
+                    .andExpect(jsonPath("$.permits").value(10));
+                mvc.perform(get(url).header(HttpHeaders.IF_NONE_MATCH, "\"1\""))
+                    .andExpect(status().isNotModified())
+                    .andExpect(header().string(HttpHeaders.ETAG, "\"1\""));
+                mvc.perform(get(url).header(HttpHeaders.IF_NONE_MATCH, "W/\"1\""))
+                    .andExpect(status().isNotModified())
+                    .andExpect(header().string(HttpHeaders.ETAG, "\"1\""));
+                mvc.perform(get(url).header(HttpHeaders.IF_NONE_MATCH, "\"99\""))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string(HttpHeaders.ETAG, "\"1\""));
+
+                // PUT with matching If-Match increments revision and updates ETag; weak/zero/stale return 412
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":30,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string(HttpHeaders.ETAG, "\"2\""))
+                    .andExpect(jsonPath("$.revision").value(2));
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":40,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isPreconditionFailed());
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_MATCH, "W/\"2\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":40,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isPreconditionFailed());
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_MATCH, "\"0\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":40,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isPreconditionFailed());
+
+                // Malformed or conflicting precondition headers return 400; expectedRevision alone preserves 409
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_MATCH, "2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":40,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isBadRequest());
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_MATCH, "\"2\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":40,\"per\":\"PT1S\",\"expectedRevision\":1}"))
+                    .andExpect(status().isBadRequest());
+                mvc.perform(put(url)
+                        .header(HttpHeaders.IF_MATCH, "\"2\"")
+                        .header(HttpHeaders.IF_NONE_MATCH, "*")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":40,\"per\":\"PT1S\"}"))
+                    .andExpect(status().isBadRequest());
+                mvc.perform(put(url)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permits\":40,\"per\":\"PT1S\",\"expectedRevision\":1}"))
+                    .andExpect(status().isConflict());
+
+                // DELETE with stale If-Match returns 412; matching If-Match clears it; subsequent If-Match returns 412
+                mvc.perform(delete(url).header(HttpHeaders.IF_MATCH, "\"1\""))
+                    .andExpect(status().isPreconditionFailed());
+                mvc.perform(delete(url).header(HttpHeaders.IF_MATCH, "\"2\""))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cleared").value(true));
+                mvc.perform(delete(url).header(HttpHeaders.IF_MATCH, "\"2\""))
+                    .andExpect(status().isPreconditionFailed());
+            });
+    }
+
+    @Test
+    void discardDeadLettersEndpointPersistsReasonAndActor() throws Exception {
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+            .withBean("dataSource", DataSource.class, () -> dataSource, bd -> bd.setDestroyMethodName(""))
+            .withBean("dlqAuditHandler", DlqAuditHandler.class, DlqAuditHandler::new)
+            .withPropertyValues(
+                "varde.admin.enabled=true",
+                "varde.dedicated-heartbeat-pool=false"
+            )
+            .run(ctx -> {
+                Varde varde = ctx.getBean(Varde.class);
+                VardeAdmin admin = varde.admin();
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
+
+                long id1 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-1", "p1")).taskId();
+                long id2 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-2", "p2")).taskId();
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (admin.stats(DlqAuditHandler.class).deadLetter() < 2 && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                assertThat(admin.stats(DlqAuditHandler.class).deadLetter()).isEqualTo(2);
+
+                mvc.perform(post("/varde/admin/topics/dlq-audit-demo/dead-letters/discard")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"taskIds\":[" + id1 + "],\"reason\":\"cancelled by customer\",\"discardedBy\":\"ops-1\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.discarded").value(1));
+
+                mvc.perform(post("/varde/admin/topics/dlq-audit-demo/dead-letters/discard")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"inv-2\",\"limit\":10,\"reason\":\"bulk cleanup\",\"discardedBy\":\"ops-2\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.discarded").value(1));
+
+                mvc.perform(get("/varde/admin/tasks/" + id1))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.discardReason").value("cancelled by customer"))
+                    .andExpect(jsonPath("$.discardedBy").value("ops-1"));
+
+                mvc.perform(get("/varde/admin/tasks/" + id2))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.discardReason").value("bulk cleanup"))
+                    .andExpect(jsonPath("$.discardedBy").value("ops-2"));
+
+                assertThat(admin.recentOutcomes(DlqAuditHandler.class, 10))
+                    .anySatisfy(o -> {
+                        assertThat(o.taskId()).isEqualTo(id2);
+                        assertThat(o.discardReason()).isEqualTo("bulk cleanup");
+                        assertThat(o.discardedBy()).isEqualTo("ops-2");
+                    });
+            });
+    }
+
+    @Test
+    void deadLetterAutoRevivePropertiesBindDefaultsOverridesAndValidation() {
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class))
+            .withBean("dataSource", DataSource.class, () -> dataSource, bd -> bd.setDestroyMethodName(""))
+            .withBean("arDefault", AutoReviveDefaultHandler.class, AutoReviveDefaultHandler::new)
+            .withBean("arDisabled", AutoReviveDisabledHandler.class, AutoReviveDisabledHandler::new)
+            .withBean("arForever", AutoReviveForeverHandler.class, AutoReviveForeverHandler::new)
+            .withPropertyValues(
+                "varde.dedicated-heartbeat-pool=false",
+                "varde.processing.enabled=false",
+                "varde.defaults.dead-letter-auto-revive.after=15m",
+                "varde.defaults.dead-letter-auto-revive.max-revives=3",
+                "varde.topics.ar-prop-disabled.dead-letter-auto-revive.enabled=false",
+                "varde.topics.ar-prop-forever.dead-letter-auto-revive.after=5m",
+                "varde.topics.ar-prop-forever.dead-letter-auto-revive.forever=true"
+            )
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                VardeAdmin admin = ctx.getBean(Varde.class).admin();
+                Map<String, VardeAdmin.TopicInfo> byName = admin.topics().stream()
+                    .collect(java.util.stream.Collectors.toMap(VardeAdmin.TopicInfo::name, t -> t));
+
+                assertThat(byName.get("ar-prop-default").deadLetterAutoRevive())
+                    .isEqualTo(DeadLetterAutoRevive.after(Duration.ofMinutes(15), 3));
+                assertThat(byName.get("ar-prop-disabled").deadLetterAutoRevive()).isNull();
+                assertThat(byName.get("ar-prop-forever").deadLetterAutoRevive())
+                    .isEqualTo(DeadLetterAutoRevive.forever(Duration.ofMinutes(5)));
+            });
+
+        VardeProperties.DeadLetterAutoReviveOverride conflict = new VardeProperties.DeadLetterAutoReviveOverride();
+        conflict.setAfter(Duration.ofMinutes(5));
+        conflict.setForever(true);
+        conflict.setMaxRevives(2);
+        assertThatThrownBy(() -> conflict.applyTo(null))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("forever=true");
+
+        VardeProperties.DeadLetterAutoReviveOverride missingAfter = new VardeProperties.DeadLetterAutoReviveOverride();
+        missingAfter.setEnabled(true);
+        assertThatThrownBy(() -> missingAfter.applyTo(null))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("after");
     }
 
     @Configuration

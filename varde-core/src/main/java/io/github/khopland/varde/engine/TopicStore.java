@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
@@ -118,6 +119,7 @@ final class TopicStore {
                 }
                 int next = bindRetention(ps, 8, options.retention());
                 ps.setBoolean(next++, options.replaceable());
+                next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
                 ps.setInt(next, settingsVersion);
                 ps.setInt(next + 1, existing.id());
                 ps.executeUpdate();
@@ -242,7 +244,8 @@ final class TopicStore {
                     rs.getObject(8, Long.class),
                     rs.getObject(9, Integer.class),
                     readRetention(rs, 10),
-                    rs.getBoolean(16)
+                    rs.getBoolean(16),
+                    readAutoRevive(rs, 17)
                 );
             }
         }
@@ -260,7 +263,8 @@ final class TopicStore {
             rs.getObject(7, Long.class),
             rs.getObject(8, Integer.class),
             readRetention(rs, 9),
-            rs.getBoolean(15)
+            rs.getBoolean(15),
+            readAutoRevive(rs, 16)
         );
     }
 
@@ -289,6 +293,7 @@ final class TopicStore {
             }
             int next = bindRetention(ps, 9, options.retention());
             ps.setBoolean(next++, options.replaceable());
+            next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
             ps.setInt(next, options.settingsVersion());
             ps.setTimestamp(next + 1, Timestamp.from(now));
             if (startPaused) {
@@ -366,6 +371,18 @@ final class TopicStore {
         if (db.replaceable() != opts.replaceable()) {
             diffs.add("replaceable (local=" + opts.replaceable() + ", db=" + db.replaceable() + ")");
         }
+        DeadLetterAutoRevive localAr = opts.deadLetterAutoRevive();
+        DeadLetterAutoRevive dbAr = db.deadLetterAutoRevive();
+        Long localArMs = localAr != null ? localAr.after().toMillis() : null;
+        Long dbArMs = dbAr != null ? dbAr.after().toMillis() : null;
+        Integer localArMax = localAr != null ? localAr.maxRevives() : null;
+        Integer dbArMax = dbAr != null ? dbAr.maxRevives() : null;
+        if (!Objects.equals(localArMs, dbArMs)) {
+            diffs.add("dead_letter_auto_revive_ms (local=" + localArMs + ", db=" + dbArMs + ")");
+        }
+        if (!Objects.equals(localArMax, dbArMax)) {
+            diffs.add("dead_letter_max_revives (local=" + localArMax + ", db=" + dbArMax + ")");
+        }
         return diffs;
     }
 
@@ -380,8 +397,32 @@ final class TopicStore {
     static final String RETENTION_COLUMNS = "succeeded_retention_days, filtered_retention_days, cancelled_retention_days, "
         + "expired_retention_days, discarded_retention_days, dead_letter_retention_days";
 
-    /** {@link #RETENTION_COLUMNS} and {@code replaceable}: the stored settings after the retry policy. */
-    static final String SETTINGS_COLUMNS = RETENTION_COLUMNS + ", replaceable";
+    /** {@link #RETENTION_COLUMNS}, {@code replaceable}, and dead-letter auto-revive settings. */
+    static final String SETTINGS_COLUMNS = RETENTION_COLUMNS
+        + ", replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives";
+
+    /** Binds the two dead-letter auto-revive columns from {@code index}; returns the next free parameter index. */
+    static int bindAutoRevive(PreparedStatement ps, int index, @Nullable DeadLetterAutoRevive ar) throws SQLException {
+        if (ar != null) {
+            ps.setLong(index, ar.after().toMillis());
+            if (ar.maxRevives() != null) {
+                ps.setInt(index + 1, ar.maxRevives());
+            } else {
+                ps.setNull(index + 1, Types.INTEGER);
+            }
+        } else {
+            ps.setNull(index, Types.BIGINT);
+            ps.setNull(index + 1, Types.INTEGER);
+        }
+        return index + 2;
+    }
+
+    /** Reads the two dead-letter auto-revive columns starting at {@code index}. */
+    static @Nullable DeadLetterAutoRevive readAutoRevive(ResultSet rs, int index) throws SQLException {
+        Long afterMs = rs.getObject(index, Long.class);
+        Integer maxRevives = rs.getObject(index + 1, Integer.class);
+        return afterMs != null ? new DeadLetterAutoRevive(Duration.ofMillis(afterMs), maxRevives) : null;
+    }
 
     /** Binds the six retention columns from {@code index}; returns the next free parameter index. */
     static int bindRetention(PreparedStatement ps, int index, Retention r) throws SQLException {
@@ -421,6 +462,7 @@ final class TopicStore {
         @Nullable Long retryBudgetMs,
         @Nullable Integer settingsVersion,
         Retention retention,
-        boolean replaceable
+        boolean replaceable,
+        @Nullable DeadLetterAutoRevive deadLetterAutoRevive
     ) {}
 }

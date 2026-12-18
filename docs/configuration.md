@@ -38,8 +38,9 @@ from Spring, define a `VardeConfigurer` bean.
 
 Both take `ordering`, `concurrency`, `batch-size`, `batch-deadline`, `poll-interval`, `listening-poll-interval`,
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
-`jitter`, `max-attempts`, `budget`, `forever`) and `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
-`discarded`, `dead-letters`).
+`jitter`, `max-attempts`, `budget`, `forever`), `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
+`discarded`, `dead-letters`) and `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`). Set
+`enabled=false` on a topic to turn off an inherited default.
 
 A name or pattern that matches no topic fails at startup, as it does for feeds and workflows.
 

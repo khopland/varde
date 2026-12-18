@@ -9,6 +9,6 @@ SELECT nextval('varde.task_id_seq'), ?, ?,
             ELSE NULL::smallint END,
        ?, NULL, false, COALESCE((SELECT t.replaceable FROM varde.topic t WHERE t.id = ?), false), 0, 1, ?,
        ?, ?, ?::jsonb,
-       COALESCE(?::jsonb, '{}'::jsonb) || jsonb_build_object('revived_from', ?::bigint),
+       (COALESCE(?::jsonb, '{}'::jsonb) - 'auto_revives') || jsonb_build_object('revived_from', ?::bigint),
        ?, ?
 RETURNING task_id

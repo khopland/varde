@@ -338,6 +338,48 @@ class AdminBulkSelectorTest {
     }
 
     @Test
+    void auditedDiscardRecordsReasonAndActorWhilePreservingLastError() {
+        long byId = ext.varde().push(TaskDraft.of(DlTopic.class, "audit-id", "err-id")).taskId();
+        long byTopic = ext.varde().push(TaskDraft.of(DlTopic.class, "audit-topic", "err-topic")).taskId();
+        long bySel = ext.varde().push(TaskDraft.of(DlTopic.class, "audit-sel", "err-sel")).taskId();
+        long plain = ext.varde().push(TaskDraft.of(DlTopic.class, "audit-plain", "err-plain")).taskId();
+        ext.awaitIdle(DlTopic.class, Duration.ofSeconds(5));
+
+        assertThat(admin().discardDeadLetters("duplicate invoice", "alice@example.com", byId)).isEqualTo(1);
+        assertThat(admin().discardDeadLetters("bulk-dl", "fixed manually", "bob@example.com", byTopic)).isEqualTo(1);
+        Selector sel = Selector.builder(DlTopic.class).identifier("audit-sel").limit(10).build();
+        assertThat(admin().discardDeadLetters(sel, "obsolete after migration", "carol@example.com")).isEqualTo(1);
+        assertThat(admin().discardDeadLetters(plain)).isEqualTo(1);
+
+        VardeAdmin.TaskSummary idSummary = admin().find(byId).orElseThrow();
+        assertThat(idSummary.state()).isEqualTo("discarded");
+        assertThat(idSummary.discardReason()).isEqualTo("duplicate invoice");
+        assertThat(idSummary.discardedBy()).isEqualTo("alice@example.com");
+        assertThat(idSummary.lastError()).contains("downstream err-id");
+
+        VardeAdmin.TaskSummary topicSummary = admin().find(byTopic).orElseThrow();
+        assertThat(topicSummary.discardReason()).isEqualTo("fixed manually");
+        assertThat(topicSummary.discardedBy()).isEqualTo("bob@example.com");
+
+        VardeAdmin.TaskSummary selSummary = admin().searchByIdentifier("audit-sel", 10).getFirst();
+        assertThat(selSummary.discardReason()).isEqualTo("obsolete after migration");
+        assertThat(selSummary.discardedBy()).isEqualTo("carol@example.com");
+
+        VardeAdmin.TaskSummary plainSummary = admin().find(plain).orElseThrow();
+        assertThat(plainSummary.discardReason()).isNull();
+        assertThat(plainSummary.discardedBy()).isNull();
+
+        List<VardeAdmin.CompletedTask> outcomes = admin().recentOutcomes(DlTopic.class, 10);
+        VardeAdmin.CompletedTask byIdOutcome = outcomes.stream()
+            .filter(o -> o.taskId() == byId)
+            .findFirst()
+            .orElseThrow();
+        assertThat(byIdOutcome.discardReason()).isEqualTo("duplicate invoice");
+        assertThat(byIdOutcome.discardedBy()).isEqualTo("alice@example.com");
+        assertThat(byIdOutcome.lastError()).contains("downstream err-id");
+    }
+
+    @Test
     void selectorsAreBoundedAndRejectFiltersThatDoNotApply() {
         assertThatThrownBy(() -> Selector.builder(QTopic.class).build()).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Selector.builder(QTopic.class).limit(Selector.MAX_LIMIT + 1).build())

@@ -16,7 +16,9 @@ WITH rq AS (
            q.created_at,
            NULL::timestamptz AS completed_at,
            q.suspend_reason AS last_error,
-           q.headers
+           q.headers,
+           NULL::text AS discard_reason,
+           NULL::text AS discarded_by
     FROM varde.run_queue q
     JOIN varde.topic tp ON tp.id = q.topic_id
     WHERE q.identifier = ?
@@ -35,7 +37,9 @@ dl AS (
            d.created_at,
            d.dead_at AS completed_at,
            d.last_error,
-           d.headers
+           d.headers,
+           NULL::text AS discard_reason,
+           NULL::text AS discarded_by
     FROM varde.topic tp
     CROSS JOIN LATERAL (
         SELECT dl.task_id, dl.identifier, dl.claims, dl.failures,
@@ -67,11 +71,14 @@ oc AS (
            o.created_at,
            o.completed_at,
            o.last_error,
-           o.headers
+           o.headers,
+           o.system_meta->>'discard_reason' AS discard_reason,
+           o.system_meta->>'discarded_by' AS discarded_by
     FROM varde.topic tp
     CROSS JOIN LATERAL (
         SELECT oc.task_id, oc.identifier, oc.outcome, oc.claims, oc.failures,
-               oc.parent_id, oc.root_id, oc.created_at, oc.completed_at, oc.last_error, oc.headers
+               oc.parent_id, oc.root_id, oc.created_at, oc.completed_at, oc.last_error, oc.headers,
+               oc.system_meta
         FROM varde.task_outcome oc
         WHERE oc.topic_id = tp.id AND oc.identifier = ?
         ORDER BY oc.task_id DESC

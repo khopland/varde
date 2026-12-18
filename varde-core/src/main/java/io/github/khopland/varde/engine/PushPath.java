@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
@@ -260,6 +261,14 @@ final class PushPath {
         @Nullable String systemMetaJson
     ) {
         EngineSupport.validateNoNul(draft.identifier(), "identifier");
+        if (draft.insertion() == Insertion.REPLACE) {
+            // Only a topic this node owns has known options; a producer-only registration falls back to a scan
+            TopicOptions options = engine.registeredTopicOptions(topicName);
+            if (options != null && !options.replaceable()) {
+                throw new IllegalArgumentException("Topic '" + topicName + "' takes REPLACE pushes only when declared "
+                    + "with TopicOptions.builder().replaceable(true) (varde.topics." + topicName + ".replaceable=true)");
+            }
+        }
         if (draft.dedupKey() != null) {
             EngineSupport.validateNoNul(draft.dedupKey(), "dedupKey");
         }

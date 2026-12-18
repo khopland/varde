@@ -27,8 +27,12 @@ import org.jspecify.annotations.Nullable;
  *       notify, so topics fed that way should set {@code listeningPollInterval} to their {@code pollInterval}.</li>
  *   <li>{@code retention}: how long finished tasks (outcome and payload, for replay) are kept, per outcome,
  *       and optionally how long dead letters are kept. See {@link Retention}.</li>
+ *   <li>{@code replaceable}: whether pushes use {@link Insertion#REPLACE} or the topic's waiting tasks are cancelled
+ *       by key ({@link Varde#cancelPending(String, String)}). A replaceable topic indexes its waiting tasks by key, which costs
+ *       each push an index entry; on any other topic those two operations scan the topic's waiting tasks.
+ *       Stored in {@code varde.topic}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
- *       Bump this whenever changing persisted settings (ordering, retry policy, or retention) so newer
+ *       Bump this whenever changing persisted settings (ordering, replaceable, retry policy, or retention) so newer
  *       nodes upgrade the row while restarting older nodes never overwrite it.</li>
  *   <li>{@code synchronousCommit}: optional per-topic override for Postgres {@code synchronous_commit} on
  *       Varde-owned transactions and auto-commit queue operations ({@code null} inherits
@@ -46,8 +50,26 @@ public record TopicOptions(
     Duration batchDeadline,
     Duration listeningPollInterval,
     @Nullable Boolean synchronousCommit,
-    @Nullable Boolean startPaused
+    @Nullable Boolean startPaused,
+    boolean replaceable
 ) {
+
+    public TopicOptions(
+        Ordering ordering,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval,
+        @Nullable Boolean synchronousCommit,
+        @Nullable Boolean startPaused
+    ) {
+        this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, false);
+    }
 
     public TopicOptions(
         Ordering ordering,
@@ -62,7 +84,7 @@ public record TopicOptions(
         @Nullable Boolean synchronousCommit
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null, false);
     }
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -121,7 +143,8 @@ public record TopicOptions(
             .batchDeadline(batchDeadline)
             .listeningPollInterval(listeningPollInterval)
             .synchronousCommit(synchronousCommit)
-            .startPaused(startPaused);
+            .startPaused(startPaused)
+            .replaceable(replaceable);
     }
 
     public static final class Builder {
@@ -136,6 +159,7 @@ public record TopicOptions(
         private Duration listeningPollInterval = DEFAULT_LISTENING_POLL_INTERVAL;
         private @Nullable Boolean synchronousCommit;
         private @Nullable Boolean startPaused;
+        private boolean replaceable;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -214,6 +238,16 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * Declares that this topic uses {@link Insertion#REPLACE} or {@link Varde#cancelPending(String, String)} (default
+         * {@code false}). Its waiting tasks are then indexed by key, so both find them without scanning, at the cost
+         * of an index entry per push. A stored setting: bump {@link #settingsVersion} when changing it.
+         */
+        public Builder replaceable(boolean replaceable) {
+            this.replaceable = replaceable;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -226,7 +260,8 @@ public record TopicOptions(
                 batchDeadline,
                 listeningPollInterval,
                 synchronousCommit,
-                startPaused
+                startPaused,
+                replaceable
             );
         }
     }

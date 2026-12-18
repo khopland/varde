@@ -12,5 +12,6 @@ SET ordering                   = ?,
     expired_retention_days     = ?,
     discarded_retention_days   = ?,
     dead_letter_retention_days = ?,
+    replaceable                = ?,
     settings_version           = ?
 WHERE id = ?

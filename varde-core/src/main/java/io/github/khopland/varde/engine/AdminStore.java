@@ -60,8 +60,11 @@ final class AdminStore {
         String sql = Sql.load("admin/cancel_pending");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, topicId);
-            ps.setString(2, identifier);
-            ps.setTimestamp(3, Timestamp.from(now));
+            ps.setInt(2, topicId);
+            ps.setString(3, identifier);
+            ps.setInt(4, topicId);
+            ps.setString(5, identifier);
+            ps.setTimestamp(6, Timestamp.from(now));
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getInt(1);
@@ -128,26 +131,27 @@ final class AdminStore {
             ps.setInt(3, row.topicId());
             ps.setString(4, row.identifier());
             ps.setString(5, row.identifier());
-            ps.setTimestamp(6, ts);
-            ps.setString(7, contentType);
+            ps.setInt(6, row.topicId());
+            ps.setTimestamp(7, ts);
+            ps.setString(8, contentType);
             if (payload != null) {
-                ps.setBytes(8, payload);
+                ps.setBytes(9, payload);
             } else {
-                ps.setNull(8, Types.BINARY);
+                ps.setNull(9, Types.BINARY);
             }
             if (row.headersJson() != null) {
-                ps.setString(9, row.headersJson());
-            } else {
-                ps.setNull(9, Types.VARCHAR);
-            }
-            if (row.systemMetaJson() != null) {
-                ps.setString(10, row.systemMetaJson());
+                ps.setString(10, row.headersJson());
             } else {
                 ps.setNull(10, Types.VARCHAR);
             }
-            ps.setLong(11, row.taskId());
-            setNullableLong(ps, 12, row.parentId());
-            setNullableLong(ps, 13, row.rootId());
+            if (row.systemMetaJson() != null) {
+                ps.setString(11, row.systemMetaJson());
+            } else {
+                ps.setNull(11, Types.VARCHAR);
+            }
+            ps.setLong(12, row.taskId());
+            setNullableLong(ps, 13, row.parentId());
+            setNullableLong(ps, 14, row.rootId());
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);

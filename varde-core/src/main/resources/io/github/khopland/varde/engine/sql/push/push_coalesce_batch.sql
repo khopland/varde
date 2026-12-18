@@ -1,7 +1,8 @@
 WITH ctx AS (
     -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
-           (t.ordering = 1) AS is_singular
+           (t.ordering = 1) AS is_singular,
+           t.replaceable
     FROM varde.topic t
     WHERE t.id = ?
 ),
@@ -42,12 +43,12 @@ items AS MATERIALIZED (
 upsert_queue AS (
     INSERT INTO varde.run_queue AS q (
         task_id, created_at, topic_id, lane_shard, identifier,
-        dedup_key, coalescable, state, priority, run_at, expires_at,
+        dedup_key, coalescable, replaceable, state, priority, run_at, expires_at,
         content_type, payload, headers, system_meta, parent_id, root_id
     )
     SELECT
         i.id, i.created_at, ?, i.lane_shard, i.identifier,
-        NULL, true,
+        NULL, true, (SELECT replaceable FROM ctx),
         CASE WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
         i.priority, i.run_at, i.expires_at,
         i.content_type, i.payload, i.headers, i.system_meta, i.parent_id, i.root_id

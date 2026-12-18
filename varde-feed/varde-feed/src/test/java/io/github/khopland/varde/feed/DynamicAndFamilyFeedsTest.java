@@ -14,6 +14,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -246,6 +247,11 @@ final class DynamicAndFamilyFeedsTest {
 
         DispTypedHandler(List<String> seen) {
             this.seen = seen;
+        }
+
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.replaceable(true);
         }
 
         @Override

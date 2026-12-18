@@ -9,6 +9,11 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `REPLACE` pushes need the topic declared with `TopicOptions.builder().replaceable(true)` (Spring:
+  `varde.topics.<name>.replaceable=true`). On a topic this node owns without it, a `REPLACE` push fails with
+  `IllegalArgumentException`. A replaceable topic indexes its waiting tasks by key; other topics skip that index, so
+  plain pushes write one index entry and about 80 bytes of WAL less per task. `cancelPending` works on every topic and
+  scans the topic's waiting tasks on one that isn't replaceable.
 - **Breaking:** topics and feeds are now defined by handler classes instead of `*Ref` constants. Implement
   `TopicHandler<T>`, `KeyTopicHandler`, `BatchTopicHandler<T>`, `PipelineHandler<T>` or `FeedHandler<E>` and pass the
   class wherever a ref went: `varde.push(OrdersHandler.class, id, payload)`, `feeds.of(ReleasesFeed.class)`. Payload
@@ -152,8 +157,9 @@ schema; the release's section says what changed and what to do about it.
   `column "paused_reason" of relation "topic" does not exist` or `column ss.epoch does not exist`. Drain the queue,
   drop Varde's schema and let this version create it again.
 - `varde.topic.id` and `topic_id` columns widened from `smallint` to `int`.
-- New indexes: `run_queue_waiting_ident_idx`, so `REPLACE` pushes and `cancelPending` no longer scan the queue, and
-  `task_outcome_topic_outcome_idx` for the retention purge. `run_queue_shard_ready_idx` now includes the identifier.
+- New columns `topic.replaceable` and `run_queue.replaceable`.
+- New indexes: `run_queue_waiting_ident_idx` on the waiting tasks of replaceable topics, so `REPLACE` pushes and
+  `cancelPending` there no longer scan the queue, and `task_outcome_topic_outcome_idx` for the retention purge. `run_queue_shard_ready_idx` now includes the identifier.
   `node_live_expires_idx` became `node_live_idx (id)`, so heartbeats are HOT updates. `run_queue`, `node` and
   `singular_shard` have their own autovacuum settings. An identifier that is too long for a Postgres index entry (about
   2,700 bytes) can now be refused on `FIFO` topics as it already was on `SINGULAR` ones.

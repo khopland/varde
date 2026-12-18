@@ -56,6 +56,7 @@ class BoundHandlesAndChainingTest {
             .heartbeatInterval(Duration.ofMillis(100))
             .nodeLease(Duration.ofSeconds(5))
             .defaultTopicOptions(o -> o
+                .replaceable(true)
                 .pollInterval(Duration.ofMillis(20))
                 .listeningPollInterval(Duration.ofMillis(50)))
             .build();

@@ -2,7 +2,9 @@ WITH ctx AS (
     -- No row when the topic is gone: the statement then changes nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
            (t.ordering = 1) AS is_singular,
-           (t.cancelled_retention_days > 0) AS record_cancelled
+           (t.cancelled_retention_days > 0) AS record_cancelled,
+           t.id AS topic_id,
+           t.replaceable
     FROM varde.topic t
     WHERE t.id = ?
 ),
@@ -42,11 +44,28 @@ items AS MATERIALIZED (
                 ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[], ?::boolean[], ?::text[])
          WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, suspended, suspend_reason, ord)
 ),
-superseded_lock AS MATERIALIZED (
+-- A replaceable topic's tasks are in run_queue_waiting_ident_idx; on any other topic only one branch runs, and
+-- it scans the topic's waiting tasks.
+waiting AS MATERIALIZED (
     SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.topic_id = ?
       AND q.identifier = ANY (SELECT i.identifier FROM items i)
+      AND q.replaceable
+      AND q.state IN (0, 2)
+      AND (SELECT replaceable FROM ctx)
+    UNION ALL
+    SELECT q.task_id
+    FROM varde.run_queue q
+    WHERE q.topic_id = (SELECT topic_id FROM ctx)
+      AND q.identifier = ANY (SELECT i.identifier FROM items i)
+      AND q.state IN (0, 2)
+      AND NOT (SELECT replaceable FROM ctx)
+),
+superseded_lock AS MATERIALIZED (
+    SELECT q.task_id
+    FROM varde.run_queue q
+    WHERE q.task_id = ANY (ARRAY(SELECT w.task_id FROM waiting w))
       AND q.state IN (0, 2)
     ORDER BY q.task_id ASC
     FOR UPDATE OF q
@@ -71,12 +90,12 @@ ins_superseded AS (
 ins_queue AS (
     INSERT INTO varde.run_queue (
         task_id, created_at, topic_id, lane_shard, identifier,
-        dedup_key, coalescable, state, priority, run_at, expires_at,
+        dedup_key, coalescable, replaceable, state, priority, run_at, expires_at,
         content_type, payload, headers, system_meta, parent_id, root_id, suspend_reason
     )
     SELECT
         i.id, i.created_at, ?, i.lane_shard, i.identifier,
-        NULL, false,
+        NULL, false, (SELECT replaceable FROM ctx),
         CASE WHEN i.suspended THEN 3::smallint WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
         i.priority, i.run_at, i.expires_at,
         i.content_type, i.payload, i.headers, i.system_meta, i.parent_id, i.root_id,

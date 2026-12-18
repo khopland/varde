@@ -55,7 +55,11 @@ class HotStatementPlanTest {
     private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
-    record Hot(String name, String sql, List<String> expectedIndexes, boolean pinned) {
+    /**
+     * @param scansUnlessReplaceable the statement scans {@code run_queue} on a topic that isn't replaceable, by
+     *     design: that branch sits under a one-time filter on the topic's flag and is skipped here
+     */
+    record Hot(String name, String sql, List<String> expectedIndexes, boolean pinned, boolean scansUnlessReplaceable) {
         @Override
         public String toString() {
             return name;
@@ -95,8 +99,8 @@ class HotStatementPlanTest {
             plain("push: batch append", TaskPusher.SQL_PUSH_SIMPLE_BATCH),
             plain("push: dedup batch", TaskPusher.SQL_PUSH_DEDUP_BATCH),
             plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH),
-            plain("push: replace batch", TaskPusher.SQL_PUSH_REPLACE_BATCH, "run_queue_waiting_ident_idx"),
-            plain("cancel pending", Sql.load("admin/cancel_pending"), "run_queue_waiting_ident_idx"),
+            byKey("push: replace batch", TaskPusher.SQL_PUSH_REPLACE_BATCH),
+            byKey("cancel pending", Sql.load("admin/cancel_pending")),
             plain("purge outcomes", Sql.load("housekeeping/purge_short_retention_delete_outcomes"),
                 "task_outcome_topic_outcome_idx")
         );
@@ -104,11 +108,16 @@ class HotStatementPlanTest {
 
     /** A statement the engine runs through {@link HotPlan}, so it is planned with {@link HotPlan#SETTINGS}. */
     private static Hot pinned(String name, String sql, String... expectedIndexes) {
-        return new Hot(name, sql, List.of(expectedIndexes), true);
+        return new Hot(name, sql, List.of(expectedIndexes), true, false);
     }
 
     private static Hot plain(String name, String sql, String... expectedIndexes) {
-        return new Hot(name, sql, List.of(expectedIndexes), false);
+        return new Hot(name, sql, List.of(expectedIndexes), false, false);
+    }
+
+    /** Finds a key's waiting tasks: through the index on a replaceable topic, by a scan on any other. */
+    private static Hot byKey(String name, String sql) {
+        return new Hot(name, sql, List.of("run_queue_waiting_ident_idx"), false, true);
     }
 
     @BeforeAll
@@ -216,7 +225,7 @@ class HotStatementPlanTest {
         List<String> seqScans = new ArrayList<>();
         List<String> bitmapScans = new ArrayList<>();
         TreeSet<String> indexes = new TreeSet<>();
-        walk(plan, seqScans, bitmapScans, indexes);
+        walk(plan, seqScans, bitmapScans, indexes, hot.scansUnlessReplaceable());
 
         assertThat(seqScans)
             .as("%s must not sequentially scan a populated table; plan:%n%s", hot.name(), plan.toPrettyString())
@@ -243,7 +252,12 @@ class HotStatementPlanTest {
         }
     }
 
-    private static void walk(JsonNode node, List<String> seqScans, List<String> bitmapScans, TreeSet<String> indexes) {
+    private static void walk(
+        JsonNode node, List<String> seqScans, List<String> bitmapScans, TreeSet<String> indexes, boolean skipNotReplaceable
+    ) {
+        if (skipNotReplaceable && node.path("One-Time Filter").asString("").startsWith("(NOT ")) {
+            return;
+        }
         String type = node.path("Node Type").asString();
         if (type.equals("Seq Scan")) {
             seqScans.add(node.path("Relation Name").asString());
@@ -255,7 +269,7 @@ class HotStatementPlanTest {
             indexes.add(node.get("Index Name").asString());
         }
         for (JsonNode child : node.path("Plans")) {
-            walk(child, seqScans, bitmapScans, indexes);
+            walk(child, seqScans, bitmapScans, indexes, skipNotReplaceable);
         }
     }
 

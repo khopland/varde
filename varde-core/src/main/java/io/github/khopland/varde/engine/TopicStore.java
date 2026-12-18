@@ -117,6 +117,7 @@ final class TopicStore {
                     ps.setNull(7, Types.BIGINT);
                 }
                 int next = bindRetention(ps, 8, options.retention());
+                ps.setBoolean(next++, options.replaceable());
                 ps.setInt(next, settingsVersion);
                 ps.setInt(next + 1, existing.id());
                 ps.executeUpdate();
@@ -135,6 +136,17 @@ final class TopicStore {
                         ps.setInt(1, existing.id());
                         ps.executeUpdate();
                     }
+                }
+            }
+            if (existing.replaceable() != options.replaceable()) {
+                // Every task carries the flag, so a REPLACE finds the tasks pushed before the topic became
+                // replaceable. A push still in flight while this commits may keep the old value.
+                try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE varde.run_queue SET replaceable = ? WHERE topic_id = ? AND replaceable <> ?")) {
+                    ps.setBoolean(1, options.replaceable());
+                    ps.setInt(2, existing.id());
+                    ps.setBoolean(3, options.replaceable());
+                    ps.executeUpdate();
                 }
             }
             boolean startPaused = options.startPaused() != null ? options.startPaused() : startNewTopicsPaused;
@@ -182,7 +194,7 @@ final class TopicStore {
             names[i] = owned.get(i).name();
         }
         Map<String, TopicRow> byName = new HashMap<>(owned.size() * 2);
-        String sql = Sql.load("topic/find_topic_config_drifts").formatted(RETENTION_COLUMNS);
+        String sql = Sql.load("topic/find_topic_config_drifts").formatted(SETTINGS_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setArray(1, conn.createArrayOf("text", names));
             try (ResultSet rs = ps.executeQuery()) {
@@ -211,7 +223,7 @@ final class TopicStore {
     }
 
     private static @Nullable TopicRow lockTopicRow(Connection conn, String name) throws SQLException {
-        String sql = Sql.load("topic/lock_topic_row").formatted(RETENTION_COLUMNS);
+        String sql = Sql.load("topic/lock_topic_row").formatted(SETTINGS_COLUMNS);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
@@ -229,7 +241,8 @@ final class TopicStore {
                     rs.getInt(7),
                     rs.getObject(8, Long.class),
                     rs.getObject(9, Integer.class),
-                    readRetention(rs, 10)
+                    readRetention(rs, 10),
+                    rs.getBoolean(16)
                 );
             }
         }
@@ -246,7 +259,8 @@ final class TopicStore {
             rs.getInt(6),
             rs.getObject(7, Long.class),
             rs.getObject(8, Integer.class),
-            readRetention(rs, 9)
+            readRetention(rs, 9),
+            rs.getBoolean(15)
         );
     }
 
@@ -258,7 +272,7 @@ final class TopicStore {
         @Nullable Long budgetMs,
         Instant now
     ) throws SQLException {
-        String sql = Sql.load("topic/try_insert_topic").formatted(RETENTION_COLUMNS);
+        String sql = Sql.load("topic/try_insert_topic").formatted(SETTINGS_COLUMNS);
         boolean startPaused = options.startPaused() != null ? options.startPaused() : startNewTopicsPaused;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
@@ -274,6 +288,7 @@ final class TopicStore {
                 ps.setNull(8, Types.BIGINT);
             }
             int next = bindRetention(ps, 9, options.retention());
+            ps.setBoolean(next++, options.replaceable());
             ps.setInt(next, options.settingsVersion());
             ps.setTimestamp(next + 1, Timestamp.from(now));
             if (startPaused) {
@@ -348,6 +363,9 @@ final class TopicStore {
         diffDays(diffs, "expired_retention_days", local.expired(), stored.expired());
         diffDays(diffs, "discarded_retention_days", local.discarded(), stored.discarded());
         diffDays(diffs, "dead_letter_retention_days", local.deadLetters(), stored.deadLetters());
+        if (db.replaceable() != opts.replaceable()) {
+            diffs.add("replaceable (local=" + opts.replaceable() + ", db=" + db.replaceable() + ")");
+        }
         return diffs;
     }
 
@@ -361,6 +379,9 @@ final class TopicStore {
     /** Retention columns of {@code varde.topic}, in the order {@link #bindRetention} and {@link #readRetention} use. */
     static final String RETENTION_COLUMNS = "succeeded_retention_days, filtered_retention_days, cancelled_retention_days, "
         + "expired_retention_days, discarded_retention_days, dead_letter_retention_days";
+
+    /** {@link #RETENTION_COLUMNS} and {@code replaceable}: the stored settings after the retry policy. */
+    static final String SETTINGS_COLUMNS = RETENTION_COLUMNS + ", replaceable";
 
     /** Binds the six retention columns from {@code index}; returns the next free parameter index. */
     static int bindRetention(PreparedStatement ps, int index, Retention r) throws SQLException {
@@ -399,6 +420,7 @@ final class TopicStore {
         int retryMaxAttempts,
         @Nullable Long retryBudgetMs,
         @Nullable Integer settingsVersion,
-        Retention retention
+        Retention retention,
+        boolean replaceable
     ) {}
 }

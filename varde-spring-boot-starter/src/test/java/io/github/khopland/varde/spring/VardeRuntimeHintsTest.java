@@ -70,7 +70,6 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/engine/sql/claim/claim_fifo_body.sql",
             "io/github/khopland/varde/engine/sql/push/push_simple_batch.sql",
             "io/github/khopland/varde/recurring/db/V001__varde_recurring.sql",
-            "io/github/khopland/varde/crypto/db/V001__varde_crypto.sql",
             "io/github/khopland/varde/feed/db/V001__varde_feed.sql",
             "io/github/khopland/varde/flow/db/V001__varde_flow.sql",
             "io/github/khopland/varde/ui/static/index.html");

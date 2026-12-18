@@ -66,13 +66,8 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | `varde.flow.enabled` | `true` | Configure `VardeFlows` |
 | `varde.flow.run-prune-interval` | `1h` | How often expired runs are deleted |
 | `varde.flow.defaults.*`, `varde.flow.workflows.<name>.*` | unset | `concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |
-| `varde.crypto.enabled` | `true` | Configure `VardeCrypto` when keys are set |
-| `varde.crypto.keks.<id>` | unset | Base64 key encryption keys of 32 bytes |
-| `varde.crypto.active-kek-id` | the only KEK | KEK for new subject keys; required with more than one |
-| `varde.crypto.subject-hash-key` | unset | Base64 key of at least 32 bytes that hashes subject ids |
-| `varde.crypto.on-shredded` | `cancel` | `cancel` or `dead-letter` tasks of a shredded subject |
 
-`varde.recurring`, `varde.feed`, `varde.flow` and `varde.crypto` each have a `migrate-schema` that follows
+`varde.recurring`, `varde.feed` and `varde.flow` each have a `migrate-schema` that follows
 `varde.migrate-schema` unless you set it.
 
 ## Schema migration
@@ -95,7 +90,7 @@ Once the tables exist, the engine needs no DDL rights. Set `varde.reindex-interv
 
 `varde.schema=orders_q`, or `Varde.builder(ds).schema("orders_q")`, puts every table in that schema. Engines with different
 schemas have their own tables, locks and notification channels, and never see each other's tasks. The other modules
-follow the engine's schema. Only in plain Java do you pass it to `PostgresKeyStore` yourself.
+follow the engine's schema.
 
 ## Several data sources
 

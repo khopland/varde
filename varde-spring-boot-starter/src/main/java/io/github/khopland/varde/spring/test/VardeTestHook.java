@@ -2,7 +2,7 @@ package io.github.khopland.varde.spring.test;
 
 import java.util.List;
 
-/** Extension point letting add-ons (recurring schedules, flows, feeds, crypto) follow test clock moves and resets. */
+/** Extension point letting add-ons (recurring schedules, flows, feeds) follow test clock moves and resets. */
 interface VardeTestHook {
 
     /** Called after the simulated clock moved forward. */

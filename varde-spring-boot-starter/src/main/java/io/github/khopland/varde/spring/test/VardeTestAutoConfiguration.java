@@ -5,8 +5,6 @@ import java.util.List;
 
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.crypto.PostgresKeyStore;
-import io.github.khopland.varde.crypto.VardeCrypto;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.flow.FlowTester;
 import io.github.khopland.varde.flow.VardeFlows;
@@ -15,7 +13,6 @@ import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.spring.VardeAutoConfiguration;
 import io.github.khopland.varde.spring.VardeConfigurer;
-import io.github.khopland.varde.spring.VardeCryptoAutoConfiguration;
 import io.github.khopland.varde.spring.VardeFeedAutoConfiguration;
 import io.github.khopland.varde.spring.VardeFlowAutoConfiguration;
 import io.github.khopland.varde.spring.VardeRecurringAutoConfiguration;
@@ -37,14 +34,13 @@ import org.springframework.core.env.Environment;
  * Test auto-configuration imported by {@link VardeTest}: a movable {@link VardeTestClock} wired into
  * the auto-configured {@link Varde} (and {@link VardeScheduler}), plus a {@link VardeTester} bean, and a
  * {@link FlowTester} bean when {@code varde-flow} is present. {@link VardeTester#reset()} also resets the companion
- * modules that are present: workflow runs, feed state and published feed events, and {@code varde-crypto}'s keys.
+ * modules that are present: workflow runs, feed state and published feed events.
  */
 @AutoConfiguration(after = {
     VardeAutoConfiguration.class,
     VardeRecurringAutoConfiguration.class,
     VardeFlowAutoConfiguration.class,
-    VardeFeedAutoConfiguration.class,
-    VardeCryptoAutoConfiguration.class
+    VardeFeedAutoConfiguration.class
 })
 @ConditionalOnClass(VardeTester.class)
 @ConditionalOnBean(Varde.class)
@@ -172,22 +168,6 @@ public class VardeTestAutoConfiguration {
                     if (f != null && f.isRunning()) {
                         f.resetForTests();
                     }
-                }
-            };
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass({VardeCrypto.class, PostgresKeyStore.class})
-    static class CryptoTestConfiguration {
-
-        /** Subjects' keys, shredded ones included, so a subject shredded in one test can be used in the next. */
-        @Bean
-        VardeTestHook vardeCryptoTestHook(ObjectProvider<PostgresKeyStore> keyStore) {
-            return new VardeTestHook() {
-                @Override
-                public List<String> tablesToWipe() {
-                    return keyStore.getIfAvailable() != null ? List.of("crypto_key") : List.of();
                 }
             };
         }

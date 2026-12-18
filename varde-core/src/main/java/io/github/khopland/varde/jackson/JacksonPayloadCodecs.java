@@ -13,7 +13,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Jackson 3 byte-native JSON codec supporting generic {@link TypeRef} payloads.
  * Defers {@code byte[]} and {@code Void} to {@link PayloadCodecs#builtIn()} so raw binary
- * envelopes (e.g. {@code varde-crypto}) are never Base64-wrapped inside JSON.
+ * payloads are never Base64-wrapped inside JSON.
  */
 public final class JacksonPayloadCodecs implements PayloadCodecs {
 

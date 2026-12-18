@@ -24,9 +24,9 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** topics and feeds are registered before `Varde.start()`, which then freezes them.
 - **Breaking:** unknown topics in `varde.topics.*` and unmatched `varde.processing.include` / `exclude` patterns now
   fail in `Varde.start()` rather than in `build()`, so with `varde.auto-start=false` they surface when you start.
-- **Breaking:** `varde-crypto` encrypts only topics declared with `EncryptedTopicSpec<T>`, `EncryptedTopicHandler<T>` or
-  `EncryptedBatchTopicHandler<T>`. Those are `TopicSpec<byte[]>` to the rest of Varde, so pushing plaintext to one does
-  not compile.
+- **Breaking:** removed the `varde-crypto` module (`VardeCrypto`, `PostgresKeyStore`, `EncryptedTopicHandler`,
+  `EncryptedBatchTopicHandler`, `VardeCryptoAutoConfiguration`, `VardeTopicHandlerRegistrar` and `varde.crypto.*`).
+  Keep personal data out of task payloads by passing domain IDs, or supply your own encrypting `PayloadCodecs`.
 - **Breaking:** the `io.github.khopland.varde.steps` package is gone, with its old `Pipeline` builder, `TaskKey`,
   `BatchKey`, `Steps` and modes. Use `PipelineHandler<T>` with `Pipeline.Builder<T>` or `Pipeline.forTopic(...)` (see
   Added).
@@ -161,8 +161,6 @@ schema; the release's section says what changed and what to do about it.
 - `varde-spring-boot-starter`: the jar includes configuration metadata, so editors complete and describe the `varde.*`
   properties.
 - Every library jar declares an `Automatic-Module-Name`.
-- `varde-crypto`: `decryptingTaskHandler` hands a plain `TaskHandler` a decrypted `Task` view, and
-  `sealingCodecs(subjectId, context)` encrypts other values you store under a subject's key.
 - `varde-ui`: suspended tasks. Topics and the overview count them, tasks can be filtered on them, and tasks can be
   suspended and resumed one at a time (`POST /api/tasks/{id}/suspend`, `/resume`) or in bulk
   (`POST /api/topics/{topic}/tasks/suspend`, `/resume`). `/api/topics` rows have a `suspended` count.
@@ -171,9 +169,8 @@ schema; the release's section says what changed and what to do about it.
   `vardeFlow` health indicator is `DOWN` while runs are `STUCK` or `COMPENSATION_FAILED`.
 - `varde-junit`: `TestTask.encoded(...)` round-trips a test payload through a `PayloadCodec` or `PayloadCodecs` so
   serialization issues surface in unit tests without a database.
-- `varde-spring-boot-starter`: `@VardeTest` provides a `FlowTester` bean, and its reset also deletes workflow runs, feed
-  state and `PostgresKeyStore` keys. `VardeTester.addAfterResetHook` and `wipeTables`, and `VardeFeeds.resetForTests`,
-  support this.
+- `varde-spring-boot-starter`: `@VardeTest` provides a `FlowTester` bean, and its reset also deletes workflow runs and
+  feed state. `VardeTester.addAfterResetHook` and `wipeTables`, and `VardeFeeds.resetForTests`, support this.
 
 ### Schema
 
@@ -268,18 +265,10 @@ schema; the release's section says what changed and what to do about it.
 - `varde-spring-boot-starter`: a push joins the `@Transactional` transaction when Varde and the transaction manager see
   the same database through different `DataSource` wrappers, such as `LazyConnectionDataSourceProxy`. A push made while
   Varde's after-commit work runs gets a transaction of its own instead of using the one that just committed.
-- `varde-spring-boot-starter`: `varde.enabled=false` also turns off the feed, crypto and heartbeat pool
+- `varde-spring-boot-starter`: `varde.enabled=false` also turns off the feed and heartbeat pool
   auto-configurations.
 - `varde-micrometer`: cancelled tasks are counted, as `outcome=cancelled`, and the push observation covers the insert
   and its transaction, so a rollback marks it as failed.
-- `varde-crypto`: a subject shredded while its first task was being encrypted could keep a working key although `shred`
-  reported success, and `rotate` could fail with a duplicate key. Creating a subject's first key is now serialized with
-  both.
-- `varde-crypto`: encrypting a task wraps a data key with the KEK only when the subject has no key yet, instead of on
-  every push, and reads the key once instead of twice. Wrapping on every push used up the KEK's limit of 2^32 random
-  IVs. Plaintext and data keys are wiped from memory after use.
-- **Breaking:** `varde-crypto`: a task that an encrypted batch handler returns no decision for is retried, as
-  documented. It used to be completed as a success.
 - `varde-resilience`: a half-open `CircuitBreaker` no longer stops claiming for good when its probe ends without an
   outcome, for example because the payload could not be decoded or the task was released. An `Error` from a handler
   now counts as a failure.

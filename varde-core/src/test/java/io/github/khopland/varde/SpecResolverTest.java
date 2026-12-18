@@ -124,7 +124,7 @@ class SpecResolverTest {
         assertThat(SpecResolver.topicName(BillingWorker.class)).isEqualTo("shared.billing");
     }
 
-    /** An application's own reusable base, as varde-crypto's EncryptedTopicHandler is. */
+    /** An application's own reusable base interface. */
     interface AuditedHandler<T> extends TopicHandler<T> {}
 
     static final class RefundHandler implements AuditedHandler<OrderPlaced> {

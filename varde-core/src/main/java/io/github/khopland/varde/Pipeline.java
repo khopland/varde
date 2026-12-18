@@ -3,6 +3,7 @@ package io.github.khopland.varde;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -14,6 +15,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,8 +38,11 @@ import org.jspecify.annotations.Nullable;
  *       (batch-wide) and {@link Context#register(Task, Class, Object)} (per-task), and read both
  *       dynamic values and registered {@link BatchContext}s via {@link Context#require} and
  *       {@link Context#probe}.</li>
- *   <li>An exception in a per-task step ({@link Builder#withEach}, {@link Builder#parallel},
+ *   <li>An exception in a per-task step ({@link Builder#withEach}, {@link Builder#withEachConcurrent},
  *       {@link Builder#sendAtEnd}) retries that task only. An exception in a batch step
+ *       ({@link Builder#with}, {@link Builder#prefetch}) retries every active task. Inside
+ *       {@link Builder#parallel}, each branch follows the same rules independently and results are
+ *       merged with {@link Decision#merge} at the join.</li>
  *       ({@link Builder#with}, {@link Builder#prefetch}) retries every task still active. The topic's
  *       {@link RetryPolicy} classifies both, as for any other handler.</li>
  *   <li>A task whose cancellation was requested leaves before its next step.</li>
@@ -682,14 +687,6 @@ public final class Pipeline<T> implements BatchHandler<T> {
         return t;
     }
 
-    private static Exception unwrap(ExecutionException e) {
-        return switch (e.getCause()) {
-            case Error error -> throw error;
-            case Exception cause -> cause;
-            case null, default -> e;
-        };
-    }
-
     private static String requireStepName(String name) {
         Objects.requireNonNull(name, "name");
         if (name.isBlank()) {
@@ -703,18 +700,6 @@ public final class Pipeline<T> implements BatchHandler<T> {
             throw new IllegalArgumentException("maxConcurrency must be >= 1, got " + maxConcurrency);
         }
         return maxConcurrency;
-    }
-
-    /** Runs {@code body} with {@code task} as the current {@link TopicScope} and its task scope open. */
-    private static <R> R inTaskScope(Task<?> task, ScopedValue.CallableOp<R, Exception> body) throws Exception {
-        try (VardeObserver.Scope taskScope = task.openScope()) {
-            try {
-                return TopicScope.call(task, body);
-            } catch (Throwable t) {
-                taskScope.onError(t);
-                throw t;
-            }
-        }
     }
 
     /** Runs {@code body} with {@code task} as the current {@link TopicScope} and its task + step scopes open. */
@@ -737,10 +722,17 @@ public final class Pipeline<T> implements BatchHandler<T> {
         private final List<Node<T>> nodes = new ArrayList<>();
         private final Set<Class<?>> requiredContexts = new LinkedHashSet<>();
         private final List<BatchContextRegistration<?>> localContexts = new ArrayList<>();
+        private final int[] stepCounter;
         private int defaultStepConcurrency = DEFAULT_STEP_CONCURRENCY;
         private boolean hasBatchCommit;
 
-        private Builder() {}
+        private Builder() {
+            this(new int[]{0});
+        }
+
+        private Builder(int[] stepCounter) {
+            this.stepCounter = stepCounter;
+        }
 
         /**
          * Sets the default per-batch concurrency cap for {@link #withEachConcurrent} and
@@ -753,11 +745,12 @@ public final class Pipeline<T> implements BatchHandler<T> {
         }
 
         private String defaultStepName() {
-            return "step-" + (stepNames.size() + 1);
+            return "step-" + (stepCounter[0] + 1);
         }
 
         private Builder<T> add(String name, Node<T> node) {
             stepNames.add(requireStepName(name));
+            stepCounter[0]++;
             nodes.add(node);
             return this;
         }
@@ -925,70 +918,74 @@ public final class Pipeline<T> implements BatchHandler<T> {
             }));
         }
 
-        /** Runs two per-task steps concurrently on virtual threads (default name {@code step-<n>}). */
-        public Builder<T> parallel(TaskStep<T> first, TaskStep<T> second) {
-            return parallel(defaultStepName(), first, second);
-        }
-
         /**
-         * Runs two per-task steps concurrently on virtual threads for each active task, merging
-         * their decisions via {@link Decision#merge}. If one fails the other is interrupted and
-         * the task retries; the step always waits for both calls to end.
+         * Runs two or more parallel branches concurrently on virtual threads over the active batch.
+         *
+         * <p>Each branch declares its own sequential chain of steps (including batch steps such as
+         * {@link Branch#prefetch} and {@link Branch#with}, per-task steps, or nested
+         * {@link Branch#parallel}). A failure or non-success decision in one branch does not abort
+         * sibling branches. After all branches complete, per-task decisions merge via
+         * {@link Decision#merge} and the step that produced the winning decision is recorded for
+         * observability; tasks that succeeded in every branch continue to the next step.
+         *
+         * <p>{@link Context}, {@link BatchSender}, and {@link Task} hooks/pushes are thread-safe;
+         * any custom {@link BatchContext} called from parallel branches must also be thread-safe.
          */
-        public Builder<T> parallel(String name, TaskStep<T> first, TaskStep<T> second) {
+        @SafeVarargs
+        public final Builder<T> parallel(
+            Consumer<Branch<T>> first,
+            Consumer<Branch<T>> second,
+            Consumer<Branch<T>>... additional
+        ) {
             Objects.requireNonNull(first, "first");
             Objects.requireNonNull(second, "second");
-            return parallel(name, List.of(first, second));
-        }
-
-        /** Runs two or more per-task steps concurrently on virtual threads (default name {@code step-<n>}). */
-        public Builder<T> parallel(List<TaskStep<T>> steps) {
-            return parallel(defaultStepName(), steps);
+            Objects.requireNonNull(additional, "additional");
+            List<Consumer<Branch<T>>> branches = new ArrayList<>(2 + additional.length);
+            branches.add(first);
+            branches.add(second);
+            for (Consumer<Branch<T>> branch : additional) {
+                branches.add(branch);
+            }
+            return parallel(branches);
         }
 
         /**
-         * Runs two or more per-task steps concurrently on virtual threads for each active task,
-         * merging their decisions via {@link Decision#merge}.
+         * Runs two or more parallel branches concurrently on virtual threads over the active batch;
+         * see {@link #parallel(Consumer, Consumer, Consumer[])}.
          */
-        public Builder<T> parallel(String name, List<TaskStep<T>> steps) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(steps, "steps");
-            if (steps.size() < 2) {
-                throw new IllegalArgumentException("parallel requires at least 2 steps");
+        public Builder<T> parallel(List<Consumer<Branch<T>>> branches) {
+            Objects.requireNonNull(branches, "branches");
+            if (branches.size() < 2) {
+                throw new IllegalArgumentException("parallel requires at least 2 branches");
             }
-            List<TaskStep<T>> copy = List.copyOf(steps);
-            return add(stepName, run -> run.each(stepName, (slot, task) -> {
-                List<Decision> results = new ArrayList<>(copy.size());
-                Context ctx = run.context();
-                try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
-                    List<Future<Decision>> futures = new ArrayList<>(copy.size());
-                    for (TaskStep<T> step : copy) {
-                        futures.add(calls.submit(() -> inTaskScope(task, () -> step.run(task, ctx))));
-                    }
-                    try {
-                        for (Future<Decision> future : futures) {
-                            Decision decision = future.get();
-                            if (decision == null) {
-                                calls.shutdownNow();
-                                throw new VardeException(
-                                    "Pipeline step '" + stepName + "' returned null for task " + task.id());
-                            }
-                            results.add(decision);
-                        }
-                    } catch (ExecutionException e) {
-                        calls.shutdownNow();
-                        throw unwrap(e);
-                    } catch (InterruptedException e) {
-                        calls.shutdownNow();
-                        throw e;
-                    }
+            int[] branchCounter = {stepCounter[0]};
+            List<Branch<T>> built = new ArrayList<>(branches.size());
+            for (Consumer<Branch<T>> consumer : branches) {
+                Objects.requireNonNull(consumer, "branch");
+                Branch<T> branch = new Branch<>(branchCounter);
+                try {
+                    consumer.accept(branch);
+                } finally {
+                    branch.close();
                 }
-                Decision merged = results.getFirst();
-                for (int i = 1; i < results.size(); i++) {
-                    merged = Decision.merge(merged, results.get(i));
+                if (branch.steps.nodes.isEmpty()) {
+                    throw new IllegalArgumentException("Parallel branch must declare at least one step");
                 }
-                run.applyDecision(slot, stepName, merged);
-            }));
+                built.add(branch);
+            }
+            List<List<Node<T>>> branchNodes = new ArrayList<>(built.size());
+            for (Branch<T> branch : built) {
+                stepNames.addAll(branch.steps.stepNames);
+                requiredContexts.addAll(branch.steps.requiredContexts);
+                if (branch.steps.hasBatchCommit) {
+                    hasBatchCommit = true;
+                }
+                branchNodes.add(List.copyOf(branch.steps.nodes));
+            }
+            stepCounter[0] = branchCounter[0];
+            List<List<Node<T>>> immutableBranches = List.copyOf(branchNodes);
+            nodes.add(run -> run.parallel(immutableBranches));
+            return this;
         }
 
         /**
@@ -1264,6 +1261,318 @@ public final class Pipeline<T> implements BatchHandler<T> {
     }
 
     /**
+     * Fluent builder for a single branch inside {@link Builder#parallel(Consumer, Consumer, Consumer[])}.
+     *
+     * <p>A branch declares its own sequential chain of steps and cannot be mutated after the enclosing
+     * {@code parallel(...)} call returns.
+     */
+    public static final class Branch<T> {
+        private final Builder<T> steps;
+        private boolean closed;
+
+        private Branch(int[] stepCounter) {
+            this.steps = new Builder<>(stepCounter);
+        }
+
+        private void close() {
+            closed = true;
+        }
+
+        private void ensureOpen() {
+            if (closed) {
+                throw new IllegalStateException("Parallel branch is already closed");
+            }
+        }
+
+        /** Adds an unnamed per-task step; see {@link Builder#withEach(TaskStep)}. */
+        public Branch<T> withEach(TaskStep<T> step) {
+            ensureOpen();
+            steps.withEach(step);
+            return this;
+        }
+
+        /** Adds a named per-task step; see {@link Builder#withEach(String, TaskStep)}. */
+        public Branch<T> withEach(String name, TaskStep<T> step) {
+            ensureOpen();
+            steps.withEach(name, step);
+            return this;
+        }
+
+        /** Adds an unnamed void per-task step; see {@link Builder#doEach(TaskAction)}. */
+        public Branch<T> doEach(TaskAction<T> action) {
+            ensureOpen();
+            steps.doEach(action);
+            return this;
+        }
+
+        /** Adds a named void per-task step; see {@link Builder#doEach(String, TaskAction)}. */
+        public Branch<T> doEach(String name, TaskAction<T> action) {
+            ensureOpen();
+            steps.doEach(name, action);
+            return this;
+        }
+
+        /** Adds an unnamed concurrent per-task step; see {@link Builder#withEachConcurrent(TaskStep)}. */
+        public Branch<T> withEachConcurrent(TaskStep<T> step) {
+            ensureOpen();
+            steps.withEachConcurrent(step);
+            return this;
+        }
+
+        /** Adds a named concurrent per-task step; see {@link Builder#withEachConcurrent(String, TaskStep)}. */
+        public Branch<T> withEachConcurrent(String name, TaskStep<T> step) {
+            ensureOpen();
+            steps.withEachConcurrent(name, step);
+            return this;
+        }
+
+        /** Adds an unnamed concurrent per-task step with an explicit cap; see {@link Builder#withEachConcurrent(int, TaskStep)}. */
+        public Branch<T> withEachConcurrent(int maxConcurrency, TaskStep<T> step) {
+            ensureOpen();
+            steps.withEachConcurrent(maxConcurrency, step);
+            return this;
+        }
+
+        /** Adds a named concurrent per-task step with an explicit cap; see {@link Builder#withEachConcurrent(String, int, TaskStep)}. */
+        public Branch<T> withEachConcurrent(String name, int maxConcurrency, TaskStep<T> step) {
+            ensureOpen();
+            steps.withEachConcurrent(name, maxConcurrency, step);
+            return this;
+        }
+
+        /** Adds an unnamed concurrent void per-task step; see {@link Builder#doEachConcurrent(TaskAction)}. */
+        public Branch<T> doEachConcurrent(TaskAction<T> action) {
+            ensureOpen();
+            steps.doEachConcurrent(action);
+            return this;
+        }
+
+        /** Adds a named concurrent void per-task step; see {@link Builder#doEachConcurrent(String, TaskAction)}. */
+        public Branch<T> doEachConcurrent(String name, TaskAction<T> action) {
+            ensureOpen();
+            steps.doEachConcurrent(name, action);
+            return this;
+        }
+
+        /** Adds an unnamed concurrent void per-task step with an explicit cap; see {@link Builder#doEachConcurrent(int, TaskAction)}. */
+        public Branch<T> doEachConcurrent(int maxConcurrency, TaskAction<T> action) {
+            ensureOpen();
+            steps.doEachConcurrent(maxConcurrency, action);
+            return this;
+        }
+
+        /** Adds a named concurrent void per-task step with an explicit cap; see {@link Builder#doEachConcurrent(String, int, TaskAction)}. */
+        public Branch<T> doEachConcurrent(String name, int maxConcurrency, TaskAction<T> action) {
+            ensureOpen();
+            steps.doEachConcurrent(name, maxConcurrency, action);
+            return this;
+        }
+
+        /** Adds an unnamed batch-wide decision step; see {@link Builder#with(BatchStep)}. */
+        public Branch<T> with(BatchStep<T> step) {
+            ensureOpen();
+            steps.with(step);
+            return this;
+        }
+
+        /** Adds a named batch-wide decision step; see {@link Builder#with(String, BatchStep)}. */
+        public Branch<T> with(String name, BatchStep<T> step) {
+            ensureOpen();
+            steps.with(name, step);
+            return this;
+        }
+
+        /** Adds an unnamed batch-wide prefetch step; see {@link Builder#prefetch(BatchAction)}. */
+        public Branch<T> prefetch(BatchAction<T> action) {
+            ensureOpen();
+            steps.prefetch(action);
+            return this;
+        }
+
+        /** Adds a named batch-wide prefetch step; see {@link Builder#prefetch(String, BatchAction)}. */
+        public Branch<T> prefetch(String name, BatchAction<T> action) {
+            ensureOpen();
+            steps.prefetch(name, action);
+            return this;
+        }
+
+        /** Runs nested parallel branches concurrently; see {@link Builder#parallel(Consumer, Consumer, Consumer[])}. */
+        @SafeVarargs
+        public final Branch<T> parallel(
+            Consumer<Branch<T>> first,
+            Consumer<Branch<T>> second,
+            Consumer<Branch<T>>... additional
+        ) {
+            ensureOpen();
+            Objects.requireNonNull(first, "first");
+            Objects.requireNonNull(second, "second");
+            Objects.requireNonNull(additional, "additional");
+            List<Consumer<Branch<T>>> branches = new ArrayList<>(2 + additional.length);
+            branches.add(first);
+            branches.add(second);
+            for (Consumer<Branch<T>> branch : additional) {
+                branches.add(branch);
+            }
+            steps.parallel(branches);
+            return this;
+        }
+
+        /** Runs nested parallel branches concurrently; see {@link Builder#parallel(List)}. */
+        public Branch<T> parallel(List<Consumer<Branch<T>>> branches) {
+            ensureOpen();
+            steps.parallel(branches);
+            return this;
+        }
+
+        /** Stages a message on {@code sender} for each active task; see {@link Builder#sendAtEnd(Class, MessageFactory)}. */
+        public <M> Branch<T> sendAtEnd(Class<? extends BatchSender<M>> sender, MessageFactory<T, M> message) {
+            ensureOpen();
+            steps.sendAtEnd(sender, message);
+            return this;
+        }
+
+        /** Named variant of {@link #sendAtEnd(Class, MessageFactory)}; see {@link Builder#sendAtEnd(String, Class, MessageFactory)}. */
+        public <M> Branch<T> sendAtEnd(String name, Class<? extends BatchSender<M>> sender, MessageFactory<T, M> message) {
+            ensureOpen();
+            steps.sendAtEnd(name, sender, message);
+            return this;
+        }
+
+        /** Deduplicates active tasks by identifier; see {@link Builder#deduplicate()}. */
+        public Branch<T> deduplicate() {
+            ensureOpen();
+            steps.deduplicate();
+            return this;
+        }
+
+        /** Named variant of {@link #deduplicate()}; see {@link Builder#deduplicate(String)}. */
+        public Branch<T> deduplicate(String name) {
+            ensureOpen();
+            steps.deduplicate(name);
+            return this;
+        }
+
+        /** Deduplicates active tasks by a derived key; see {@link Builder#deduplicateBy(KeyExtractor)}. */
+        public Branch<T> deduplicateBy(KeyExtractor<T> key) {
+            ensureOpen();
+            steps.deduplicateBy(key);
+            return this;
+        }
+
+        /** Named variant of {@link #deduplicateBy(KeyExtractor)}; see {@link Builder#deduplicateBy(String, KeyExtractor)}. */
+        public Branch<T> deduplicateBy(String name, KeyExtractor<T> key) {
+            ensureOpen();
+            steps.deduplicateBy(name, key);
+            return this;
+        }
+
+        /** Filters out active tasks matching {@code predicate}; see {@link Builder#skipIf(TaskPredicate)}. */
+        public Branch<T> skipIf(TaskPredicate<T> predicate) {
+            ensureOpen();
+            steps.skipIf(predicate);
+            return this;
+        }
+
+        /** Named variant of {@link #skipIf(TaskPredicate)}; see {@link Builder#skipIf(String, TaskPredicate)}. */
+        public Branch<T> skipIf(String name, TaskPredicate<T> predicate) {
+            ensureOpen();
+            steps.skipIf(name, predicate);
+            return this;
+        }
+
+        /** Filters out active tasks matching {@code predicate} with {@code reason}; see {@link Builder#skipIf(String, String, TaskPredicate)}. */
+        public Branch<T> skipIf(String name, String reason, TaskPredicate<T> predicate) {
+            ensureOpen();
+            steps.skipIf(name, reason, predicate);
+            return this;
+        }
+
+        /** Stages a key-only downstream push; see {@link Builder#sameKey(Class)}. */
+        public Branch<T> sameKey(Class<? extends KeyTopicSpec> topic) {
+            ensureOpen();
+            steps.sameKey(topic);
+            return this;
+        }
+
+        /** Named variant of {@link #sameKey(Class)}; see {@link Builder#sameKey(String, Class)}. */
+        public Branch<T> sameKey(String name, Class<? extends KeyTopicSpec> topic) {
+            ensureOpen();
+            steps.sameKey(name, topic);
+            return this;
+        }
+
+        /** Stages a downstream push reusing each task's identifier; see {@link Builder#sameKey(Class, PayloadFactory)}. */
+        public <C> Branch<T> sameKey(Class<? extends TopicSpec<C>> topic, PayloadFactory<T, C> payload) {
+            ensureOpen();
+            steps.sameKey(topic, payload);
+            return this;
+        }
+
+        /** Named variant of {@link #sameKey(Class, PayloadFactory)}; see {@link Builder#sameKey(String, Class, PayloadFactory)}. */
+        public <C> Branch<T> sameKey(String name, Class<? extends TopicSpec<C>> topic, PayloadFactory<T, C> payload) {
+            ensureOpen();
+            steps.sameKey(name, topic, payload);
+            return this;
+        }
+
+        /** Stages a custom downstream draft; see {@link Builder#push(DraftFactory)}. */
+        public <C> Branch<T> push(DraftFactory<T, C> draft) {
+            ensureOpen();
+            steps.push(draft);
+            return this;
+        }
+
+        /** Named variant of {@link #push(DraftFactory)}; see {@link Builder#push(String, DraftFactory)}. */
+        public <C> Branch<T> push(String name, DraftFactory<T, C> draft) {
+            ensureOpen();
+            steps.push(name, draft);
+            return this;
+        }
+
+        /** Registers a per-task commit hook; see {@link Builder#onCommit(CommitStep)}. */
+        public Branch<T> onCommit(CommitStep<T> step) {
+            ensureOpen();
+            steps.onCommit(step);
+            return this;
+        }
+
+        /** Named variant of {@link #onCommit(CommitStep)}; see {@link Builder#onCommit(String, CommitStep)}. */
+        public Branch<T> onCommit(String name, CommitStep<T> step) {
+            ensureOpen();
+            steps.onCommit(name, step);
+            return this;
+        }
+
+        /** Registers a batch-level commit step; see {@link Builder#onCommitBatch(BatchCommitStep)}. */
+        public Branch<T> onCommitBatch(BatchCommitStep<T> step) {
+            ensureOpen();
+            steps.onCommitBatch(step);
+            return this;
+        }
+
+        /** Named variant of {@link #onCommitBatch(BatchCommitStep)}; see {@link Builder#onCommitBatch(String, BatchCommitStep)}. */
+        public Branch<T> onCommitBatch(String name, BatchCommitStep<T> step) {
+            ensureOpen();
+            steps.onCommitBatch(name, step);
+            return this;
+        }
+
+        /** Declares a required {@link BatchContext} type checked at {@link Varde#start()}; see {@link Builder#requireContext(Class)}. */
+        public Branch<T> requireContext(Class<?> type) {
+            ensureOpen();
+            steps.requireContext(type);
+            return this;
+        }
+
+        /** Applies a reusable branch fragment. */
+        public Branch<T> apply(Consumer<Branch<T>> configurer) {
+            ensureOpen();
+            Objects.requireNonNull(configurer, "configurer").accept(this);
+            return this;
+        }
+    }
+
+    /**
      * Fluent builder returned by {@link Pipeline#forTopic(Class)} that configures {@link TopicOptions}
      * and pipeline steps in one place, returning a {@link PipelineHandler}.
      */
@@ -1389,27 +1698,29 @@ public final class Pipeline<T> implements BatchHandler<T> {
             return this;
         }
 
-        /** Runs two per-task steps concurrently; see {@link Builder#parallel(TaskStep, TaskStep)}. */
-        public TopicBuilder<T> parallel(TaskStep<T> first, TaskStep<T> second) {
-            steps.parallel(first, second);
+        /** Runs two or more parallel branches concurrently; see {@link Builder#parallel(Consumer, Consumer, Consumer[])}. */
+        @SafeVarargs
+        public final TopicBuilder<T> parallel(
+            Consumer<Branch<T>> first,
+            Consumer<Branch<T>> second,
+            Consumer<Branch<T>>... additional
+        ) {
+            Objects.requireNonNull(first, "first");
+            Objects.requireNonNull(second, "second");
+            Objects.requireNonNull(additional, "additional");
+            List<Consumer<Branch<T>>> branches = new ArrayList<>(2 + additional.length);
+            branches.add(first);
+            branches.add(second);
+            for (Consumer<Branch<T>> branch : additional) {
+                branches.add(branch);
+            }
+            steps.parallel(branches);
             return this;
         }
 
-        /** Runs two per-task steps concurrently under {@code name}; see {@link Builder#parallel(String, TaskStep, TaskStep)}. */
-        public TopicBuilder<T> parallel(String name, TaskStep<T> first, TaskStep<T> second) {
-            steps.parallel(name, first, second);
-            return this;
-        }
-
-        /** Runs two or more per-task steps concurrently; see {@link Builder#parallel(List)}. */
-        public TopicBuilder<T> parallel(List<TaskStep<T>> parallelSteps) {
-            steps.parallel(parallelSteps);
-            return this;
-        }
-
-        /** Runs two or more per-task steps concurrently under {@code name}; see {@link Builder#parallel(String, List)}. */
-        public TopicBuilder<T> parallel(String name, List<TaskStep<T>> parallelSteps) {
-            steps.parallel(name, parallelSteps);
+        /** Runs two or more parallel branches concurrently; see {@link Builder#parallel(List)}. */
+        public TopicBuilder<T> parallel(List<Consumer<Branch<T>>> branches) {
+            steps.parallel(branches);
             return this;
         }
 
@@ -1620,7 +1931,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
     }
 
     private static final class BatchCommitCoordinator implements BatchContext {
-        private final List<StagedBatchCommit<?>> staged = new ArrayList<>();
+        private final List<StagedBatchCommit<?>> staged = new CopyOnWriteArrayList<>();
 
         <T> void stage(BatchCommitStep<T> step, Map<Long, Task<T>> eligible, Context context) {
             staged.add(new StagedBatchCommit<>(step, eligible, context));
@@ -1678,14 +1989,28 @@ public final class Pipeline<T> implements BatchHandler<T> {
         private final List<Task<T>> tasks;
         private final Context context;
         private final int defaultStepConcurrency;
+        private final boolean forked;
         private final @Nullable Decision[] decisions;
+        private final @Nullable String[] decisionSteps;
         private final Decision.@Nullable Success[] lastSuccess;
 
         private Run(List<Task<T>> batch, int defaultStepConcurrency) {
             this.tasks = List.copyOf(batch);
             this.context = new Context(this.tasks);
             this.defaultStepConcurrency = defaultStepConcurrency;
+            this.forked = false;
             this.decisions = new Decision[tasks.size()];
+            this.decisionSteps = new String[tasks.size()];
+            this.lastSuccess = new Decision.Success[tasks.size()];
+        }
+
+        private Run(Run<T> parent) {
+            this.tasks = parent.tasks;
+            this.context = parent.context;
+            this.defaultStepConcurrency = parent.defaultStepConcurrency;
+            this.forked = true;
+            this.decisions = Arrays.copyOf(parent.decisions, parent.decisions.length);
+            this.decisionSteps = new String[tasks.size()];
             this.lastSuccess = new Decision.Success[tasks.size()];
         }
 
@@ -1706,8 +2031,107 @@ public final class Pipeline<T> implements BatchHandler<T> {
                     lastSuccess[slot] = s;
                 }
             } else {
-                decisions[slot] = decision;
-                tasks.get(slot).recordOutcomeStep(stepName);
+                recordDecision(slot, stepName, decision);
+            }
+        }
+
+        private void recordDecision(int slot, @Nullable String stepName, Decision decision) {
+            decisions[slot] = decision;
+            if (stepName != null) {
+                decisionSteps[slot] = stepName;
+                if (!forked) {
+                    tasks.get(slot).recordOutcomeStep(stepName);
+                }
+            }
+        }
+
+        /** Runs {@code branches} concurrently on virtual threads and merges their decisions via {@link Decision#merge}. */
+        void parallel(List<List<Node<T>>> branches) {
+            boolean[] activeMask = new boolean[decisions.length];
+            boolean anyActive = false;
+            for (int slot = 0; slot < decisions.length; slot++) {
+                if (active(slot)) {
+                    activeMask[slot] = true;
+                    anyActive = true;
+                }
+            }
+            if (!anyActive) {
+                return;
+            }
+            List<Run<T>> branchRuns = new ArrayList<>(branches.size());
+            for (int i = 0; i < branches.size(); i++) {
+                branchRuns.add(new Run<>(this));
+            }
+            InterruptedException interrupted = null;
+            Throwable unexpected = null;
+            try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+                List<Future<?>> futures = new ArrayList<>(branches.size());
+                for (int i = 0; i < branches.size(); i++) {
+                    Run<T> branchRun = branchRuns.get(i);
+                    List<Node<T>> branchNodes = branches.get(i);
+                    futures.add(exec.submit(() -> {
+                        for (Node<T> node : branchNodes) {
+                            node.run(branchRun);
+                        }
+                    }));
+                }
+                for (Future<?> future : futures) {
+                    try {
+                        future.get();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        exec.shutdownNow();
+                        interrupted = e;
+                        break;
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        if (cause instanceof Error error) {
+                            exec.shutdownNow();
+                            throw error;
+                        }
+                        if (unexpected == null) {
+                            unexpected = cause != null ? cause : e;
+                        }
+                    }
+                }
+            }
+            for (int slot = 0; slot < decisions.length; slot++) {
+                if (!activeMask[slot]) {
+                    continue;
+                }
+                Decision merged = null;
+                @Nullable String mergedStep = null;
+                Decision.@Nullable Success detail = null;
+                for (Run<T> branchRun : branchRuns) {
+                    Decision d = branchRun.decisions[slot];
+                    if (d == null) {
+                        Decision.Success s = branchRun.lastSuccess[slot];
+                        if (detail == null && s != null) {
+                            detail = s;
+                        }
+                        continue;
+                    }
+                    String s = branchRun.decisionSteps[slot];
+                    if (merged == null) {
+                        merged = d;
+                        mergedStep = s;
+                    } else {
+                        Decision next = Decision.merge(merged, d);
+                        if (!next.equals(merged)) {
+                            merged = next;
+                            mergedStep = s;
+                        }
+                    }
+                }
+                if (merged != null) {
+                    recordDecision(slot, mergedStep, merged);
+                } else if (interrupted != null) {
+                    recordDecision(slot, null, Decision.retry(interrupted));
+                } else if (unexpected != null) {
+                    recordDecision(slot, null, Decision.retry(normalizeFailure(unexpected)));
+                } else if (detail != null) {
+                    lastSuccess[slot] = detail;
+                }
             }
         }
 
@@ -1840,8 +2264,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
         }
 
         private void fail(int slot, String stepName, Throwable t) {
-            decisions[slot] = Decision.retry(normalizeFailure(t));
-            tasks.get(slot).recordOutcomeStep(stepName);
+            recordDecision(slot, stepName, Decision.retry(normalizeFailure(t)));
         }
 
         private Map<Long, Decision> result() {

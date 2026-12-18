@@ -82,7 +82,7 @@ public class OrdersHandler implements PipelineHandler<Order> {
 | `prefetch([name,] (tasks, ctx) -> ...)` | Runs once for all active tasks without changing decisions, typically to register batch data on `ctx` |
 | `deduplicate([name])` / `deduplicateBy([name,] (task, ctx) -> key)` | Keeps the latest active task (highest `task.id()`) for each non-null key and marks older duplicates in the batch filtered |
 | `skipIf([name, [reason,]] (task, ctx) -> skip)` | Marks active tasks where the predicate returns `true` as `Decision.filtered(reason)`; tasks returning `false` continue |
-| `parallel([name,] first, second)` / `parallel([name,] list)` | Runs two or more per-task steps concurrently on virtual threads and merges their decisions with `Decision.merge` |
+| `parallel(branch -> ..., branch -> ...)` | Runs two or more branches concurrently on virtual threads over the active batch. Each branch has its own sequential steps; per-task decisions merge with `Decision.merge` at the join |
 | `onCommit([name,] (conn, task, ctx) -> ...)` | Registers a `Task.onCommit` hook for each active task, executed on Varde's completion transaction when the task succeeds |
 | `onCommitBatch([name,] (conn, tasks, ctx) -> ...)` | Runs once on Varde's completion transaction with every active task committing as `Decision.success()` (falls back to single-task lists if a batch commit fails) |
 | `sameKey([name,] Topic.class [, (task, ctx) -> payload])` | Stages a downstream push reusing each active task's identifier (returning `null` skips pushing) |
@@ -109,8 +109,10 @@ public class OrdersHandler implements PipelineHandler<Order> {
   (`TaskEvent.Retried`, `DeadLettered`, `Filtered`, `Suspended`, `Later`) carry the deciding `step()`, and persisted
   retry and dead-letter errors are prefixed with `[step:<name>] `.
 - **Failures stay small.** An exception in a per-task step (`withEach`, `doEach`, `withEachConcurrent`,
-  `doEachConcurrent`, `deduplicateBy`, `skipIf`, `parallel`, `onCommit`, `sameKey`, `push`, `sendAtEnd`) retries that
-  task only. One in `with` or `prefetch` retries every task still active.
+  `doEachConcurrent`, `deduplicateBy`, `skipIf`, `onCommit`, `sameKey`, `push`, `sendAtEnd`) retries that
+  task only. One in `with` or `prefetch` retries every task still active. Inside `parallel`, each branch follows
+  the same rules without aborting sibling branches, and per-task decisions merge with `Decision.merge` at the join
+  (recording the winning branch step on outcomes and errors).
 - **Concurrent steps and thread safety.** `Pipeline.Context` and `BatchSender` are thread-safe. If a
   `withEachConcurrent`, `doEachConcurrent`, or `parallel` step calls a custom `BatchContext`, that `BatchContext` must
   be thread-safe. Tasks in the same batch with identical identifiers can also run at the same time in a concurrent step,

@@ -105,16 +105,15 @@ class PipelineTest {
                 }
                 return out;
             })
-            .parallel("score",
-                (task, ctx) -> {
+            .parallel(
+                b -> b.doEach("name-len", (task, ctx) -> {
                     String name = ctx.require(Customers.class).nameOf(task.payload().customer());
                     ctx.register(task, NameLen.class, new NameLen(name.length()));
-                    return Decision.success();
-                },
-                (task, ctx) -> {
+                }),
+                b -> b.withEach("cents", (task, ctx) -> {
                     ctx.register(task, Cents.class, new Cents(task.payload().cents()));
                     return Decision.success("scored");
-                })
+                }))
             .sendAtEnd(Sender.class, (task, ctx) -> {
                 if (task.id() == 5) {
                     return null;
@@ -133,7 +132,7 @@ class PipelineTest {
 
         Pipeline<Order> pipeline = Pipeline.of(handler);
         assertThat(pipeline.stepNames()).containsExactly(
-            "validate", "customers", "check-customer", "score", "send:Sender", "finish");
+            "validate", "customers", "check-customer", "name-len", "cents", "send:Sender", "finish");
         assertThat(pipeline.requiredContexts()).containsExactly(Sender.class);
 
         List<TestTask<Order>> tasks = List.of(
@@ -164,13 +163,15 @@ class PipelineTest {
         Pipeline<Order> pipeline = Pipeline.<Order>builder()
             .prefetch((_, ctx) -> ctx.register(Customers.class, new Customers(Map.of("a", "Alice"))))
             .with((_, _) -> Map.of())
-            .parallel((_, _) -> Decision.success(), (_, _) -> Decision.success())
+            .parallel(
+                b -> b.withEach((_, _) -> Decision.success()),
+                b -> b.withEach((_, _) -> Decision.success()))
             .withEach((task, ctx) -> ctx.probe(Customers.class).isPresent()
                 ? Decision.success()
                 : Decision.filtered("missing"))
             .build();
 
-        assertThat(pipeline.stepNames()).containsExactly("step-1", "step-2", "step-3", "step-4");
+        assertThat(pipeline.stepNames()).containsExactly("step-1", "step-2", "step-3", "step-4", "step-5");
         assertThat(pipeline.handle(List.of(task(1, "a", 1)))).containsExactly(Map.entry(1L, Decision.success()));
     }
 
@@ -290,14 +291,14 @@ class PipelineTest {
                 }
                 return Decision.success();
             })
-            .parallel("both",
-                (task, _) -> {
+            .parallel(
+                b -> b.withEach("branch-fail", (task, _) -> {
                     if (task.id() == 3) {
                         throw boom;
                     }
                     return Decision.success();
-                },
-                (_, _) -> Decision.success())
+                }),
+                b -> b.withEach("branch-ok", (_, _) -> Decision.success()))
             .build(),
             List.of(task(1, "a", 1), task(2, "a", 1), task(3, "a", 1), task(4, "a", 1)));
 
@@ -357,29 +358,75 @@ class PipelineTest {
     }
 
     @Test
-    void parallelRunsCallsConcurrentlyInsideTaskScopeAndMergesDecisions() {
+    void parallelRunsBranchesConcurrentlyInsideStepScopesMergesDecisionsAndAttributesWinningStep() {
         CountDownLatch both = new CountDownLatch(2);
         List<Long> scoped = new CopyOnWriteArrayList<>();
-        Pipeline.TaskStep<Order> call = (_, _) -> {
-            scoped.add(TopicScope.requireCurrent().id());
-            both.countDown();
-            return both.await(10, TimeUnit.SECONDS) ? Decision.success() : Decision.filtered("not parallel");
-        };
-        Map<Long, Decision> decisions = run(steps -> steps
-            .parallel("both", call, call)
-            .build(),
-            List.of(task(7, "a", 1)));
-        assertThat(decisions).containsExactly(Map.entry(7L, Decision.success()));
-        assertThat(scoped).containsExactly(7L, 7L);
+        List<String> joined = new CopyOnWriteArrayList<>();
+        var addressKey = Pipeline.Context.Key.of("address", String.class);
+        var statusKey = Pipeline.Context.Key.of("status", String.class);
 
-        Map<Long, Decision> merged = run(steps -> steps
+        Pipeline<Order> concurrent = Pipeline.<Order>builder()
+            .parallel(
+                b -> b.doEach("check-status", (task, ctx) -> {
+                    scoped.add(TopicScope.requireCurrent().id());
+                    both.countDown();
+                    assertThat(both.await(10, TimeUnit.SECONDS)).isTrue();
+                    ctx.register(task, statusKey, "active");
+                }),
+                b -> b
+                    .prefetch("load-address", (tasks, ctx) -> {
+                        both.countDown();
+                        assertThat(both.await(10, TimeUnit.SECONDS)).isTrue();
+                        for (Task<Order> t : tasks) {
+                            ctx.register(t, addressKey, "oslo-" + t.id());
+                        }
+                    })
+                    .withEach("validate-address", (task, ctx) -> {
+                        scoped.add(TopicScope.requireCurrent().id());
+                        return ctx.require(task, addressKey).startsWith("oslo-")
+                            ? Decision.success()
+                            : Decision.filtered("bad address");
+                    }))
+            .doEach("join", (task, ctx) ->
+                joined.add(task.id() + ":" + ctx.require(task, statusKey) + ":" + ctx.require(task, addressKey)))
+            .build();
+
+        assertThat(concurrent.stepNames()).containsExactly(
+            "check-status", "load-address", "validate-address", "join");
+        assertThat(concurrent.handle(List.of(task(7, "a", 1)))).containsExactly(Map.entry(7L, Decision.success()));
+        assertThat(scoped).containsExactly(7L, 7L);
+        assertThat(joined).containsExactly("7:active:oslo-7");
+
+        // Merging decisions across 3 branches + nested parallel: winning severity sets outcomeStep,
+        // and a failure in one branch does not abort sibling branches.
+        AtomicBoolean siblingCompleted = new AtomicBoolean();
+        TestTask<Order> tMerged = task(8, "a", 1);
+        TestTask<Order> tRetryWins = task(9, "boom", 1);
+        Pipeline<Order> merging = Pipeline.<Order>builder()
             .parallel(List.of(
-                (_, _) -> Decision.success(),
-                (_, _) -> Decision.filtered("skip"),
-                (_, _) -> Decision.later(Duration.ofSeconds(5))))
-            .build(),
-            List.of(task(8, "a", 1)));
+                b -> b.withEach("ok-branch", (task, _) -> {
+                    if (task.id() == 9) {
+                        siblingCompleted.set(true);
+                    }
+                    return Decision.success();
+                }),
+                b -> b.withEach("filter-branch", (_, _) -> Decision.filtered("skip")),
+                b -> b.parallel(
+                    nb -> nb.withEach("later-branch", (_, _) -> Decision.later(Duration.ofSeconds(5))),
+                    nb -> nb.withEach("retry-branch", (task, _) -> {
+                        if ("boom".equals(task.payload().customer())) {
+                            throw new IllegalStateException("downstream 503");
+                        }
+                        return Decision.success();
+                    }))))
+            .build();
+
+        Map<Long, Decision> merged = merging.handle(List.of(tMerged, tRetryWins));
         assertThat(merged.get(8L)).isEqualTo(Decision.later(Duration.ofSeconds(5)));
+        assertThat(tMerged.outcomeStep()).isEqualTo("later-branch");
+        assertThat(retryCause(merged.get(9L))).hasMessage("downstream 503");
+        assertThat(tRetryWins.outcomeStep()).isEqualTo("retry-branch");
+        assertThat(siblingCompleted).isTrue();
     }
 
     @Test
@@ -473,9 +520,26 @@ class PipelineTest {
         assertThatThrownBy(() -> Pipeline.<Order>builder().withEach("  ", (_, _) -> Decision.success()))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("blank");
-        assertThatThrownBy(() -> Pipeline.<Order>builder().parallel("p", List.of((_, _) -> Decision.success())))
+        assertThatThrownBy(() -> Pipeline.<Order>builder().parallel(List.of(b -> b.doEach((_, _) -> {}))))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("at least 2");
+        assertThatThrownBy(() -> Pipeline.<Order>builder().parallel(_ -> {}, b -> b.doEach((_, _) -> {})))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("at least one step");
+        var leakedBranch = new java.util.concurrent.atomic.AtomicReference<Pipeline.Branch<Order>>();
+        Pipeline.Builder<Order> atomicBuilder = Pipeline.<Order>builder().doEach("before", (_, _) -> {});
+        assertThatThrownBy(() -> atomicBuilder.parallel(
+            b -> {
+                leakedBranch.set(b);
+                b.doEach("partial", (_, _) -> {});
+            },
+            _ -> {}))
+            .isInstanceOf(IllegalArgumentException.class);
+        // Failed parallel call leaves the parent builder untouched and closes the leaked branch
+        assertThat(atomicBuilder.build().stepNames()).containsExactly("before");
+        assertThatThrownBy(() -> leakedBranch.get().doEach("after-close", (_, _) -> {}))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("closed");
         assertThatThrownBy(() -> Pipeline.<Order>builder()
             .context(Sender.class, (_, _) -> new Sender())
             .context(Sender.class, (_, _) -> new Sender())
@@ -691,7 +755,7 @@ class PipelineTest {
 
     @Test
     void stepScopesOpenAroundBatchAndPerTaskStepsAndReportErrors() {
-        List<String> events = new ArrayList<>();
+        List<String> events = new CopyOnWriteArrayList<>();
         Task<Order> observed = new ForwardingTask<>() {
             private final TestTask<Order> delegate = task(1, "ada", 10);
 
@@ -720,7 +784,9 @@ class PipelineTest {
         Pipeline<Order> pipeline = Pipeline.<Order>builder()
             .prefetch("load", (_, _) -> events.add("run:load"))
             .doEach("enrich", (_, _) -> events.add("run:enrich"))
-            .parallel("fanout", (_, _) -> Decision.success(), (_, _) -> Decision.success())
+            .parallel(
+                b -> b.doEach("fanout-a", (_, _) -> events.add("run:fanout-a")),
+                b -> b.doEach("fanout-b", (_, _) -> events.add("run:fanout-b")))
             .withEach("fail", (_, _) -> {
                 throw new IllegalStateException("kaboom");
             })
@@ -728,10 +794,13 @@ class PipelineTest {
 
         Map<Long, Decision> res = pipeline.handle(List.of(observed));
         assertThat(retryCause(res.get(1L))).hasMessage("kaboom");
-        assertThat(events).containsExactly(
+        assertThat(events.subList(0, 6)).containsExactly(
             "open:load", "run:load", "close:load",
-            "open:enrich", "run:enrich", "close:enrich",
-            "open:fanout", "close:fanout",
+            "open:enrich", "run:enrich", "close:enrich");
+        assertThat(events.subList(6, 12)).containsExactlyInAnyOrder(
+            "open:fanout-a", "run:fanout-a", "close:fanout-a",
+            "open:fanout-b", "run:fanout-b", "close:fanout-b");
+        assertThat(events.subList(12, 15)).containsExactly(
             "open:fail", "error:fail:kaboom", "close:fail");
     }
 

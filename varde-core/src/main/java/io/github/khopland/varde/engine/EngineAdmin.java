@@ -47,7 +47,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public TopicStats stats(String topic) {
         return engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return new TopicStats(0, 0, 0, 0);
             }
@@ -58,7 +58,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<DeadLetterTask> deadLetters(String topic, int limit) {
         return engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
             }
@@ -73,7 +73,7 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("limit must be >= 1");
         }
         return engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
             }
@@ -94,7 +94,7 @@ final class EngineAdmin implements VardeAdmin {
         Objects.requireNonNull(selector, "selector");
         AdminTarget.validate(selector, kind, allowSuspendReason);
         return engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
             if (tid == null) {
                 return new PostgresProtocol.TopicEffect(0, Set.of());
             }
@@ -113,7 +113,7 @@ final class EngineAdmin implements VardeAdmin {
             return new PostgresProtocol.TopicEffect(0, Set.of());
         }
         return engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return new PostgresProtocol.TopicEffect(0, Set.of());
             }
@@ -348,7 +348,7 @@ final class EngineAdmin implements VardeAdmin {
         Objects.requireNonNull(selector, "selector");
         AdminTarget.validate(selector, AdminTarget.Kind.QUEUE);
         Optional<Integer> changed = engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
             if (tid == null) {
                 return Optional.of(0);
             }
@@ -374,7 +374,7 @@ final class EngineAdmin implements VardeAdmin {
         Objects.requireNonNull(selector, "selector");
         AdminTarget.validate(selector, AdminTarget.Kind.OUTCOME);
         List<PostgresProtocol.Replayed> replayed = engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
             if (tid == null) {
                 return List.<PostgresProtocol.Replayed>of();
             }
@@ -413,7 +413,7 @@ final class EngineAdmin implements VardeAdmin {
             codec.decode(encoded);
         }
         Optional<PostgresProtocol.NewTask> revived = engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, desc.name());
+            Integer tid = engine.protocol.findTopicId(conn, desc.name());
             if (tid == null) {
                 return Optional.empty();
             }
@@ -463,7 +463,7 @@ final class EngineAdmin implements VardeAdmin {
     public boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy) {
         Objects.requireNonNull(topic, "topic");
         return engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             return tid != null && engine.protocol.pauseTopic(conn, tid, reason, pausedBy);
         });
     }
@@ -471,9 +471,9 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public boolean resume(String topic) {
         Objects.requireNonNull(topic, "topic");
-        Optional<Short> resumed = engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
-            return tid != null && engine.protocol.resumeTopic(conn, tid) ? Optional.of(tid) : Optional.<Short>empty();
+        Optional<Integer> resumed = engine.tx.inTransaction(dataSource, conn -> {
+            Integer tid = engine.protocol.findTopicId(conn, topic);
+            return tid != null && engine.protocol.resumeTopic(conn, tid) ? Optional.of(tid) : Optional.<Integer>empty();
         });
         resumed.ifPresent(engine::announceTopic);
         return resumed.isPresent();
@@ -521,7 +521,7 @@ final class EngineAdmin implements VardeAdmin {
     public List<CompletedTask> recentOutcomes(String topic, int limit) {
         Objects.requireNonNull(topic, "topic");
         return engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
             }
@@ -544,7 +544,7 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("limit must be >= 1");
         }
         return engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
             }
@@ -557,7 +557,7 @@ final class EngineAdmin implements VardeAdmin {
         Objects.requireNonNull(topic, "topic");
         checkWindow(from, to);
         List<OutcomeCounts> counts = engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
             }
@@ -616,7 +616,7 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("limit must be >= 1");
         }
         return engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
             }
@@ -631,7 +631,7 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("limit must be >= 1");
         }
         return engine.tx.inAutoCommit(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topic);
+            Integer tid = engine.protocol.findTopicId(conn, topic);
             if (tid == null) {
                 return List.of();
             }
@@ -658,7 +658,7 @@ final class EngineAdmin implements VardeAdmin {
         AdminTarget.Kind kind = toKind(scope);
         AdminTarget.validate(selector, kind);
         return engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
             if (tid == null) {
                 return 0L;
             }
@@ -678,7 +678,7 @@ final class EngineAdmin implements VardeAdmin {
         AdminTarget.Kind kind = toKind(scope);
         AdminTarget.validate(selector, kind);
         return engine.tx.inTransaction(dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, selector.topic());
+            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
             if (tid == null) {
                 return List.of();
             }
@@ -777,8 +777,8 @@ final class EngineAdmin implements VardeAdmin {
      * there is nothing to wake then.
      */
     private void announceRateLimitChange(String topic) {
-        Short known = engine.topicIds.get(topic);
-        Optional<Short> tid = known != null
+        Integer known = engine.topicIds.get(topic);
+        Optional<Integer> tid = known != null
             ? Optional.of(known)
             : engine.tx.inTransaction(dataSource, conn -> Optional.ofNullable(engine.protocol.findTopicId(conn, topic)));
         tid.ifPresent(engine::announceGateWake);

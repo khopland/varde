@@ -87,7 +87,7 @@ class AutoCommitHotPathTest {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
             assertThat(conn.getAutoCommit()).isTrue();
-            short topic = protocol.ensureTopic(conn, "ac-fence-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = protocol.ensureTopic(conn, "ac-fence-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long node = protocol.registerNode(conn, "ac-fence-node", Duration.ofSeconds(60));
 
             protocol.pushBatch(conn, topic, List.of(item("a"), item("b"), item("c")));
@@ -135,7 +135,7 @@ class AutoCommitHotPathTest {
     void autoCommittedFifoPathsSignalSingularTopicWithoutClaiming() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short topic = protocol.ensureTopic(conn, "ac-redirect", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int topic = protocol.ensureTopic(conn, "ac-redirect", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(conn, "ac-redirect-node", Duration.ofSeconds(60));
             protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2")));
 
@@ -298,7 +298,7 @@ class AutoCommitHotPathTest {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
             assertThat(conn.getAutoCommit()).isTrue();
-            short topic = protocol.ensureTopic(conn, "ac-fence-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int topic = protocol.ensureTopic(conn, "ac-fence-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(conn, "ac-fence-sing-node", Duration.ofSeconds(60));
 
             protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2"), item("k3")));
@@ -387,7 +387,7 @@ class AutoCommitHotPathTest {
         PostgresProtocol protocol = PostgresProtocol.create(offset::get);
         try (Connection conn = ds.getConnection()) {
             assertThat(conn.getAutoCommit()).isTrue();
-            short topic = protocol.ensureTopic(
+            int topic = protocol.ensureTopic(
                 conn, "ac-singular-lease-recover", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(conn, "ac-singular-lease-node", Duration.ofHours(2));
 
@@ -527,7 +527,7 @@ class AutoCommitHotPathTest {
              Connection connB = ds.getConnection()) {
             assertThat(setup.getAutoCommit()).isTrue();
             assertThat(connB.getAutoCommit()).isTrue();
-            short topic = protocol.ensureTopic(
+            int topic = protocol.ensureTopic(
                 setup, "ac-epoch-fence", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(setup, "ac-epoch-node", Duration.ofSeconds(60));
 
@@ -558,7 +558,7 @@ class AutoCommitHotPathTest {
             txA.setAutoCommit(false);
             try (PreparedStatement ps = txA.prepareStatement(
                 "SELECT 1 FROM varde.singular_shard WHERE topic_id = ? AND lane_shard = ? FOR UPDATE")) {
-                ps.setShort(1, topic);
+                ps.setInt(1, topic);
                 ps.setShort(2, laneShard);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();
@@ -623,7 +623,7 @@ class AutoCommitHotPathTest {
             PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
             try (Connection conn = ds.getConnection()) {
                 assertThat(conn.getAutoCommit()).isTrue();
-                short topic = protocol.ensureTopic(
+                int topic = protocol.ensureTopic(
                     conn,
                     "ac-tx-fence-singular-" + retentionDays,
                     TopicOptions.builder()
@@ -662,7 +662,7 @@ class AutoCommitHotPathTest {
         try (Connection setup = ds.getConnection();
              Connection txA = ds.getConnection();
              Connection connB = ds.getConnection()) {
-            short topic = protocol.ensureTopic(
+            int topic = protocol.ensureTopic(
                 setup, "ac-ctid-move", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(setup, "ac-ctid-node", Duration.ofSeconds(60));
 
@@ -694,7 +694,7 @@ class AutoCommitHotPathTest {
             txA.setAutoCommit(false);
             try (PreparedStatement ps = txA.prepareStatement(
                 "SELECT 1 FROM varde.singular_shard WHERE topic_id = ? AND lane_shard = ? FOR UPDATE")) {
-                ps.setShort(1, topic);
+                ps.setInt(1, topic);
                 ps.setShort(2, laneShard);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();
@@ -751,7 +751,7 @@ class AutoCommitHotPathTest {
         try (Connection setup = ds.getConnection();
              Connection txA = ds.getConnection();
              Connection connB = ds.getConnection()) {
-            short topic = protocol.ensureTopic(
+            int topic = protocol.ensureTopic(
                 setup, "ac-cancel-ctid", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(setup, "ac-cancel-ctid-node", Duration.ofSeconds(60));
 
@@ -811,7 +811,7 @@ class AutoCommitHotPathTest {
     void inTransactionHotPathsRestoreCallerPlannerSettings() throws Exception {
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection()) {
-            short topic = protocol.ensureTopic(conn, "ac-guc-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int topic = protocol.ensureTopic(conn, "ac-guc-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = protocol.registerNode(conn, "ac-guc-node", Duration.ofSeconds(60));
             protocol.pushBatch(conn, topic, List.of(item("k1"), item("k2"), item("k3")));
 
@@ -914,10 +914,10 @@ class AutoCommitHotPathTest {
         }
     }
 
-    private static int activeCount(Connection conn, short topic) throws SQLException {
+    private static int activeCount(Connection conn, int topic) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT count(*) FROM varde.run_queue WHERE topic_id = ? AND state = 1")) {
-            ps.setShort(1, topic);
+            ps.setInt(1, topic);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getInt(1);

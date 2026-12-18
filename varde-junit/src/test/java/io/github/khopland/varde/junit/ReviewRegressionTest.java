@@ -226,7 +226,7 @@ class ReviewRegressionTest {
         // Manually insert an orphaned active task assigned to this live node (not in local activeTasks!)
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            short topicId = protocol.getOrCreateTopic(conn, "rev-orphan");
+            int topicId = protocol.getOrCreateTopic(conn, "rev-orphan");
             protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
                 "o-1", "text", "orphan".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
                 false, (short) 0, null, null, null, null, null
@@ -324,7 +324,7 @@ class ReviewRegressionTest {
             }
 
             // H8: Dead node cannot claim ready work
-            short h8Topic = protocol.getOrCreateTopic(conn, "h8-topic");
+            int h8Topic = protocol.getOrCreateTopic(conn, "h8-topic");
             protocol.pushBatch(conn, h8Topic, List.of(new PostgresProtocol.EncodedPush(
                 "k1", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
                 false, (short) 0, null, null, null, null, null
@@ -346,7 +346,7 @@ class ReviewRegressionTest {
 
             // H6: High failure count (failures = 60, max_attempts = 100) never overflows long
             long liveNode = protocol.registerNode(conn, "h6-live", Duration.ofSeconds(60));
-            short highRetryTopic = protocol.ensureTopic(conn, "h6-high-retry", TopicOptions.builder()
+            int highRetryTopic = protocol.ensureTopic(conn, "h6-high-retry", TopicOptions.builder()
                 .retryPolicy(RetryPolicy.standard().attempts(100))
                 .build());
             long highTaskId = protocol.pushBatch(conn, highRetryTopic, List.of(new PostgresProtocol.EncodedPush(
@@ -420,7 +420,7 @@ class ReviewRegressionTest {
                 ps.setLong(1, deadNode);
                 ps.executeUpdate();
             }
-            short topicId = protocol.getOrCreateTopic(conn, "m12-topic");
+            int topicId = protocol.getOrCreateTopic(conn, "m12-topic");
             long tid = protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
                 "poll-1", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
                 false, (short) 0, null, null, null, null, null

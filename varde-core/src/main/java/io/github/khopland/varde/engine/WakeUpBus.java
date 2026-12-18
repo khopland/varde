@@ -54,11 +54,11 @@ final class WakeUpBus implements AutoCloseable {
     private final long originNodeId;
     private final boolean notifyEnabled;
     private final boolean listenEnabled;
-    private final Consumer<Short> onTopicReady;
-    private final Consumer<Short> onGateWake;
+    private final Consumer<Integer> onTopicReady;
+    private final Consumer<Integer> onGateWake;
     private final Runnable onListenEstablished;
-    private final Set<Short> pendingTopics = ConcurrentHashMap.newKeySet();
-    private final Set<Short> pendingGateTopics = ConcurrentHashMap.newKeySet();
+    private final Set<Integer> pendingTopics = ConcurrentHashMap.newKeySet();
+    private final Set<Integer> pendingGateTopics = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final ScheduledExecutorService scheduler;
@@ -76,7 +76,7 @@ final class WakeUpBus implements AutoCloseable {
         boolean notifyEnabled,
         boolean listenEnabled,
         ScheduledExecutorService scheduler,
-        Consumer<Short> onTopicReady,
+        Consumer<Integer> onTopicReady,
         Runnable onListenEstablished
     ) {
         this(dataSource, originNodeId, notifyEnabled, listenEnabled, scheduler, onTopicReady, onListenEstablished,
@@ -89,7 +89,7 @@ final class WakeUpBus implements AutoCloseable {
         boolean notifyEnabled,
         boolean listenEnabled,
         ScheduledExecutorService scheduler,
-        Consumer<Short> onTopicReady,
+        Consumer<Integer> onTopicReady,
         Runnable onListenEstablished,
         Duration coalesceWindow
     ) {
@@ -103,7 +103,7 @@ final class WakeUpBus implements AutoCloseable {
         boolean notifyEnabled,
         boolean listenEnabled,
         ScheduledExecutorService scheduler,
-        Consumer<Short> onTopicReady,
+        Consumer<Integer> onTopicReady,
         Runnable onListenEstablished,
         Duration coalesceWindow,
         String channel
@@ -118,8 +118,8 @@ final class WakeUpBus implements AutoCloseable {
         boolean notifyEnabled,
         boolean listenEnabled,
         ScheduledExecutorService scheduler,
-        Consumer<Short> onTopicReady,
-        Consumer<Short> onGateWake,
+        Consumer<Integer> onTopicReady,
+        Consumer<Integer> onGateWake,
         Runnable onListenEstablished,
         Duration coalesceWindow,
         String channel
@@ -172,7 +172,7 @@ final class WakeUpBus implements AutoCloseable {
      * {@code NOTIFY} went out within the coalesce window, otherwise once that window closes (coalesced with every
      * other topic announced meanwhile).
      */
-    void announceReady(short topicId) {
+    void announceReady(int topicId) {
         onTopicReady.accept(topicId);
         if (closed.get() || !notifyEnabled) {
             return;
@@ -182,11 +182,11 @@ final class WakeUpBus implements AutoCloseable {
     }
 
     /**
-     * Like {@link #announceReady(short)}, but also wakes workers a claim gate deferred, here and on every other node:
+     * Like {@link #announceReady(int)}, but also wakes workers a claim gate deferred, here and on every other node:
      * for changes a gate must see at once, such as a new rate limit. Goes out as its own {@code NOTIFY} payload,
      * {@code <origin>:g:<topic ids>}, which older nodes cannot parse and ignore.
      */
-    void announceGateWake(short topicId) {
+    void announceGateWake(int topicId) {
         onGateWake.accept(topicId);
         if (closed.get() || !notifyEnabled) {
             return;
@@ -253,10 +253,10 @@ final class WakeUpBus implements AutoCloseable {
     }
 
     /** Removes the topics from {@code pending} and joins them after {@code prefix}; null when there were none. */
-    private static @Nullable String drain(Set<Short> pending, String prefix) {
+    private static @Nullable String drain(Set<Integer> pending, String prefix) {
         StringBuilder payload = new StringBuilder(prefix);
         boolean any = false;
-        for (Short topicId : List.copyOf(pending)) {
+        for (Integer topicId : List.copyOf(pending)) {
             if (pending.remove(topicId)) {
                 if (any) {
                     payload.append(',');
@@ -355,14 +355,14 @@ final class WakeUpBus implements AutoCloseable {
                 return; // ignore self-echo
             }
             String list = payload.substring(sep + 1);
-            Consumer<Short> target = onTopicReady;
+            Consumer<Integer> target = onTopicReady;
             if (list.startsWith(GATE_MARKER)) {
                 list = list.substring(GATE_MARKER.length());
                 target = onGateWake;
             }
             for (String part : list.split(",", -1)) {
                 if (!part.isBlank()) {
-                    target.accept(Short.parseShort(part.trim()));
+                    target.accept(Integer.parseInt(part.trim()));
                 }
             }
         } catch (NumberFormatException ignored) {

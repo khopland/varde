@@ -47,7 +47,7 @@ with `completedBetween`. A filter that makes no sense for an action is refused.
 `deleteTopic` removes the topic, its dead letters and its outcomes. It throws `TopicInUseException` while this node
 registers the topic, while tasks are queued, or while a schedule targets it. Postgres does not know which topics other
 nodes use, so redeploy every node without the topic first: one that still has it cached keeps pushing to the deleted id.
-Topic ids are never reused, and at most 32,767 topics can ever be created.
+Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker loop and 64 shard rows if `SINGULAR`.
 
 ## Dashboard (`varde-ui`)
 

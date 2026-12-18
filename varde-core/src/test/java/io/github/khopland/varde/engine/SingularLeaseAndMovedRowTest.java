@@ -80,7 +80,7 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void renewalKeepsTheEpochOfLeasesTheNodeStillTrusts() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = topic(conn, "lease-renew", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "lease-renew", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-renew");
             assertThat(claimer.acquireSingularShards(conn, topic, node, true, 0)).isEqualTo(ALL_SHARDS);
             long before = epochSum(conn, topic);
@@ -99,7 +99,7 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void readyTaskBehindARunningOneOfItsKeyIsNoReasonToStealItsShard() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = topic(conn, "lease-steal", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "lease-steal", Ordering.SINGULAR, 0);
             long owner = node(conn, "lease-steal");
             claimer.acquireSingularShards(conn, topic, owner, true, 0);
             push(conn, topic, "hot", "running", false);
@@ -130,7 +130,7 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void slotsKeepClaimingWithGoodLeasesWhileAnotherRenewsThem() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = topic(conn, "lease-lock", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "lease-lock", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-lock");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
             TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
@@ -180,7 +180,7 @@ class SingularLeaseAndMovedRowTest {
     }
 
     private CompletableFuture<Void> ensureLeasesAsync(
-        Connection conn, short topic, long node, TaskClaimer.ShardLeases leases
+        Connection conn, int topic, long node, TaskClaimer.ShardLeases leases
     ) {
         CompletableFuture<Void> done = new CompletableFuture<>();
         Thread.ofPlatform().daemon(true).start(() -> {
@@ -197,7 +197,7 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void reacquiringAnEvictedLeaseFencesTheStatementThatMayStillRun() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = topic(conn, "lease-evict", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "lease-evict", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-evict");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
             TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
@@ -221,7 +221,7 @@ class SingularLeaseAndMovedRowTest {
         try (Connection conn = ds.getConnection();
              Connection blocker = ds.getConnection();
              Connection renewer = ds.getConnection()) {
-            short topic = topic(conn, "lease-evict-race", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "lease-evict-race", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-evict-race");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
             TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
@@ -252,7 +252,7 @@ class SingularLeaseAndMovedRowTest {
     void pausedTopicAndFencedCompletionKeepLeases() throws Exception {
         TaskCompleter completer = new TaskCompleter(clock, claimer);
         try (Connection conn = ds.getConnection()) {
-            short topic = topic(conn, "lease-keep", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "lease-keep", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-keep");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
             TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
@@ -274,7 +274,7 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void claimRetriesWhenItsShardsAreFencedAfterTheStealStep() throws Exception {
         try (Connection conn = ds.getConnection(); Connection other = ds.getConnection()) {
-            short topic = topic(conn, "lease-retry", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "lease-retry", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-retry");
             long taskId = push(conn, topic, "k", "v1", false);
 
@@ -307,8 +307,8 @@ class SingularLeaseAndMovedRowTest {
             ps.setLong(1, 0L);
             ps.setLong(2, node);
             ps.setLong(3, 0L);
-            ps.setShort(4, topic);
-            ps.setShort(5, topic);
+            ps.setInt(4, topic);
+            ps.setInt(5, topic);
             ps.setInt(6, 1);
             ps.setLong(7, node);
         });
@@ -317,8 +317,8 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void fifoClaimBodyTakesAMovedRow() throws Exception {
         assertClaimsMovedRow("moved-fifo-body", Ordering.FIFO, TaskClaimer.SQL_CLAIM_FIFO_BODY, (ps, topic, node) -> {
-            ps.setShort(1, topic);
-            ps.setShort(2, topic);
+            ps.setInt(1, topic);
+            ps.setInt(2, topic);
             ps.setInt(3, 1);
             ps.setLong(4, node);
         });
@@ -331,14 +331,14 @@ class SingularLeaseAndMovedRowTest {
             for (short i = 0; i < 64; i++) {
                 shards[i] = i;
             }
-            ps.setShort(1, topic);
+            ps.setInt(1, topic);
             ps.setArray(2, ps.getConnection().createArrayOf("smallint", shards));
-            ps.setShort(3, topic);
+            ps.setInt(3, topic);
             ps.setArray(4, ps.getConnection().createArrayOf("smallint", shards));
-            ps.setShort(5, topic);
-            ps.setShort(6, topic);
+            ps.setInt(5, topic);
+            ps.setInt(6, topic);
             ps.setInt(7, 4);
-            ps.setShort(8, topic);
+            ps.setInt(8, topic);
             ps.setInt(9, 1);
             ps.setLong(10, node);
         });
@@ -350,7 +350,7 @@ class SingularLeaseAndMovedRowTest {
         try (Connection conn = ds.getConnection();
              Connection mover = ds.getConnection();
              Connection worker = ds.getConnection()) {
-            short topic = topic(conn, "moved-complete-" + retentionDays, Ordering.FIFO, retentionDays);
+            int topic = topic(conn, "moved-complete-" + retentionDays, Ordering.FIFO, retentionDays);
             long node = node(conn, "moved-complete-" + retentionDays);
             push(conn, topic, "done", "v", false);
             ClaimedRow done = protocol.claim(conn, topic, node, 1, 0).getFirst();
@@ -382,7 +382,7 @@ class SingularLeaseAndMovedRowTest {
         try (Connection conn = ds.getConnection();
              Connection mover = ds.getConnection();
              Connection worker = ds.getConnection()) {
-            short topic = topic(conn, "moved-owned-complete", Ordering.SINGULAR, 0);
+            int topic = topic(conn, "moved-owned-complete", Ordering.SINGULAR, 0);
             long node = node(conn, "moved-owned-complete");
             push(conn, topic, "done", "v", false);
             ClaimedRow done = claimer.claimSingularSingleStatement(conn, topic, node, 64, 0, true).getFirst();
@@ -421,7 +421,7 @@ class SingularLeaseAndMovedRowTest {
         try (Connection conn = ds.getConnection();
              Connection mover = ds.getConnection();
              Connection worker = ds.getConnection()) {
-            short topic = topic(conn, "moved-housekeep", Ordering.FIFO, 0);
+            int topic = topic(conn, "moved-housekeep", Ordering.FIFO, 0);
             long due = push(conn, topic, "due", "v", false);
             long expired = push(conn, topic, "expired", "v", false);
             exec(conn, "UPDATE varde.run_queue SET state = 2, run_at = now() - interval '1 minute' WHERE task_id = " + due);
@@ -449,7 +449,7 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void resumeSucceedsWhenTheKeyWasPushedAgain() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = topic(conn, "resume-conflict", Ordering.FIFO, 0);
+            int topic = topic(conn, "resume-conflict", Ordering.FIFO, 0);
             long old1 = push(conn, topic, "k", "v1", true);
             suspend(conn, old1);
             long old2 = push(conn, topic, "k", "v2", true);
@@ -470,7 +470,7 @@ class SingularLeaseAndMovedRowTest {
     @Test
     void resumingSeveralTasksForOneKeyKeepsTheNewestCoalescable() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short topic = topic(conn, "resume-siblings", Ordering.FIFO, 0);
+            int topic = topic(conn, "resume-siblings", Ordering.FIFO, 0);
             long old1 = push(conn, topic, "k", "v1", true);
             suspend(conn, old1);
             long old2 = push(conn, topic, "k", "v2", true);
@@ -487,7 +487,7 @@ class SingularLeaseAndMovedRowTest {
         try (Connection conn = ds.getConnection();
              Connection pusher = ds.getConnection();
              Connection admin = ds.getConnection()) {
-            short topic = topic(conn, "resume-race-" + autoCommit, Ordering.FIFO, 0);
+            int topic = topic(conn, "resume-race-" + autoCommit, Ordering.FIFO, 0);
             long old = push(conn, topic, "k", "v1", true);
             suspend(conn, old);
 
@@ -521,7 +521,7 @@ class SingularLeaseAndMovedRowTest {
     // -----------------------------------------------------------------------
 
     private interface ClaimBinder {
-        void bind(PreparedStatement ps, short topic, long node) throws SQLException;
+        void bind(PreparedStatement ps, int topic, long node) throws SQLException;
     }
 
     private interface Binder {
@@ -537,7 +537,7 @@ class SingularLeaseAndMovedRowTest {
         try (Connection conn = ds.getConnection();
              Connection mover = ds.getConnection();
              Connection worker = ds.getConnection()) {
-            short topic = topic(conn, name, ordering, 0);
+            int topic = topic(conn, name, ordering, 0);
             long node = node(conn, name);
             long taskId = push(conn, topic, "k", "v1", true);
             String sql = gated(claimSql, "t.paused_at IS NULL",
@@ -611,7 +611,7 @@ class SingularLeaseAndMovedRowTest {
         return checkout;
     }
 
-    private short topic(Connection conn, String name, Ordering ordering, int retentionDays) throws SQLException {
+    private int topic(Connection conn, String name, Ordering ordering, int retentionDays) throws SQLException {
         return protocol.ensureTopic(conn, name,
             TopicOptions.builder().ordering(ordering).succeededRetentionDays(retentionDays).build());
     }
@@ -622,7 +622,7 @@ class SingularLeaseAndMovedRowTest {
         return protocol.registerNode(conn, name + "-node", Duration.ofSeconds(60));
     }
 
-    private long push(Connection conn, short topic, String key, String payload, boolean coalesce) throws SQLException {
+    private long push(Connection conn, int topic, String key, String payload, boolean coalesce) throws SQLException {
         return protocol.pushBatch(conn, topic, List.of(new EncodedPush(
             key, "text", payload.getBytes(StandardCharsets.UTF_8), "{}", "{}",
             coalesce, (short) 0, null, null, null, null, null
@@ -633,12 +633,12 @@ class SingularLeaseAndMovedRowTest {
         assertThat(protocol.suspendTasks(conn, AdminTarget.ids(new long[] { taskId }), null).affected()).isEqualTo(1);
     }
 
-    private static long epochOf(Connection conn, short topic, short shard) throws SQLException {
+    private static long epochOf(Connection conn, int topic, short shard) throws SQLException {
         return queryLong(conn,
             "SELECT epoch FROM varde.singular_shard WHERE topic_id = " + topic + " AND lane_shard = " + shard);
     }
 
-    private static long epochSum(Connection conn, short topic) throws SQLException {
+    private static long epochSum(Connection conn, int topic) throws SQLException {
         return queryLong(conn, "SELECT sum(epoch)::bigint FROM varde.singular_shard WHERE topic_id = " + topic);
     }
 

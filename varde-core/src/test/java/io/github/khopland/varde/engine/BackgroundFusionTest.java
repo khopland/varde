@@ -83,7 +83,7 @@ class BackgroundFusionTest {
     void tickIsOneRttWithAndWithoutProgressAndReportsActiveTasksAndCancelFlags() throws Exception {
         try (Connection raw = ds.getConnection()) {
             raw.setAutoCommit(true);
-            short topic = PROTOCOL.ensureTopic(raw, "tick-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = PROTOCOL.ensureTopic(raw, "tick-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long nodeId = PROTOCOL.registerNode(raw, "tick-node", Duration.ofSeconds(30));
             long otherNode = PROTOCOL.registerNode(raw, "tick-other", Duration.ofSeconds(30));
             push(raw, topic, "a", "b", "c", "d");
@@ -131,7 +131,7 @@ class BackgroundFusionTest {
     void expiredOrStoppedNodeTickIsFencedAndSeesNoActiveTasks() throws Exception {
         try (Connection raw = ds.getConnection()) {
             raw.setAutoCommit(true);
-            short topic = PROTOCOL.ensureTopic(raw, "tick-fenced", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = PROTOCOL.ensureTopic(raw, "tick-fenced", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long expired = PROTOCOL.registerNode(raw, "tick-expired", Duration.ofSeconds(30));
             long stopped = PROTOCOL.registerNode(raw, "tick-stopped", Duration.ofSeconds(30));
             push(raw, topic, "x", "y");
@@ -170,8 +170,8 @@ class BackgroundFusionTest {
     void healthyHousekeepingIsOneRttAndPromotesExpiresReconcilesAndComputesNextWake() throws Exception {
         try (Connection raw = ds.getConnection()) {
             raw.setAutoCommit(true);
-            short fifo = PROTOCOL.ensureTopic(raw, "hk-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
-            short singular = PROTOCOL.ensureTopic(raw, "hk-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int fifo = PROTOCOL.ensureTopic(raw, "hk-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int singular = PROTOCOL.ensureTopic(raw, "hk-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long node = PROTOCOL.registerNode(raw, "hk-node", Duration.ofHours(3));
             push(raw, fifo, "active");
             ClaimedRow active = PROTOCOL.claim(raw, fifo, node, 1, 0).getFirst();
@@ -253,7 +253,7 @@ class BackgroundFusionTest {
     void deadNodeTasksAreRequeuedOrDeadLetteredInOneFencedFollowUpStatementAndNodeIsStopped() throws Exception {
         try (Connection raw = ds.getConnection()) {
             raw.setAutoCommit(true);
-            short topic = PROTOCOL.ensureTopic(raw, "hk-dead", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = PROTOCOL.ensureTopic(raw, "hk-dead", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long dead = PROTOCOL.registerNode(raw, "hk-dead-node", Duration.ofSeconds(30));
             long live = PROTOCOL.registerNode(raw, "hk-live-node", Duration.ofHours(1));
             push(raw, topic, "r1", "r2", "crash", "live");
@@ -299,7 +299,7 @@ class BackgroundFusionTest {
     void fencedRequeueLeavesTasksThatCompletedOrWereReclaimedAfterThePhaseOneRead() throws Exception {
         try (Connection raw = ds.getConnection()) {
             raw.setAutoCommit(true);
-            short topic = PROTOCOL.ensureTopic(raw, "hk-race", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = PROTOCOL.ensureTopic(raw, "hk-race", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long dead = PROTOCOL.registerNode(raw, "hk-race-dead", Duration.ofSeconds(30));
             long live = PROTOCOL.registerNode(raw, "hk-race-live", Duration.ofHours(1));
             push(raw, topic, "completes", "reclaimed", "crash-completes", "requeued", "requeued-too");
@@ -343,7 +343,7 @@ class BackgroundFusionTest {
     void deadNodeIsNotStoppedWhileItStillOwnsActiveTasksBeyondTheScanLimit() throws Exception {
         try (Connection raw = ds.getConnection()) {
             raw.setAutoCommit(true);
-            short topic = PROTOCOL.ensureTopic(raw, "hk-limit", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = PROTOCOL.ensureTopic(raw, "hk-limit", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long dead = PROTOCOL.registerNode(raw, "hk-limit-dead", Duration.ofSeconds(30));
             push(raw, topic, "l1", "l2", "l3");
             assertThat(PROTOCOL.claim(raw, topic, dead, 3, 0)).hasSize(3);
@@ -361,7 +361,7 @@ class BackgroundFusionTest {
     @Test
     void housekeepingInsideAnExplicitTransactionStillWorks() throws Exception {
         try (Connection raw = ds.getConnection()) {
-            short topic = PROTOCOL.ensureTopic(raw, "hk-tx", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int topic = PROTOCOL.ensureTopic(raw, "hk-tx", TopicOptions.builder().ordering(Ordering.FIFO).build());
             long dead = PROTOCOL.registerNode(raw, "hk-tx-dead", Duration.ofSeconds(30));
             push(raw, topic, "t1");
             PROTOCOL.claim(raw, topic, dead, 1, 0);
@@ -384,8 +384,8 @@ class BackgroundFusionTest {
     @Test
     void fusedBackgroundStatementsAvoidSeqScanOnRunQueueUnderForceGenericPlan() throws Exception {
         try (Connection conn = ds.getConnection()) {
-            short fifo = PROTOCOL.ensureTopic(conn, "plan-bg-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
-            short singular = PROTOCOL.ensureTopic(conn, "plan-bg-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int fifo = PROTOCOL.ensureTopic(conn, "plan-bg-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int singular = PROTOCOL.ensureTopic(conn, "plan-bg-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = PROTOCOL.registerNode(conn, "plan-bg-node", Duration.ofSeconds(60));
             seedForPlans(conn, fifo, singular, nodeId);
 
@@ -416,9 +416,9 @@ class BackgroundFusionTest {
         }
     }
 
-    static void seedForPlans(Connection conn, short fifo, short singular, long nodeId) throws SQLException {
+    static void seedForPlans(Connection conn, int fifo, int singular, long nodeId) throws SQLException {
         try (Statement st = conn.createStatement()) {
-            for (short topic : new short[] { fifo, singular }) {
+            for (int topic : new int[] { fifo, singular }) {
                 st.execute("""
                     INSERT INTO varde.run_queue (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload)
                     SELECT nextval('varde.task_id_seq'), now(), %d, %s, 'p-' || g, 0, now(), 'text', '\\x616263'::bytea
@@ -447,7 +447,7 @@ class BackgroundFusionTest {
     // Helpers
     // -----------------------------------------------------------------------
 
-    private static List<Long> push(Connection conn, short topic, String... idents) throws SQLException {
+    private static List<Long> push(Connection conn, int topic, String... idents) throws SQLException {
         List<EncodedPush> items = new ArrayList<>();
         for (String ident : idents) {
             items.add(new EncodedPush(ident, "text", ident.getBytes(StandardCharsets.UTF_8), "{}", "{}",

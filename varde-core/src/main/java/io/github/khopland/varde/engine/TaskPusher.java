@@ -130,12 +130,12 @@ final class TaskPusher {
         return json == null || "{}".equals(json);
     }
 
-    List<PushResult> pushBatch(Connection conn, short topicId, List<EncodedPush> items) throws SQLException {
+    List<PushResult> pushBatch(Connection conn, int topicId, List<EncodedPush> items) throws SQLException {
         return pushBatch(conn, topicId, items, true);
     }
 
     List<PushResult> pushBatch(
-        Connection conn, short topicId, List<EncodedPush> items, boolean synchronousCommit
+        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit
     ) throws SQLException {
         if (items.isEmpty()) {
             return List.of();
@@ -201,7 +201,7 @@ final class TaskPusher {
     /** Writes {@code items[from, to)} with one statement per push kind, kinds in first-seen order. */
     private static void pushSegment(
         Connection conn,
-        short topicId,
+        int topicId,
         List<EncodedPush> items,
         int from,
         int to,
@@ -266,7 +266,7 @@ final class TaskPusher {
 
     private static void pushKind(
         Connection conn,
-        short topicId,
+        int topicId,
         int kind,
         @Nullable List<IndexedItem> appends,
         @Nullable List<IndexedItem> dedups,
@@ -313,15 +313,15 @@ final class TaskPusher {
     /** Scalar single-item append (1 RTT, zero {@code conn.createArrayOf} calls). */
     private static PushResult pushSingleAppend(
         Connection conn,
-        short topicId,
+        int topicId,
         EncodedPush e,
         long offsetMicros,
         boolean synchronousCommit
     ) throws SQLException {
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_SINGLE_APPEND, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
-            ps.setShort(2, topicId);
-            ps.setShort(3, topicId);
+            ps.setInt(2, topicId);
+            ps.setInt(3, topicId);
             ps.setString(4, e.identifier());
             ps.setString(5, e.contentType());
             if (e.payload() != null) {
@@ -352,7 +352,7 @@ final class TaskPusher {
     /** Lean 3-array UNNEST append for immediate priority-0 items with no metadata/TTL/lineage. */
     private static List<PushResult> pushLeanBatch(
         Connection conn,
-        short topicId,
+        int topicId,
         List<EncodedPush> items,
         long offsetMicros,
         boolean synchronousCommit
@@ -369,8 +369,8 @@ final class TaskPusher {
         }
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_LEAN_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
-            ps.setShort(2, topicId);
-            ps.setShort(3, topicId);
+            ps.setInt(2, topicId);
+            ps.setInt(3, topicId);
             ps.setArray(4, conn.createArrayOf("text", identifiers));
             ps.setArray(5, conn.createArrayOf("text", contentTypes));
             ps.setArray(6, conn.createArrayOf("bytea", payloads));
@@ -389,7 +389,7 @@ final class TaskPusher {
     /** Single round-trip direct UNNEST for plain appends with metadata/delay/TTL/priority/lineage. */
     private static List<PushResult> pushSimpleBatch(
         Connection conn,
-        short topicId,
+        int topicId,
         List<EncodedPush> items,
         long offsetMicros,
         boolean synchronousCommit
@@ -430,8 +430,8 @@ final class TaskPusher {
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_SIMPLE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
-            ps.setShort(2, topicId);
-            ps.setShort(3, topicId);
+            ps.setInt(2, topicId);
+            ps.setInt(3, topicId);
             ps.setArray(4, conn.createArrayOf("text", identifiers));
             ps.setArray(5, conn.createArrayOf("text", contentTypes));
             ps.setArray(6, conn.createArrayOf("bytea", payloads));
@@ -461,7 +461,7 @@ final class TaskPusher {
     /** Batched {@code dedupKey} push with deterministic in-batch deduplication (1 RTT in the common case). */
     private static void pushDedupBatch(
         Connection conn,
-        short topicId,
+        int topicId,
         List<IndexedItem> items,
         long offsetMicros,
         boolean synchronousCommit,
@@ -522,7 +522,7 @@ final class TaskPusher {
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_DEDUP_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
-            ps.setShort(2, topicId);
+            ps.setInt(2, topicId);
             ps.setArray(3, conn.createArrayOf("text", identifiers));
             ps.setArray(4, conn.createArrayOf("text", dedupKeys));
             ps.setArray(5, conn.createArrayOf("text", contentTypes));
@@ -538,8 +538,8 @@ final class TaskPusher {
             ps.setArray(15, conn.createArrayOf("bigint", rootIds));
             ps.setArray(16, conn.createArrayOf("boolean", suspended));
             ps.setArray(17, conn.createArrayOf("text", suspendReasons));
-            ps.setShort(18, topicId);
-            ps.setShort(19, topicId);
+            ps.setInt(18, topicId);
+            ps.setInt(19, topicId);
 
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
@@ -571,7 +571,7 @@ final class TaskPusher {
             Map<String, Long> found = new HashMap<>();
             String lookupSql = Sql.load("push/push_dedup_batch_lookup");
             try (PreparedStatement ps = conn.prepareStatement(lookupSql)) {
-                ps.setShort(1, topicId);
+                ps.setInt(1, topicId);
                 ps.setArray(2, conn.createArrayOf("text", lookupKeys));
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -603,7 +603,7 @@ final class TaskPusher {
     /** Batched {@code COALESCE} push with in-batch identifier pre-collapse (1 RTT). */
     private static void pushCoalesceBatch(
         Connection conn,
-        short topicId,
+        int topicId,
         List<IndexedItem> items,
         long offsetMicros,
         boolean synchronousCommit,
@@ -654,7 +654,7 @@ final class TaskPusher {
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_COALESCE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
-            ps.setShort(2, topicId);
+            ps.setInt(2, topicId);
             ps.setArray(3, conn.createArrayOf("text", identifiers));
             ps.setArray(4, conn.createArrayOf("text", contentTypes));
             ps.setArray(5, conn.createArrayOf("bytea", payloads));
@@ -667,7 +667,7 @@ final class TaskPusher {
             ps.setArray(12, conn.createArrayOf("bigint", ttlMicros));
             ps.setArray(13, conn.createArrayOf("bigint", parentIds));
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
-            ps.setShort(15, topicId);
+            ps.setInt(15, topicId);
 
             boolean any = false;
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
@@ -693,7 +693,7 @@ final class TaskPusher {
     /** Batched {@code REPLACE} push with in-batch identifier pre-collapse (last draft per identifier wins, 1 RTT). */
     private static void pushReplaceBatch(
         Connection conn,
-        short topicId,
+        int topicId,
         List<IndexedItem> items,
         long offsetMicros,
         boolean synchronousCommit,
@@ -747,7 +747,7 @@ final class TaskPusher {
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_REPLACE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
-            ps.setShort(2, topicId);
+            ps.setInt(2, topicId);
             ps.setArray(3, conn.createArrayOf("text", identifiers));
             ps.setArray(4, conn.createArrayOf("text", contentTypes));
             ps.setArray(5, conn.createArrayOf("bytea", payloads));
@@ -762,8 +762,8 @@ final class TaskPusher {
             ps.setArray(14, conn.createArrayOf("bigint", rootIds));
             ps.setArray(15, conn.createArrayOf("boolean", suspended));
             ps.setArray(16, conn.createArrayOf("text", suspendReasons));
-            ps.setShort(17, topicId);
-            ps.setShort(18, topicId);
+            ps.setInt(17, topicId);
+            ps.setInt(18, topicId);
 
             boolean any = false;
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
@@ -783,7 +783,7 @@ final class TaskPusher {
     }
 
     /** Every push statement returns a row per input row, or none at all when {@code varde.topic} has no such id. */
-    private static void requireTopic(short topicId, boolean wroteAny) throws MissingTopicException {
+    private static void requireTopic(int topicId, boolean wroteAny) throws MissingTopicException {
         if (!wroteAny) {
             throw new MissingTopicException(topicId);
         }
@@ -796,7 +796,7 @@ final class TaskPusher {
     static final class MissingTopicException extends SQLException {
         private static final long serialVersionUID = 1L;
 
-        MissingTopicException(short topicId) {
+        MissingTopicException(int topicId) {
             super("Topic " + topicId + " does not exist");
         }
     }

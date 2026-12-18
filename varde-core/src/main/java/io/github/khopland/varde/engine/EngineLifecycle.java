@@ -58,7 +58,7 @@ final class EngineLifecycle {
         this.engine = engine;
     }
 
-    short persistTopic(Connection conn, InternalTopic<?> reg) throws SQLException {
+    int persistTopic(Connection conn, InternalTopic<?> reg) throws SQLException {
         TopicOptions opts = reg.options();
         return opts != null
             ? engine.protocol.ensureTopic(conn, reg.name(), opts)
@@ -91,7 +91,7 @@ final class EngineLifecycle {
                 List<InternalTopic<?>> startupRegs = List.copyOf(engine.registrations.values());
                 // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
                 long regStartNanos = System.nanoTime();
-                Map<String, Short> startupTopicIds = new HashMap<>();
+                Map<String, Integer> startupTopicIds = new HashMap<>();
                 long id = engine.tx.inTransaction(engine.dataSource, conn -> {
                     for (InternalTopic<?> reg : startupRegs) {
                         startupTopicIds.put(reg.name(), persistTopic(conn, reg));
@@ -153,7 +153,7 @@ final class EngineLifecycle {
 
                 for (InternalTopic<?> reg : startupRegs) {
                     if (engine.enabledWorkerTopics.contains(reg.name())) {
-                        short tid = Objects.requireNonNull(engine.topicIds.get(reg.name()));
+                        int tid = Objects.requireNonNull(engine.topicIds.get(reg.name()));
                         startTopicWorker(tid, reg);
                     }
                 }
@@ -414,7 +414,7 @@ final class EngineLifecycle {
         }
     }
 
-    <T> void startTopicWorker(short topicId, InternalTopic<T> reg) {
+    <T> void startTopicWorker(int topicId, InternalTopic<T> reg) {
         PayloadCodec<T> codec = engine.pushes.resolveCodec(reg.payloadType());
         TopicOptions options = Objects.requireNonNull(reg.options(), "Worker topic requires TopicOptions");
         String topicName = reg.name();

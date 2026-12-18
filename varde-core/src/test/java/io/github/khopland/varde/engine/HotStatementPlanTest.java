@@ -129,8 +129,8 @@ class HotStatementPlanTest {
 
         PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-            short fifo = protocol.ensureTopic(conn, "plan-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
-            short singular = protocol.ensureTopic(
+            int fifo = protocol.ensureTopic(conn, "plan-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int singular = protocol.ensureTopic(
                 conn, "plan-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build()
             );
             long node = protocol.registerNode(conn, "plan-node", Duration.ofMinutes(5));

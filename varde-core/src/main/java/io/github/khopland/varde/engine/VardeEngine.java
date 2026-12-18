@@ -136,8 +136,8 @@ public final class VardeEngine implements Varde {
     final Map<String, InternalTopic<?>> registrations = new ConcurrentHashMap<>();
     final ReentrantLock topicLifecycleLock = new ReentrantLock();
 
-    final Map<String, Short> topicIds = new ConcurrentHashMap<>();
-    final Map<Short, TopicWorker<?>> workersByTopicId = new ConcurrentHashMap<>();
+    final Map<String, Integer> topicIds = new ConcurrentHashMap<>();
+    final Map<Integer, TopicWorker<?>> workersByTopicId = new ConcurrentHashMap<>();
     final Map<Long, ActiveTaskHandle<?>> activeTasks = new ConcurrentHashMap<>();
     /** M-10: Tracks every task claimed by this node from claim/prefetch return until AFTER DB commit returns. */
     final Set<Long> claimedInFlight = ConcurrentHashMap.newKeySet();
@@ -421,7 +421,7 @@ public final class VardeEngine implements Varde {
     /** Pauses this node's local worker for {@code topicName} without affecting other topics or DB state. */
     public boolean pauseWorker(String topicName) {
         Objects.requireNonNull(topicName, "topicName");
-        Short tid = topicIds.get(topicName);
+        Integer tid = topicIds.get(topicName);
         if (tid == null) {
             return false;
         }
@@ -436,7 +436,7 @@ public final class VardeEngine implements Varde {
     /** Resumes this node's locally paused worker for {@code topicName}. */
     public boolean resumeWorker(String topicName) {
         Objects.requireNonNull(topicName, "topicName");
-        Short tid = topicIds.get(topicName);
+        Integer tid = topicIds.get(topicName);
         if (tid == null) {
             return false;
         }
@@ -451,7 +451,7 @@ public final class VardeEngine implements Varde {
     /** True when this node has a local worker for {@code topicName} that is currently paused locally. */
     public boolean isWorkerPaused(String topicName) {
         Objects.requireNonNull(topicName, "topicName");
-        Short tid = topicIds.get(topicName);
+        Integer tid = topicIds.get(topicName);
         if (tid == null) {
             return false;
         }
@@ -665,9 +665,9 @@ public final class VardeEngine implements Varde {
      */
     public void announceReady(String topicName) {
         Objects.requireNonNull(topicName, "topicName");
-        Short topicId = topicIds.get(topicName);
+        Integer topicId = topicIds.get(topicName);
         if (topicId == null) {
-            Optional<Short> stored = tx.inTransaction(dataSource, conn -> Optional.ofNullable(protocol.findTopicId(conn, topicName)));
+            Optional<Integer> stored = tx.inTransaction(dataSource, conn -> Optional.ofNullable(protocol.findTopicId(conn, topicName)));
             if (stored.isEmpty()) {
                 return; // no such topic, so nothing can be queued on it
             }
@@ -677,7 +677,7 @@ public final class VardeEngine implements Varde {
         announceTopic(topicId);
     }
 
-    void announceTopic(short topicId) {
+    void announceTopic(int topicId) {
         WakeUpBus bus = wakeUpBus;
         if (bus != null) {
             bus.announceReady(topicId);
@@ -686,8 +686,8 @@ public final class VardeEngine implements Varde {
         }
     }
 
-    /** Like {@link #announceTopic(short)}, also waking workers a claim gate deferred, on every node. */
-    void announceGateWake(short topicId) {
+    /** Like {@link #announceTopic(int)}, also waking workers a claim gate deferred, on every node. */
+    void announceGateWake(int topicId) {
         WakeUpBus bus = wakeUpBus;
         if (bus != null) {
             bus.announceGateWake(topicId);
@@ -696,8 +696,8 @@ public final class VardeEngine implements Varde {
         }
     }
 
-    void announceTopics(Collection<Short> topicIdsToWake) {
-        for (short topicId : topicIdsToWake) {
+    void announceTopics(Collection<Integer> topicIdsToWake) {
+        for (int topicId : topicIdsToWake) {
             announceTopic(topicId);
         }
     }
@@ -833,7 +833,7 @@ public final class VardeEngine implements Varde {
         safeObserve(() -> observer.onEvent(event));
     }
 
-    void wakeTopic(short topicId) {
+    void wakeTopic(int topicId) {
         TopicWorker<?> worker = workersByTopicId.get(topicId);
         if (worker != null) {
             worker.wake();
@@ -841,13 +841,13 @@ public final class VardeEngine implements Varde {
     }
 
     void wakeTopicForGate(String topicName) {
-        Short tid = topicIds.get(topicName);
+        Integer tid = topicIds.get(topicName);
         if (tid != null) {
             wakeTopicForGate(tid);
         }
     }
 
-    void wakeTopicForGate(short topicId) {
+    void wakeTopicForGate(int topicId) {
         TopicWorker<?> worker = workersByTopicId.get(topicId);
         if (worker != null) {
             worker.wakeForGate();

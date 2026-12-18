@@ -311,13 +311,13 @@ final class TaskClaimer {
      * Every SQL statement verifies {@code varde.topic.ordering} inside the transaction, so a stale
      * or cross-database hint never affects correctness and self-heals on the first mismatched call.
      */
-    private final ConcurrentHashMap<Short, Short> orderingHint = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Short> orderingHint = new ConcurrentHashMap<>();
     /** Non-authoritative hint ({@code topicId -> true} when {@code succeeded_retention_days > 0}). */
-    private final ConcurrentHashMap<Short, Boolean> recordSucceededHint = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Boolean> recordSucceededHint = new ConcurrentHashMap<>();
     /** Per-(topic, node) SINGULAR shard lease ownership + in-flight same-node serialization masks. */
     private final ConcurrentHashMap<ShardKey, ShardLeases> shardLeases = new ConcurrentHashMap<>();
 
-    private record ShardKey(short topicId, long nodeId) {}
+    private record ShardKey(int topicId, long nodeId) {}
 
     @SuppressWarnings("ArrayRecordComponent")
     record ShardCheckout(long mask, Short[] shards, Long[] epochs) {
@@ -471,23 +471,23 @@ final class TaskClaimer {
         this.clock = clock;
     }
 
-    ShardLeases leases(short topicId, long nodeId) {
+    ShardLeases leases(int topicId, long nodeId) {
         return shardLeases.computeIfAbsent(new ShardKey(topicId, nodeId), k -> new ShardLeases());
     }
 
-    short orderingHint(short topicId) {
+    short orderingHint(int topicId) {
         return orderingHint.getOrDefault(topicId, (short) 0);
     }
 
-    void recordOrderingHint(short topicId, short ordering) {
+    void recordOrderingHint(int topicId, short ordering) {
         orderingHint.put(topicId, ordering);
     }
 
-    boolean recordSucceededHint(short topicId) {
+    boolean recordSucceededHint(int topicId) {
         return recordSucceededHint.getOrDefault(topicId, Boolean.FALSE);
     }
 
-    void recordSucceededHint(short topicId, boolean recordSucceeded) {
+    void recordSucceededHint(int topicId, boolean recordSucceeded) {
         recordSucceededHint.put(topicId, recordSucceeded);
     }
 
@@ -515,7 +515,7 @@ final class TaskClaimer {
         return Math.min(64, Math.max(2, remaining));
     }
 
-    List<ClaimedRow> claim(Connection conn, short topicId, long nodeId, int limit, int startShard)
+    List<ClaimedRow> claim(Connection conn, int topicId, long nodeId, int limit, int startShard)
             throws SQLException {
         if (limit <= 0) {
             return List.of();
@@ -529,7 +529,7 @@ final class TaskClaimer {
     }
 
     /** True when the (non-authoritative) ordering hint says the topic is FIFO, i.e. a claim is one statement. */
-    boolean isFifoHint(short topicId) {
+    boolean isFifoHint(int topicId) {
         return orderingHint(topicId) != 1;
     }
 
@@ -541,7 +541,7 @@ final class TaskClaimer {
      *     the statement then made no changes, the ordering hint is updated, and the caller must claim again
      */
     @Nullable List<ClaimedRow> claimFifoSingleStatement(
-        Connection conn, short topicId, long nodeId, int limit, boolean synchronousCommit
+        Connection conn, int topicId, long nodeId, int limit, boolean synchronousCommit
     ) throws SQLException {
         if (limit <= 0) {
             return List.of();
@@ -560,7 +560,7 @@ final class TaskClaimer {
 
     private List<ClaimedRow> claimFifoWithContext(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit,
         int startShard,
@@ -581,7 +581,7 @@ final class TaskClaimer {
 
     private static FifoClaim runFifoWithContext(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit,
         long offsetMicros,
@@ -596,8 +596,8 @@ final class TaskClaimer {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, nodeId);
             ps.setLong(3, offsetMicros);
-            ps.setShort(4, topicId);
-            ps.setShort(5, topicId);
+            ps.setInt(4, topicId);
+            ps.setInt(5, topicId);
             ps.setInt(6, limit);
             ps.setLong(7, nodeId);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
@@ -629,13 +629,13 @@ final class TaskClaimer {
 
     List<ClaimedRow> claimFifoBody(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit
     ) throws SQLException {
         try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_FIFO_BODY)) {
-            ps.setShort(1, topicId);
-            ps.setShort(2, topicId);
+            ps.setInt(1, topicId);
+            ps.setInt(2, topicId);
             ps.setInt(3, limit);
             ps.setLong(4, nodeId);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
@@ -648,7 +648,7 @@ final class TaskClaimer {
      * Renews this node's leased shards and acquires unleased/expired shards (or steals ready shards
      * from other nodes when {@code steal} is true). Auto-seeds the 64 shard rows if missing.
      */
-    long acquireSingularShards(Connection conn, short topicId, long nodeId, boolean steal, int startShard)
+    long acquireSingularShards(Connection conn, int topicId, long nodeId, boolean steal, int startShard)
             throws SQLException {
         ShardLeases l = leases(topicId, nodeId);
         l.renewLock.lock();
@@ -661,18 +661,18 @@ final class TaskClaimer {
                 int totalShards;
                 try (PreparedStatement ps = HotPlan.prepare(conn, ACQUIRE_SINGULAR_SHARDS)) {
                     ps.setLong(1, offsetMicros);
-                    ps.setShort(2, topicId);
+                    ps.setInt(2, topicId);
                     ps.setLong(3, nodeId);
                     ps.setInt(4, SHARD_LEASE_SECONDS);
                     ps.setArray(5, conn.createArrayOf("bigint", l.trustedEpochs()));
-                    ps.setShort(6, topicId);
+                    ps.setInt(6, topicId);
                     ps.setBoolean(7, steal);
                     ps.setLong(8, nodeId);
                     ps.setInt(9, start);
                     ps.setBoolean(10, steal);
                     ps.setLong(11, nodeId);
                     ps.setInt(12, SHARD_LEASE_SECONDS);
-                    ps.setShort(13, topicId);
+                    ps.setInt(13, topicId);
                     try (ResultSet rs = HotPlan.executeQuery(ps)) {
                         rs.next();
                         shards = readShortArray(rs, 1);
@@ -697,7 +697,7 @@ final class TaskClaimer {
      * the others go on claiming with them rather than wait here, each holding a pooled connection. They wait
      * only when there is nothing to claim with until the acquisition is done.
      */
-    void ensureLeases(Connection conn, short topicId, long nodeId, int startShard, ShardLeases l)
+    void ensureLeases(Connection conn, int topicId, long nodeId, int startShard, ShardLeases l)
             throws SQLException {
         long offsetMicros = clock.offsetMicros();
         if (!l.needsRenew(offsetMicros)) {
@@ -728,7 +728,7 @@ final class TaskClaimer {
      */
     @Nullable List<ClaimedRow> claimSingularSingleStatement(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit,
         int startShard,
@@ -795,7 +795,7 @@ final class TaskClaimer {
 
     private OwnedClaimRes runSingularOwnedClaim(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit,
         ShardCheckout checkout,
@@ -816,15 +816,15 @@ final class TaskClaimer {
                 int idx = 1;
                 ps.setLong(idx++, offsetMicros);
                 ps.setLong(idx++, nodeId);
-                ps.setShort(idx++, topicId);
+                ps.setInt(idx++, topicId);
                 ps.setArray(idx++, conn.createArrayOf("smallint", checkout.shards()));
                 ps.setArray(idx++, conn.createArrayOf("bigint", checkout.epochs()));
-                ps.setShort(idx++, topicId);
+                ps.setInt(idx++, topicId);
                 ps.setLong(idx++, nodeId);
-                ps.setShort(idx++, topicId);
-                ps.setShort(idx++, topicId);
-                ps.setShort(idx++, topicId);
-                ps.setShort(idx++, topicId);
+                ps.setInt(idx++, topicId);
+                ps.setInt(idx++, topicId);
+                ps.setInt(idx++, topicId);
+                ps.setInt(idx++, topicId);
                 ps.setInt(idx++, perShardLimit);
                 ps.setInt(idx++, limit);
                 ps.setLong(idx++, nodeId);
@@ -863,7 +863,7 @@ final class TaskClaimer {
 
     private List<ClaimedRow> claimSingularWithContext(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit,
         int startShard,
@@ -881,10 +881,10 @@ final class TaskClaimer {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, offsetMicros);
             ps.setLong(3, nodeId);
-            ps.setShort(4, topicId);
+            ps.setInt(4, topicId);
             ps.setInt(5, start);
-            ps.setShort(6, topicId);
-            ps.setShort(7, topicId);
+            ps.setInt(6, topicId);
+            ps.setInt(7, topicId);
             ps.setInt(8, budget);
             ps.setLong(9, nodeId);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
@@ -912,7 +912,7 @@ final class TaskClaimer {
 
     List<ClaimedRow> claimSingular(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit,
         int startShard
@@ -927,7 +927,7 @@ final class TaskClaimer {
 
     List<ClaimedRow> claimSingularFromLockedShards(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int limit,
         int start,
@@ -985,7 +985,7 @@ final class TaskClaimer {
 
     private ShardLockResult lockReadyShardsRange(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int start,
         int fromOffset,
@@ -995,8 +995,8 @@ final class TaskClaimer {
             ps.setLong(1, clock.offsetMicros());
             ps.setInt(2, fromOffset);
             ps.setInt(3, start);
-            ps.setShort(4, topicId);
-            ps.setShort(5, topicId);
+            ps.setInt(4, topicId);
+            ps.setInt(5, topicId);
             ps.setInt(6, budget);
             ps.setLong(7, nodeId);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
@@ -1008,7 +1008,7 @@ final class TaskClaimer {
 
     private static List<ClaimedRow> claimLockedShardsBatch(
         Connection conn,
-        short topicId,
+        int topicId,
         long nodeId,
         int remaining,
         Short[] lockedShards
@@ -1017,14 +1017,14 @@ final class TaskClaimer {
         try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_SINGULAR_BATCH)) {
             Array shardsArray = conn.createArrayOf("smallint", lockedShards);
             int idx = 1;
-            ps.setShort(idx++, topicId);
+            ps.setInt(idx++, topicId);
             ps.setArray(idx++, shardsArray);
-            ps.setShort(idx++, topicId);
+            ps.setInt(idx++, topicId);
             ps.setArray(idx++, shardsArray);
-            ps.setShort(idx++, topicId);
-            ps.setShort(idx++, topicId);
+            ps.setInt(idx++, topicId);
+            ps.setInt(idx++, topicId);
             ps.setInt(idx++, perShardLimit);
-            ps.setShort(idx++, topicId);
+            ps.setInt(idx++, topicId);
             ps.setInt(idx++, remaining);
             ps.setLong(idx, nodeId);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {

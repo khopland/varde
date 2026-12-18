@@ -80,7 +80,7 @@ class HotPathCostTest {
         try (Connection raw = ds.getConnection()) {
             Connection conn = probe.wrap(raw);
             TopicOptions recording = TopicOptions.builder().ordering(Ordering.FIFO).succeededRetentionDays(7).build();
-            short topic = protocol.ensureTopic(conn, "cost-hint", recording);
+            int topic = protocol.ensureTopic(conn, "cost-hint", recording);
             long node = protocol.registerNode(conn, "cost-hint", Duration.ofSeconds(60));
             push(protocol, conn, topic, "a", "b", "c", "d");
             List<ClaimedRow> rows = protocol.claim(conn, topic, node, 4, 0);
@@ -110,7 +110,7 @@ class HotPathCostTest {
         }
     }
 
-    private static int complete(PostgresProtocol protocol, Connection conn, long node, short topic, ClaimedRow row)
+    private static int complete(PostgresProtocol protocol, Connection conn, long node, int topic, ClaimedRow row)
             throws SQLException {
         return protocol.completeBatch(conn, node, topic, new long[] { row.taskId() }, new int[] { row.claimToken() });
     }
@@ -256,7 +256,7 @@ class HotPathCostTest {
         }
     }
 
-    private static void push(PostgresProtocol protocol, Connection conn, short topic, String... keys) throws SQLException {
+    private static void push(PostgresProtocol protocol, Connection conn, int topic, String... keys) throws SQLException {
         List<EncodedPush> items = new ArrayList<>();
         for (String key : keys) {
             items.add(new EncodedPush(key, "text", "value".getBytes(StandardCharsets.UTF_8), "{}", "{}",

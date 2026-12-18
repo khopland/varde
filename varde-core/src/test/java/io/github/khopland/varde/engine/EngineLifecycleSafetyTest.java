@@ -422,7 +422,7 @@ class EngineLifecycleSafetyTest {
     /** Pushes before the engine starts, so its first claim takes a full batch. */
     private List<Long> seed(String topic, TopicOptions options, String prefix, int count) throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short id = protocol.ensureTopic(conn, topic, options);
+            int id = protocol.ensureTopic(conn, topic, options);
             List<EncodedPush> items = new ArrayList<>();
             for (int i = 0; i < count; i++) {
                 items.add(new EncodedPush(prefix + i, "text", "v".getBytes(StandardCharsets.UTF_8), "{}", "{}",

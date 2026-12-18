@@ -357,7 +357,7 @@ public final class VardeScheduler implements AutoCloseable {
                 Instant now = protocol.dbNow(conn);
                 // Ids of topics whose row fired in this pass: a rolled-back row may have created its topic, and an
                 // id kept between passes could belong to a topic that was deleted since.
-                Map<String, Short> topicIds = new HashMap<>();
+                Map<String, Integer> topicIds = new HashMap<>();
                 try (PreparedStatement sel = conn.prepareStatement("""
                     SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
                            content_type, payload, headers::text, next_fire_at, phase_at, updated_at
@@ -409,8 +409,8 @@ public final class VardeScheduler implements AutoCloseable {
                                     phase != null ? phase.toInstant() : dueAt);
 
                                 // Enqueue pre-encoded bytes atomically via coalescing push
-                                Short knownId = topicIds.get(topicName);
-                                short topicId = knownId != null ? knownId : protocol.getOrCreateTopic(conn, topicName);
+                                Integer knownId = topicIds.get(topicName);
+                                int topicId = knownId != null ? knownId : protocol.getOrCreateTopic(conn, topicName);
                                 String headersJson = rs.getString(9);
                                 protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
                                     rs.getString(3),

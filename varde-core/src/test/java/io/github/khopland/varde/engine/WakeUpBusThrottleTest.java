@@ -36,7 +36,7 @@ class WakeUpBusThrottleTest {
     private final List<String> gatePayloads = new CopyOnWriteArrayList<>();
     private final AtomicInteger connections = new AtomicInteger();
 
-    record Notify(long atNanos, List<Short> topics) {}
+    record Notify(long atNanos, List<Integer> topics) {}
 
     @BeforeEach
     void setUp() {
@@ -56,11 +56,11 @@ class WakeUpBusThrottleTest {
                 notifies.clear();
                 awaitIdle(Duration.ofMillis(500));
                 long start = System.nanoTime();
-                bus.announceReady((short) round);
+                bus.announceReady(round);
                 awaitNotifies(1, Duration.ofSeconds(2));
                 long latencyMs = TimeUnit.NANOSECONDS.toMillis(notifies.getFirst().atNanos() - start);
                 assertThat(latencyMs).as("leading-edge latency after idle").isLessThan(50);
-                assertThat(notifies.getFirst().topics()).containsExactly((short) round);
+                assertThat(notifies.getFirst().topics()).containsExactly(round);
             }
         }
     }
@@ -70,14 +70,14 @@ class WakeUpBusThrottleTest {
         Duration window = Duration.ofMillis(300);
         try (WakeUpBus bus = bus(window)) {
             long start = System.nanoTime();
-            for (short t = 0; t < 100; t++) {
+            for (int t = 0; t < 100; t++) {
                 bus.announceReady(t);
             }
             assertThat(System.nanoTime() - start).as("burst fits in the window").isLessThan(window.toNanos());
             awaitQuiet(window.multipliedBy(2));
 
             assertThat(notifies).hasSizeBetween(1, 2);
-            List<Short> all = new ArrayList<>();
+            List<Integer> all = new ArrayList<>();
             notifies.forEach(n -> all.addAll(n.topics()));
             assertThat(all).doesNotHaveDuplicates().hasSize(100);
             assertThat(new HashSet<>(all)).isEqualTo(range(100));
@@ -94,7 +94,7 @@ class WakeUpBusThrottleTest {
     void repeatedTopicsInBurstAreSentOncePerFlush() throws Exception {
         try (WakeUpBus bus = bus(Duration.ofMillis(200))) {
             for (int i = 0; i < 1000; i++) {
-                bus.announceReady((short) (i % 3));
+                bus.announceReady(i % 3);
             }
             awaitQuiet(Duration.ofMillis(400));
             assertThat(notifies).hasSizeBetween(1, 2);
@@ -119,7 +119,7 @@ class WakeUpBusThrottleTest {
                         return;
                     }
                     for (int i = 0; i < perThread; i++) {
-                        bus.announceReady((short) (base + i));
+                        bus.announceReady(base + i);
                         if (i % 64 == 0) {
                             Thread.onSpinWait();
                         }
@@ -132,7 +132,7 @@ class WakeUpBusThrottleTest {
             }
             awaitQuiet(Duration.ofMillis(200));
 
-            List<Short> all = new ArrayList<>();
+            List<Integer> all = new ArrayList<>();
             notifies.forEach(n -> all.addAll(n.topics()));
             assertThat(all).doesNotHaveDuplicates();
             assertThat(new HashSet<>(all)).isEqualTo(range(threads * perThread));
@@ -145,15 +145,15 @@ class WakeUpBusThrottleTest {
         AtomicInteger local = new AtomicInteger();
         WakeUpBus bus = new WakeUpBus(recordingDataSource(), NODE, true, false, scheduler,
             t -> local.incrementAndGet(), () -> { }, Duration.ofMillis(300));
-        bus.announceReady((short) 1);
+        bus.announceReady(1);
         awaitNotifies(1, Duration.ofSeconds(2));
-        bus.announceReady((short) 2); // queued behind the window as a trailing flush
+        bus.announceReady(2); // queued behind the window as a trailing flush
         bus.close();
-        bus.announceReady((short) 3);
+        bus.announceReady(3);
         Thread.sleep(500);
 
         assertThat(notifies).hasSize(1);
-        assertThat(notifies.getFirst().topics()).containsExactly((short) 1);
+        assertThat(notifies.getFirst().topics()).containsExactly(1);
         assertThat(local).as("local workers are still woken").hasValue(3);
         assertThat(connections).hasValue(1);
     }
@@ -162,8 +162,8 @@ class WakeUpBusThrottleTest {
     void announceAfterSchedulerShutdownIsHarmless() {
         try (WakeUpBus bus = bus(Duration.ZERO)) {
             scheduler.shutdownNow();
-            bus.announceReady((short) 1);
-            bus.announceReady((short) 2);
+            bus.announceReady(1);
+            bus.announceReady(2);
         }
         assertThat(notifies).isEmpty();
     }
@@ -174,41 +174,41 @@ class WakeUpBusThrottleTest {
         return new WakeUpBus(recordingDataSource(), NODE, true, false, scheduler, t -> { }, () -> { }, window);
     }
 
-    private static Set<Short> range(int n) {
-        Set<Short> s = new HashSet<>();
+    private static Set<Integer> range(int n) {
+        Set<Integer> s = new HashSet<>();
         for (int i = 0; i < n; i++) {
-            s.add((short) i);
+            s.add(i);
         }
         return s;
     }
 
     @Test
     void gateWakesGoOutAsTheirOwnPayloadNextToReadyTopics() throws Exception {
-        List<Short> localReady = new CopyOnWriteArrayList<>();
-        List<Short> localGate = new CopyOnWriteArrayList<>();
+        List<Integer> localReady = new CopyOnWriteArrayList<>();
+        List<Integer> localGate = new CopyOnWriteArrayList<>();
         try (WakeUpBus bus = new WakeUpBus(recordingDataSource(), NODE, true, false, scheduler, localReady::add,
             localGate::add, () -> { }, Duration.ofMillis(200), SqlSchema.DEFAULT.notifyChannel())) {
-            bus.announceReady((short) 9); // leading edge: sent at once
+            bus.announceReady(9); // leading edge: sent at once
             awaitNotifies(1, Duration.ofSeconds(2));
-            bus.announceGateWake((short) 3);
-            bus.announceGateWake((short) 4);
-            bus.announceReady((short) 5);
+            bus.announceGateWake(3);
+            bus.announceGateWake(4);
+            bus.announceReady(5);
             awaitQuiet(Duration.ofMillis(400));
 
-            List<Short> ready = new ArrayList<>();
+            List<Integer> ready = new ArrayList<>();
             notifies.forEach(n -> ready.addAll(n.topics()));
-            assertThat(ready).containsExactly((short) 9, (short) 5);
+            assertThat(ready).containsExactly(9, 5);
             assertThat(gatePayloads).hasSize(1);
             assertThat(gatePayloads.getFirst()).isIn(NODE + ":g:3,4", NODE + ":g:4,3");
-            assertThat(localReady).as("local workers woken at once").containsExactly((short) 9, (short) 5);
-            assertThat(localGate).containsExactly((short) 3, (short) 4);
+            assertThat(localReady).as("local workers woken at once").containsExactly(9, 5);
+            assertThat(localGate).containsExactly(3, 4);
         }
     }
 
     @Test
     void receivedGatePayloadsWakeDeferredWorkersAndOwnEchoesAreIgnored() {
-        List<Short> ready = new ArrayList<>();
-        List<Short> gate = new ArrayList<>();
+        List<Integer> ready = new ArrayList<>();
+        List<Integer> gate = new ArrayList<>();
         WakeUpBus bus = new WakeUpBus(recordingDataSource(), NODE, true, false, scheduler, ready::add, gate::add,
             () -> { }, Duration.ofMillis(10), SqlSchema.DEFAULT.notifyChannel());
 
@@ -217,8 +217,8 @@ class WakeUpBusThrottleTest {
         bus.handlePayload(NODE + ":g:5");
         bus.handlePayload("7:g:x");
 
-        assertThat(ready).containsExactly((short) 1, (short) 2);
-        assertThat(gate).containsExactly((short) 3, (short) 4);
+        assertThat(ready).containsExactly(1, 2);
+        assertThat(gate).containsExactly(3, 4);
         bus.close();
     }
 
@@ -300,9 +300,9 @@ class WakeUpBusThrottleTest {
         long now = System.nanoTime();
         int sep = payload.indexOf(':');
         assertThat(payload.substring(0, sep)).isEqualTo(Long.toString(NODE));
-        List<Short> topics = new ArrayList<>();
+        List<Integer> topics = new ArrayList<>();
         for (String part : payload.substring(sep + 1).split(",", -1)) {
-            topics.add(Short.parseShort(part));
+            topics.add(Integer.parseInt(part));
         }
         return new Notify(now, topics);
     }

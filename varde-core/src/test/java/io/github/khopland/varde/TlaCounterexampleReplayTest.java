@@ -61,7 +61,7 @@ class TlaCounterexampleReplayTest {
     @Test
     void claimRequeueUnfencedProtectsReclaimedTaskByTaskIdAndClaims() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topicId = ensureTopic(conn, "tla-requeue", Ordering.FIFO);
+            int topicId = ensureTopic(conn, "tla-requeue", Ordering.FIFO);
             long deadNode = registerNode(conn, "dead-node", 60_000);
             long liveNode = registerNode(conn, "live-node", 60_000);
 
@@ -105,7 +105,7 @@ class TlaCounterexampleReplayTest {
     @Test
     void coalesceCoexistsWithAppendAndRetryingTasksWithoutUniqueViolations() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short topicId = ensureTopic(conn, "tla-coalesce-mixed", Ordering.SINGULAR);
+            int topicId = ensureTopic(conn, "tla-coalesce-mixed", Ordering.SINGULAR);
             long nodeId = registerNode(conn, "coal-node", 60_000);
 
             long appendId = pushSimple(conn, topicId, "customer-77", "append-1", false);
@@ -132,7 +132,7 @@ class TlaCounterexampleReplayTest {
     void completeAndClaimUnfencedRollsBackOnStaleClaim() throws SQLException {
         try (Connection conn = ds.getConnection()) {
             conn.setAutoCommit(false);
-            short topicId = ensureTopic(conn, "tla-e1-fence", Ordering.FIFO);
+            int topicId = ensureTopic(conn, "tla-e1-fence", Ordering.FIFO);
             long nodeId = registerNode(conn, "e1-fence-node", 60_000);
             long t1 = pushSimple(conn, topicId, "a", "1", false);
             long t2 = pushSimple(conn, topicId, "b", "2", false);
@@ -161,7 +161,7 @@ class TlaCounterexampleReplayTest {
     void waitingRetryOrdersByPriorityAndTaskId() throws SQLException {
         String topic = "tla-waiting-retry-order";
         try (Connection conn = ds.getConnection()) {
-            short topicId = ensureTopic(conn, topic, Ordering.SINGULAR);
+            int topicId = ensureTopic(conn, topic, Ordering.SINGULAR);
             long node = registerNode(conn, "held-node", 60_000);
 
             long delayed = pushWithPriority(conn, topicId, 0, true);
@@ -201,7 +201,7 @@ class TlaCounterexampleReplayTest {
     void coalescePushWithOlderTransactionTimestampDoesNotDemoteReadyTask() throws Exception {
         try (Connection txOld = ds.getConnection();
              Connection connNew = ds.getConnection()) {
-            short topicId = ensureTopic(connNew, "tla-coalesce-no-demote", Ordering.SINGULAR);
+            int topicId = ensureTopic(connNew, "tla-coalesce-no-demote", Ordering.SINGULAR);
 
             // Start an older transaction so its now() (transaction_timestamp) precedes connNew's push
             txOld.setAutoCommit(false);
@@ -233,14 +233,14 @@ class TlaCounterexampleReplayTest {
         }
     }
 
-    private static long pushWithPriority(Connection conn, short topicId, int priority, boolean delayed) throws SQLException {
+    private static long pushWithPriority(Connection conn, int topicId, int priority, boolean delayed) throws SQLException {
         Instant runAt = delayed ? PROTOCOL.dbNow(conn).plus(Duration.ofHours(1)) : null;
         return PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
             "k", "bin", new byte[] { 0 }, "{}", "{}", false, (short) priority, null, runAt, null, null, null
         ))).getFirst().taskId();
     }
 
-    private static List<Long> claimIds(Connection conn, short topicId, long nodeId) throws SQLException {
+    private static List<Long> claimIds(Connection conn, int topicId, long nodeId) throws SQLException {
         return PROTOCOL.claim(conn, topicId, nodeId, 10, 0).stream()
             .map(PostgresProtocol.ClaimedRow::taskId)
             .sorted()
@@ -262,7 +262,7 @@ class TlaCounterexampleReplayTest {
         assertThat(PROTOCOL.completeBatch(conn, nodeId, new long[] { taskId }, new int[] { claims })).isEqualTo(1);
     }
 
-    private static short ensureTopic(Connection conn, String name, Ordering ordering) throws SQLException {
+    private static int ensureTopic(Connection conn, String name, Ordering ordering) throws SQLException {
         return PROTOCOL.ensureTopic(conn, name, TopicOptions.builder().ordering(ordering).build());
     }
 
@@ -270,14 +270,14 @@ class TlaCounterexampleReplayTest {
         return PROTOCOL.registerNode(conn, name, Duration.ofMillis(leaseMs));
     }
 
-    private static long pushSimple(Connection conn, short topicId, String ident, String body, boolean coalesce) throws SQLException {
+    private static long pushSimple(Connection conn, int topicId, String ident, String body, boolean coalesce) throws SQLException {
         return PROTOCOL.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
             ident, "text", body.getBytes(StandardCharsets.UTF_8), "{}", "{}",
             coalesce, (short) 0, null, null, null, null, null
         ))).getFirst().taskId();
     }
 
-    private static int claimOne(Connection conn, short topicId, long nodeId) throws SQLException {
+    private static int claimOne(Connection conn, int topicId, long nodeId) throws SQLException {
         List<PostgresProtocol.ClaimedRow> claimed = PROTOCOL.claim(conn, topicId, nodeId, 1, 0);
         assertThat(claimed).hasSize(1);
         return claimed.getFirst().claimToken();

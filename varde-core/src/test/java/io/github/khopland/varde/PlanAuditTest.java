@@ -61,8 +61,8 @@ class PlanAuditTest {
     @Test
     void fifoAndSingularClaimsAndTaskBodyJoinUseIndexesAfterGenericPlanThreshold() throws SQLException {
         try (Connection conn = ds.getConnection()) {
-            short fifoTopic = PROTOCOL.ensureTopic(conn, "audit-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
-            short singularTopic = PROTOCOL.ensureTopic(conn, "audit-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+            int fifoTopic = PROTOCOL.ensureTopic(conn, "audit-fifo", TopicOptions.builder().ordering(Ordering.FIFO).build());
+            int singularTopic = PROTOCOL.ensureTopic(conn, "audit-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
             long nodeId = PROTOCOL.registerNode(conn, "audit-node", Duration.ofSeconds(60));
 
             // Seed 1500 tasks per topic so Postgres planner sees realistic ready-vs-active ratios

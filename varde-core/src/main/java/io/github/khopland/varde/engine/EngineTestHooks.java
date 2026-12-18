@@ -200,7 +200,7 @@ public final class EngineTestHooks {
      * by a {@link ClaimGate} relative to this engine's clock, or empty if not deferred.
      */
     public Optional<Duration> claimGateDeferDelay(String topicName) {
-        Short tid = engine.topicIds.get(topicName);
+        Integer tid = engine.topicIds.get(topicName);
         if (tid == null) {
             return Optional.empty();
         }
@@ -217,7 +217,7 @@ public final class EngineTestHooks {
     /** Test hook: returns the earliest scheduled run_at and DB clock for a topic, if any scheduled task exists. */
     public Optional<VardeEngine.NextScheduledRun> nextScheduledRun(String topicName) {
         return engine.tx.inTransaction(engine.dataSource, conn -> {
-            Short tid = engine.protocol.findTopicId(conn, topicName);
+            Integer tid = engine.protocol.findTopicId(conn, topicName);
             if (tid == null) {
                 return Optional.empty();
             }
@@ -228,7 +228,7 @@ public final class EngineTestHooks {
 
     /** Test hook: true while a topic worker for {@code topicName} on this node is executing or committing a batch. */
     public boolean hasInFlightWorkers(String topicName) {
-        Short tid = engine.topicIds.get(topicName);
+        Integer tid = engine.topicIds.get(topicName);
         if (tid == null) {
             return false;
         }

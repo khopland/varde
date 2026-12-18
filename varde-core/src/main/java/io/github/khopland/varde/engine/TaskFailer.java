@@ -134,7 +134,7 @@ final class TaskFailer {
                         firstFailTs != null ? firstFailTs.toInstant() : null,
                         rs.getBoolean(4),
                         policy,
-                        rs.getShort(12)
+                        rs.getInt(12)
                     ));
                 }
             }
@@ -429,11 +429,11 @@ final class TaskFailer {
         @Nullable Instant firstFailedAt,
         boolean cancelRequested,
         TopicRetryRow policy,
-        short topicId
+        int topicId
     ) {}
 
     /** One failed attempt to append to {@code varde.task_attempt_error}. */
-    private record ErrApply(long taskId, int attempt, short topicId, short kind, @Nullable String error) {}
+    private record ErrApply(long taskId, int attempt, int topicId, short kind, @Nullable String error) {}
 
     /** The failed attempts of one fail batch, bound as the leading parameters of {@link #ERR_CTES}. */
     private record AttemptErrors(List<ErrApply> items, Instant failedAt, long nodeId) {
@@ -443,7 +443,7 @@ final class TaskFailer {
             int n = items.size();
             Long[] ids = new Long[n];
             Integer[] attempts = new Integer[n];
-            Short[] topics = new Short[n];
+            Integer[] topics = new Integer[n];
             Short[] kinds = new Short[n];
             @Nullable String[] errs = new @Nullable String[n];
             for (int i = 0; i < n; i++) {
@@ -456,7 +456,7 @@ final class TaskFailer {
             }
             ps.setArray(1, conn.createArrayOf("bigint", ids));
             ps.setArray(2, conn.createArrayOf("int4", attempts));
-            ps.setArray(3, conn.createArrayOf("int2", topics));
+            ps.setArray(3, conn.createArrayOf("int4", topics));
             ps.setArray(4, conn.createArrayOf("int2", kinds));
             ps.setArray(5, conn.createArrayOf("text", errs));
             ps.setTimestamp(6, Timestamp.from(failedAt));

@@ -35,7 +35,7 @@ final class PushPath {
     int cancelPendingOnConnection(Connection conn, String topicName, String identifier) {
         try {
             // No wake-up needed: removing never-claimed tasks never makes other work claimable
-            Short cached = engine.topicIds.get(topicName);
+            Integer cached = engine.topicIds.get(topicName);
             if (cached != null) {
                 int cancelled = engine.protocol.cancelPending(conn, cached, identifier);
                 if (cancelled > 0) {
@@ -43,7 +43,7 @@ final class PushPath {
                 }
             }
             // Read-only lookup: a topic that was never pushed to has nothing to cancel
-            Short topicId = engine.protocol.findTopicId(conn, topicName);
+            Integer topicId = engine.protocol.findTopicId(conn, topicName);
             if (cached != null && !cached.equals(topicId)) {
                 // Another node deleted the topic (and perhaps recreated it) since the id was cached
                 engine.topicIds.remove(topicName, cached);
@@ -219,21 +219,21 @@ final class PushPath {
     EncodedPushResult pushEncoded(
         Connection conn, String topicName, List<PostgresProtocol.EncodedPush> encoded, boolean synchronousCommit
     ) throws SQLException {
-        Short cached = engine.topicIds.get(topicName);
+        Integer cached = engine.topicIds.get(topicName);
         // M1: Non-destructive create-if-missing; never overwrites a registered JVM's topic settings
-        short topicId = cached != null ? cached : engine.protocol.getOrCreateTopic(conn, topicName);
+        int topicId = cached != null ? cached : engine.protocol.getOrCreateTopic(conn, topicName);
         try {
             return pushChunks(conn, topicId, encoded, synchronousCommit);
         } catch (TaskPusher.MissingTopicException e) {
             engine.topicIds.remove(topicName, topicId);
             VardeEngine.log.debug("Topic {} no longer has id {}; resolving it again", topicName, topicId);
-            short current = engine.protocol.getOrCreateTopic(conn, topicName);
+            int current = engine.protocol.getOrCreateTopic(conn, topicName);
             return pushChunks(conn, current, encoded, synchronousCommit);
         }
     }
 
     private EncodedPushResult pushChunks(
-        Connection conn, short topicId, List<PostgresProtocol.EncodedPush> encoded, boolean synchronousCommit
+        Connection conn, int topicId, List<PostgresProtocol.EncodedPush> encoded, boolean synchronousCommit
     ) throws SQLException {
         List<PushResult> results = new ArrayList<>(encoded.size());
         for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
@@ -459,11 +459,11 @@ final class PushPath {
     record StagedWork(boolean ready, Housekeeper.@Nullable NextDue nextDue) {}
 
     /** The topic id the tasks were written under, which may differ from the cached one, and their results. */
-    record EncodedPushResult(short topicId, List<PushResult> results) {}
+    record EncodedPushResult(int topicId, List<PushResult> results) {}
 
     record PushOutcome(
         String topicName,
-        short topicId,
+        int topicId,
         List<? extends TaskDraft<?>> drafts,
         List<PushResult> results,
         boolean hasReady,

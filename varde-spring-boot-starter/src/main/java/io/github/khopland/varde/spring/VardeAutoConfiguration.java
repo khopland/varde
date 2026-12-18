@@ -7,6 +7,7 @@ import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.PipelineHandler;
+import io.github.khopland.varde.RetentionPurgeCallback;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicHandlers;
 import io.github.khopland.varde.TopicSpec;
@@ -56,6 +57,7 @@ public class VardeAutoConfiguration {
         @Nullable VardeHeartbeatPool heartbeatPool,
         ObjectProvider<PayloadCodecs> codecProviders,
         ObjectProvider<VardeObserver> observerProviders,
+        ObjectProvider<RetentionPurgeCallback> purgeCallbackProviders,
         ObjectProvider<TopicExtension> extensionProviders,
         ObjectProvider<BatchContextRegistration<?>> batchContextProviders,
         ObjectProvider<VardeConfigurer> configurers
@@ -87,6 +89,9 @@ public class VardeAutoConfiguration {
         if (!properties.getMdcHeaders().isEmpty()) {
             builder.observer(VardeObserver.mdc(properties.getMdcHeaders()));
         }
+        if (properties.getHealth().getMaxTotalQueueSize() != null) {
+            builder.maxTotalQueueSize(properties.getHealth().getMaxTotalQueueSize());
+        }
 
         if (heartbeatPool != null && heartbeatPool.dataSource() != null) {
             builder.heartbeatDataSource(heartbeatPool.dataSource());
@@ -101,6 +106,7 @@ public class VardeAutoConfiguration {
 
         codecProviders.orderedStream().forEach(builder::codecs);
         observerProviders.orderedStream().forEach(builder::observer);
+        purgeCallbackProviders.orderedStream().forEach(builder::retentionPurgeCallback);
         extensionProviders.orderedStream().forEach(builder::extension);
         batchContextProviders.orderedStream().forEach(builder::batchContext);
         configurers.orderedStream().forEach(c -> c.configure(builder));

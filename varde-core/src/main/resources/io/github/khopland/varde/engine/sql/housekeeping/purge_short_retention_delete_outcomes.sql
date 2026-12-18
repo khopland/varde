@@ -10,3 +10,4 @@ WITH doomed AS (
 -- An array, not a join: joined, a generic plan may read the whole table to find the doomed rows again
 DELETE FROM varde.task_outcome o
 WHERE o.task_id = ANY (ARRAY(SELECT d.task_id FROM doomed d))
+RETURNING o.task_id

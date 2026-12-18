@@ -89,12 +89,13 @@ final class EngineHealth {
             }
             List<InternalTopic<?>> regs = List.copyOf(engine.registrations.values());
             List<SlaTarget> slaTopics = selectSlaTopics(regs);
-            // One read-only statement when no topic configures a health policy: no BEGIN/COMMIT round trips
+            boolean evaluateHealth = !slaTopics.isEmpty() || engine.maxTotalQueueSize != null;
+            // One read-only statement when no health thresholds are configured: no BEGIN/COMMIT round trips
             return engine.tx.inAutoCommitDirect(engine.dataSource, conn -> {
                 List<String> drifts = engine.protocol.findTopicConfigDrifts(conn, regs);
-                List<VardeHealth.TopicIssue> topicIssues = slaTopics.isEmpty()
-                    ? List.of()
-                    : evaluateTopicHealth(conn, slaTopics);
+                List<VardeHealth.TopicIssue> topicIssues = evaluateHealth
+                    ? evaluateTopicHealth(conn, slaTopics)
+                    : List.of();
                 VardeHealth.Status status = drifts.isEmpty() && topicIssues.isEmpty()
                     ? VardeHealth.Status.UP
                     : VardeHealth.Status.DEGRADED;
@@ -167,6 +168,19 @@ final class EngineHealth {
             String topic = target.topic();
             TopicHealthPolicy policy = target.policy();
             VardeAdmin.TopicQueueSnapshot snap = snapshots.get(topic);
+            Long maxQueueSize = policy.maxQueueSize();
+            if (maxQueueSize != null && snap != null) {
+                long depth = queueDepth(snap);
+                if (depth > maxQueueSize) {
+                    issues.add(new VardeHealth.TopicIssue(
+                        topic,
+                        VardeHealth.IssueKind.QUEUE_SIZE,
+                        String.format(Locale.ROOT,
+                            "queue size %d exceeds max %d (ready=%d, active=%d, scheduled=%d, suspended=%d)",
+                            depth, maxQueueSize, snap.ready(), snap.active(), snap.scheduled(), snap.suspended())
+                    ));
+                }
+            }
             Duration maxIdle = policy.maxIdleTime();
             if (maxIdle != null && snap != null && snap.ready() > 0 && snap.oldestReadyAt() != null) {
                 Duration idle = Duration.between(snap.oldestReadyAt(), snap.takenAt());
@@ -202,7 +216,26 @@ final class EngineHealth {
                 }
             }
         }
+        Long maxTotalQueueSize = engine.maxTotalQueueSize;
+        if (maxTotalQueueSize != null) {
+            long totalDepth = 0L;
+            for (VardeAdmin.TopicQueueSnapshot snap : snapshotList) {
+                totalDepth += queueDepth(snap);
+            }
+            if (totalDepth > maxTotalQueueSize) {
+                issues.add(new VardeHealth.TopicIssue(
+                    VardeHealth.TopicIssue.ALL_TOPICS,
+                    VardeHealth.IssueKind.TOTAL_QUEUE_SIZE,
+                    String.format(Locale.ROOT, "total queue size %d across %d topic(s) exceeds max %d",
+                        totalDepth, snapshotList.size(), maxTotalQueueSize)
+                ));
+            }
+        }
         return issues;
+    }
+
+    private static long queueDepth(VardeAdmin.TopicQueueSnapshot snap) {
+        return snap.ready() + snap.active() + snap.scheduled() + snap.suspended();
     }
 
     private TopicHealthWindow.Counts localHealthCounts(String topic, Instant now) {

@@ -99,6 +99,7 @@ public final class EngineTestHooks {
                 st.execute("DELETE FROM varde.dead_letter");
                 st.execute("DELETE FROM varde.task_outcome");
                 st.execute("DELETE FROM varde.task_attempt_error");
+                st.execute("DELETE FROM varde.rate_limit_bucket");
                 return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
             }
         });

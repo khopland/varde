@@ -96,8 +96,8 @@ With the Spring starter:
   breached its `TopicHealthPolicy` (`topicIssues`). Actuator shows `UP` with `degraded: true` and any `topicIssues`.
 - **`DOWN`**: not running, the last heartbeat failed, or the node is fenced because it couldn't renew its lease.
 
-To flag silent stalls or elevated failure rates per topic, attach a `TopicHealthPolicy` in `configure(TopicOptions.Builder)`
-or set `varde.defaults.health.*` / `varde.topics.<name>.health.*`:
+To flag silent stalls, elevated failure rates, or queue backlogs per topic, attach a `TopicHealthPolicy` in
+`configure(TopicOptions.Builder)` or set `varde.defaults.health.*` / `varde.topics.<name>.health.*`:
 
 ```java
 options.healthPolicy(TopicHealthPolicy.builder()
@@ -105,15 +105,21 @@ options.healthPolicy(TopicHealthPolicy.builder()
     .failureWindow(Duration.ofMinutes(15))
     .minSamples(10)
     .maxIdleTime(Duration.ofMinutes(5))
+    .maxQueueSize(1_000)
     .build());
 ```
 
 `maxIdleTime` flags a topic whose oldest ready task has waited past the limit. `maxFailureRate` compares failing and
 dead-lettered tasks against outcomes in `failureWindow`, once at least `minSamples` outcomes are present.
+`maxQueueSize` flags a topic whose live queue (`ready + active + scheduled + suspended`) exceeds the threshold. For a
+global ceiling across all topics combined, set `Varde.Builder.maxTotalQueueSize(...)` (or
+`varde.health.max-total-queue-size`), which reports `IssueKind.TOTAL_QUEUE_SIZE` under topic `"*"`.
 
-With `varde-feed`, a `vardeFeed` indicator reports failing feeds. Each feed configures how failures affect health via
-`healthOnError` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or `IGNORE`) and
-`healthGracePeriod` to tolerate transient errors before changing status.
+With `varde-feed`, a `vardeFeed` indicator reports failing and paused feeds. Each feed configures how failures affect
+health via `healthOnError` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or `IGNORE`) and
+`healthGracePeriod` to tolerate transient errors before changing status. To also surface paused feeds or non-completed
+paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or `DOWN`) and
+`pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
 
 With `varde-flow`, a `vardeFlow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
 `COMPENSATION_FAILED`, since those wait for an operator, and lists up to ten of them.

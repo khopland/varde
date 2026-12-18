@@ -75,14 +75,20 @@ public record VardeHealth(
         DOWN
     }
 
-    /** Kind of per-topic SLA breach configured via {@link TopicHealthPolicy}. */
+    /** Kind of SLA health breach configured via {@link TopicHealthPolicy} or {@link Varde.Builder#maxTotalQueueSize}. */
     public enum IssueKind {
         FAILURE_RATE,
-        IDLE_TIME
+        IDLE_TIME,
+        QUEUE_SIZE,
+        TOTAL_QUEUE_SIZE
     }
 
-    /** Per-topic SLA threshold breach reported in {@link #topicIssues()}. */
+    /** Per-topic (or global, with {@link #ALL_TOPICS}) SLA threshold breach reported in {@link #topicIssues()}. */
     public record TopicIssue(String topic, IssueKind kind, String detail) {
+
+        /** Topic sentinel used for global queue-wide issues such as {@link IssueKind#TOTAL_QUEUE_SIZE}. */
+        public static final String ALL_TOPICS = "*";
+
         public TopicIssue {
             Objects.requireNonNull(topic, "topic");
             Objects.requireNonNull(kind, "kind");

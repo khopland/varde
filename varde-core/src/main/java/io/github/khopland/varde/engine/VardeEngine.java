@@ -41,6 +41,7 @@ import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.RetentionPurgeCallback;
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
@@ -107,10 +108,13 @@ public final class VardeEngine implements Varde {
     final Duration shutdownDrainTimeout;
     final int maxDbInFlight;
     final int maxPayloadBytes;
+    final @Nullable Long maxTotalQueueSize;
     final Semaphore dbInFlight;
     final TransactionBinding transactionBinding;
     final Supplier<Duration> clockOffsetSupplier;
     final VardeObserver observer;
+    final List<RetentionPurgeCallback> globalPurgeCallbacks;
+    final Map<String, List<RetentionPurgeCallback>> topicPurgeCallbacks;
     /** False when no observer is configured, so the hot path builds no {@link TaskEvent}s. */
     @SuppressWarnings("ReferenceEquality") // NOOP is a singleton sentinel
     final boolean eventsEnabled;
@@ -201,9 +205,12 @@ public final class VardeEngine implements Varde {
         Duration shutdownDrainTimeout,
         int maxDbInFlight,
         int maxPayloadBytes,
+        @Nullable Long maxTotalQueueSize,
         TransactionBinding transactionBinding,
         Supplier<Duration> clockOffsetSupplier,
         VardeObserver observer,
+        List<RetentionPurgeCallback> globalPurgeCallbacks,
+        Map<String, List<RetentionPurgeCallback>> topicPurgeCallbacks,
         List<TopicExtension> extensions,
         List<BatchContextRegistration<?>> batchContexts,
         PayloadCodecs codecs,
@@ -243,10 +250,15 @@ public final class VardeEngine implements Varde {
         this.shutdownDrainTimeout = shutdownDrainTimeout;
         this.maxDbInFlight = maxDbInFlight;
         this.maxPayloadBytes = maxPayloadBytes;
+        this.maxTotalQueueSize = maxTotalQueueSize;
         this.dbInFlight = new Semaphore(maxDbInFlight);
         this.transactionBinding = transactionBinding;
         this.clockOffsetSupplier = clockOffsetSupplier;
         this.observer = observer;
+        this.globalPurgeCallbacks = List.copyOf(globalPurgeCallbacks);
+        Map<String, List<RetentionPurgeCallback>> purgeCallbacksCopy = new LinkedHashMap<>();
+        topicPurgeCallbacks.forEach((k, v) -> purgeCallbacksCopy.put(k, List.copyOf(v)));
+        this.topicPurgeCallbacks = Collections.unmodifiableMap(purgeCallbacksCopy);
         this.eventsEnabled = !isNoop(observer);
         this.extensions = extensions;
         this.batchContexts = batchContexts;
@@ -744,6 +756,23 @@ public final class VardeEngine implements Varde {
 
     public List<IndexMaintenance.IndexStat> indexStats() {
         return housekeeper.indexStats();
+    }
+
+    List<RetentionPurgeCallback> purgeCallbacksFor(String topic) {
+        if (globalPurgeCallbacks.isEmpty() && topicPurgeCallbacks.isEmpty()) {
+            return List.of();
+        }
+        List<RetentionPurgeCallback> scoped = topicPurgeCallbacks.get(topic);
+        if (scoped == null || scoped.isEmpty()) {
+            return globalPurgeCallbacks;
+        }
+        if (globalPurgeCallbacks.isEmpty()) {
+            return scoped;
+        }
+        List<RetentionPurgeCallback> combined = new ArrayList<>(globalPurgeCallbacks.size() + scoped.size());
+        combined.addAll(globalPurgeCallbacks);
+        combined.addAll(scoped);
+        return combined;
     }
 
     /** Deletes outcomes older than their topic and outcome retention. Returns the number deleted. */

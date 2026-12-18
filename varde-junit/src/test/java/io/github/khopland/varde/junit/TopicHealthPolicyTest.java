@@ -55,12 +55,27 @@ class TopicHealthPolicyTest {
         }
     }
 
+    @VardeName("sla-depth")
+    static final class QueueSizeHandler implements TopicHandler<String> {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.healthPolicy(TopicHealthPolicy.maxQueueSize(2));
+        }
+
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
         .manualProcessing()
         .configure(b -> b
+            .maxTotalQueueSize(4)
             .handler(new FailureRateHandler())
-            .handler(new IdleHandler()));
+            .handler(new IdleHandler())
+            .handler(new QueueSizeHandler()));
 
     @Test
     void failureRateDegradesHealthWhenThresholdExceededAndRecoversAfterWindow() {
@@ -140,6 +155,60 @@ class TopicHealthPolicyTest {
     }
 
     @Test
+    void queueSizeDegradesHealthWhenThresholdExceededAndRecoversOnDrain() {
+        // At threshold (1 ready + 1 scheduled = 2 <= 2): still UP
+        ext.varde().push(TaskDraft.of(QueueSizeHandler.class, "q1", "v1"));
+        ext.varde().push(TaskDraft.of(QueueSizeHandler.class, "q2", "v2").toBuilder().delay(Duration.ofMinutes(5)).build());
+        assertThat(ext.varde().health().status()).isEqualTo(VardeHealth.Status.UP);
+
+        // Exceed threshold (3 > 2) -> DEGRADED with QUEUE_SIZE issue
+        ext.varde().push(TaskDraft.of(QueueSizeHandler.class, "q3", "v3"));
+        VardeHealth overloaded = ext.varde().health();
+        assertThat(overloaded.status()).isEqualTo(VardeHealth.Status.DEGRADED);
+        assertThat(overloaded.topicIssues())
+            .hasSize(1)
+            .first()
+            .satisfies(issue -> {
+                assertThat(issue.topic()).isEqualTo("sla-depth");
+                assertThat(issue.kind()).isEqualTo(VardeHealth.IssueKind.QUEUE_SIZE);
+                assertThat(issue.detail()).contains("queue size 3 exceeds max 2");
+            });
+
+        // Drain the 2 ready tasks (leaving 1 scheduled <= 2) -> back to UP
+        ext.tester().drain(QueueSizeHandler.class);
+        assertThat(ext.varde().health().status()).isEqualTo(VardeHealth.Status.UP);
+        assertThat(ext.varde().health().topicIssues()).isEmpty();
+    }
+
+    @Test
+    void totalQueueSizeDegradesHealthAcrossTopics() {
+        // 2 on sla-depth (within its max of 2) + 2 on sla-idle = 4 <= global max of 4: still UP
+        ext.varde().push(TaskDraft.of(QueueSizeHandler.class, "t1", "v1"));
+        ext.varde().push(TaskDraft.of(QueueSizeHandler.class, "t2", "v2"));
+        ext.varde().push(TaskDraft.of(IdleHandler.class, "t3", "v3"));
+        ext.varde().push(TaskDraft.of(IdleHandler.class, "t4", "v4"));
+        assertThat(ext.varde().health().status()).isEqualTo(VardeHealth.Status.UP);
+
+        // One more on sla-failures -> total = 5 > 4 -> TOTAL_QUEUE_SIZE issue even though no single topic breached
+        ext.varde().push(TaskDraft.of(FailureRateHandler.class, "t5", "ok"));
+        VardeHealth overloaded = ext.varde().health();
+        assertThat(overloaded.status()).isEqualTo(VardeHealth.Status.DEGRADED);
+        assertThat(overloaded.topicIssues())
+            .hasSize(1)
+            .first()
+            .satisfies(issue -> {
+                assertThat(issue.topic()).isEqualTo(VardeHealth.TopicIssue.ALL_TOPICS);
+                assertThat(issue.kind()).isEqualTo(VardeHealth.IssueKind.TOTAL_QUEUE_SIZE);
+                assertThat(issue.detail()).contains("total queue size 5");
+            });
+
+        // Drain one topic -> total drops to 4 -> back to UP
+        ext.tester().drain(FailureRateHandler.class);
+        assertThat(ext.varde().health().status()).isEqualTo(VardeHealth.Status.UP);
+        assertThat(ext.varde().health().topicIssues()).isEmpty();
+    }
+
+    @Test
     void validatesPolicyBounds() {
         assertThatThrownBy(() -> TopicHealthPolicy.builder().build())
             .isInstanceOf(IllegalArgumentException.class);
@@ -149,6 +218,9 @@ class TopicHealthPolicyTest {
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> TopicHealthPolicy.maxIdleTime(Duration.ZERO))
             .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> TopicHealthPolicy.maxQueueSize(-1))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(TopicHealthPolicy.maxQueueSize(0).maxQueueSize()).isEqualTo(0L);
         assertThatThrownBy(() -> TopicHealthPolicy.builder()
             .maxFailureRate(0.1)
             .failureWindow(Duration.ZERO)
@@ -158,6 +230,8 @@ class TopicHealthPolicyTest {
             .maxFailureRate(0.1)
             .minSamples(0)
             .build())
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> io.github.khopland.varde.Varde.builder(ext.dataSource()).maxTotalQueueSize(-1))
             .isInstanceOf(IllegalArgumentException.class);
     }
 }

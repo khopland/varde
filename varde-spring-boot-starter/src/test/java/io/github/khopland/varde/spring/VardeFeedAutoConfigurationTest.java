@@ -10,6 +10,7 @@ import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedHealthOnError;
+import io.github.khopland.varde.feed.FeedHealthOnPause;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -100,6 +101,27 @@ class VardeFeedAutoConfigurationTest {
                 assertThat(opts.retryPolicy().initialDelay()).isEqualTo(Duration.ofSeconds(2));
                 assertThat(opts.retryPolicy().maxDelay()).isEqualTo(Duration.ofMinutes(2));
             });
+    }
+
+    @Test
+    void configuresPausedFeedHealthPolicyAndGracePeriod() {
+        runner.withPropertyValues(
+            "varde.feed.defaults.health-on-pause=degraded",
+            "varde.feed.defaults.pause-grace-period=5m"
+        ).run(ctx -> {
+            FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
+            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthOnPause.DEGRADED);
+            assertThat(opts.pauseGracePeriod()).isEqualTo(Duration.ofMinutes(5));
+        });
+        runner.withPropertyValues(
+            "varde.feed.defaults.health-on-pause=degraded",
+            "varde.feed.feeds.sample.health-on-pause=down",
+            "varde.feed.feeds.sample.pause-grace-period=30s"
+        ).run(ctx -> {
+            FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
+            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthOnPause.DOWN);
+            assertThat(opts.pauseGracePeriod()).isEqualTo(Duration.ofSeconds(30));
+        });
     }
 
     @Test

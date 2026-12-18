@@ -1,5 +1,6 @@
 package io.github.khopland.varde.resilience;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
@@ -11,9 +12,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
+import javax.sql.DataSource;
 
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TopicOptions;
@@ -28,12 +29,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Limits how many tasks per unit of time a topic starts on this node: a token bucket in front of the
- * claim, so tasks over the rate stay queued in Postgres instead of being claimed and held.
+ * Limits how many tasks per unit of time a topic starts: a token bucket in front of the claim, so tasks
+ * over the rate stay queued in Postgres instead of being claimed and held.
  *
  * <pre>{@code
  * RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)) // 100 tasks a second...
  *     .burst(20)                                                 // ...at most 20 at once
+ *     .acrossNodes()                                             // shared across the cluster in Postgres
  *     .topics(EmailHandler.class)
  *     .build();
  * Varde.builder(dataSource).extension(limit)...
@@ -50,13 +52,10 @@ import org.slf4j.LoggerFactory;
  * <p>{@link #update(int, Duration)} changes the rate at runtime, on the node it is called on, for example from
  * a configuration change listener or an admin endpoint of your own.
  *
- * <p>Buckets are held in memory on each node. By default the limit is per node: with N nodes the cluster
- * runs up to N times the rate. {@link Builder#acrossNodes()} makes it a cluster-wide limit: each node takes
- * {@code 1/N} of the rate and burst, where N is the number of live nodes in {@code varde.node}, counted again
- * every few seconds, so the share grows and shrinks as nodes start and stop. That costs one small query per
- * recount and no writes. Push-only nodes are not counted (they do not register), but every processing node
- * is, so if only some nodes process the limited topics (see {@code includeTopics}), the cluster runs
- * below the rate. Tokens one node leaves unused are not available to the others.
+ * <p>By default buckets are held in memory on each node, so with N nodes the cluster runs up to N times the
+ * rate. {@link Builder#acrossNodes()} shares the token bucket in Postgres ({@code varde.rate_limit_bucket}),
+ * giving a true cluster-wide rate with burst credit and smooth pacing across active workers: idle nodes or
+ * nodes that do not process the limited topic never consume or lock up tokens.
  */
 public final class RateLimit implements TopicExtension {
 
@@ -64,24 +63,24 @@ public final class RateLimit implements TopicExtension {
     private static final String SHARED = "";
     /** The longest period that fits in a {@code long} of nanoseconds (about 292 years). */
     private static final Duration MAX_PER = Duration.ofNanos(Long.MAX_VALUE);
+    private static final Duration DB_ERROR_DEFER = Duration.ofSeconds(1);
 
     private final String name;
     private final BiPredicate<String, TopicOptions> appliesTo;
     private final boolean shared;
-    private final @Nullable Duration recountEvery;
+    private final boolean acrossNodes;
     private final @Nullable Duration syncOverridesEvery;
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+    private final Set<String> dbKeys = ConcurrentHashMap.newKeySet();
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
     private volatile Settings settings;
     private volatile Map<String, Settings> dbOverrides = Map.of();
     /** Malformed override rows already logged, so each is reported once and not at every sync. */
     private volatile Set<VardeAdmin.RateLimitOverride> skippedOverrides = Set.of();
-    private final AtomicBoolean recounting = new AtomicBoolean();
     private final ReentrantLock overrideSyncLock = new ReentrantLock();
     private volatile InstantSource clock = InstantSource.system();
     private volatile @Nullable ExtensionContext context;
-    private volatile int liveNodes = 1;
-    private volatile Instant nextRecount = Instant.MIN;
+    private volatile @Nullable DataSource dataSource;
     private volatile Instant nextOverrideSync = Instant.MIN;
 
     private RateLimit(Builder builder) {
@@ -89,7 +88,7 @@ public final class RateLimit implements TopicExtension {
         this.appliesTo = builder.appliesTo;
         this.settings = new Settings(builder.permits, builder.per, builder.burst);
         this.shared = builder.shared;
-        this.recountEvery = builder.recountEvery;
+        this.acrossNodes = builder.acrossNodes;
         this.syncOverridesEvery = builder.syncOverridesEvery;
     }
 
@@ -112,17 +111,18 @@ public final class RateLimit implements TopicExtension {
     public void onStart(ExtensionContext context) {
         this.context = context;
         this.clock = context.clock();
-        this.liveNodes = 1;
-        this.nextRecount = Instant.MIN;
+        this.dataSource = acrossNodes ? Objects.requireNonNull(context.dataSource(), "dataSource") : null;
         this.nextOverrideSync = Instant.MIN;
         this.dbOverrides = Map.of();
         // Buckets made before start used the system clock; start them full on the engine clock
         buckets.clear();
+        dbKeys.clear();
     }
 
     @Override
     public void onClose() {
         this.context = null;
+        this.dataSource = null;
     }
 
     @Override
@@ -132,15 +132,22 @@ public final class RateLimit implements TopicExtension {
         return new ClaimGate() {
             @Override
             public ClaimPermit beforeClaim(int maxTasks) {
-                recountIfDue();
                 syncOverridesIfDue();
-                return untilNextOverrideSync(bucket(key).take(topic, maxTasks));
+                ClaimPermit permit = acrossNodes
+                    ? takeFromDatabase(key, maxTasks)
+                    : bucket(key).take(topic, maxTasks);
+                return untilNextOverrideSync(permit);
             }
 
             @Override
             public void afterClaim(int allowed, int claimed) {
                 if (claimed < allowed) {
-                    wake(bucket(key).refund(topic, allowed - claimed, claimed == 0));
+                    int unused = allowed - claimed;
+                    if (acrossNodes) {
+                        refundToDatabase(key, topic, unused, claimed == 0);
+                    } else {
+                        wake(bucket(key).refund(topic, unused, claimed == 0));
+                    }
                 }
             }
         };
@@ -151,7 +158,8 @@ public final class RateLimit implements TopicExtension {
      * {@code permits}. It takes effect at the next claim: tokens earned so far count at the old rate, the
      * bucket is cut to a smaller burst, and the limited topics are woken so a worker waiting under the old
      * rate claims under the new one at once. Other nodes are not told: call it on each node (for example
-     * from your configuration's change listener), or the cluster runs at a mix of old and new rates.
+     * from your configuration's change listener), or use {@link Builder#syncFromDatabase()} with
+     * {@link VardeAdmin#setRateLimit}.
      */
     public void update(int permits, Duration per) {
         Settings current = settings;
@@ -176,9 +184,14 @@ public final class RateLimit implements TopicExtension {
         return settings.per();
     }
 
-    /** Most tasks that may start at once after an idle period, before any split across nodes. */
+    /** Most tasks that may start at once after an idle period. */
     public int burst() {
         return settings.burst();
+    }
+
+    /** True when this rate limit shares its token buckets across nodes in Postgres. */
+    public boolean isAcrossNodes() {
+        return acrossNodes;
     }
 
     private void apply(Settings next) {
@@ -202,14 +215,12 @@ public final class RateLimit implements TopicExtension {
         }
     }
 
-    /** Live nodes the rate is split across: always 1 unless {@link Builder#acrossNodes()} is set. */
-    public int liveNodes() {
-        return liveNodes;
-    }
-
     /** Whole tokens available now in {@code topic}'s bucket (or the shared bucket). */
     public int available(String topic) {
         String key = shared ? SHARED : Objects.requireNonNull(topic, "topic");
+        if (acrossNodes) {
+            return peekDatabase(key);
+        }
         // A bucket exists once a worker has claimed through it; until then it would be full
         Bucket bucket = buckets.get(key);
         return bucket != null ? bucket.available() : (int) Math.floor(capacity(key));
@@ -230,61 +241,108 @@ public final class RateLimit implements TopicExtension {
     public Map<String, String> diagnostics() {
         Map<String, String> out = new LinkedHashMap<>();
         out.put("rate", settings.describe());
-        if (recountEvery != null) {
-            out.put("nodes", liveNodes + " live; this node takes 1/" + liveNodes + " of the rate");
+        if (acrossNodes) {
+            out.put("mode", "cluster-wide (postgres)");
         }
         if (syncOverridesEvery != null) {
             out.put("dbOverrides", dbOverrides.isEmpty() ? "none" : dbOverrides.size() + " active");
         }
-        buckets.entrySet().stream()
-            .sorted(Map.Entry.comparingByKey())
-            .forEach(e -> {
-                int cap = (int) Math.floor(capacity(e.getKey()));
-                String label = e.getKey().isEmpty() ? "shared" : e.getKey();
-                Settings override = dbOverrides.get(e.getKey().isEmpty() ? name : e.getKey());
-                String value = override == null
-                    ? String.format(Locale.ROOT, "%d/%d tokens", e.getValue().available(), cap)
-                    : String.format(Locale.ROOT, "%d/%d tokens (override: %s)",
-                        e.getValue().available(), cap, override.describe());
-                out.put(label, value);
-            });
+        if (acrossNodes) {
+            dbKeys.stream()
+                .sorted()
+                .forEach(key -> {
+                    int cap = (int) Math.floor(capacity(key));
+                    String label = key.isEmpty() ? "shared" : key;
+                    Settings override = dbOverrides.get(key.isEmpty() ? name : key);
+                    int avail = peekDatabase(key);
+                    String value = override == null
+                        ? String.format(Locale.ROOT, "%d/%d tokens", avail, cap)
+                        : String.format(Locale.ROOT, "%d/%d tokens (override: %s)", avail, cap, override.describe());
+                    out.put(label, value);
+                });
+        } else {
+            buckets.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(e -> {
+                    int cap = (int) Math.floor(capacity(e.getKey()));
+                    String label = e.getKey().isEmpty() ? "shared" : e.getKey();
+                    Settings override = dbOverrides.get(e.getKey().isEmpty() ? name : e.getKey());
+                    String value = override == null
+                        ? String.format(Locale.ROOT, "%d/%d tokens", e.getValue().available(), cap)
+                        : String.format(Locale.ROOT, "%d/%d tokens (override: %s)",
+                            e.getValue().available(), cap, override.describe());
+                    out.put(label, value);
+                });
+        }
         return out;
     }
 
-    /** Counts the live nodes again when {@link Builder#acrossNodes(Duration)}'s interval has passed. One caller queries; others go on with the last count. */
-    private void recountIfDue() {
-        Duration every = recountEvery;
+    private ClaimGate.ClaimPermit takeFromDatabase(String key, int maxTasks) {
+        DataSource ds = dataSource;
         ExtensionContext ctx = context;
-        if (every == null || ctx == null) {
-            return;
+        if (ds == null || ctx == null) {
+            return bucket(key).take(key, maxTasks);
         }
-        if (clock.instant().isBefore(nextRecount) || !recounting.compareAndSet(false, true)) {
-            return;
-        }
-        if (clock.instant().isBefore(nextRecount)) {
-            // Another worker finished a count between the two checks
-            recounting.set(false);
-            return;
-        }
+        dbKeys.add(key);
+        Settings eff = effectiveSettings(key);
+        long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
         try {
-            int alive = 0;
-            for (VardeAdmin.NodeInfo node : ctx.admin().nodes()) {
-                if (node.alive()) {
-                    alive++;
+            return DatabaseRateLimitBuckets.take(
+                ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), maxTasks, offsetUs);
+        } catch (SQLException e) {
+            log.warn("Rate limit '{}' failed to take tokens from Postgres for '{}', deferring: {}",
+                name, dbBucketKey(key), e.getMessage());
+            return ClaimGate.ClaimPermit.defer(DB_ERROR_DEFER);
+        }
+    }
+
+    private void refundToDatabase(String key, String topic, int unused, boolean claimedNothing) {
+        DataSource ds = dataSource;
+        ExtensionContext ctx = context;
+        if (ds == null || ctx == null) {
+            return;
+        }
+        Settings eff = effectiveSettings(key);
+        long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
+        try {
+            DatabaseRateLimitBuckets.refund(
+                ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), unused, offsetUs);
+        } catch (SQLException e) {
+            log.warn("Rate limit '{}' failed to refund {} unused token(s) to Postgres for '{}': {}",
+                name, unused, dbBucketKey(key), e.getMessage());
+            return;
+        }
+        if (shared) {
+            for (String gated : gatedTopics) {
+                if (!claimedNothing || !gated.equals(topic)) {
+                    ctx.announceReady(gated);
                 }
             }
-            int previous = liveNodes;
-            liveNodes = Math.max(1, alive);
-            if (previous != liveNodes) {
-                log.debug("Rate limit '{}' now split across {} live node(s)", name, liveNodes);
-            }
-        } catch (RuntimeException e) {
-            log.warn("Rate limit '{}' could not count live nodes, keeping {}: {}", name, liveNodes, e.toString());
-        } finally {
-            // From the end of the query: a slow count must not leave the next one already due
-            nextRecount = clock.instant().plus(every);
-            recounting.set(false);
+        } else if (!claimedNothing) {
+            ctx.announceReady(topic);
         }
+    }
+
+    private int peekDatabase(String key) {
+        DataSource ds = dataSource;
+        ExtensionContext ctx = context;
+        Settings eff = effectiveSettings(key);
+        if (ds == null || ctx == null) {
+            return eff.burst();
+        }
+        long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
+        try {
+            return DatabaseRateLimitBuckets.peek(
+                ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), offsetUs);
+        } catch (SQLException e) {
+            log.warn("Rate limit '{}' failed to read bucket '{}' from Postgres: {}",
+                name, dbBucketKey(key), e.getMessage());
+            return 0;
+        }
+    }
+
+    private String dbBucketKey(String key) {
+        return key.isEmpty() ? name : name + ":" + key;
     }
 
     private void syncOverridesIfDue() {
@@ -368,14 +426,14 @@ public final class RateLimit implements TopicExtension {
         return override != null ? override : settings;
     }
 
-    /** This node's refill rate: the whole rate, or its share of it. */
+    /** Effective refill rate in tokens per nanosecond (local in-memory bucket). */
     private double rate(String key) {
-        return effectiveSettings(key).tokensPerNano() / liveNodes;
+        return effectiveSettings(key).tokensPerNano();
     }
 
-    /** This node's bucket size: the whole burst, or its share of it (at least one task). */
+    /** Effective bucket capacity (burst). */
     private double capacity(String key) {
-        return Math.max(1.0, effectiveSettings(key).burst() / (double) liveNodes);
+        return effectiveSettings(key).burst();
     }
 
     private Bucket bucket(String key) {
@@ -391,6 +449,10 @@ public final class RateLimit implements TopicExtension {
 
         double tokensPerNano() {
             return permits / (double) per.toNanos();
+        }
+
+        double tokensPerSec() {
+            return permits * 1_000_000_000.0 / per.toNanos();
         }
 
         String describe() {
@@ -498,7 +560,7 @@ public final class RateLimit implements TopicExtension {
         private BiPredicate<String, TopicOptions> appliesTo = (topic, options) -> true;
         private int burst;
         private boolean shared;
-        private @Nullable Duration recountEvery;
+        private boolean acrossNodes;
         private @Nullable Duration syncOverridesEvery;
 
         private Builder(int permits, Duration per) {
@@ -553,20 +615,12 @@ public final class RateLimit implements TopicExtension {
         }
 
         /**
-         * Makes the limit cluster-wide: each node takes an equal share of the rate and burst, split across the
-         * live processing nodes, which it counts every 5 seconds. See the class docs for the caveats.
+         * Makes the limit cluster-wide by storing the shared continuous-refill token bucket in Postgres
+         * ({@code varde.rate_limit_bucket}). Active workers across all nodes draw from the same burst credit
+         * and refill rate, so idle nodes or nodes not processing this topic never waste permits.
          */
         public Builder acrossNodes() {
-            return acrossNodes(Duration.ofSeconds(5));
-        }
-
-        /** Like {@link #acrossNodes()}, counting the live nodes every {@code recountEvery}. */
-        public Builder acrossNodes(Duration recountEvery) {
-            Objects.requireNonNull(recountEvery, "recountEvery");
-            if (recountEvery.isNegative() || recountEvery.isZero()) {
-                throw new IllegalArgumentException("recountEvery must be > 0");
-            }
-            this.recountEvery = recountEvery;
+            this.acrossNodes = true;
             return this;
         }
 

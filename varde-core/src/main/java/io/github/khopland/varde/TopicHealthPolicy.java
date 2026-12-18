@@ -16,6 +16,8 @@ import org.jspecify.annotations.Nullable;
  *       outcomes are observed.</li>
  *   <li>{@code maxIdleTime}: maximum allowed age of the oldest ready task in {@code varde.run_queue}.
  *       When a topic has ready tasks older than this duration, it is reported as stalled.</li>
+ *   <li>{@code maxQueueSize}: maximum allowed number of live tasks in {@code varde.run_queue} for the topic
+ *       ({@code ready + active + scheduled + suspended}).</li>
  * </ul>
  *
  * <p>Health policies are local to the node evaluating {@link Varde#health()} and are not stored in
@@ -25,7 +27,8 @@ public record TopicHealthPolicy(
     @Nullable Double maxFailureRate,
     @Nullable Duration maxIdleTime,
     Duration failureWindow,
-    long minSamples
+    long minSamples,
+    @Nullable Long maxQueueSize
 ) {
 
     public static final Duration DEFAULT_FAILURE_WINDOW = Duration.ofMinutes(15);
@@ -33,8 +36,9 @@ public record TopicHealthPolicy(
 
     public TopicHealthPolicy {
         Objects.requireNonNull(failureWindow, "failureWindow");
-        if (maxFailureRate == null && maxIdleTime == null) {
-            throw new IllegalArgumentException("At least one of maxFailureRate or maxIdleTime must be set");
+        if (maxFailureRate == null && maxIdleTime == null && maxQueueSize == null) {
+            throw new IllegalArgumentException(
+                "At least one of maxFailureRate, maxIdleTime, or maxQueueSize must be set");
         }
         if (maxFailureRate != null && (!Double.isFinite(maxFailureRate) || maxFailureRate < 0.0 || maxFailureRate >= 1.0)) {
             throw new IllegalArgumentException("maxFailureRate must be in [0.0, 1.0), got " + maxFailureRate);
@@ -48,6 +52,18 @@ public record TopicHealthPolicy(
         if (minSamples < 1L) {
             throw new IllegalArgumentException("minSamples must be >= 1, got " + minSamples);
         }
+        if (maxQueueSize != null && maxQueueSize < 0L) {
+            throw new IllegalArgumentException("maxQueueSize must be >= 0, got " + maxQueueSize);
+        }
+    }
+
+    public TopicHealthPolicy(
+        @Nullable Double maxFailureRate,
+        @Nullable Duration maxIdleTime,
+        Duration failureWindow,
+        long minSamples
+    ) {
+        this(maxFailureRate, maxIdleTime, failureWindow, minSamples, null);
     }
 
     public static Builder builder() {
@@ -64,6 +80,11 @@ public record TopicHealthPolicy(
         return builder().maxIdleTime(maxIdleTime).build();
     }
 
+    /** Convenience policy checking only maximum acceptable live queue size ({@code ready + active + scheduled + suspended}). */
+    public static TopicHealthPolicy maxQueueSize(long maxQueueSize) {
+        return builder().maxQueueSize(maxQueueSize).build();
+    }
+
     /** Returns a builder pre-filled with this policy's values. */
     public Builder toBuilder() {
         Builder b = new Builder()
@@ -75,6 +96,9 @@ public record TopicHealthPolicy(
         if (maxIdleTime != null) {
             b.maxIdleTime(maxIdleTime);
         }
+        if (maxQueueSize != null) {
+            b.maxQueueSize(maxQueueSize);
+        }
         return b;
     }
 
@@ -83,6 +107,7 @@ public record TopicHealthPolicy(
         private @Nullable Duration maxIdleTime;
         private Duration failureWindow = DEFAULT_FAILURE_WINDOW;
         private long minSamples = DEFAULT_MIN_SAMPLES;
+        private @Nullable Long maxQueueSize;
 
         /** Maximum acceptable failure rate in {@code [0.0, 1.0)} (breached when observed rate is strictly greater). */
         public Builder maxFailureRate(double maxFailureRate) {
@@ -108,8 +133,17 @@ public record TopicHealthPolicy(
             return this;
         }
 
+        /**
+         * Maximum acceptable live queue size ({@code ready + active + scheduled + suspended} in
+         * {@code varde.run_queue}); breached when observed queue depth is strictly greater.
+         */
+        public Builder maxQueueSize(long maxQueueSize) {
+            this.maxQueueSize = maxQueueSize;
+            return this;
+        }
+
         public TopicHealthPolicy build() {
-            return new TopicHealthPolicy(maxFailureRate, maxIdleTime, failureWindow, minSamples);
+            return new TopicHealthPolicy(maxFailureRate, maxIdleTime, failureWindow, minSamples, maxQueueSize);
         }
     }
 }

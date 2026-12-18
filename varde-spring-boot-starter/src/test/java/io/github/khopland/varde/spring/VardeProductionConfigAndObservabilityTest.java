@@ -458,4 +458,100 @@ class VardeProductionConfigAndObservabilityTest {
                 });
         }
     }
+
+    @Test
+    void queueSizeHealthPropertiesSurfacePerTopicAndTotalIssues() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            baseRunner(db)
+                .withConfiguration(AutoConfigurations.of(VardeHealthAutoConfiguration.class))
+                .withBean(ReportsFast.class, () -> new ReportsFast(_ -> Decision.success()))
+                .withBean(ReportsHeavy.class, () -> new ReportsHeavy(_ -> Decision.success()))
+                .withPropertyValues(
+                    "varde.processing.enabled=false",
+                    "varde.health.max-total-queue-size=2",
+                    "varde.defaults.health.max-queue-size=1",
+                    "varde.topics.[reports.heavy].health.max-queue-size=5"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    VardeEngine engine = (VardeEngine) varde;
+                    VardeHealthIndicator indicator = ctx.getBean(VardeHealthIndicator.class);
+
+                    assertThat(engine.registeredTopicOptions("reports.fast").healthPolicy().maxQueueSize())
+                        .isEqualTo(1L);
+                    assertThat(engine.registeredTopicOptions("reports.heavy").healthPolicy().maxQueueSize())
+                        .isEqualTo(5L);
+
+                    varde.push(TaskDraft.of(ReportsFast.class, "f1", "a"));
+                    varde.push(TaskDraft.of(ReportsFast.class, "f2", "b"));
+                    varde.push(TaskDraft.of(ReportsHeavy.class, "h1", "c"));
+
+                    org.springframework.boot.health.contributor.Health health = indicator.health();
+                    assertThat(health.getStatus()).isEqualTo(org.springframework.boot.health.contributor.Status.UP);
+                    assertThat(health.getDetails().get("degraded")).isEqualTo(true);
+                    @SuppressWarnings("unchecked")
+                    List<VardeHealth.TopicIssue> issues =
+                        (List<VardeHealth.TopicIssue>) health.getDetails().get("topicIssues");
+                    assertThat(issues)
+                        .extracting(VardeHealth.TopicIssue::topic, VardeHealth.TopicIssue::kind)
+                        .containsExactlyInAnyOrder(
+                            org.assertj.core.groups.Tuple.tuple("reports.fast", VardeHealth.IssueKind.QUEUE_SIZE),
+                            org.assertj.core.groups.Tuple.tuple(VardeHealth.TopicIssue.ALL_TOPICS, VardeHealth.IssueKind.TOTAL_QUEUE_SIZE)
+                        );
+                });
+        }
+    }
+
+    @Test
+    void retentionPurgeCallbackBeanIsAutoWiredAndInvokedTransactionally() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            CountDownLatch processed = new CountDownLatch(1);
+            List<io.github.khopland.varde.RetentionPurgeCallback.PurgeBatch> batches = new CopyOnWriteArrayList<>();
+            io.github.khopland.varde.RetentionPurgeCallback callback = (conn, batch) -> {
+                assertThat(conn.getAutoCommit()).isFalse();
+                batches.add(batch);
+            };
+            baseRunner(db)
+                .withBean(ReportsFast.class, () -> new ReportsFast(_ -> {
+                    processed.countDown();
+                    return Decision.success();
+                }))
+                .withBean(io.github.khopland.varde.RetentionPurgeCallback.class, () -> callback)
+                .withPropertyValues("varde.topics.[reports.fast].retention.succeeded=1d")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    long taskId = varde.push(TaskDraft.of(ReportsFast.class, "p1", "ok")).taskId();
+                    assertThat(processed.await(10, TimeUnit.SECONDS)).isTrue();
+
+                    // Wait for outcome row to commit, then backdate completed_at so purge deletes it
+                    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                    int updated = 0;
+                    while (System.nanoTime() < deadline && updated == 0) {
+                        try (var conn = db.dataSource().getConnection();
+                             var ps = conn.prepareStatement(
+                                 "UPDATE varde.task_outcome SET completed_at = now() - interval '2 days' WHERE task_id = ?")) {
+                            ps.setLong(1, taskId);
+                            updated = ps.executeUpdate();
+                        }
+                        if (updated == 0) {
+                            Thread.sleep(10);
+                        }
+                    }
+                    assertThat(updated).isEqualTo(1);
+
+                    int purged = ((VardeEngine) varde).purgeExpiredOutcomesOnce();
+                    assertThat(purged).isEqualTo(1);
+                    assertThat(batches)
+                        .hasSize(1)
+                        .first()
+                        .satisfies(batch -> {
+                            assertThat(batch.topic()).isEqualTo("reports.fast");
+                            assertThat(batch.target()).isEqualTo(io.github.khopland.varde.RetentionPurgeCallback.Target.OUTCOME);
+                            assertThat(batch.taskIds()).containsExactly(taskId);
+                        });
+                });
+        }
+    }
 }

@@ -1,4 +1,4 @@
-SELECT t.id, v.outcome, v.days
+SELECT t.id, v.outcome, v.days, t.name
 FROM varde.topic t
 CROSS JOIN LATERAL (VALUES
     (1::smallint, t.succeeded_retention_days),

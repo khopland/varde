@@ -260,11 +260,14 @@ public interface Varde extends AutoCloseable {
         private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
         private int maxDbInFlight = 16;
         private int maxPayloadBytes = 0;
+        private @Nullable Long maxTotalQueueSize;
         private TransactionBinding transactionBinding = TransactionBinding.NONE;
         private Retention defaultRetention = Retention.defaults();
         private SqlSchema schema = SqlSchema.DEFAULT;
         private Supplier<Duration> clockOffsetSupplier = () -> Duration.ZERO;
         private final List<VardeObserver> observers = new ArrayList<>();
+        private final List<RetentionPurgeCallback> globalPurgeCallbacks = new ArrayList<>();
+        private final Map<String, List<RetentionPurgeCallback>> topicPurgeCallbacks = new LinkedHashMap<>();
         private final List<TopicExtension> extensions = new ArrayList<>();
         private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
@@ -616,6 +619,54 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /**
+         * Registers a global transactional callback invoked inside Varde's retention purge transaction
+         * for every non-empty batch of purged outcomes or expired dead letters.
+         */
+        public Builder retentionPurgeCallback(RetentionPurgeCallback callback) {
+            this.globalPurgeCallbacks.add(Objects.requireNonNull(callback, "callback"));
+            return this;
+        }
+
+        /**
+         * Registers a topic-scoped transactional callback invoked inside Varde's retention purge
+         * transaction when outcomes or expired dead letters of {@code topic} are purged.
+         */
+        public Builder retentionPurgeCallback(
+            Class<? extends TopicSpec<?>> topic,
+            RetentionPurgeCallback callback
+        ) {
+            return retentionPurgeCallback(
+                SpecResolver.topicName(Objects.requireNonNull(topic, "topic")),
+                callback
+            );
+        }
+
+        /**
+         * Registers a topic-scoped transactional callback invoked inside Varde's retention purge
+         * transaction when outcomes or expired dead letters of {@code topicName} are purged.
+         */
+        public Builder retentionPurgeCallback(String topicName, RetentionPurgeCallback callback) {
+            Objects.requireNonNull(topicName, "topicName");
+            Objects.requireNonNull(callback, "callback");
+            this.topicPurgeCallbacks.computeIfAbsent(topicName, _ -> new ArrayList<>()).add(callback);
+            return this;
+        }
+
+        /**
+         * Maximum acceptable total live queue size ({@code ready + active + scheduled + suspended})
+         * across all topics in {@code varde.run_queue}. When exceeded, {@link Varde#health()} reports
+         * {@link VardeHealth.Status#DEGRADED} with a {@link VardeHealth.IssueKind#TOTAL_QUEUE_SIZE}
+         * issue. Local to this node and not stored in {@code varde.topic}.
+         */
+        public Builder maxTotalQueueSize(long maxTotalQueueSize) {
+            if (maxTotalQueueSize < 0L) {
+                throw new IllegalArgumentException("maxTotalQueueSize must be >= 0, got " + maxTotalQueueSize);
+            }
+            this.maxTotalQueueSize = maxTotalQueueSize;
+            return this;
+        }
+
         public Varde build() {
             if (nodeLease.compareTo(heartbeatInterval.multipliedBy(2)) < 0) {
                 throw new IllegalArgumentException("nodeLease must be at least 2x heartbeatInterval");
@@ -644,9 +695,12 @@ public interface Varde extends AutoCloseable {
                 shutdownDrainTimeout,
                 maxDbInFlight,
                 maxPayloadBytes,
+                maxTotalQueueSize,
                 transactionBinding,
                 clockOffsetSupplier,
                 VardeObserver.composite(observers),
+                List.copyOf(globalPurgeCallbacks),
+                topicPurgeCallbacks,
                 List.copyOf(extensions),
                 List.copyOf(batchContexts),
                 PayloadCodecs.chain(allCodecs),

@@ -11,9 +11,10 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * One document of a web feed: its items as written, the items it had to leave out for want of a
- * date, and the address of the document with older items, if there is one.
+ * date, its own address, and the address it gives for the document with older items, if there is one:
+ * anything the feed cares to write, so check it before fetching it.
  */
-record FeedDocument(List<FeedItem> items, List<String> undated, @Nullable URI older) {
+record FeedDocument(List<FeedItem> items, List<String> undated, URI address, @Nullable URI older) {
 
     FeedDocument {
         items = List.copyOf(items);

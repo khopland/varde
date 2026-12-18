@@ -306,6 +306,8 @@ public class VardeProperties {
         private @Nullable Integer concurrency;
         private @Nullable String poisonPolicy;
         private @Nullable Boolean startPaused;
+        /** How long the deduplication keys of a feed are remembered after they were last seen. */
+        private @Nullable Duration dedupRetention;
 
         public @Nullable Integer getPageSize() {
             return pageSize;
@@ -345,6 +347,14 @@ public class VardeProperties {
 
         public void setStartPaused(@Nullable Boolean startPaused) {
             this.startPaused = startPaused;
+        }
+
+        public @Nullable Duration getDedupRetention() {
+            return dedupRetention;
+        }
+
+        public void setDedupRetention(@Nullable Duration dedupRetention) {
+            this.dedupRetention = dedupRetention;
         }
     }
 
@@ -738,6 +748,11 @@ public class VardeProperties {
         private String host = "127.0.0.1";
         private int port = 8085;
         private @Nullable String bearerToken;
+        /**
+         * Further hosts the dashboard is opened at, such as varde.example.com or 10.0.0.5:8085. Needed
+         * behind a proxy, and to listen on every interface (0.0.0.0 or ::).
+         */
+        private List<String> allowedHosts = new ArrayList<>();
 
         public boolean isEnabled() {
             return enabled;
@@ -772,6 +787,14 @@ public class VardeProperties {
 
         public void setBearerToken(@Nullable String bearerToken) {
             this.bearerToken = bearerToken;
+        }
+
+        public List<String> getAllowedHosts() {
+            return allowedHosts;
+        }
+
+        public void setAllowedHosts(List<String> allowedHosts) {
+            this.allowedHosts = allowedHosts != null ? new ArrayList<>(allowedHosts) : new ArrayList<>();
         }
     }
 

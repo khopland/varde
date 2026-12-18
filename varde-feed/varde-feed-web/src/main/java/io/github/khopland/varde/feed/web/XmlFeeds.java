@@ -88,7 +88,7 @@ final class XmlFeeds {
             items.add(FeedItem.builder(id, time).published(published).title(title).link(link).summary(summary).content(content)
                 .raw(write(entry)).build());
         }
-        return new FeedDocument(items, undated, older(feed, address));
+        return new FeedDocument(items, undated, address, older(feed, address));
     }
 
     private static FeedDocument rss(Element itemsParent, @Nullable Element channel, URI address) throws TransformerException {
@@ -119,7 +119,7 @@ final class XmlFeeds {
             items.add(FeedItem.builder(id, time).published(published).title(title).link(link).summary(summary).content(content)
                 .raw(write(item)).build());
         }
-        return new FeedDocument(items, undated, channel == null ? null : older(channel, address));
+        return new FeedDocument(items, undated, address, channel == null ? null : older(channel, address));
     }
 
     /** RFC 5005: a paged feed's {@code next} page, or an archived feed's {@code prev-archive}. */

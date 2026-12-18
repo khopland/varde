@@ -42,6 +42,7 @@ final class FileLog implements ByteLog {
     @Override
     public byte[] read(String partition, long offset, int max) throws IOException {
         Path file = file(partition);
+        LogSource.checkOffset(offset);
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
             long size = channel.size();
             if (offset > size) {

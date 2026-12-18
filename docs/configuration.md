@@ -54,13 +54,14 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | `varde.ui.enabled` | `false` | Start the [dashboard](operations.md#dashboard-varde-ui) |
 | `varde.ui.host`, `varde.ui.port` | `127.0.0.1`, `8085` | Where it listens |
 | `varde.ui.bearer-token` | unset | Token for its API; needed for any action, and to listen on other addresses |
+| `varde.ui.allowed-hosts` | empty | Further hosts it is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
 | `varde.feed.enabled` | `true` | Configure `VardeFeeds` |
 | `varde.feed.auto-start` | `true` | Start polling with the engine |
 | `varde.feed.start-new-feeds-paused` | `false` | Create new feeds paused |
 | `varde.feed.keeper-interval` | `1m` | How often to look for new partitions and delete published events past their retention |
-| `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused` |
+| `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention` |
 | `varde.flow.enabled` | `true` | Configure `VardeFlows` |
 | `varde.flow.run-prune-interval` | `1h` | How often expired runs are deleted |
 | `varde.flow.defaults.*`, `varde.flow.workflows.<name>.*` | unset | `concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |

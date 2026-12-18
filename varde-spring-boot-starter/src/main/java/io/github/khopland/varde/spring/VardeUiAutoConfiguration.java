@@ -42,7 +42,8 @@ public class VardeUiAutoConfiguration {
         VardeProperties.Ui ui = properties.getUi();
         VardeUiServer.Builder builder = VardeUiServer.builder(varde, dataSource)
             .host(ui.getHost())
-            .port(ui.getPort());
+            .port(ui.getPort())
+            .allowedHosts(ui.getAllowedHosts());
         String token = ui.getBearerToken();
         if (token != null && !token.isBlank()) {
             byte[] expected = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);

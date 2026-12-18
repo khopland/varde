@@ -11,12 +11,19 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Read/admin SQL queries for {@link VardeUiServer} covering core inspection extras (payloads)
@@ -25,7 +32,13 @@ import org.jspecify.annotations.Nullable;
  */
 final class UiQueries {
 
+    private static final Logger log = LoggerFactory.getLogger(UiQueries.class);
     private static final int QUERY_TIMEOUT_SECONDS = 5;
+    /** Who the pause of a feed is by, next to the reason the operator gave. */
+    private static final String PAUSED_BY = "dashboard";
+    /** A feed's polls are tasks of this topic, with the partition as identifier and payload. */
+    private static final String FEED_TOPIC_PREFIX = "feed.";
+    private static final TypeRef<String> STRING_TYPE = TypeRef.of(String.class);
     private static final int MAX_PAYLOAD_PREVIEW_BYTES = 64 * 1024;
 
     private UiQueries() {}
@@ -167,10 +180,6 @@ final class UiQueries {
         Instant updatedAt
     ) {}
 
-    static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable) {
-        return detectCapabilities(ds, schema, writable, false);
-    }
-
     static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable, boolean flowAdmin) {
         String sql = """
             SELECT
@@ -195,7 +204,7 @@ final class UiQueries {
         }
     }
 
-    static @Nullable TaskPayload loadTaskPayload(DataSource ds, long taskId, Instant createdAt, boolean hasFlow) {
+    static @Nullable TaskPayload loadTaskPayload(DataSource ds, long taskId, Instant createdAt) {
         String sql = """
             SELECT COALESCE(q.content_type, d.content_type, o.content_type) AS content_type,
                    COALESCE(octet_length(q.payload), octet_length(d.payload), octet_length(o.payload), 0) AS payload_len,
@@ -264,14 +273,18 @@ final class UiQueries {
         }
     }
 
-    static List<FlowWorkflowCountsRow> listFlowCounts(DataSource ds) {
+    /** Runs by status of every workflow with runs, and of the {@code registered} ones without. */
+    static List<FlowWorkflowCountsRow> listFlowCounts(DataSource ds, List<String> registered) {
         String sql = """
             SELECT workflow_name, status, COUNT(*)
               FROM varde.flow_run
              GROUP BY workflow_name, status
              ORDER BY workflow_name ASC, status ASC
             """;
-        Map<String, Map<String, Long>> byWorkflow = new LinkedHashMap<>();
+        Map<String, Map<String, Long>> byWorkflow = new TreeMap<>();
+        for (String workflow : registered) {
+            byWorkflow.put(workflow, new LinkedHashMap<>());
+        }
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
@@ -407,6 +420,7 @@ final class UiQueries {
                   FROM varde.flow_state
                  WHERE run_id = ?
                  ORDER BY state_key ASC
+                 LIMIT 200
                 """;
             try (PreparedStatement ps = conn.prepareStatement(stSql)) {
                 ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
@@ -509,6 +523,7 @@ final class UiQueries {
                    GROUP BY feed_name
               ) p ON p.feed_name = f.feed_name
              ORDER BY f.feed_name ASC
+             LIMIT 500
             """;
         List<FeedSummaryRow> rows = new ArrayList<>();
         try (Connection conn = ds.getConnection();
@@ -575,6 +590,7 @@ final class UiQueries {
                   FROM varde.feed_partition
                  WHERE feed_name = ?
                  ORDER BY partition_name ASC
+                 LIMIT 1000
                 """;
             try (PreparedStatement ps = conn.prepareStatement(partSql)) {
                 ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
@@ -661,44 +677,120 @@ final class UiQueries {
         }
     }
 
-    static boolean setFeedPaused(DataSource ds, String feedName, boolean paused) {
-        String sql = "UPDATE varde.feed SET paused = ?, updated_at = now() WHERE feed_name = ?";
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+    /**
+     * Pauses or resumes a feed, or one partition of it, as {@code VardeFeeds} does: the flags, the history
+     * and, on resume, the polls of what may run again are one transaction. A partition's version goes up,
+     * so a poll that is under way can't commit over the change.
+     *
+     * @return false if there is no such feed or partition
+     */
+    static boolean setFeedPaused(
+        DataSource ds, Varde varde, String feedName, @Nullable String partitionName, boolean paused, @Nullable String reason
+    ) {
+        boolean known;
+        boolean woken = false;
+        try (Connection conn = ds.getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                known = updateFeedPaused(conn, feedName, partitionName, paused, reason);
+                Varde.Pusher pusher = varde.on(conn);
+                if (known) {
+                    String detail = reason == null ? PAUSED_BY : PAUSED_BY + ": " + reason;
+                    insertFeedHistory(conn, feedName, partitionName, paused ? "PAUSE" : "RESUME", detail);
+                    if (!paused) {
+                        woken = pushFeedPolls(conn, pusher, feedName, partitionName);
+                    }
+                }
+                conn.commit();
+                pusher.afterCommit();
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException e) {
+                    t.addSuppressed(e);
+                }
+                throw t;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to " + (paused ? "pause" : "resume") + " feed " + feedName, e);
+        }
+        if (woken) {
+            runPollsNow(varde, feedName, partitionName);
+        }
+        return known;
+    }
+
+    private static boolean updateFeedPaused(
+        Connection conn, String feedName, @Nullable String partitionName, boolean paused, @Nullable String reason
+    ) throws SQLException {
+        String sql = partitionName == null
+            ? """
+                UPDATE varde.feed
+                   SET paused = ?, paused_at = CASE WHEN ? THEN now() END, paused_reason = ?, paused_by = ?,
+                       updated_at = now()
+                 WHERE feed_name = ?
+                """
+            : """
+                UPDATE varde.feed_partition
+                   SET paused = ?, paused_at = CASE WHEN ? THEN now() END, paused_reason = ?, paused_by = ?,
+                       version = version + 1, updated_at = now()
+                 WHERE feed_name = ? AND partition_name = ?
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setBoolean(1, paused);
-            ps.setString(2, feedName);
-            int updated = ps.executeUpdate();
-            if (updated > 0) {
-                insertFeedHistory(conn, feedName, null, paused ? "pause" : "resume", "via UI");
-                return true;
+            ps.setBoolean(2, paused);
+            ps.setString(3, paused ? reason : null);
+            ps.setString(4, paused ? PAUSED_BY : null);
+            ps.setString(5, feedName);
+            if (partitionName != null) {
+                ps.setString(6, partitionName);
             }
-            return false;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to update feed pause state", e);
+            return ps.executeUpdate() > 0;
         }
     }
 
-    static boolean setFeedPartitionPaused(DataSource ds, String feedName, String partitionName, boolean paused) {
+    /** Pushes a poll for each partition that may run; one that has a poll waiting keeps just that. */
+    private static boolean pushFeedPolls(
+        Connection conn, Varde.Pusher pusher, String feedName, @Nullable String partitionName
+    ) throws SQLException {
         String sql = """
-            UPDATE varde.feed_partition
-               SET paused = ?, updated_at = now()
-             WHERE feed_name = ? AND partition_name = ?
+            SELECT p.partition_name
+              FROM varde.feed_partition p
+              JOIN varde.feed f ON f.feed_name = p.feed_name
+             WHERE p.feed_name = ? AND (?::text IS NULL OR p.partition_name = ?)
+               AND NOT f.paused AND NOT p.paused AND NOT p.completed
+               AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.name = ?)
             """;
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+        List<TaskDraft<String>> polls = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setBoolean(1, paused);
-            ps.setString(2, feedName);
+            ps.setString(1, feedName);
+            ps.setString(2, partitionName);
             ps.setString(3, partitionName);
-            int updated = ps.executeUpdate();
-            if (updated > 0) {
-                insertFeedHistory(conn, feedName, partitionName, paused ? "pause_partition" : "resume_partition", "via UI");
-                return true;
+            ps.setString(4, FEED_TOPIC_PREFIX + feedName);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    polls.add(TaskDraft.builderInternal(FEED_TOPIC_PREFIX + feedName, STRING_TYPE, rs.getString(1))
+                        .coalesce().build());
+                }
             }
-            return false;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to update partition pause state", e);
+        }
+        pusher.pushAll(polls);
+        return !polls.isEmpty();
+    }
+
+    /** Pulls forward polls that were scheduled for later, as a paused partition's is. */
+    private static void runPollsNow(Varde varde, String feedName, @Nullable String partitionName) {
+        try {
+            varde.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT).runNow(
+                VardeAdmin.Selector.builder(FEED_TOPIC_PREFIX + feedName).identifier(partitionName).limit(10_000).build());
+        } catch (RuntimeException e) {
+            // The feed is resumed all the same, and is polled when its polls are due
+            log.warn("Resumed feed '{}', but could not run its polls at once", feedName, e);
         }
     }
 
@@ -722,6 +814,7 @@ final class UiQueries {
                    paused, next_fire_at, last_fired_at, updated_at
               FROM varde.schedule
              ORDER BY name ASC
+             LIMIT 500
             """;
         List<ScheduleRow> rows = new ArrayList<>();
         try (Connection conn = ds.getConnection();

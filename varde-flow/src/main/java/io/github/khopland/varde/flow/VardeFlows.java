@@ -25,6 +25,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.QueryTimeouts;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -493,8 +494,12 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
      * the code matches its journal again; {@link FlowAdmin#terminate} ends it as it is.
      */
     public boolean cancel(UUID runId, @Nullable String reason) {
+        return cancel(null, runId, reason);
+    }
+
+    boolean cancel(@Nullable Duration queryTimeout, UUID runId, @Nullable String reason) {
         Objects.requireNonNull(runId, "runId");
-        return inTransaction("cancel run " + runId,
+        return inTransaction(queryTimeout, "cancel run " + runId,
             (rt, conn, pusher) -> cancelOn(rt, conn, pusher, runId, reason));
     }
 
@@ -631,8 +636,8 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         return new FlowAdmin(this);
     }
 
-    <R> R inAdminTransaction(String what, TxWork<R> work) {
-        return inTransaction(what, work);
+    <R> R inAdminTransaction(@Nullable Duration queryTimeout, String what, TxWork<R> work) {
+        return inTransaction(queryTimeout, what, work);
     }
 
     @Nullable WorkflowDefinition<?, ?> definitionByName(String name) {
@@ -652,6 +657,14 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     private <R> R inTransaction(String what, TxWork<R> work) {
+        return inTransaction(null, what, work);
+    }
+
+    private static Connection timed(Connection conn, @Nullable Duration queryTimeout) {
+        return queryTimeout == null ? conn : QueryTimeouts.wrap(conn, queryTimeout);
+    }
+
+    private <R> R inTransaction(@Nullable Duration queryTimeout, String what, TxWork<R> work) {
         FlowRuntime rt = requireRuntime();
         Varde varde = requireVarde(rt);
         try {
@@ -663,7 +676,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 Varde.Pusher pusher = varde.on(conn);
                 R result;
                 try {
-                    result = work.run(rt, conn, pusher);
+                    result = work.run(rt, timed(conn, queryTimeout), pusher);
                 } finally {
                     tx.release(conn);
                 }
@@ -675,7 +688,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 conn.setAutoCommit(false);
                 try {
                     Varde.Pusher pusher = varde.on(conn);
-                    R result = work.run(rt, conn, pusher);
+                    R result = work.run(rt, timed(conn, queryTimeout), pusher);
                     conn.commit();
                     pusher.afterCommit();
                     return result;

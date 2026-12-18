@@ -1,10 +1,11 @@
 package io.github.khopland.varde.ui;
 
 import java.io.IOException;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -19,38 +20,27 @@ import org.jspecify.annotations.Nullable;
 /** HTTP handler for {@code /api/flows/*} endpoints backed by {@link FlowAdmin}. */
 final class FlowsUiHandler implements FlowsUiEndpoint {
 
+    private static final int MAX_JOURNAL = 1000;
+    private static final int MAX_RELATED = 200;
+    private static final String UNIQUE_VIOLATION = "23505";
+
     private final VardeFlows flows;
 
     FlowsUiHandler(VardeFlows flows) {
         this.flows = flows;
     }
 
+    private FlowAdmin admin() {
+        return flows.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT);
+    }
+
+    @Override
+    public List<String> registeredWorkflows() {
+        return flows.admin().registeredWorkflows();
+    }
+
     @Override
     public boolean handleGet(HttpExchange ex, String path) throws IOException {
-        if ("/api/flows/counts".equals(path)) {
-            FlowAdmin admin = flows.admin();
-            List<String> names = admin.registeredWorkflows();
-            StringBuilder sb = new StringBuilder("[");
-            for (int i = 0; i < names.size(); i++) {
-                if (i > 0) {
-                    sb.append(',');
-                }
-                String name = names.get(i);
-                Map<RunStatus, Long> counts = admin.statusCounts(name);
-                sb.append("{\"workflow\":").append(quote(name)).append(",\"counts\":{");
-                int j = 0;
-                for (Map.Entry<RunStatus, Long> e : counts.entrySet()) {
-                    if (j++ > 0) {
-                        sb.append(',');
-                    }
-                    sb.append(quote(e.getKey().name())).append(':').append(e.getValue());
-                }
-                sb.append("}}");
-            }
-            sb.append(']');
-            UiHttp.sendJson(ex, 200, sb.toString());
-            return true;
-        }
         if ("/api/flows/runs".equals(path)) {
             String query = ex.getRequestURI().getRawQuery();
             FlowAdmin.RunQuery.Builder qb = FlowAdmin.RunQuery.builder();
@@ -67,8 +57,8 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
                 qb.businessKeyPrefix(key);
             }
             qb.limit(UiHttp.parseQueryInt(query, "limit", 50));
-            qb.offset(UiHttp.parseQueryInt(query, "offset", 0));
-            List<FlowAdmin.RunInfo> runs = flows.admin().runs(qb.build());
+            qb.offset(UiHttp.parseQueryOffset(query, "offset"));
+            List<FlowAdmin.RunInfo> runs = admin().runs(qb.build());
             UiHttp.sendJson(ex, 200, encodeRuns(runs));
             return true;
         }
@@ -80,7 +70,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
                     UiHttp.sendJson(ex, 400, "{\"error\":\"bad run id\"}");
                     return true;
                 }
-                FlowAdmin admin = flows.admin();
+                FlowAdmin admin = admin();
                 Optional<FlowAdmin.RunInfo> info = admin.run(runId);
                 if (info.isEmpty()) {
                     UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
@@ -88,9 +78,9 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
                 }
                 StringBuilder sb = new StringBuilder("{");
                 sb.append("\"run\":").append(encodeRun(info.get()))
-                    .append(",\"journal\":").append(encodeJournal(admin.journal(runId)))
-                    .append(",\"signals\":").append(encodeSignals(admin.signals(runId)))
-                    .append(",\"children\":").append(encodeRuns(admin.children(runId)))
+                    .append(",\"journal\":").append(encodeJournal(admin.journal(runId, info.get().generation(), MAX_JOURNAL)))
+                    .append(",\"signals\":").append(encodeSignals(admin.signals(runId, MAX_RELATED)))
+                    .append(",\"children\":").append(encodeRuns(admin.children(runId, MAX_RELATED)))
                     .append('}');
                 UiHttp.sendJson(ex, 200, sb.toString());
                 return true;
@@ -119,14 +109,25 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
             return false;
         }
         String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
-        boolean ok = switch (action) {
-            case "revive" -> flows.admin().revive(runId);
-            case "retry" -> flows.admin().retryFromFailure(runId);
-            case "rerun" -> flows.admin().rerunFromStart(runId);
-            case "terminate" -> flows.admin().terminate(runId, reason);
-            case "cancel" -> flows.cancel(runId, reason);
-            default -> false;
-        };
+        FlowAdmin admin = admin();
+        boolean ok;
+        try {
+            ok = switch (action) {
+                case "revive" -> admin.revive(runId);
+                case "retry" -> admin.retryFromFailure(runId);
+                case "rerun" -> admin.rerunFromStart(runId);
+                case "terminate" -> admin.terminate(runId, reason);
+                case "cancel" -> admin.cancel(runId, reason);
+                default -> false;
+            };
+        } catch (IllegalStateException e) {
+            if (e.getCause() instanceof SQLException sql && UNIQUE_VIOLATION.equals(sql.getSQLState())) {
+                String message = Objects.requireNonNullElse(e.getMessage(), "business_key_in_use");
+                UiHttp.sendJson(ex, 409, "{\"error\":" + quote(message) + "}");
+                return true;
+            }
+            throw e;
+        }
         UiHttp.sendJson(ex, 200, "{\"updated\":" + ok + "}");
         return true;
     }

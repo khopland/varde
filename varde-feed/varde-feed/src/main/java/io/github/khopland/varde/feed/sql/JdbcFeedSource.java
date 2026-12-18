@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -54,7 +55,16 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
         E map(ResultSet rs) throws SQLException;
     }
 
-    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?");
+    /** How long counting the rows behind may take unless set. */
+    public static final Duration DEFAULT_LAG_TIMEOUT = Duration.ofSeconds(5);
+
+    private static final String NAME = "[A-Za-z_][A-Za-z0-9_]*";
+    /** A table, perhaps in a schema, perhaps with an alias. */
+    private static final Pattern TABLE = Pattern.compile(NAME + "(\\." + NAME + ")?( +([Aa][Ss] +)?" + NAME + ")?");
+    /** A column, perhaps of a table or an alias, perhaps in a schema. */
+    private static final Pattern COLUMN = Pattern.compile("(" + NAME + "\\.){0,2}" + NAME);
+    /** What the cursor column is selected as, whatever its own name is and whatever else is selected. */
+    private static final String CURSOR_LABEL = "varde_feed_cursor";
 
     private final DataSource dataSource;
     private final String table;
@@ -63,6 +73,7 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
     private final String readSql;
     private final String latestSql;
     private final String lagSql;
+    private final int lagTimeoutSeconds;
 
     private JdbcFeedSource(Builder<E> b) {
         this.dataSource = b.dataSource;
@@ -71,12 +82,19 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
         this.mapper = b.mapper;
         String wherePrefix = b.whereClause == null ? "" : "(" + b.whereClause + ") AND ";
         String whereOnly = b.whereClause == null ? "" : " WHERE " + b.whereClause;
-        this.readSql = "SELECT " + b.selectColumns + " FROM " + table
+        this.readSql = "SELECT " + b.selectColumns + ", " + cursorColumn + " AS " + CURSOR_LABEL + " FROM " + table
             + " WHERE " + wherePrefix + cursorColumn + " > ? ORDER BY " + cursorColumn + " ASC LIMIT ?";
-        this.latestSql = "SELECT COALESCE(MAX(" + cursorColumn + "), 0) FROM " + table + whereOnly;
+        this.latestSql = "SELECT MAX(" + cursorColumn + ") FROM " + table + whereOnly;
         this.lagSql = "SELECT COUNT(*) FROM " + table + " WHERE " + wherePrefix + cursorColumn + " > ?";
+        this.lagTimeoutSeconds = Math.clamp(b.lagTimeout.plusMillis(999).toSeconds(), 1, Integer.MAX_VALUE);
     }
 
+    /**
+     * Starts a source.
+     *
+     * @param table        the table, with its schema and an alias if need be: {@code app.events e}
+     * @param cursorColumn the column, qualified if need be: {@code e.id}
+     */
     public static <E> Builder<E> builder(DataSource dataSource, String table, String cursorColumn, RowMapper<E> mapper) {
         return new Builder<>(dataSource, table, cursorColumn, mapper);
     }
@@ -91,9 +109,10 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
         return CursorCodec.number();
     }
 
+    /** Below every value the cursor column can have, 0 and negative ones too. */
     @Override
     public Long beginning(String partition) {
-        return 0L;
+        return Long.MIN_VALUE;
     }
 
     @Override
@@ -113,7 +132,7 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
                         more = true;
                         break;
                     }
-                    long id = rs.getLong(cursorColumn);
+                    long id = rs.getLong(CURSOR_LABEL);
                     E value = Objects.requireNonNull(mapper.map(rs), "mapped row");
                     rows.add(new JdbcRow<>(id, value));
                 }
@@ -135,19 +154,28 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
         return Long.compare(left, right);
     }
 
+    /** The highest value in the table, or {@link #beginning} while it has no rows. */
     @Override
     public Long latest(String partition) throws SQLException {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(latestSql);
              ResultSet rs = ps.executeQuery()) {
-            return rs.next() ? rs.getLong(1) : 0L;
+            if (rs.next()) {
+                long highest = rs.getLong(1);
+                if (!rs.wasNull()) {
+                    return highest;
+                }
+            }
+            return beginning(partition);
         }
     }
 
+    /** Counts the rows after the cursor, which fails if it takes longer than {@linkplain Builder#lagTimeout allowed}. */
     @Override
     public long behind(String partition, Long cursor) throws SQLException {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(lagSql)) {
+            ps.setQueryTimeout(lagTimeoutSeconds);
             ps.setLong(1, cursor);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0L;
@@ -155,9 +183,9 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
         }
     }
 
-    private static String checkIdentifier(String name, String label) {
+    private static String checkIdentifier(Pattern pattern, String name, String label) {
         Objects.requireNonNull(name, label);
-        if (!IDENTIFIER.matcher(name).matches()) {
+        if (!pattern.matcher(name).matches()) {
             throw new IllegalArgumentException("Invalid SQL " + label + " identifier: '" + name + "'");
         }
         return name;
@@ -170,15 +198,19 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
         private final RowMapper<E> mapper;
         private String selectColumns = "*";
         private @Nullable String whereClause;
+        private Duration lagTimeout = DEFAULT_LAG_TIMEOUT;
 
         private Builder(DataSource dataSource, String table, String cursorColumn, RowMapper<E> mapper) {
             this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
-            this.table = checkIdentifier(table, "table");
-            this.cursorColumn = checkIdentifier(cursorColumn, "cursorColumn");
+            this.table = checkIdentifier(TABLE, table, "table");
+            this.cursorColumn = checkIdentifier(COLUMN, cursorColumn, "cursorColumn");
             this.mapper = Objects.requireNonNull(mapper, "mapper");
         }
 
-        /** Comma-separated columns to select (must include {@code cursorColumn}); defaults to {@code *}. */
+        /**
+         * Comma-separated columns to select; defaults to {@code *}. The cursor column is selected after
+         * them in any case.
+         */
         public Builder<E> select(String columns) {
             Objects.requireNonNull(columns, "columns");
             if (columns.isBlank()) {
@@ -195,6 +227,18 @@ public final class JdbcFeedSource<E> implements CursorSource<JdbcRow<E>, Long>, 
                 throw new IllegalArgumentException("where predicate must not be blank");
             }
             this.whereClause = predicate;
+            return this;
+        }
+
+        /**
+         * How long counting the rows a partition is behind may take, rounded up to whole seconds: 5 seconds
+         * unless set. The lag is shown as unknown if it takes longer.
+         */
+        public Builder<E> lagTimeout(Duration timeout) {
+            if (!Objects.requireNonNull(timeout, "timeout").isPositive()) {
+                throw new IllegalArgumentException("lagTimeout must be > 0, not " + timeout);
+            }
+            this.lagTimeout = timeout;
             return this;
         }
 

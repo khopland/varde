@@ -1,5 +1,7 @@
 package io.github.khopland.varde.flow;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -7,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
@@ -109,6 +112,53 @@ class FlowAdminTest {
 
         List<FlowAdmin.StateEntry> state = admin.state(r1.id());
         assertThat(state).extracting(FlowAdmin.StateEntry::stateKey).containsExactly("phase");
+    }
+
+    @Test
+    void limitsWhatItReads() throws Exception {
+        body.set((flow, in) -> {
+            flow.publish(new Phase("one"));
+            flow.step("a", () -> "a");
+            flow.step("b", () -> "b");
+            flow.await(Approval.class);
+            return in;
+        });
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "limits", "x");
+        tester.drive(run);
+        run.signal(Approval.class, new Approval("alice"), "sig-1");
+        run.signal(Approval.class, new Approval("bob"), "sig-2");
+
+        assertThat(admin.journal(run.id(), 0)).hasSizeGreaterThan(2);
+        assertThat(admin.journal(run.id(), 0, 2)).extracting(FlowAdmin.JournalEntry::seq)
+            .isEqualTo(admin.journal(run.id(), 0).stream().limit(2).map(FlowAdmin.JournalEntry::seq).toList());
+        assertThat(admin.signals(run.id(), 1)).extracting(FlowAdmin.SignalInfo::dedupKey).containsExactly("sig-1");
+        assertThat(admin.state(run.id(), 1)).hasSize(1);
+        assertThat(admin.children(run.id(), 1)).isEmpty();
+        assertThatThrownBy(() -> admin.signals(run.id(), 0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void queryTimeoutsEndReadsAndActionsThatWaitOnALock() throws Exception {
+        body.set((flow, in) -> {
+            flow.await(Approval.class);
+            return in;
+        });
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "slow", "x");
+        tester.drive(run);
+        FlowAdmin impatient = admin.withQueryTimeout(Duration.ofSeconds(1));
+
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            conn.setAutoCommit(false);
+            st.execute("LOCK TABLE " + ext.varde().schema() + ".flow_run IN ACCESS EXCLUSIVE MODE");
+            assertThatThrownBy(() -> impatient.run(run.id())).isInstanceOf(VardeException.class);
+            assertThatThrownBy(() -> impatient.terminate(run.id(), "stop")).isInstanceOf(VardeException.class);
+            assertThatThrownBy(() -> impatient.cancel(run.id(), "stop")).isInstanceOf(VardeException.class);
+            conn.rollback();
+        }
+        assertThat(impatient.run(run.id()).orElseThrow().status()).isEqualTo(RunStatus.WAITING);
+        assertThat(impatient.cancel(run.id(), "stop")).isTrue();
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.CANCELLED);
+        assertThatThrownBy(() -> admin.withQueryTimeout(Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -1,0 +1,209 @@
+package io.github.khopland.varde.ui;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.feed.FeedContext;
+import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.FeedOptions;
+import io.github.khopland.varde.feed.PartitionStatus;
+import io.github.khopland.varde.feed.VardeFeeds;
+import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.varde.feed.test.MemoryFeed;
+import io.github.khopland.varde.junit.VardeExtension;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+
+/** Pausing and resuming feeds from the dashboard does what {@link VardeFeeds} does. */
+class FeedsUiTest {
+
+    @VardeName("out")
+    private static final class OutHandler implements TopicHandler<String> {
+        private final List<String> received = new CopyOnWriteArrayList<>();
+
+        @Override
+        public Decision handle(Task<String> task) {
+            received.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @VardeName("numbers")
+    private static final class NumbersFeed implements FeedHandler<String> {
+        private final MemoryFeed<String> source = MemoryFeed.partitioned("a", "b");
+
+        @Override
+        public FeedSource source() {
+            return source;
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pollInterval(Duration.ofHours(1));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext context) {
+            context.push(OutHandler.class, entry, entry);
+        }
+    }
+
+    private final OutHandler out = new OutHandler();
+    private final NumbersFeed numbers = new NumbersFeed();
+    private final VardeFeeds feeds = VardeFeeds.builder().handler(numbers).build();
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create()
+        .manualProcessing()
+        .configure(b -> b.configure(feeds).handler(out));
+
+    /** Runs the polls that are due; the next ones are an hour away. */
+    private List<String> received() {
+        try (var _ = ext.tester().claimOnly("feed.numbers")) {
+            ext.tester().awaitIdle();
+        }
+        ext.tester().drainOnly(OutHandler.class);
+        List<String> received = List.copyOf(out.received);
+        out.received.clear();
+        return received;
+    }
+
+    private PartitionStatus partition(String name) {
+        return feeds.status("numbers").stream().filter(p -> p.partition().equals(name)).findFirst().orElseThrow();
+    }
+
+    private long version(String partition) throws Exception {
+        try (var conn = ext.dataSource().getConnection();
+             var ps = conn.prepareStatement("SELECT version FROM " + ext.varde().schema()
+                 + ".feed_partition WHERE feed_name = 'numbers' AND partition_name = ?")) {
+            ps.setString(1, partition);
+            try (var rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private interface Body {
+        void run(UiClient client) throws Exception;
+    }
+
+    private void withServer(Varde varde, Body body) throws Exception {
+        try (VardeUiServer ui = VardeUiServer.builder(varde, ext.dataSource()).port(0).authorizer(_ -> true).build()) {
+            ui.start();
+            try (UiClient client = new UiClient(ui)) {
+                body.run(client);
+            }
+        }
+    }
+
+    @Test
+    void aPartitionsPauseIsRecordedAndFencedAndItsResumePollsAtOnce() throws Exception {
+        received();
+        long version = version("a");
+        withServer(ext.varde(), client -> {
+            assertThat(client.post("/api/feeds/numbers/partitions/a/pause?reason=bad%20data").body()).isEqualTo("{\"paused\":true}");
+            PartitionStatus paused = partition("a");
+            assertThat(paused.partitionPaused()).isTrue();
+            assertThat(paused.pausedAt()).isNotNull();
+            assertThat(paused.pausedReason()).isEqualTo("bad data");
+            assertThat(paused.pausedBy()).isEqualTo("dashboard");
+            assertThat(version("a")).isEqualTo(version + 1);
+
+            numbers.source.appendTo("a", List.of("a1"));
+            numbers.source.appendTo("b", List.of("b1"));
+            feeds.pollNow("numbers");
+            assertThat(received()).containsExactly("b1");
+
+            assertThat(client.post("/api/feeds/numbers/partitions/a/resume").body()).isEqualTo("{\"resumed\":true}");
+            PartitionStatus resumed = partition("a");
+            assertThat(resumed.partitionPaused()).isFalse();
+            assertThat(resumed.pausedAt()).isNull();
+            assertThat(resumed.pausedReason()).isNull();
+            assertThat(resumed.pausedBy()).isNull();
+            assertThat(received()).containsExactly("a1");
+        });
+        assertThat(feeds.history("numbers", 2)).extracting(h -> h.action(), h -> h.partition(), h -> h.detail())
+            .containsExactly(
+                tuple("RESUME", "a", "dashboard"),
+                tuple("PAUSE", "a", "dashboard: bad data"));
+    }
+
+    @Test
+    void aFeedsResumePollsThePartitionsThatAreNotPausedThemselves() throws Exception {
+        received();
+        // A dashboard run on its own, which doesn't have the feed itself
+        try (Varde elsewhere = Varde.builder(ext.dataSource()).schema(ext.varde().schema()).build()) {
+            withServer(elsewhere, client -> {
+                client.post("/api/feeds/numbers/pause");
+                client.post("/api/feeds/numbers/partitions/b/pause");
+                assertThat(feeds.feedStatus("numbers").paused()).isTrue();
+                assertThat(feeds.feedStatus("numbers").pausedBy()).isEqualTo("dashboard");
+                numbers.source.appendTo("a", List.of("a1"));
+                numbers.source.appendTo("b", List.of("b1"));
+                feeds.pollNow("numbers");
+                assertThat(received()).isEmpty();
+
+                // Its feed is still paused, so there is nothing to run yet
+                client.post("/api/feeds/numbers/partitions/b/resume");
+                client.post("/api/feeds/numbers/partitions/b/pause");
+                assertThat(received()).isEmpty();
+
+                assertThat(client.post("/api/feeds/numbers/resume").body()).isEqualTo("{\"resumed\":true}");
+                assertThat(feeds.feedStatus("numbers").pausedAt()).isNull();
+                assertThat(received()).containsExactly("a1");
+
+                client.post("/api/feeds/numbers/partitions/b/resume");
+                assertThat(received()).containsExactly("b1");
+            });
+        }
+    }
+
+    @Test
+    void unknownFeedsAndPartitionsAreLeftAlone() throws Exception {
+        int before = feeds.history("numbers", 100).size();
+        withServer(ext.varde(), client -> {
+            assertThat(client.post("/api/feeds/nope/pause").body()).isEqualTo("{\"paused\":false}");
+            assertThat(client.post("/api/feeds/numbers/partitions/nope/pause").body()).isEqualTo("{\"paused\":false}");
+            assertThat(client.post("/api/feeds/numbers/partitions/a/b/pause").statusCode()).isEqualTo(404);
+        });
+        assertThat(feeds.history("numbers", 100)).hasSize(before);
+    }
+
+    @Test
+    void aResumeThatCannotPushItsPollsChangesNothing() throws Exception {
+        received();
+        feeds.pause("numbers", "a", "maintenance", "ops");
+        long version = version("a");
+        String queue = ext.varde().schema() + ".run_queue";
+        withServer(ext.varde(), client -> {
+            execute("DELETE FROM " + queue);
+            execute("ALTER TABLE " + queue + " ADD CONSTRAINT no_polls CHECK (identifier <> 'a')");
+            try {
+                assertThat(client.post("/api/feeds/numbers/partitions/a/resume").statusCode()).isEqualTo(500);
+            } finally {
+                execute("ALTER TABLE " + queue + " DROP CONSTRAINT no_polls");
+            }
+        });
+        assertThat(partition("a").partitionPaused()).isTrue();
+        assertThat(partition("a").pausedReason()).isEqualTo("maintenance");
+        assertThat(version("a")).isEqualTo(version);
+        assertThat(feeds.history("numbers", 1).getFirst().action()).isEqualTo("PAUSE");
+    }
+
+    private void execute(String sql) throws Exception {
+        try (var conn = ext.dataSource().getConnection(); var st = conn.createStatement()) {
+            st.execute(sql);
+        }
+    }
+}

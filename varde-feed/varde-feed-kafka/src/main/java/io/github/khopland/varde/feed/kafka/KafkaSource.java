@@ -1,11 +1,13 @@
 package io.github.khopland.varde.feed.kafka;
 
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,7 +29,9 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.utils.Utils;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,7 +44,7 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * KafkaSource<String, String> orders = KafkaSource.builder("orders",
  *         Map.of(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "kafka:9092"),
- *         new StringDeserializer(), new StringDeserializer())
+ *         StringDeserializer::new, StringDeserializer::new)
  *     .build();
  * Feeds.of(Feed.builder("orders", orders)
  *     .into(ORDERS, record -> Creation.of(record.key(), record.value()))
@@ -53,8 +57,8 @@ import org.slf4j.LoggerFactory;
  * part of a partition. How far a partition is behind is its end offset less the cursor, shown in
  * the {@code feeds} view and the feed metrics.
  *
- * <p>A node keeps a few consumers, made as reads need them and closed when the engine stops; each
- * read takes one, assigns it the partition, seeks to the cursor and polls. An offset that is no
+ * <p>A node keeps a few consumers, made as reads need them and closed when the engine stops, or when
+ * more than {@linkplain Builder#maxIdleConsumers so many} are idle; each read takes one, assigns it the partition, seeks to the cursor and polls. An offset that is no
  * longer in the log, because retention deleted it, is read from wherever the consumer's {@code
  * auto.offset.reset} says: the earliest record unless set otherwise ({@code none} makes such reads
  * fail until an operator seeks).
@@ -68,44 +72,163 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaSource.class);
     private static final Duration POLL_STEP = Duration.ofMillis(50);
     private static final int FETCH_MAX_WAIT_MS = 100;
+    private static final int DEFAULT_MAX_IDLE = 8;
+    /** The size of a consumer that polls as many records at a time as it was set up to, not as a read asks for. */
+    private static final int OWN_SIZE = 0;
 
     private final String topic;
-    private final Supplier<? extends Consumer<K, V>> consumers;
+    private final Consumers<K, V> consumers;
     private final Duration pollTimeout;
     private final Duration requestTimeout;
-    private final Deque<Consumer<K, V>> idle = new ArrayDeque<>();
+    private final int maxIdle;
+    /** The consumers no read uses, the last used first. */
+    private final Deque<Pooled<K, V>> idle = new ArrayDeque<>();
     private int opened;
+    private int inUse;
 
     private KafkaSource(Builder<K, V> builder) {
         this.topic = builder.topic;
         this.consumers = builder.consumers;
         this.pollTimeout = builder.pollTimeout;
         this.requestTimeout = builder.requestTimeout;
+        this.maxIdle = builder.maxIdle;
+    }
+
+    /** Makes the source's consumers. */
+    private interface Consumers<K, V> {
+
+        /** A consumer polling at most {@code size} records at a time, if {@link #sized}. */
+        Consumer<K, V> create(int size);
+
+        /** Whether consumers are made for the size of the reads they serve. */
+        boolean sized();
+
+        /** The source is closed, and all of its consumers are. */
+        default void closed() {
+        }
+    }
+
+    private record Pooled<K, V>(Consumer<K, V> consumer, int size) {
     }
 
     /**
      * Starts a source for a topic, with consumers made from this configuration: at least {@code
      * bootstrap.servers}. Auto commit is turned off; {@code auto.offset.reset} is {@code
      * earliest} and {@code fetch.max.wait.ms} 100 unless given, since varde waits between reads
-     * itself; a {@code group.id} is not needed.
+     * itself; a {@code group.id} is not needed. {@code max.poll.records} is the feed's page size
+     * unless given.
+     *
+     * <p>All the source's consumers use these two deserializers, at the same time, and they are closed
+     * when the source is. Give {@linkplain #builder(String, Map, Supplier, Supplier) suppliers} for ones
+     * that aren't thread-safe, or a source that is opened again.
      */
     public static <K, V> Builder<K, V> builder(String topic, Map<String, ?> config, Deserializer<K> keys, Deserializer<V> values) {
         Objects.requireNonNull(keys, "keys");
         Objects.requireNonNull(values, "values");
-        Map<String, Object> consumerConfig = new HashMap<>(Objects.requireNonNull(config, "config"));
-        consumerConfig.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        consumerConfig.putIfAbsent(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        consumerConfig.putIfAbsent(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, FETCH_MAX_WAIT_MS);
-        Map<String, Object> copy = Map.copyOf(consumerConfig);
-        return new Builder<>(topic, () -> new KafkaConsumer<>(copy, keys, values));
+        return configured(topic, config, () -> new Shared<>(keys), () -> new Shared<>(values), () -> {
+            Utils.closeQuietly(keys, "key deserializer");
+            Utils.closeQuietly(values, "value deserializer");
+        });
+    }
+
+    /**
+     * Starts a source as {@link #builder(String, Map, Deserializer, Deserializer)} does, with
+     * deserializers of its own for each consumer, closed with it.
+     */
+    public static <K, V> Builder<K, V> builder(
+        String topic, Map<String, ?> config, Supplier<? extends Deserializer<K>> keys, Supplier<? extends Deserializer<V>> values
+    ) {
+        return configured(topic, config, Objects.requireNonNull(keys, "keys"), Objects.requireNonNull(values, "values"), () -> {
+        });
+    }
+
+    private static <K, V> Builder<K, V> configured(
+        String topic, Map<String, ?> config, Supplier<? extends Deserializer<K>> keys, Supplier<? extends Deserializer<V>> values, Runnable closed
+    ) {
+        Map<String, Object> given = Map.copyOf(Objects.requireNonNull(config, "config"));
+        return new Builder<>(topic, new Consumers<>() {
+            @Override
+            public Consumer<K, V> create(int size) {
+                return new KafkaConsumer<>(consumerConfig(given, size), keys.get(), values.get());
+            }
+
+            @Override
+            public boolean sized() {
+                return !given.containsKey(ConsumerConfig.MAX_POLL_RECORDS_CONFIG);
+            }
+
+            @Override
+            public void closed() {
+                closed.run();
+            }
+        });
+    }
+
+    /** What a consumer polling {@code size} records at a time is made from, {@link #OWN_SIZE} for Kafka's default. */
+    static Map<String, Object> consumerConfig(Map<String, ?> given, int size) {
+        Map<String, Object> config = new HashMap<>(given);
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        config.putIfAbsent(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config.putIfAbsent(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, FETCH_MAX_WAIT_MS);
+        if (size != OWN_SIZE) {
+            config.putIfAbsent(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, size);
+        }
+        return config;
+    }
+
+    /** A deserializer several consumers use, so one of them closing doesn't close it for the others. */
+    static final class Shared<T> implements Deserializer<T> {
+
+        private final Deserializer<T> deserializer;
+
+        Shared(Deserializer<T> deserializer) {
+            this.deserializer = deserializer;
+        }
+
+        @Override
+        public void configure(Map<String, ?> configs, boolean isKey) {
+            deserializer.configure(configs, isKey);
+        }
+
+        @Override
+        public T deserialize(String topic, byte[] data) {
+            return deserializer.deserialize(topic, data);
+        }
+
+        @Override
+        public T deserialize(String topic, Headers headers, byte[] data) {
+            return deserializer.deserialize(topic, headers, data);
+        }
+
+        @Override
+        public T deserialize(String topic, Headers headers, ByteBuffer data) {
+            return deserializer.deserialize(topic, headers, data);
+        }
+
+        @Override
+        public void close() {
+            // The source closes it, once no consumer uses it.
+        }
     }
 
     /**
      * Starts a source for a topic, with consumers from this supplier, for a consumer set up in a
-     * way of your own. It must not commit offsets or subscribe: the source assigns and seeks.
+     * way of your own. It must not commit offsets or subscribe: the source assigns and seeks. Set its
+     * {@code max.poll.records} to the feed's page size: what it polls beyond a page is fetched again.
      */
     public static <K, V> Builder<K, V> builder(String topic, Supplier<? extends Consumer<K, V>> consumers) {
-        return new Builder<>(topic, consumers);
+        Objects.requireNonNull(consumers, "consumers");
+        return new Builder<>(topic, new Consumers<>() {
+            @Override
+            public Consumer<K, V> create(int size) {
+                return consumers.get();
+            }
+
+            @Override
+            public boolean sized() {
+                return false;
+            }
+        });
     }
 
     /** The topic. */
@@ -127,15 +250,20 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
     /** Closes the consumers once every engine that opened the source has closed it. */
     @Override
     public void close() {
-        List<Consumer<K, V>> closing;
+        List<Pooled<K, V>> closing;
+        boolean last;
         synchronized (this) {
             if (opened == 0 || --opened > 0) {
                 return;
             }
             closing = List.copyOf(idle);
             idle.clear();
+            last = inUse == 0;
         }
         closing.forEach(this::closeQuietly);
+        if (last) {
+            consumers.closed();
+        }
     }
 
     /** The topic's partitions, by number. */
@@ -208,7 +336,7 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
     @Override
     public Page<ConsumerRecord<K, V>, Long> read(String partition, Long cursor, int max) throws Exception {
         TopicPartition tp = partition(partition);
-        return use(consumer -> {
+        return use(Math.max(1, max), consumer -> {
             consumer.assign(List.of(tp));
             consumer.seek(tp, cursor);
             List<ConsumerRecord<K, V>> records = poll(consumer, tp);
@@ -267,45 +395,78 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
         T apply(Consumer<K, V> consumer) throws Exception;
     }
 
-    /**
-     * Runs this with a consumer of the pool, made if none is idle. A consumer that fails is
-     * closed rather than given back, since a failure can leave it in any state.
-     */
+    /** Runs this with any consumer. */
     private <T> T use(Use<K, V, T> use) throws Exception {
-        Consumer<K, V> consumer;
+        return use(OWN_SIZE, use);
+    }
+
+    /**
+     * Runs this with an idle consumer that polls {@code size} records at a time, or any for {@link
+     * #OWN_SIZE}, made if there is none. A consumer that fails is closed rather than given back, since a
+     * failure can leave it in any state.
+     */
+    private <T> T use(int size, Use<K, V, T> use) throws Exception {
+        int wanted = consumers.sized() ? size : OWN_SIZE;
+        Pooled<K, V> pooled;
         synchronized (this) {
             if (opened == 0) {
                 throw new IllegalStateException(this + " isn't open");
             }
-            consumer = idle.pollFirst();
+            pooled = takeIdle(wanted);
+            inUse++;
         }
-        if (consumer == null) {
-            consumer = Objects.requireNonNull(consumers.get(), "consumer");
-        }
-        T result;
+        Pooled<K, V> unneeded = null;
         try {
-            result = use.apply(consumer);
-        } catch (Exception | Error e) {
-            closeQuietly(consumer);
-            throw e;
-        }
-        consumer.unsubscribe();
-        boolean kept;
-        synchronized (this) {
-            kept = opened > 0;
-            if (kept) {
-                idle.addFirst(consumer);
+            if (pooled == null) {
+                pooled = new Pooled<>(Objects.requireNonNull(consumers.create(wanted), "consumer"), wanted);
+            }
+            T result;
+            try {
+                result = use.apply(pooled.consumer());
+                pooled.consumer().unsubscribe();
+            } catch (Exception | Error e) {
+                unneeded = pooled;
+                throw e;
+            }
+            unneeded = giveBack(pooled);
+            return result;
+        } finally {
+            if (unneeded != null) {
+                closeQuietly(unneeded);
+            }
+            boolean last;
+            synchronized (this) {
+                last = --inUse == 0 && opened == 0;
+            }
+            if (last) {
+                consumers.closed();
             }
         }
-        if (!kept) {
-            closeQuietly(consumer);
-        }
-        return result;
     }
 
-    private void closeQuietly(Consumer<K, V> consumer) {
+    private @Nullable Pooled<K, V> takeIdle(int size) {
+        for (Iterator<Pooled<K, V>> each = idle.iterator(); each.hasNext(); ) {
+            Pooled<K, V> pooled = each.next();
+            if (size == OWN_SIZE || pooled.size() == size) {
+                each.remove();
+                return pooled;
+            }
+        }
+        return null;
+    }
+
+    /** Makes a consumer idle; returns the one to close for it, if any: the one unused the longest. */
+    private synchronized @Nullable Pooled<K, V> giveBack(Pooled<K, V> pooled) {
+        if (opened == 0) {
+            return pooled;
+        }
+        idle.addFirst(pooled);
+        return idle.size() > maxIdle ? idle.removeLast() : null;
+    }
+
+    private void closeQuietly(Pooled<K, V> pooled) {
         try {
-            consumer.close(CloseOptions.timeout(requestTimeout));
+            pooled.consumer().close(CloseOptions.timeout(requestTimeout));
         } catch (RuntimeException e) {
             LOGGER.warn("Closing a consumer of topic {} failed", topic, e);
         }
@@ -325,13 +486,14 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
     public static final class Builder<K, V> {
 
         private final String topic;
-        private final Supplier<? extends Consumer<K, V>> consumers;
+        private final Consumers<K, V> consumers;
         private Duration pollTimeout = Duration.ofSeconds(1);
         private Duration requestTimeout = Duration.ofSeconds(30);
+        private int maxIdle = DEFAULT_MAX_IDLE;
 
-        private Builder(String topic, Supplier<? extends Consumer<K, V>> consumers) {
+        private Builder(String topic, Consumers<K, V> consumers) {
             this.topic = Objects.requireNonNull(topic, "topic");
-            this.consumers = Objects.requireNonNull(consumers, "consumers");
+            this.consumers = consumers;
             if (topic.isBlank()) {
                 throw new IllegalArgumentException("A topic is named");
             }
@@ -354,6 +516,15 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
                 throw new IllegalArgumentException("A request timeout is positive: " + timeout);
             }
             this.requestTimeout = timeout;
+            return this;
+        }
+
+        /** How many consumers are kept for the next reads while none uses them: 8 unless set. */
+        public Builder<K, V> maxIdleConsumers(int consumers) {
+            if (consumers < 0) {
+                throw new IllegalArgumentException("At least no consumers are kept, not " + consumers);
+            }
+            this.maxIdle = consumers;
             return this;
         }
 

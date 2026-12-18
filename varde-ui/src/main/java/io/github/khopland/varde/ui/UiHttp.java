@@ -6,13 +6,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
-import java.net.URI;
+import java.net.JarURLConnection;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.net.URLConnection;
 import java.net.URLDecoder;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
-import java.util.Locale;
 
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
@@ -25,57 +29,6 @@ final class UiHttp {
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'";
 
     private UiHttp() {}
-
-    static boolean isAllowedHost(@Nullable String hostHeader, String configuredHost, int boundPort) {
-        return isAllowedHost(hostHeader, configuredHost, isLoopbackHost(configuredHost), boundPort);
-    }
-
-    static boolean isAllowedHost(
-        @Nullable String hostHeader, String configuredHost, boolean configuredIsLoopback, int boundPort
-    ) {
-        if (hostHeader == null || hostHeader.isBlank()) {
-            return false;
-        }
-        String normalized = hostHeader.trim().toLowerCase(Locale.ROOT);
-        String cfg = configuredHost.toLowerCase(Locale.ROOT);
-        if (matchesHostPort(normalized, cfg, boundPort)) {
-            return true;
-        }
-        if (configuredIsLoopback) {
-            return matchesHostPort(normalized, "127.0.0.1", boundPort)
-                || matchesHostPort(normalized, "localhost", boundPort)
-                || matchesHostPort(normalized, "[::1]", boundPort);
-        }
-        return false;
-    }
-
-    static boolean isAllowedOrigin(@Nullable String originHeader, String configuredHost, int boundPort) {
-        return isAllowedOrigin(originHeader, configuredHost, isLoopbackHost(configuredHost), boundPort);
-    }
-
-    static boolean isAllowedOrigin(
-        @Nullable String originHeader, String configuredHost, boolean configuredIsLoopback, int boundPort
-    ) {
-        if (originHeader == null || originHeader.isBlank()) {
-            return true;
-        }
-        try {
-            URI uri = URI.create(originHeader.trim());
-            String scheme = uri.getScheme();
-            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
-                return false;
-            }
-            String originHost = uri.getHost();
-            if (originHost == null) {
-                return false;
-            }
-            int originPort = uri.getPort();
-            String authority = originPort > 0 ? originHost + ":" + originPort : originHost;
-            return isAllowedHost(authority, configuredHost, configuredIsLoopback, boundPort);
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
-    }
 
     static boolean isLoopbackHost(String h) {
         if ("localhost".equalsIgnoreCase(h) || "127.0.0.1".equals(h) || "::1".equals(h) || "[::1]".equals(h)) {
@@ -176,14 +129,28 @@ final class UiHttp {
         return "application/octet-stream";
     }
 
+    /** The file at {@code path}, or null if there is none or it is a directory, whose listing some classpaths give. */
     static byte @Nullable [] loadResourceOrNull(String path) {
-        try (InputStream in = VardeUiServer.class.getResourceAsStream(path)) {
-            if (in == null) {
+        URL url = path.endsWith("/") ? null : VardeUiServer.class.getResource(path);
+        if (url == null) {
+            return null;
+        }
+        try {
+            if ("file".equals(url.getProtocol())) {
+                Path file = Path.of(url.toURI());
+                return Files.isRegularFile(file) ? Files.readAllBytes(file) : null;
+            }
+            URLConnection connection = url.openConnection();
+            if (connection instanceof JarURLConnection jar && (jar.getJarEntry() == null || jar.getJarEntry().isDirectory())) {
                 return null;
             }
-            return in.readAllBytes();
+            try (InputStream in = connection.getInputStream()) {
+                return in.readAllBytes();
+            }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to load UI resource: " + path, e);
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException("Failed to load UI resource: " + path, e);
         }
     }
 
@@ -217,11 +184,10 @@ final class UiHttp {
         return v != null ? Math.clamp(Integer.parseInt(v), 1, 500) : defaultValue;
     }
 
-    private static boolean matchesHostPort(String headerValue, String expectedHost, int expectedPort) {
-        if (headerValue.equals(expectedHost + ":" + expectedPort)) {
-            return true;
-        }
-        return (expectedPort == 80 || expectedPort == 443) && headerValue.equals(expectedHost);
+    /** An offset into a listing: unlike a limit it has no ceiling. */
+    static int parseQueryOffset(@Nullable String query, String key) {
+        String v = parseQueryParam(query, key);
+        return v != null ? Math.max(0, Integer.parseInt(v)) : 0;
     }
 
     private static int hexDigit(char c) {

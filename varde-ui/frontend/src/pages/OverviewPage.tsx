@@ -93,6 +93,7 @@ export function OverviewPage() {
         <MetricCard
           label="Retry"
           value={overview?.retry ?? 0}
+          sublabel={overview?.suspended ? `${formatNumber(overview.suspended)} suspended` : undefined}
           accent="amber"
           icon={<RotateCcw className="h-3.5 w-3.5 text-amber-500" />}
           onClick={() => goTasks({ state: 'RETRY' })}
@@ -172,6 +173,7 @@ export function OverviewPage() {
                   <TableHead className="text-right">Ready</TableHead>
                   <TableHead className="text-right">Run</TableHead>
                   <TableHead className="text-right">Retry</TableHead>
+                  <TableHead className="text-right">Susp.</TableHead>
                   <TableHead className="text-right">Failed</TableHead>
                   <TableHead>Lag</TableHead>
                   <TableHead className="text-right">Control</TableHead>
@@ -180,13 +182,13 @@ export function OverviewPage() {
               <TableBody>
                 {isLoading ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
+                    <TableCell colSpan={8} className="py-6 text-center text-muted-foreground">
                       Loading topics...
                     </TableCell>
                   </TableRow>
                 ) : !overview || overview.topics.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
+                    <TableCell colSpan={8} className="py-6 text-center text-muted-foreground">
                       No topics recorded yet.
                     </TableCell>
                   </TableRow>
@@ -206,6 +208,9 @@ export function OverviewPage() {
                       <TableCell className="text-right font-mono tabular-nums">{formatNumber(t.ready)}</TableCell>
                       <TableCell className="text-right font-mono tabular-nums">{formatNumber(t.running)}</TableCell>
                       <TableCell className="text-right font-mono tabular-nums">{formatNumber(t.retry)}</TableCell>
+                      <TableCell className="text-right font-mono tabular-nums text-violet-600 dark:text-violet-400">
+                        {formatNumber(t.suspended)}
+                      </TableCell>
                       <TableCell className="text-right font-mono tabular-nums text-red-500">
                         {formatNumber(t.failed)}
                       </TableCell>

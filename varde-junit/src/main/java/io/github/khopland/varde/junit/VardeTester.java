@@ -64,6 +64,7 @@ public final class VardeTester {
     private final @Nullable Consumer<Duration> clockAdvancer;
     private final @Nullable Runnable clockResetter;
     private final List<Runnable> resetHooks = new CopyOnWriteArrayList<>();
+    private final List<Runnable> afterResetHooks = new CopyOnWriteArrayList<>();
     private volatile boolean manualProcessing;
     private final List<CapturedPush<?>> captured = new CopyOnWriteArrayList<>();
     private final Set<String> deliverTwiceTopics = ConcurrentHashMap.newKeySet();
@@ -978,6 +979,25 @@ public final class VardeTester {
     }
 
     /**
+     * Deletes every row of {@code tables}, plain names of tables in the engine's schema, in one transaction and in
+     * the given order (children before parents). For reset hooks that wipe a companion module's own tables, such as
+     * {@code varde-flow}'s runs.
+     */
+    public VardeTester wipeTables(List<String> tables) {
+        engines.getFirst().testHooks().deleteAllRowsForTests(List.copyOf(tables));
+        return this;
+    }
+
+    /**
+     * Registers a step {@link #reset()} runs after tasks are wiped, while workers still claim nothing, e.g. to
+     * seed the first tasks of a module whose state the reset hooks wiped.
+     */
+    public VardeTester addAfterResetHook(Runnable hook) {
+        afterResetHooks.add(Objects.requireNonNull(hook, "hook"));
+        return this;
+    }
+
+    /**
      * Switches manual processing on or off. In manual mode every topic is held, so workers never pick
      * up tasks on their own: work only runs inside {@link #drain(Class)} (which then behaves like
      * {@link #drainOnly(Class)}), {@link #drainOnly(Class)} or an open {@link #claimOnly(Class)}
@@ -1042,6 +1062,9 @@ public final class VardeTester {
             }
             engines.getFirst().testHooks().purgeTaskStateForTests();
             alreadyLostTaskIds.clear();
+            for (Runnable hook : afterResetHooks) {
+                hook.run();
+            }
             captured.clear();
         } finally {
             for (VardeEngine engine : engines) {

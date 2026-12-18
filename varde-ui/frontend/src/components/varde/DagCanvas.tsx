@@ -22,6 +22,7 @@ const BORDER_BY_STATE: Record<string, string> = {
   RUNNING: 'border-l-emerald-500',
   RETRY: 'border-l-amber-500',
   WAITING: 'border-l-amber-500',
+  SUSPENDED: 'border-l-violet-500',
   FAILED: 'border-l-red-500',
   DONE: 'border-l-teal-500',
   COMPLETED: 'border-l-teal-500',

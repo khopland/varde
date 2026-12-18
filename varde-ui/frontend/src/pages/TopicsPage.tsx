@@ -138,6 +138,7 @@ export function TopicsPage() {
                 <TableHead className="text-right">Ready</TableHead>
                 <TableHead className="text-right">Running</TableHead>
                 <TableHead className="text-right">Retry</TableHead>
+                <TableHead className="text-right">Suspended</TableHead>
                 <TableHead className="text-right">Failed</TableHead>
                 <TableHead className="text-right">Done</TableHead>
                 <TableHead>Rate limit</TableHead>
@@ -148,13 +149,13 @@ export function TopicsPage() {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
                     Loading topics...
                   </TableCell>
                 </TableRow>
               ) : topics.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
                     No matching topics.
                   </TableCell>
                 </TableRow>
@@ -178,6 +179,22 @@ export function TopicsPage() {
                       <TableCell className="text-right font-mono tabular-nums">{formatNumber(t.ready)}</TableCell>
                       <TableCell className="text-right font-mono tabular-nums">{formatNumber(t.running)}</TableCell>
                       <TableCell className="text-right font-mono tabular-nums">{formatNumber(t.retry)}</TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">
+                        {t.suspended > 0 ? (
+                          <button
+                            type="button"
+                            title="Show suspended tasks"
+                            onClick={() =>
+                              void navigate({ to: '/tasks', search: { topic: t.topic, state: 'SUSPENDED' } as never })
+                            }
+                            className="text-violet-600 hover:underline dark:text-violet-400 cursor-pointer"
+                          >
+                            {formatNumber(t.suspended)}
+                          </button>
+                        ) : (
+                          formatNumber(0)
+                        )}
+                      </TableCell>
                       <TableCell className="text-right font-mono tabular-nums text-red-500">
                         {formatNumber(t.failed)}
                       </TableCell>
@@ -208,7 +225,7 @@ export function TopicsPage() {
                             {t.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
                             {t.paused ? 'Resume' : 'Pause'}
                           </Button>
-                          {t.ready + t.running + t.retry + t.failed === 0 && (
+                          {t.ready + t.running + t.retry + t.suspended + t.failed === 0 && (
                             <Button
                               variant="ghost"
                               size="icon"

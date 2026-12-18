@@ -33,6 +33,7 @@ class WakeUpBusThrottleTest {
 
     private ScheduledExecutorService scheduler;
     private final List<Notify> notifies = new CopyOnWriteArrayList<>();
+    private final List<String> gatePayloads = new CopyOnWriteArrayList<>();
     private final AtomicInteger connections = new AtomicInteger();
 
     record Notify(long atNanos, List<Short> topics) {}
@@ -181,6 +182,46 @@ class WakeUpBusThrottleTest {
         return s;
     }
 
+    @Test
+    void gateWakesGoOutAsTheirOwnPayloadNextToReadyTopics() throws Exception {
+        List<Short> localReady = new CopyOnWriteArrayList<>();
+        List<Short> localGate = new CopyOnWriteArrayList<>();
+        try (WakeUpBus bus = new WakeUpBus(recordingDataSource(), NODE, true, false, scheduler, localReady::add,
+            localGate::add, () -> { }, Duration.ofMillis(200), SqlSchema.DEFAULT.notifyChannel())) {
+            bus.announceReady((short) 9); // leading edge: sent at once
+            awaitNotifies(1, Duration.ofSeconds(2));
+            bus.announceGateWake((short) 3);
+            bus.announceGateWake((short) 4);
+            bus.announceReady((short) 5);
+            awaitQuiet(Duration.ofMillis(400));
+
+            List<Short> ready = new ArrayList<>();
+            notifies.forEach(n -> ready.addAll(n.topics()));
+            assertThat(ready).containsExactly((short) 9, (short) 5);
+            assertThat(gatePayloads).hasSize(1);
+            assertThat(gatePayloads.getFirst()).isIn(NODE + ":g:3,4", NODE + ":g:4,3");
+            assertThat(localReady).as("local workers woken at once").containsExactly((short) 9, (short) 5);
+            assertThat(localGate).containsExactly((short) 3, (short) 4);
+        }
+    }
+
+    @Test
+    void receivedGatePayloadsWakeDeferredWorkersAndOwnEchoesAreIgnored() {
+        List<Short> ready = new ArrayList<>();
+        List<Short> gate = new ArrayList<>();
+        WakeUpBus bus = new WakeUpBus(recordingDataSource(), NODE, true, false, scheduler, ready::add, gate::add,
+            () -> { }, Duration.ofMillis(10), SqlSchema.DEFAULT.notifyChannel());
+
+        bus.handlePayload("7:1,2");
+        bus.handlePayload("7:g:3,4");
+        bus.handlePayload(NODE + ":g:5");
+        bus.handlePayload("7:g:x");
+
+        assertThat(ready).containsExactly((short) 1, (short) 2);
+        assertThat(gate).containsExactly((short) 3, (short) 4);
+        bus.close();
+    }
+
     private void awaitNotifies(int count, Duration timeout) throws InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (notifies.size() < count && System.nanoTime() < deadline) {
@@ -241,7 +282,11 @@ class WakeUpBusThrottleTest {
                     yield null;
                 }
                 case "execute" -> {
-                    notifies.add(parse(payload[0]));
+                    if (payload[0].startsWith(NODE + ":" + WakeUpBus.GATE_MARKER)) {
+                        gatePayloads.add(payload[0]);
+                    } else {
+                        notifies.add(parse(payload[0]));
+                    }
                     yield true;
                 }
                 case "close" -> null;

@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, Layers, RotateCcw, Search, Trash2, XCircle } from 'lucide-react';
+import { FastForward, GitBranch, Layers, PauseCircle, PlayCircle, RotateCcw, Search, Trash2, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
-import { api, resolveBulkTarget } from '@/api/client';
+import { api, QUEUE_STATES, resolveBulkTarget } from '@/api/client';
 import type { BulkAction, TaskState } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
+import { taskActions } from '@/lib/task-actions';
 import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -26,6 +27,7 @@ const STATES: Array<{ value: '' | TaskState; label: string }> = [
   { value: 'READY', label: 'Ready' },
   { value: 'RUNNING', label: 'Running' },
   { value: 'RETRY', label: 'Retry' },
+  { value: 'SUSPENDED', label: 'Suspended' },
   { value: 'FAILED', label: 'Failed' },
   { value: 'DONE', label: 'Done' },
   { value: 'CANCELED', label: 'Canceled' },
@@ -128,11 +130,35 @@ export function TasksPage() {
     onError: (err: Error) => toast.error(err.message),
   });
 
+  const quickSuspend = useMutation({
+    mutationFn: (id: number) => api.suspendTask(id),
+    onSuccess: (res, id) => {
+      if (res.affected > 0) toast.success(`Task #${id} suspended`);
+      else toast.warning(`Task #${id} was not ready or scheduled`);
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const quickResume = useMutation({
+    mutationFn: (id: number) => api.resumeTask(id),
+    onSuccess: (res, id) => {
+      if (res.affected > 0) toast.success(`Task #${id} resumed`);
+      else toast.warning(`Task #${id} was not suspended`);
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
   const canMutate = capabilities?.canMutate ?? false;
   const canBulkRetry = canMutate && Boolean(topic) && resolveBulkTarget('retry', state || undefined) != null;
   const canBulkCancel = canMutate && Boolean(topic) && resolveBulkTarget('cancel', state || undefined) != null;
   const canBulkDelete = canMutate && Boolean(topic) && resolveBulkTarget('delete', state || undefined) != null;
-  const canPage = Boolean(topic) && !dedupKey.trim() && (state === '' || state === 'READY' || state === 'RUNNING' || state === 'RETRY');
+  const canBulkSuspend = canMutate && Boolean(topic) && resolveBulkTarget('suspend', state || undefined) != null;
+  const canBulkResume = canMutate && Boolean(topic) && resolveBulkTarget('resume', state || undefined) != null;
+  const canPage = Boolean(topic) && !dedupKey.trim() && (state === '' || QUEUE_STATES.includes(state));
 
   return (
     <div className="space-y-4">
@@ -158,11 +184,31 @@ export function TasksPage() {
             variant="outline"
             size="sm"
             disabled={!canBulkCancel}
-            title={!topic ? 'Select a topic first' : !canBulkCancel ? 'Bulk cancel applies to queued (Ready/Running/Retry) tasks' : undefined}
+            title={!topic ? 'Select a topic first' : !canBulkCancel ? 'Bulk cancel applies to queued (Ready/Running/Retry/Suspended) tasks' : undefined}
             onClick={() => setBulkAction('cancel')}
           >
             <XCircle className="h-3.5 w-3.5" />
             Bulk cancel
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!canBulkSuspend}
+            title={!topic ? 'Select a topic first' : !canBulkSuspend ? 'Bulk suspend applies to waiting (Ready/Retry) tasks' : undefined}
+            onClick={() => setBulkAction('suspend')}
+          >
+            <PauseCircle className="h-3.5 w-3.5" />
+            Bulk suspend
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!canBulkResume}
+            title={!topic ? 'Select a topic first' : !canBulkResume ? 'Bulk resume applies to Suspended tasks' : undefined}
+            onClick={() => setBulkAction('resume')}
+          >
+            <PlayCircle className="h-3.5 w-3.5" />
+            Bulk resume
           </Button>
           <Button
             variant="outline"
@@ -280,7 +326,14 @@ export function TasksPage() {
                     </TableCell>
                     <TableCell className="max-w-xs">
                       {t.lastError ? (
-                        <p className="truncate font-mono text-[11px] text-red-600 dark:text-red-400">
+                        <p
+                          className={cn(
+                            'truncate font-mono text-[11px]',
+                            t.state === 'SUSPENDED'
+                              ? 'text-violet-600 dark:text-violet-400'
+                              : 'text-red-600 dark:text-red-400',
+                          )}
+                        >
                           {t.lastError}
                         </p>
                       ) : (
@@ -316,7 +369,7 @@ export function TasksPage() {
                             <RotateCcw className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        {(t.state === 'READY' || t.state === 'RETRY') && (
+                        {taskActions(t.state).runNow && (
                           <Button
                             variant="ghost"
                             size="icon"
@@ -326,6 +379,32 @@ export function TasksPage() {
                             onClick={() => quickRunNow.mutate(t.id)}
                           >
                             <FastForward className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {taskActions(t.state).suspend && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            title="Suspend: workers skip it until resumed"
+                            aria-label={`Suspend task ${t.id}`}
+                            disabled={!canMutate}
+                            onClick={() => quickSuspend.mutate(t.id)}
+                          >
+                            <PauseCircle className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {taskActions(t.state).resume && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            title="Resume suspended task"
+                            aria-label={`Resume task ${t.id}`}
+                            disabled={!canMutate}
+                            onClick={() => quickResume.mutate(t.id)}
+                          >
+                            <PlayCircle className="h-3.5 w-3.5" />
                           </Button>
                         )}
                       </div>

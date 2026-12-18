@@ -163,7 +163,8 @@ A `RateLimit` is per node, so N nodes run up to N times the rate. Options:
 - `.acrossNodes()` makes it a limit for the cluster: each node takes `1/N` of it, counting live nodes every 5 seconds.
   Every node that processes tasks counts, even if it does not process these topics.
 - `.shared()` puts several topics on one bucket.
-- `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.setRateLimit`.
+- `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.setRateLimit`, on every node within one
+  sync interval. A worker the old limit held back waits at most that long before it looks again.
 - `limit.update(...)` changes the rate on the node you call it on.
 
 A `CircuitBreaker` stops claiming after consecutive failures, then lets one task through to probe. Each node opens its

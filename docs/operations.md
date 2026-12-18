@@ -20,7 +20,7 @@ you call them from a service that doesn't process the topic.
 
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
 `setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-and-circuit-breakers-varde-resilience) built with
-`syncFromDatabase()`.
+`syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
 
 ### Bulk actions
 
@@ -52,8 +52,8 @@ Topic ids are never reused, and at most 32,767 topics can ever be created.
 ## Dashboard (`varde-ui`)
 
 With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows topics, tasks and
-their lineage, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel and run tasks, pause topics,
-feeds and schedules, set rate limits and delete retired topics.
+their lineage, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel, run, suspend and resume
+tasks, one at a time or in bulk, pause topics, feeds and schedules, set rate limits and delete retired topics.
 
 It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on anything but loopback without one.
 `Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
@@ -69,15 +69,16 @@ outcomes are read at most 31 days back from where the request starts. To also li
 request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
 
 Without Spring, build a `VardeUiServer` with your own `authorizer`. Actions on workflow runs need its builder's
-`.flows(flows)`. The starter doesn't set that, so in Spring define the `VardeUiServer` bean yourself if you want them.
+`.flows(flows)`. The starter passes it the `VardeFlows` bean when `varde-flow` is on the classpath.
 
 ## HTTP endpoints
 
 With the Spring starter:
 
 - `/actuator/varde` is an Actuator endpoint with an overview and simple topic actions. Expose it like any other.
-- `varde.admin.enabled=true` mounts `/varde/admin` (and `/varde/admin/feeds`) in your own Spring MVC application. It has
-  no security of its own, so cover the path with yours.
+- `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
+  `varde-feed` runs and `/varde/admin/flows` when `varde-flow` runs. It has no security of its own, so cover the path
+  with yours. `varde.admin.path` moves all three.
 
 ## Health
 
@@ -87,6 +88,9 @@ With the Spring starter:
 - **`DEGRADED`**: working, but its topic settings differ from the stored ones or its database operations are saturated.
   Actuator shows `UP` with a `degraded` detail.
 - **`DOWN`**: not running, the last heartbeat failed, or the node is fenced because it couldn't renew its lease.
+
+With `varde-flow`, a `vardeFlow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
+`COMPENSATION_FAILED`, since those wait for an operator, and lists up to ten of them.
 
 ## Metrics and tracing (`varde-micrometer`)
 

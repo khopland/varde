@@ -132,6 +132,14 @@ final class FeedLogs {
         this.store = created;
     }
 
+    /** Test support: forgets every published event and registers the published feeds again. */
+    void resetForTests() {
+        FeedLogStore s = store();
+        s.deleteAllForTests();
+        appendedTo.clear();
+        s.ensureLogs(publications.keySet().stream().sorted().toList(), services().clock().instant());
+    }
+
     FeedLogStore store() {
         FeedLogStore s = store;
         if (s == null) {

@@ -56,6 +56,9 @@ class RateLimitTest {
     @VardeName("rl-other")
     interface RlOtherTopic extends TopicSpec<String> {}
 
+    @VardeName("rl-cross-node-wake")
+    interface RlCrossNodeWakeTopic extends TopicSpec<String> {}
+
     @Test
     void grantsUpToTheTokensThenDefersUntilTheNextOneIsDue() {
         RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
@@ -578,6 +581,122 @@ class RateLimitTest {
                 Thread.sleep(20);
             }
             assertThat(limit.liveNodes()).isEqualTo(expected);
+        }
+    }
+
+    /** An override set on another node wakes this node's worker that the gate deferred under the old rate. */
+    @Nested
+    class OverrideFromAnotherNode {
+
+        private final RateLimit limit = RateLimit.builder(1_000, Duration.ofSeconds(1))
+            .topics(RlCrossNodeWakeTopic.class)
+            .syncFromDatabase(Duration.ofMillis(20))
+            .build();
+        private final AtomicInteger handled = new AtomicInteger();
+        /** Claim attempts the rate limit turned away: the probe gate runs first and is unwound with 0. */
+        private final AtomicInteger deferred = new AtomicInteger();
+        /** How many tasks have run once the deferred one has. */
+        private volatile int expectedHandled;
+
+        private final class RlCrossNodeWakeHandler implements RlCrossNodeWakeTopic, TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                // Polls rarely, so only a wake-up gets the second task claimed within the test's deadline
+                options.pollInterval(Duration.ofMinutes(5));
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                handled.incrementAndGet();
+                return Decision.success();
+            }
+        }
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create().configure(b -> b
+            .extension(new TopicExtension() {
+                @Override
+                public String name() {
+                    return "defer-probe";
+                }
+
+                @Override
+                public ClaimGate claimGate(String topic, TopicOptions options) {
+                    return new ClaimGate() {
+                        @Override
+                        public ClaimPermit beforeClaim(int maxTasks) {
+                            return ClaimPermit.allow(maxTasks);
+                        }
+
+                        @Override
+                        public void afterClaim(int allowed, int claimed) {
+                            if (claimed == 0) {
+                                deferred.incrementAndGet();
+                            }
+                        }
+                    };
+                }
+            })
+            .extension(limit)
+            .handler(new RlCrossNodeWakeHandler()));
+
+        @Test
+        void anOverrideSetOnAnotherNodeWakesTheDeferredWorker() throws Exception {
+            String topicName = deferTheSecondTask();
+            try (Varde adminNode = adminOnlyNode()) {
+                adminNode.admin().setRateLimit(topicName, 1_000, Duration.ofSeconds(1), 10);
+                await(() -> handled.get() == expectedHandled, "the new override wakes the worker on the other node");
+                assertThat(adminNode.admin().clearRateLimit(topicName)).isTrue();
+            }
+        }
+
+        @Test
+        void anOverrideClearedOnAnotherNodeWakesTheDeferredWorker() throws Exception {
+            String topicName = deferTheSecondTask();
+            try (Varde adminNode = adminOnlyNode()) {
+                assertThat(adminNode.admin().clearRateLimit(topicName)).isTrue();
+                await(() -> handled.get() == expectedHandled, "clearing the override wakes the worker on the other node");
+            }
+        }
+
+        /** Slows the topic to one task an hour, spends its tokens, and waits until the gate defers the next task. */
+        private String deferTheSecondTask() throws InterruptedException {
+            String topicName = SpecResolver.topicName(RlCrossNodeWakeTopic.class);
+            ext.varde().admin().setRateLimit(topicName, 1, Duration.ofHours(1), 1);
+            limit.refreshOverrides();
+            // A claim granted under the old rate may still hand a token back: spend whatever the bucket holds
+            int pushed = 0;
+            do {
+                int expected = ++pushed;
+                ext.varde().push(TaskDraft.of(RlCrossNodeWakeTopic.class, "spend-" + expected, "x"));
+                await(() -> handled.get() == expected, "the bucket's token is spent");
+            } while (limit.available(topicName) > 0);
+
+            int deferredBefore = deferred.get();
+            int handledBefore = handled.get();
+            ext.varde().push(TaskDraft.of(RlCrossNodeWakeTopic.class, "deferred", "x"));
+            await(() -> deferred.get() > deferredBefore, "the rate limit defers the next task for an hour");
+            assertThat(handled.get()).isEqualTo(handledBefore);
+            expectedHandled = handledBefore + 1;
+            return topicName;
+        }
+
+        /** A node that runs no workers and never registered the topic itself. */
+        private Varde adminOnlyNode() {
+            Varde node = Varde.builder(ext.dataSource()).nodeName("admin-node").migrateSchema(false)
+                .processingEnabled(false).build();
+            node.start();
+            return node;
+        }
+
+        private static void await(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!condition.getAsBoolean()) {
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("Timed out waiting until " + what);
+                }
+                Thread.sleep(10);
+            }
         }
     }
 

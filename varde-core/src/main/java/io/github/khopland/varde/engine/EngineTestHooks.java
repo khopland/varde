@@ -105,6 +105,29 @@ public final class EngineTestHooks {
         engine.orphanCandidates.clear();
     }
 
+    /**
+     * Test hook: deletes every row of {@code tables}, plain table names in the engine's schema such as a companion
+     * module's {@code flow_run}, in one transaction and in the given order.
+     */
+    public void deleteAllRowsForTests(List<String> tables) {
+        for (String table : tables) {
+            if (!table.matches("[a-z_][a-z0-9_]*")) {
+                throw new IllegalArgumentException("Not a plain table name: " + table);
+            }
+        }
+        if (tables.isEmpty()) {
+            return;
+        }
+        engine.tx.inTransaction(engine.dataSource, conn -> {
+            try (var st = conn.createStatement()) {
+                for (String table : tables) {
+                    st.execute("DELETE FROM varde." + table);
+                }
+            }
+            return tables.size();
+        });
+    }
+
     /** Test hook: installs an in-memory claim hold predicate (true = hold topic) and returns the previous one. */
     public @Nullable Predicate<String> setTopicHold(@Nullable Predicate<String> holdPredicate) {
         Predicate<String> previous = engine.testHoldTopic.getAndSet(holdPredicate);

@@ -124,6 +124,15 @@ schema; the release's section says what changed and what to do about it.
 - Every library jar declares an `Automatic-Module-Name`.
 - `varde-crypto`: `decryptingTaskHandler` hands a plain `TaskHandler` a decrypted `Task` view, and
   `sealingCodecs(subjectId, context)` encrypts other values you store under a subject's key.
+- `varde-ui`: suspended tasks. Topics and the overview count them, tasks can be filtered on them, and tasks can be
+  suspended and resumed one at a time (`POST /api/tasks/{id}/suspend`, `/resume`) or in bulk
+  (`POST /api/topics/{topic}/tasks/suspend`, `/resume`). `/api/topics` rows have a `suspended` count.
+- `varde-spring-boot-starter`: with `varde.admin.enabled=true` and `varde-flow`, `VardeFlowAdminController` mounts
+  `/varde/admin/flows` to list and inspect runs and to cancel, terminate, revive, retry, rerun and reset them. A
+  `vardeFlow` health indicator is `DOWN` while runs are `STUCK` or `COMPENSATION_FAILED`.
+- `varde-spring-boot-starter`: `@VardeTest` provides a `FlowTester` bean, and its reset also deletes workflow runs, feed
+  state and `PostgresKeyStore` keys. `VardeTester.addAfterResetHook` and `wipeTables`, and `VardeFeeds.resetForTests`,
+  support this.
 
 ### Schema
 
@@ -139,6 +148,12 @@ schema; the release's section says what changed and what to do about it.
   2,700 bytes) can now be refused on `FIFO` topics as it already was on `SINGULAR` ones.
 
 ### Fixed
+
+- `varde-spring-boot-starter`: the dashboard got no `VardeFlows`, so its workflow actions were missing. The starter now
+  passes the bean, and the AOT hints cover the flow admin types.
+- `varde-core`, `varde-resilience`: `setRateLimit` and `clearRateLimit` only woke workers on the node they were called on,
+  and not those a rate limit had already deferred, which waited out the old limit. They now wake deferred workers on
+  every node, and a `RateLimit` with `syncFromDatabase` defers no longer than one sync interval.
 
 - `varde-core`: a healthy node with the shortest allowed `nodeLease`, twice the heartbeat interval, fenced itself on its
   first heartbeats. It now tolerates one and a half intervals of silence, and heartbeats run at a fixed rate.

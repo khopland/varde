@@ -111,4 +111,32 @@ class VardeClasspathOptionalityTest {
                 assertThat(ctx).doesNotHaveBean(EmbeddedVardePostgres.TestDatabase.class);
             });
     }
+
+    @Test
+    void uiServerBootsWithoutVardeFlow() {
+        runner
+            .withPropertyValues("varde.ui.enabled=true", "varde.ui.port=0")
+            .withClassLoader(new FilteredClassLoader(VardeFlows.class, VardeCrypto.class))
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx).hasSingleBean(VardeUiServer.class);
+                assertThat(ctx).doesNotHaveBean(VardeFlows.class);
+                assertThat(ctx).doesNotHaveBean("vardeUiFlowsCustomizer");
+            });
+    }
+
+    @Test
+    void testSupportLoadsWithoutVardeFlowFeedOrCrypto() {
+        testSupportRunner
+            .withClassLoader(new FilteredClassLoader(
+                VardeFlows.class, io.github.khopland.varde.feed.VardeFeeds.class, VardeCrypto.class))
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx).hasSingleBean(VardeTester.class);
+                assertThat(ctx).doesNotHaveBean(io.github.khopland.varde.flow.FlowTester.class);
+                assertThat(ctx).doesNotHaveBean("vardeFlowsTestHook");
+                assertThat(ctx).doesNotHaveBean("vardeFeedsTestHook");
+                assertThat(ctx).doesNotHaveBean("vardeCryptoTestHook");
+            });
+    }
 }

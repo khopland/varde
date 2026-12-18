@@ -134,7 +134,7 @@ public final class RateLimit implements TopicExtension {
             public ClaimPermit beforeClaim(int maxTasks) {
                 recountIfDue();
                 syncOverridesIfDue();
-                return bucket(key).take(topic, maxTasks);
+                return untilNextOverrideSync(bucket(key).take(topic, maxTasks));
             }
 
             @Override
@@ -342,6 +342,24 @@ public final class RateLimit implements TopicExtension {
             nextOverrideSync = clock.instant().plus(every);
             overrideSyncLock.unlock();
         }
+    }
+
+    /**
+     * With {@link Builder#syncFromDatabase()}, wakes a deferred worker no later than the next override sync: an
+     * override set meanwhile, on any node, then applies within one sync interval even when the old rate made the
+     * worker wait far longer for its next token.
+     */
+    private static final Duration MIN_DEFER = Duration.ofMillis(1);
+
+    private ClaimGate.ClaimPermit untilNextOverrideSync(ClaimGate.ClaimPermit permit) {
+        if (syncOverridesEvery == null || !(permit instanceof ClaimGate.ClaimPermit.Defer(Duration delay))) {
+            return permit;
+        }
+        Duration untilSync = Duration.between(clock.instant(), nextOverrideSync);
+        if (untilSync.compareTo(delay) >= 0) {
+            return permit;
+        }
+        return ClaimGate.ClaimPermit.defer(untilSync.compareTo(MIN_DEFER) < 0 ? MIN_DEFER : untilSync);
     }
 
     private Settings effectiveSettings(String key) {
@@ -555,7 +573,9 @@ public final class RateLimit implements TopicExtension {
         /**
          * Syncs live per-topic (or shared-name) rate-limit overrides from {@code varde.topic_rate_limit} every
          * 5 seconds via {@link VardeAdmin#rateLimits()}. Overrides set via {@link VardeAdmin#setRateLimit} take
-         * effect across all nodes without restarts; clearing an override reverts to this builder's defaults.
+         * effect across all nodes without restarts; clearing an override reverts to this builder's defaults. Setting
+         * or clearing one wakes the topic's deferred workers on every node, and a deferred worker never sleeps past
+         * the next sync, so a change applies within one sync interval even under a very slow old rate.
          */
         public Builder syncFromDatabase() {
             return syncFromDatabase(Duration.ofSeconds(5));

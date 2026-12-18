@@ -101,6 +101,30 @@ final class FeedStore {
         }
     }
 
+    /**
+     * Test support: deletes every feed's state, history and deduplication keys. The feeds' rows go too, so
+     * {@link #ensureFeeds} registers them again as on a first start.
+     */
+    void deleteAllForTests() {
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try (Statement st = conn.createStatement()) {
+                st.execute("DELETE FROM varde.feed_history");
+                // Cascades to feed_partition, feed_seen_key and feed_replay
+                st.execute("DELETE FROM varde.feed");
+                conn.commit();
+            } catch (SQLException | RuntimeException e) {
+                rollbackQuietly(conn, e);
+                throw e;
+            } finally {
+                restoreAutoCommit(conn, prevAuto);
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to reset feed state", e);
+        }
+    }
+
     Optional<FeedRow> findFeed(String feed) {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement("""

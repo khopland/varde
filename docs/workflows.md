@@ -129,3 +129,6 @@ needs `flow.use(...)` or a `TypeRef`.
 `FlowTester.of(flows, ext.tester())` drives runs on the [test clock](testing.md): `drive` goes as far as it can, `runToEnd`
 skips timers and backoffs, and `crashAfterEachStep` crashes the run after every journal entry and checks that each replay
 reaches the same result.
+
+With `@VardeTest` in Spring, `FlowTester` is a bean, and the reset after each test also deletes runs, so a `FOREVER`
+business key can be started again in the next test.

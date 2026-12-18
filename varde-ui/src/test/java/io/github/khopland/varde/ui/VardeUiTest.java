@@ -306,6 +306,48 @@ class VardeUiTest {
     }
 
     @Test
+    void countsSuspendedTasksAndSuspendsAndResumesOneOrManyOverHttp() throws Exception {
+        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0)
+            .authorizer(ex -> "Bearer secret".equals(ex.getRequestHeaders().getFirst("Authorization")))
+            .build()) {
+            ui.start();
+            String base = "http://127.0.0.1:" + ui.port();
+            HttpClient client = HttpClient.newHttpClient();
+            // Paused, so the tasks stay ready until the test is done with them
+            assertThat(post(client, base + "/api/topics/ui+orders/pause").body()).contains("\"paused\":true");
+            PushResult a = ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "sus-a", "a"));
+            ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "sus-b", "b"));
+            ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "sus-c", "c"));
+            assertThat(get(client, base + "/api/topics").body()).contains("\"ready\":3").contains("\"suspended\":0");
+
+            assertThat(post(client, base + "/api/tasks/" + a.taskId() + "/suspend?reason=waiting+for+approval").body())
+                .isEqualTo("{\"suspended\":1}");
+            assertThat(get(client, base + "/api/topics").body()).contains("\"ready\":2").contains("\"suspended\":1");
+            String suspended = get(client, base + "/api/topics/ui+orders/tasks?state=suspended").body();
+            assertThat(suspended).contains("sus-a").contains("SUSPENDED").doesNotContain("sus-b");
+            assertThat(get(client, base + "/api/tasks/" + a.taskId()).body()).contains("waiting for approval");
+            // Suspending it again changes nothing; resuming brings it back to ready
+            assertThat(post(client, base + "/api/tasks/" + a.taskId() + "/suspend").body()).isEqualTo("{\"suspended\":0}");
+            assertThat(post(client, base + "/api/tasks/" + a.taskId() + "/resume").body()).isEqualTo("{\"resumed\":1}");
+            assertThat(post(client, base + "/api/tasks/" + a.taskId() + "/resume").body()).isEqualTo("{\"resumed\":0}");
+
+            // Bulk: one identifier, then the rest of the topic
+            assertThat(post(client, base + "/api/topics/ui+orders/tasks/suspend?identifier=sus-b&reason=hold").body())
+                .isEqualTo("{\"suspended\":1}");
+            assertThat(post(client, base + "/api/topics/ui+orders/tasks/suspend?reason=hold").body())
+                .isEqualTo("{\"suspended\":2}");
+            assertThat(get(client, base + "/api/topics").body()).contains("\"ready\":0").contains("\"suspended\":3");
+            assertThat(post(client, base + "/api/topics/ui+orders/tasks/resume?limit=2").body())
+                .isEqualTo("{\"resumed\":2}");
+            assertThat(post(client, base + "/api/topics/ui+orders/tasks/resume").body()).isEqualTo("{\"resumed\":1}");
+            assertThat(get(client, base + "/api/topics").body()).contains("\"ready\":3").contains("\"suspended\":0");
+
+            assertThat(post(client, base + "/api/tasks/not-a-number/suspend").statusCode()).isEqualTo(400);
+        }
+    }
+
+    @Test
     void deletesRetiredTopicAndRefusesRegisteredOrBusyTopics() throws Exception {
         try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
             .port(0)

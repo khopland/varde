@@ -139,6 +139,45 @@ class VardeTesterTest {
     );
 
     @Test
+    void resetWipesCompanionTablesAndRunsAfterResetHooksOnceTasksAreGone() throws Exception {
+        VardeTester tester = ext.tester();
+        VardeAdmin admin = ext.varde().admin();
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE varde.tester_companion_child (id int)");
+            st.execute("CREATE TABLE varde.tester_companion (id int)");
+            st.execute("INSERT INTO varde.tester_companion_child VALUES (1), (2)");
+            st.execute("INSERT INTO varde.tester_companion VALUES (1)");
+        }
+        try {
+            admin.pause(AlwaysDeadTopic.class);
+            ext.varde().push(TaskDraft.of(AlwaysDeadTopic.class, "before-reset", "x"));
+            List<String> steps = new CopyOnWriteArrayList<>();
+            tester.addResetHook(() -> {
+                steps.add("reset:ready=" + admin.stats(AlwaysDeadTopic.class).ready());
+                tester.wipeTables(List.of("tester_companion_child", "tester_companion"));
+            });
+            tester.addAfterResetHook(() -> steps.add("after:ready=" + admin.stats(AlwaysDeadTopic.class).ready()));
+
+            tester.reset();
+
+            assertThat(steps).containsExactly("reset:ready=1", "after:ready=0");
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT (SELECT count(*) FROM varde.tester_companion)"
+                     + " + (SELECT count(*) FROM varde.tester_companion_child)")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isZero();
+            }
+            assertThatThrownBy(() -> tester.wipeTables(List.of("topic; DROP TABLE varde.topic")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Not a plain table name");
+        } finally {
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS varde.tester_companion_child, varde.tester_companion");
+            }
+        }
+    }
+
+    @Test
     void resetWipesTaskStateCapturesDeliverTwiceAndClockWithoutFencingTheNode() throws Exception {
         VardeTester tester = ext.tester();
         VardeAdmin admin = ext.varde().admin();

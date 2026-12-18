@@ -114,6 +114,7 @@ final class EngineLifecycle {
                     shouldListen,
                     engine.notifyScheduler,
                     engine::wakeTopic,
+                    engine::wakeTopicForGate,
                     engine::onListenEstablished,
                     WakeUpBus.DEFAULT_COALESCE_WINDOW,
                     engine.schema.notifyChannel()

@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,14 +46,19 @@ final class WakeUpBus implements AutoCloseable {
     /** Minimum spacing between two {@code NOTIFY}s from this node; announcements inside it coalesce. */
     static final Duration DEFAULT_COALESCE_WINDOW = Duration.ofMillis(10);
 
+    /** Starts the topic list of a payload that also wakes workers a claim gate deferred. */
+    static final String GATE_MARKER = "g:";
+
     private final DataSource dataSource;
     private final PoolInfo.@Nullable Direct directListen;
     private final long originNodeId;
     private final boolean notifyEnabled;
     private final boolean listenEnabled;
     private final Consumer<Short> onTopicReady;
+    private final Consumer<Short> onGateWake;
     private final Runnable onListenEstablished;
     private final Set<Short> pendingTopics = ConcurrentHashMap.newKeySet();
+    private final Set<Short> pendingGateTopics = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final ScheduledExecutorService scheduler;
@@ -102,6 +108,22 @@ final class WakeUpBus implements AutoCloseable {
         Duration coalesceWindow,
         String channel
     ) {
+        this(dataSource, originNodeId, notifyEnabled, listenEnabled, scheduler, onTopicReady, onTopicReady,
+            onListenEstablished, coalesceWindow, channel);
+    }
+
+    WakeUpBus(
+        DataSource dataSource,
+        long originNodeId,
+        boolean notifyEnabled,
+        boolean listenEnabled,
+        ScheduledExecutorService scheduler,
+        Consumer<Short> onTopicReady,
+        Consumer<Short> onGateWake,
+        Runnable onListenEstablished,
+        Duration coalesceWindow,
+        String channel
+    ) {
         this.channel = channel;
         if (coalesceWindow.isNegative()) {
             throw new IllegalArgumentException("coalesceWindow must not be negative: " + coalesceWindow);
@@ -116,6 +138,7 @@ final class WakeUpBus implements AutoCloseable {
         this.listenEnabled = listenEnabled;
         this.scheduler = scheduler;
         this.onTopicReady = onTopicReady;
+        this.onGateWake = onGateWake;
         this.onListenEstablished = onListenEstablished;
         if (listenEnabled && this.directListen == null && !PoolInfo.unpooled(dataSource)) {
             log.info("LISTEN wake-up loop holds a connection from {}; size the pool accordingly",
@@ -155,6 +178,24 @@ final class WakeUpBus implements AutoCloseable {
             return;
         }
         pendingTopics.add(topicId);
+        scheduleFlush();
+    }
+
+    /**
+     * Like {@link #announceReady(short)}, but also wakes workers a claim gate deferred, here and on every other node:
+     * for changes a gate must see at once, such as a new rate limit. Goes out as its own {@code NOTIFY} payload,
+     * {@code <origin>:g:<topic ids>}, which older nodes cannot parse and ignore.
+     */
+    void announceGateWake(short topicId) {
+        onGateWake.accept(topicId);
+        if (closed.get() || !notifyEnabled) {
+            return;
+        }
+        pendingGateTopics.add(topicId);
+        scheduleFlush();
+    }
+
+    private void scheduleFlush() {
         if (flushScheduled.compareAndSet(false, true)) {
             long delay = Math.max(0L, lastFlushNanos + coalesceWindowNanos - System.nanoTime());
             try {
@@ -171,22 +212,19 @@ final class WakeUpBus implements AutoCloseable {
         // schedules another flush (a CAS that fails here saw the flag still set, so its add precedes the drain).
         lastFlushNanos = System.nanoTime();
         flushScheduled.set(false);
-        if (closed.get() || pendingTopics.isEmpty()) {
+        if (closed.get() || (pendingTopics.isEmpty() && pendingGateTopics.isEmpty())) {
             return;
         }
-        StringBuilder payload = new StringBuilder();
-        payload.append(originNodeId).append(':');
-        boolean any = false;
-        for (Short topicId : List.copyOf(pendingTopics)) {
-            if (pendingTopics.remove(topicId)) {
-                if (any) {
-                    payload.append(',');
-                }
-                payload.append(topicId);
-                any = true;
-            }
+        List<String> payloads = new ArrayList<>(2);
+        String ready = drain(pendingTopics, originNodeId + ":");
+        if (ready != null) {
+            payloads.add(ready);
         }
-        if (!any) {
+        String gate = drain(pendingGateTopics, originNodeId + ":" + GATE_MARKER);
+        if (gate != null) {
+            payloads.add(gate);
+        }
+        if (payloads.isEmpty()) {
             return;
         }
         try (Connection conn = dataSource.getConnection()) {
@@ -195,9 +233,11 @@ final class WakeUpBus implements AutoCloseable {
                 conn.setAutoCommit(true);
             }
             try (PreparedStatement ps = conn.prepareStatement("SELECT pg_notify(?, ?)")) {
-                ps.setString(1, channel);
-                ps.setString(2, payload.toString());
-                ps.execute();
+                for (String payload : payloads) {
+                    ps.setString(1, channel);
+                    ps.setString(2, payload);
+                    ps.execute();
+                }
             } finally {
                 if (!prevAuto) {
                     try {
@@ -210,6 +250,22 @@ final class WakeUpBus implements AutoCloseable {
         } catch (SQLException e) {
             log.debug("Post-commit wake-up NOTIFY failed (workers will still poll): {}", e.getMessage());
         }
+    }
+
+    /** Removes the topics from {@code pending} and joins them after {@code prefix}; null when there were none. */
+    private static @Nullable String drain(Set<Short> pending, String prefix) {
+        StringBuilder payload = new StringBuilder(prefix);
+        boolean any = false;
+        for (Short topicId : List.copyOf(pending)) {
+            if (pending.remove(topicId)) {
+                if (any) {
+                    payload.append(',');
+                }
+                payload.append(topicId);
+                any = true;
+            }
+        }
+        return any ? payload.toString() : null;
     }
 
     private Connection openListenConnection() throws SQLException {
@@ -288,7 +344,7 @@ final class WakeUpBus implements AutoCloseable {
         }
     }
 
-    private void handlePayload(String payload) {
+    void handlePayload(String payload) {
         int sep = payload.indexOf(':');
         if (sep <= 0) {
             return;
@@ -299,9 +355,14 @@ final class WakeUpBus implements AutoCloseable {
                 return; // ignore self-echo
             }
             String list = payload.substring(sep + 1);
+            Consumer<Short> target = onTopicReady;
+            if (list.startsWith(GATE_MARKER)) {
+                list = list.substring(GATE_MARKER.length());
+                target = onGateWake;
+            }
             for (String part : list.split(",", -1)) {
                 if (!part.isBlank()) {
-                    onTopicReady.accept(Short.parseShort(part.trim()));
+                    target.accept(Short.parseShort(part.trim()));
                 }
             }
         } catch (NumberFormatException ignored) {

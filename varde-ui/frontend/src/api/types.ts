@@ -1,6 +1,6 @@
-export type TaskState = 'READY' | 'RUNNING' | 'RETRY' | 'FAILED' | 'DONE' | 'CANCELED';
+export type TaskState = 'READY' | 'RUNNING' | 'RETRY' | 'SUSPENDED' | 'FAILED' | 'DONE' | 'CANCELED';
 
-export type BulkAction = 'retry' | 'cancel' | 'delete';
+export type BulkAction = 'retry' | 'cancel' | 'delete' | 'suspend' | 'resume';
 
 export interface Capabilities {
   flows: boolean;
@@ -15,6 +15,7 @@ export interface TopicStats {
   ready: number;
   running: number;
   retry: number;
+  suspended: number;
   failed: number;
   done: number;
   canceled: number;
@@ -26,6 +27,7 @@ export interface Overview {
   ready: number;
   running: number;
   retry: number;
+  suspended: number;
   failed: number;
   done: number;
   canceled: number;

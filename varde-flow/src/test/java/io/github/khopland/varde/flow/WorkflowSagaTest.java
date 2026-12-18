@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +20,8 @@ import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 class WorkflowSagaTest {
@@ -204,5 +207,102 @@ class WorkflowSagaTest {
         assertThat(outcome).isInstanceOf(RunOutcome.Failed.class);
         assertThat(((RunOutcome.Failed<String>) outcome).error().message()).isEqualTo("bad input");
         assertThat(log).containsExactly("step-a", "undo-a");
+    }
+
+    @Test
+    void compensatesParallelBranchesInBranchOrderHoweverTheyFinished() {
+        List<String> log = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch secondRegistered = new CountDownLatch(1);
+        AtomicBoolean undoFails = new AtomicBoolean(true);
+        retryBody.set((flow, id) -> {
+            flow.all(List.of(
+                b -> {
+                    b.run("book-0", secondRegistered::await);
+                    b.compensate("undo-0", () -> {
+                        log.add("undo-0");
+                        if (undoFails.getAndSet(false)) {
+                            throw new IllegalStateException("transient");
+                        }
+                    });
+                    return "";
+                },
+                b -> {
+                    b.run("book-1", () -> {});
+                    b.compensate("undo-1", () -> log.add("undo-1"));
+                    secondRegistered.countDown();
+                    return "";
+                }));
+            flow.run("charge", () -> {
+                throw new IllegalStateException("declined");
+            });
+            return "ok";
+        });
+
+        RunHandle<String> run = flows.start(SagaRetryWorkflow.class, "parallel-saga", "x");
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        // undo-1 ran first, so the retry after undo-0 failed must find it done
+        assertThat(log).containsExactly("undo-1", "undo-0", "undo-0");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void compensatesWhatALosingBranchOfARaceDid(boolean cancelled) {
+        List<String> log = Collections.synchronizedList(new ArrayList<>());
+        body.set((flow, id) -> {
+            CountDownLatch loserRegistered = new CountDownLatch(1);
+            flow.race(List.of(
+                b -> {
+                    b.run("reserve-slow", () -> log.add("reserve-slow"));
+                    b.compensate("release-slow", () -> log.add("release-slow"));
+                    loserRegistered.countDown();
+                    b.await(Approved.class);
+                    return "slow";
+                },
+                b -> {
+                    b.run("reserve-fast", () -> {
+                        loserRegistered.await();
+                        log.add("reserve-fast");
+                    });
+                    b.compensate("release-fast", () -> log.add("release-fast"));
+                    return "fast";
+                }));
+            if (cancelled) {
+                flow.sleep(Duration.ofHours(1));
+            }
+            throw new IllegalStateException("too late");
+        });
+
+        RunHandle<String> run = flows.start(SagaWorkflow.class, "race-saga", "x");
+        tester.drive(run);
+        if (cancelled) {
+            assertThat(run.status()).isEqualTo(RunStatus.WAITING);
+            run.cancel("stop");
+        }
+        assertThat(tester.runToEnd(run)).isInstanceOf(cancelled ? RunOutcome.Cancelled.class : RunOutcome.Failed.class);
+        assertThat(log).containsExactly("reserve-slow", "reserve-fast", "release-fast", "release-slow");
+    }
+
+    @Test
+    void cancelResumesARunThatGaveUpCompensating() {
+        AtomicBoolean broken = new AtomicBoolean(true);
+        AtomicInteger undone = new AtomicInteger();
+        body.set((flow, id) -> {
+            flow.run("reserve", () -> {});
+            flow.compensate("release", () -> {
+                if (broken.get()) {
+                    throw new IllegalStateException("downstream down");
+                }
+                undone.incrementAndGet();
+            });
+            throw new IllegalStateException("boom");
+        });
+
+        RunHandle<String> run = flows.start(SagaWorkflow.class, "cancel-comp-failed", "x");
+        assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPENSATION_FAILED);
+
+        broken.set(false);
+        assertThat(run.cancel("give up")).isTrue();
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Cancelled.class);
+        assertThat(undone.get()).isEqualTo(1);
     }
 }

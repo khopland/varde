@@ -51,4 +51,5 @@ the subject, raw identifier and sensitive headers.
   become `Redacted`.
 - Commit hooks write what you tell them to, so personal data in your own tables is yours to protect.
 - A missing, malformed or tampered envelope dead-letters the task.
+- A task that a batch handler returns no decision for is retried. On plaintext topics it counts as a success.
 - If the key provider fails, for example in a database or KMS outage, the task retries and resumes when keys are back.

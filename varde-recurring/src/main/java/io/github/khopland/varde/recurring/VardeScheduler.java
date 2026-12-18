@@ -15,11 +15,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -54,12 +56,23 @@ public final class VardeScheduler implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(VardeScheduler.class);
     private static final String SCHEMA_RESOURCE = "/io/github/khopland/varde/recurring/db/V001__varde_recurring.sql";
     private static final Duration ERROR_BACKOFF = Duration.ofSeconds(60);
+    private static final int FIRE_LIMIT = 50;
+    private static final long MIN_SLEEP_MS = 50L;
+    private static final long MAX_SLEEP_MS = 30_000L;
+    /** Longest wait between looks at due schedules that another node holds. */
+    private static final long MAX_CONTENDED_SLEEP_MS = 1_000L;
+    /**
+     * {@code next_fire_at} of a schedule whose next time is not worked out yet. The dashboard resumes an overdue cron
+     * schedule with it, because it cannot evaluate cron: {@code updated_at} then holds when it was resumed.
+     */
+    private static final Instant REALIGN = Instant.EPOCH;
     private static final Duration SHUTDOWN_JOIN_TIMEOUT = Duration.ofSeconds(5);
 
     private final DataSource dataSource;
     private final Varde varde;
     private final PayloadCodecs codecs;
     private final PostgresProtocol protocol;
+    private final Supplier<Duration> clockOffset;
     private final boolean migrateSchema;
 
     private final AtomicBoolean started = new AtomicBoolean();
@@ -68,7 +81,7 @@ public final class VardeScheduler implements AutoCloseable {
     private final ReentrantLock wakeLock = new ReentrantLock();
     private final Condition wakeCond = wakeLock.newCondition();
     private final AtomicLong wakeEpoch = new AtomicLong();
-    private @Nullable Thread loopThread;
+    private volatile @Nullable Thread loopThread;
 
     public VardeScheduler(
         DataSource dataSource,
@@ -81,7 +94,8 @@ public final class VardeScheduler implements AutoCloseable {
         // Same schema as the engine: schedules live next to its tables
         this.dataSource = SqlSchema.of(varde.schema()).wrap(Objects.requireNonNull(dataSource, "dataSource"));
         this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
-        this.protocol = PostgresProtocol.create(Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier"));
+        this.clockOffset = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
+        this.protocol = PostgresProtocol.create(clockOffsetSupplier);
         this.migrateSchema = migrateSchema;
     }
 
@@ -157,6 +171,10 @@ public final class VardeScheduler implements AutoCloseable {
                             THEN LEAST(varde.schedule.next_fire_at, EXCLUDED.next_fire_at)
                             ELSE EXCLUDED.next_fire_at
                         END,
+                        phase_at     = CASE
+                            WHEN varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
+                            THEN varde.schedule.phase_at
+                        END,
                         updated_at   = EXCLUDED.updated_at
                     """)) {
                     ps.setString(1, schedule.name());
@@ -217,12 +235,84 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     public void pause(String name) {
-        setPaused(name, true);
+        try (Connection conn = dataSource.getConnection()) {
+            Instant now = protocol.dbNow(conn);
+            try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE varde.schedule SET paused = true, updated_at = ? WHERE name = ?")) {
+                ps.setTimestamp(1, Timestamp.from(now));
+                ps.setString(2, name);
+                ps.executeUpdate();
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to pause schedule " + name, e);
+        }
     }
 
+    /**
+     * Resumes a paused schedule from now on. Times that passed while it was paused are skipped: it fires next at its
+     * next regular time, and a fixed rate stays on the grid it had. Does nothing to a schedule that is not paused.
+     */
     public void resume(String name) {
-        setPaused(name, false);
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                resume(conn, name);
+                conn.commit();
+            } catch (Throwable t) {
+                rollbackQuietly(conn, t);
+                throw t;
+            } finally {
+                if (!conn.isClosed()) {
+                    conn.setAutoCommit(prevAuto);
+                }
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to resume schedule " + name, e);
+        }
         wake();
+    }
+
+    private void resume(Connection conn, String name) throws SQLException {
+        Instant now = protocol.dbNow(conn);
+        Instant nextFire;
+        boolean realigned = false;
+        try (PreparedStatement sel = conn.prepareStatement("""
+            SELECT cron_expr, interval_ms, zone_id, next_fire_at, phase_at
+              FROM varde.schedule
+             WHERE name = ? AND paused
+               FOR UPDATE
+            """)) {
+            sel.setString(1, name);
+            try (ResultSet rs = sel.executeQuery()) {
+                if (!rs.next()) {
+                    return;
+                }
+                nextFire = rs.getTimestamp(4).toInstant();
+                if (!nextFire.isAfter(now)) {
+                    Timestamp phase = rs.getTimestamp(5);
+                    try {
+                        nextFire = computeNextFire(rs.getString(1), intervalOrNull(rs, 2), rs.getString(3), now,
+                            phase != null ? phase.toInstant() : nextFire);
+                        realigned = true;
+                    } catch (RuntimeException e) {
+                        // An unusable spec still resumes: the fire pass reports it and backs it off like any other
+                        log.warn("Resumed schedule '{}' without a next time: {}", name, e.getMessage());
+                    }
+                }
+            }
+        }
+        try (PreparedStatement upd = conn.prepareStatement("""
+            UPDATE varde.schedule
+               SET paused = false, next_fire_at = ?, phase_at = CASE WHEN ? THEN NULL ELSE phase_at END, updated_at = ?
+             WHERE name = ?
+            """)) {
+            upd.setTimestamp(1, Timestamp.from(nextFire));
+            upd.setBoolean(2, realigned);
+            upd.setTimestamp(3, Timestamp.from(now));
+            upd.setString(4, name);
+            upd.executeUpdate();
+        }
     }
 
     public void delete(String name) {
@@ -241,15 +331,23 @@ public final class VardeScheduler implements AutoCloseable {
      * backs off and never blocks healthy sibling schedules (M-5).
      */
     public int fireDueOnce() {
+        return fireDue().fired();
+    }
+
+    /** What one pass did: {@code due} rows were claimed and {@code fired} of them pushed a task. */
+    private record Pass(int due, int fired) {}
+
+    private Pass fireDue() {
         fireLock.lock();
         try {
-            return fireDueOnceLocked();
+            return fireDueLocked();
         } finally {
             fireLock.unlock();
         }
     }
 
-    private int fireDueOnceLocked() {
+    private Pass fireDueLocked() {
+        int due = 0;
         int fired = 0;
         Set<String> firedTopics = new LinkedHashSet<>();
         try (Connection conn = dataSource.getConnection()) {
@@ -257,87 +355,103 @@ public final class VardeScheduler implements AutoCloseable {
             conn.setAutoCommit(false);
             try {
                 Instant now = protocol.dbNow(conn);
+                // Ids of topics whose row fired in this pass: a rolled-back row may have created its topic, and an
+                // id kept between passes could belong to a topic that was deleted since.
+                Map<String, Short> topicIds = new HashMap<>();
                 try (PreparedStatement sel = conn.prepareStatement("""
                     SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
-                           content_type, payload, headers::text, next_fire_at
+                           content_type, payload, headers::text, next_fire_at, phase_at, updated_at
                     FROM varde.schedule
                     WHERE NOT paused AND next_fire_at <= ?
                     ORDER BY next_fire_at ASC
-                    LIMIT 50
+                    LIMIT ?
                     FOR UPDATE SKIP LOCKED
+                    """);
+                     PreparedStatement firedUpd = conn.prepareStatement("""
+                    UPDATE varde.schedule
+                       SET last_fired_at = ?, next_fire_at = ?, phase_at = NULL, updated_at = ?
+                     WHERE name = ?
+                    """);
+                     PreparedStatement realignUpd = conn.prepareStatement(
+                         "UPDATE varde.schedule SET next_fire_at = ?, updated_at = ? WHERE name = ?");
+                     PreparedStatement backoffUpd = conn.prepareStatement("""
+                    UPDATE varde.schedule
+                       SET phase_at = COALESCE(phase_at, NULLIF(next_fire_at, ?)), next_fire_at = ?, updated_at = ?
+                     WHERE name = ?
                     """)) {
                     sel.setTimestamp(1, Timestamp.from(now));
+                    sel.setInt(2, FIRE_LIMIT);
                     try (ResultSet rs = sel.executeQuery()) {
-                    while (rs.next()) {
-                        String name = rs.getString(1);
-                        String topicName = rs.getString(2);
-                        String identifier = rs.getString(3);
-                        String cronExpr = rs.getString(4);
-                        long intervalMs = rs.getLong(5);
-                        boolean hasInterval = !rs.wasNull();
-                        String zoneStr = rs.getString(6);
-                        String contentType = rs.getString(7);
-                        byte[] payload = rs.getBytes(8);
-                        String headersJson = rs.getString(9);
-                        Timestamp prevTs = rs.getTimestamp(10);
-                        Instant prevFire = prevTs != null ? prevTs.toInstant() : null;
+                        while (rs.next()) {
+                            due++;
+                            String name = rs.getString(1);
+                            Savepoint sp = conn.setSavepoint();
+                            try {
+                                String topicName = rs.getString(2);
+                                String cronExpr = rs.getString(4);
+                                Duration interval = intervalOrNull(rs, 5);
+                                String zone = rs.getString(6);
+                                Instant dueAt = rs.getTimestamp(10).toInstant();
+                                Timestamp phase = rs.getTimestamp(11);
+                                if (dueAt.equals(REALIGN)) {
+                                    Instant resumedAt = rs.getTimestamp(12).toInstant();
+                                    dueAt = computeNextFire(cronExpr, interval, zone, resumedAt, null);
+                                    if (dueAt.isAfter(now)) {
+                                        realignUpd.setTimestamp(1, Timestamp.from(dueAt));
+                                        realignUpd.setTimestamp(2, Timestamp.from(now));
+                                        realignUpd.setString(3, name);
+                                        realignUpd.executeUpdate();
+                                        conn.releaseSavepoint(sp);
+                                        continue;
+                                    }
+                                }
+                                Instant nextFire = computeNextFire(cronExpr, interval, zone, now,
+                                    phase != null ? phase.toInstant() : dueAt);
 
-                        Savepoint sp = conn.setSavepoint();
-                        try {
-                            ZoneId zone = ZoneId.of(zoneStr);
-                            Instant nextFire = computeNextFire(
-                                cronExpr != null ? CronExpression.parse(cronExpr) : null,
-                                hasInterval ? Duration.ofMillis(intervalMs) : null,
-                                zone,
-                                now,
-                                prevFire
-                            );
+                                // Enqueue pre-encoded bytes atomically via coalescing push
+                                Short knownId = topicIds.get(topicName);
+                                short topicId = knownId != null ? knownId : protocol.getOrCreateTopic(conn, topicName);
+                                String headersJson = rs.getString(9);
+                                protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                                    rs.getString(3),
+                                    rs.getString(7),
+                                    rs.getBytes(8),
+                                    headersJson != null ? headersJson : "{}",
+                                    "{}",
+                                    true,
+                                    (short) 0,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    null
+                                )));
 
-                            // Enqueue pre-encoded bytes atomically via coalescing push
-                            short topicId = protocol.getOrCreateTopic(conn, topicName);
-                            protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
-                                identifier,
-                                contentType,
-                                payload,
-                                headersJson != null ? headersJson : "{}",
-                                "{}",
-                                true,
-                                (short) 0,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null
-                            )));
-
-                            try (PreparedStatement upd = conn.prepareStatement(
-                                "UPDATE varde.schedule SET last_fired_at = ?, next_fire_at = ?, updated_at = ? WHERE name = ?")) {
-                                upd.setTimestamp(1, Timestamp.from(now));
-                                upd.setTimestamp(2, Timestamp.from(nextFire));
-                                upd.setTimestamp(3, Timestamp.from(now));
-                                upd.setString(4, name);
-                                upd.executeUpdate();
-                            }
-                            conn.releaseSavepoint(sp);
-                            firedTopics.add(topicName);
-                            fired++;
-                        } catch (Throwable rowErr) {
-                            if (rowErr instanceof VirtualMachineError && !(rowErr instanceof StackOverflowError)) {
-                                throw rowErr;
-                            }
-                            log.warn("Failed to fire schedule '{}' (backing off {}s): {}",
-                                name, ERROR_BACKOFF.toSeconds(), rowErr.getMessage());
-                            conn.rollback(sp);
-                            conn.releaseSavepoint(sp);
-                            try (PreparedStatement backoffUpd = conn.prepareStatement(
-                                "UPDATE varde.schedule SET next_fire_at = ?, updated_at = ? WHERE name = ?")) {
-                                backoffUpd.setTimestamp(1, Timestamp.from(now.plus(ERROR_BACKOFF)));
-                                backoffUpd.setTimestamp(2, Timestamp.from(now));
-                                backoffUpd.setString(3, name);
+                                firedUpd.setTimestamp(1, Timestamp.from(now));
+                                firedUpd.setTimestamp(2, Timestamp.from(nextFire));
+                                firedUpd.setTimestamp(3, Timestamp.from(now));
+                                firedUpd.setString(4, name);
+                                firedUpd.executeUpdate();
+                                conn.releaseSavepoint(sp);
+                                topicIds.put(topicName, topicId);
+                                firedTopics.add(topicName);
+                                fired++;
+                            } catch (Throwable rowErr) {
+                                if (rowErr instanceof VirtualMachineError && !(rowErr instanceof StackOverflowError)) {
+                                    throw rowErr;
+                                }
+                                log.warn("Failed to fire schedule '{}' (backing off {}s): {}",
+                                    name, ERROR_BACKOFF.toSeconds(), rowErr.getMessage());
+                                conn.rollback(sp);
+                                conn.releaseSavepoint(sp);
+                                // The retry time is not on the schedule's grid, so remember the slot it was due in
+                                backoffUpd.setTimestamp(1, Timestamp.from(REALIGN));
+                                backoffUpd.setTimestamp(2, Timestamp.from(now.plus(ERROR_BACKOFF)));
+                                backoffUpd.setTimestamp(3, Timestamp.from(now));
+                                backoffUpd.setString(4, name);
                                 backoffUpd.executeUpdate();
                             }
                         }
-                    }
                     }
                 }
                 conn.commit();
@@ -357,7 +471,7 @@ public final class VardeScheduler implements AutoCloseable {
                 engine.announceReady(topic);
             }
         }
-        return fired;
+        return new Pass(due, fired);
     }
 
     /**
@@ -377,19 +491,11 @@ public final class VardeScheduler implements AutoCloseable {
                     try (PreparedStatement sel = conn.prepareStatement(
                              "SELECT name, cron_expr, interval_ms, zone_id FROM varde.schedule FOR UPDATE");
                          PreparedStatement upd = conn.prepareStatement(
-                             "UPDATE varde.schedule SET last_fired_at = NULL, next_fire_at = ?, updated_at = ? WHERE name = ?");
+                             "UPDATE varde.schedule SET last_fired_at = NULL, next_fire_at = ?, phase_at = NULL, updated_at = ? WHERE name = ?");
                          ResultSet rs = sel.executeQuery()) {
                         while (rs.next()) {
-                            String cronExpr = rs.getString(2);
-                            long intervalMs = rs.getLong(3);
-                            boolean hasInterval = !rs.wasNull();
-                            Instant nextFire = computeNextFire(
-                                cronExpr != null ? CronExpression.parse(cronExpr) : null,
-                                hasInterval ? Duration.ofMillis(intervalMs) : null,
-                                ZoneId.of(rs.getString(4)),
-                                now,
-                                null
-                            );
+                            Instant nextFire =
+                                computeNextFire(rs.getString(2), intervalOrNull(rs, 3), rs.getString(4), now, null);
                             upd.setTimestamp(1, Timestamp.from(nextFire));
                             upd.setTimestamp(2, Timestamp.from(now));
                             upd.setString(3, rs.getString(1));
@@ -451,20 +557,25 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     private void runLoop() {
+        int contendedPasses = 0;
         while (!closed.get()) {
             // Read the wake epoch BEFORE querying so a register()/resume() racing with this pass cannot be missed.
             long seen = wakeEpoch.get();
-            long sleepMs = 30_000L;
+            long sleepMs = MAX_SLEEP_MS;
             try {
-                int fired = fireDueOnce();
-                if (fired >= 50) {
+                Pass pass = fireDue();
+                if (pass.due() >= FIRE_LIMIT) {
                     continue;
                 }
-                Instant nextWake = queryNextFire();
-                if (nextWake != null) {
-                    Instant now = queryNow();
-                    long delta = Duration.between(now, nextWake).toMillis();
-                    sleepMs = Math.clamp(delta, 50L, 30_000L);
+                Long untilNext = millisUntilNextFire();
+                // Due, yet this pass got nothing: another node has the row locked and is firing it
+                boolean contended = untilNext != null && untilNext <= 0 && pass.due() == 0;
+                contendedPasses = contended ? contendedPasses + 1 : 0;
+                if (contended) {
+                    sleepMs = contendedSleepMs(contendedPasses, ThreadLocalRandom.current().nextDouble());
+                } else if (untilNext != null) {
+                    // One more, because the fraction was cut off: waking early would find nothing due
+                    sleepMs = Math.clamp(untilNext + 1, MIN_SLEEP_MS, MAX_SLEEP_MS);
                 }
             } catch (RuntimeException e) {
                 if (!closed.get()) {
@@ -488,39 +599,48 @@ public final class VardeScheduler implements AutoCloseable {
         }
     }
 
-    private void setPaused(String name, boolean paused) {
-        try (Connection conn = dataSource.getConnection()) {
-            Instant now = protocol.dbNow(conn);
-            try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE varde.schedule SET paused = ?, updated_at = ? WHERE name = ?")) {
-                ps.setBoolean(1, paused);
-                ps.setTimestamp(2, Timestamp.from(now));
-                ps.setString(3, name);
-                ps.executeUpdate();
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to update paused state for schedule " + name, e);
-        }
+    /**
+     * How long to wait after the {@code passes}th pass in a row that found due schedules held by another node:
+     * doubling from 50 ms to 1 s, with {@code random} (0 to 1) taking off up to half so nodes do not move in step.
+     */
+    static long contendedSleepMs(int passes, double random) {
+        long full = Math.min(MAX_CONTENDED_SLEEP_MS, MIN_SLEEP_MS << Math.clamp(passes - 1, 0, 10));
+        return Math.max(MIN_SLEEP_MS, Math.round(full * (1.0 - random / 2)));
     }
 
-    private @Nullable Instant queryNextFire() {
+    /** Milliseconds until the next schedule is due (zero or less if it already is), or null when there is none. */
+    private @Nullable Long millisUntilNextFire() {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT min(next_fire_at) FROM varde.schedule WHERE NOT paused");
+             PreparedStatement ps = conn.prepareStatement(
+                 "SELECT min(next_fire_at), clock_timestamp() FROM varde.schedule WHERE NOT paused");
              ResultSet rs = ps.executeQuery()) {
             rs.next();
-            Timestamp ts = rs.getTimestamp(1);
-            return ts != null ? ts.toInstant() : null;
+            Timestamp next = rs.getTimestamp(1);
+            if (next == null) {
+                return null;
+            }
+            Duration offset = clockOffset.get();
+            Instant now = rs.getTimestamp(2).toInstant().plus(offset != null ? offset : Duration.ZERO);
+            return Duration.between(now, next.toInstant()).toMillis();
         } catch (SQLException e) {
             throw new VardeException("Failed to query next_fire_at", e);
         }
     }
 
-    private Instant queryNow() {
-        try (Connection conn = dataSource.getConnection()) {
-            return protocol.dbNow(conn);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to query db now", e);
-        }
+    private static @Nullable Duration intervalOrNull(ResultSet rs, int column) throws SQLException {
+        long intervalMs = rs.getLong(column);
+        return rs.wasNull() ? null : Duration.ofMillis(intervalMs);
+    }
+
+    private static Instant computeNextFire(
+        @Nullable String cronExpr,
+        @Nullable Duration interval,
+        String zone,
+        Instant now,
+        @Nullable Instant previousNextFire
+    ) {
+        return computeNextFire(cronExpr != null ? CronExpression.parse(cronExpr) : null, interval, ZoneId.of(zone),
+            now, previousNextFire);
     }
 
     private static Instant computeNextFire(

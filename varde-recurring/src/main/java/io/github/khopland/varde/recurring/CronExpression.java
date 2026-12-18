@@ -2,6 +2,7 @@ package io.github.khopland.varde.recurring;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.Month;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -19,6 +20,7 @@ import java.util.Objects;
  * <p>Semantics:
  * <ul>
  *   <li>Day of week accepts {@code 0} or {@code 7} for Sunday through {@code 6} for Saturday.</li>
+ *   <li>A day that no selected month has, such as {@code 0 0 31 2 *}, is rejected by {@link #parse}.</li>
  *   <li>When both {@code dayOfMonth} and {@code dayOfWeek} are restricted (neither is {@code *}),
  *       standard Vixie OR semantics apply (matches if either field matches).</li>
  *   <li>DST fall-back overlaps fire once at the earlier offset (never twice).</li>
@@ -68,7 +70,19 @@ public final class CronExpression {
         BitSet doms = parseField(parts[2], 1, 31, false);
         BitSet mons = parseField(parts[3], 1, 12, false);
         BitSet dows = parseField(parts[4], 0, 7, true);
-        return new CronExpression(trimmed, mins, hrs, doms, mons, dows, "*".equals(parts[2]), "*".equals(parts[4]));
+        boolean domWildcard = "*".equals(parts[2]);
+        boolean dowWildcard = "*".equals(parts[4]);
+        // With a day of week as well, either field can match, so the date alone does not have to exist
+        if (!domWildcard && dowWildcard && !anyDateExists(doms, mons)) {
+            throw new IllegalArgumentException("Cron expression never matches: no selected month has day "
+                + doms.nextSetBit(0) + ": " + expression);
+        }
+        return new CronExpression(trimmed, mins, hrs, doms, mons, dows, domWildcard, dowWildcard);
+    }
+
+    private static boolean anyDateExists(BitSet daysOfMonth, BitSet months) {
+        int firstDay = daysOfMonth.nextSetBit(0);
+        return months.stream().anyMatch(month -> firstDay <= Month.of(month).maxLength());
     }
 
     public String expression() {
@@ -180,7 +194,13 @@ public final class CronExpression {
                     end = parseInt(rangePart.substring(dash + 1), token);
                 } else {
                     start = parseInt(rangePart, token);
-                    end = slash >= 0 ? (normalizeSunday ? 6 : max) : start;
+                    if (slash >= 0) {
+                        // A step runs to the end of the week, so Sunday written as 7 has to count as 0 here
+                        start = normalizeSunday && start == 7 ? 0 : start;
+                        end = normalizeSunday ? 6 : max;
+                    } else {
+                        end = start;
+                    }
                 }
             }
 

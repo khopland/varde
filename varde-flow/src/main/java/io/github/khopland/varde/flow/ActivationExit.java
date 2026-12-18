@@ -40,6 +40,11 @@ final class ActivationExit extends Error {
         return new ActivationExit("Stopped replay-only pass at first unrecorded step", false, true, null, null);
     }
 
+    /** Stops a parallel branch whose block ended without it. The block's own outcome counts, so this parks nothing. */
+    static ActivationExit abandoned() {
+        return new ActivationExit("The parallel block ended without this branch", false, false, null, null);
+    }
+
     /** Ends the current generation and starts the next generation with {@code nextInput}. */
     static ActivationExit continueAsNew(CheckpointValues.Stored nextInput) {
         return new ActivationExit("Workflow continuing as new generation", false, false, null, nextInput);

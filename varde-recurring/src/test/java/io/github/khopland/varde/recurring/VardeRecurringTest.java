@@ -162,8 +162,10 @@ class VardeRecurringTest {
             ext.advanceClock(Duration.ofMinutes(120));
             assertThat(s1.fireDueOnce()).isZero();
 
-            // Resume fires cleanly on next pass
+            // Resume skips the hours that passed while paused and fires at the next one
             s1.resume("hourly-report");
+            assertThat(s1.fireDueOnce()).isZero();
+            ext.advanceClock(Duration.ofHours(1));
             assertThat(s1.fireDueOnce()).isEqualTo(1);
         }
     }

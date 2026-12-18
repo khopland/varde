@@ -112,19 +112,21 @@ final class DefaultRunHandle<O> implements RunHandle<O> {
 
     @Override
     public RunOutcome<O> awaitOutcome(Duration timeout) throws TimeoutException, InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
+        long started = System.nanoTime();
+        long timeoutNanos = TimeUnit.NANOSECONDS.convert(timeout); // caps at about 292 years
         RunWatcher watcher = flows.runtime().watcher();
         while (true) {
             CompletableFuture<Void> finished = watcher.register(id);
             try {
-                RunOutcome<O> outcome = outcomeOf(read());
+                FlowStore.Result run = read();
+                RunOutcome<O> outcome = outcomeOf(run);
                 if (outcome != null) {
                     return outcome;
                 }
-                long leftMs = (deadline - System.nanoTime()) / 1_000_000L;
+                long leftMs = (timeoutNanos - (System.nanoTime() - started)) / 1_000_000L;
                 if (leftMs <= 0) {
                     throw new TimeoutException("Run " + id + " of workflow '" + descriptor.name()
-                        + "' did not finish within " + timeout + " (status " + status() + ")");
+                        + "' did not finish within " + timeout + " (status " + run.status() + ")");
                 }
                 try {
                     finished.get(Math.min(leftMs, FALLBACK_POLL_MS), TimeUnit.MILLISECONDS);

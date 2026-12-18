@@ -14,6 +14,8 @@ import io.github.khopland.varde.junit.VardeExtension;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,6 +30,8 @@ class FlowAdminTest {
     record Approval(String by) {}
 
     record Phase(String name) {}
+
+    record Progress(int percent) {}
 
     private final AtomicReference<WorkflowHandler<String, String>> body = new AtomicReference<>((flow, in) -> in);
 
@@ -244,5 +248,94 @@ class FlowAdminTest {
         assertThat(admin.resetToSeq(run.id(), 1)).isTrue();
         assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("S1+yes"));
         assertThat(step1Calls.get()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void reopenedRunCompensatesAgainWhenItFailsAgain(boolean reset) {
+        AtomicInteger undone = new AtomicInteger();
+        body.set((flow, in) -> {
+            flow.run("reserve", () -> {});
+            flow.compensate("release", undone::incrementAndGet);
+            flow.run("charge", () -> {
+                throw new IllegalStateException("declined");
+            });
+            return "ok";
+        });
+
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "compensate-twice", "x");
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(undone.get()).isEqualTo(1);
+
+        assertThat(reset ? admin.resetToSeq(run.id(), 1) : admin.retryFromFailure(run.id())).isTrue();
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(undone.get()).isEqualTo(2);
+    }
+
+    @Test
+    void resetToSeqLeavesSignalsOfEarlierGenerationsConsumed() {
+        AtomicBoolean fail = new AtomicBoolean(true);
+        body.set((flow, in) -> {
+            String by = flow.await(Approval.class).by();
+            if (fail.get()) {
+                throw new IllegalStateException("boom");
+            }
+            return by;
+        });
+
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "reset-generations", "x");
+        run.signal(new Approval("first"));
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(admin.rerunFromStart(run.id())).isTrue();
+        run.signal(new Approval("second"));
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+
+        fail.set(false);
+        assertThat(admin.resetToSeq(run.id(), 0)).isTrue();
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("second"));
+    }
+
+    @Test
+    void resetToSeqUndoesWhatParallelBranchesRecordedAfterIt() {
+        AtomicBoolean fail = new AtomicBoolean(true);
+        AtomicInteger kept = new AtomicInteger();
+        body.set((flow, in) -> {
+            flow.all(List.of(b -> b.step("kept", kept::incrementAndGet)));
+            List<String> approvals = flow.all(List.of(b -> b.await(Approval.class).by()));
+            if (fail.get()) {
+                throw new IllegalStateException("boom");
+            }
+            return approvals.getFirst();
+        });
+
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "reset-branches", "x");
+        run.signal(new Approval("ann"));
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+
+        fail.set(false);
+        assertThat(admin.resetToSeq(run.id(), 1)).isTrue();
+        assertThat(admin.journal(run.id())).extracting(FlowAdmin.JournalEntry::branchPath)
+            .containsExactlyInAnyOrder("", "1/0");
+        assertThat(admin.signals(run.id()).getFirst().consumedAt()).isNull();
+        assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("ann"));
+        assertThat(kept.get()).isEqualTo(1);
+    }
+
+    @Test
+    void resetToSeqClearsStateThatOnlyRemovedEntriesPublished() {
+        body.set((flow, in) -> {
+            flow.publish(new Phase("started"));
+            flow.publish(new Progress(50));
+            flow.publish(new Phase("failing"));
+            throw new IllegalStateException("boom");
+        });
+
+        RunHandle<String> run = tester.start(OrdersWorkflow.class, "reset-state", "x");
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        assertThat(run.query(Progress.class)).isPresent();
+
+        assertThat(admin.resetToSeq(run.id(), 1)).isTrue();
+        assertThat(run.query(Progress.class)).isEmpty();
+        assertThat(run.query(Phase.class)).contains(new Phase("failing"));
     }
 }

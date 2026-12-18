@@ -215,7 +215,9 @@ public final class FlowAdmin {
 
     /**
      * Re-opens a {@link RunStatus#FAILED}, {@link RunStatus#CANCELLED}, or {@link RunStatus#TERMINATED} run while
-     * keeping its journal intact, so it replays completed steps and retries from where it stopped.
+     * keeping its journal intact, so it replays completed steps and retries from where it stopped. If the run had
+     * compensated, what its compensations undid is not done again; use {@link #resetToSeq} or
+     * {@link #rerunFromStart} for that. If it fails again, all its compensations run again.
      *
      * @return {@code true} if the run was re-opened, {@code false} if missing or not in a retryable terminal status
      * @throws IllegalStateException if another open run already claims the same {@code (workflow, businessKey)}
@@ -224,11 +226,11 @@ public final class FlowAdmin {
         Objects.requireNonNull(runId, "runId");
         return flows.inAdminTransaction("retry run " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
-            FlowStore.RunState run = store.runState(conn, runId);
+            RunInfo run = store.readRunInfo(conn, runId);
             if (run == null || !isRetryable(run.status())) {
                 return false;
             }
-            WorkflowDefinition<?, ?> def = requireRegistered(run.workflow(), runId);
+            WorkflowDefinition<?, ?> def = requireRegistered(run.workflowName(), runId);
             try {
                 if (!store.reopen(conn, runId, false, rt.now())) {
                     return false;
@@ -240,6 +242,7 @@ public final class FlowAdmin {
                 }
                 throw e;
             }
+            store.clearCompensationJournal(conn, runId, run.generation());
             pusher.push(def.wakeUp(runId).build());
             return true;
         });
@@ -283,7 +286,11 @@ public final class FlowAdmin {
      * Truncates a {@link RunStatus#FAILED}, {@link RunStatus#STUCK}, {@link RunStatus#CANCELLED}, or
      * {@link RunStatus#TERMINATED} run's current-generation journal after {@code upToSeq} (keeping entries
      * {@code 1..upToSeq}, or none when {@code upToSeq == 0}), un-consumes signals consumed after {@code upToSeq},
-     * re-opens the run, and schedules an activation.
+     * re-opens the run, and schedules an activation. Parallel blocks after {@code upToSeq} go with their branches, and
+     * so does the record of which compensations ran.
+     *
+     * <p>Published state that only removed entries set is cleared. State that a kept entry also set keeps its latest
+     * value until the workflow publishes it again.
      *
      * @param upToSeq the last root journal sequence number to keep ({@code >= 0})
      * @return {@code true} if the run was reset and scheduled, {@code false} if missing or not resettable
@@ -313,7 +320,7 @@ public final class FlowAdmin {
                 throw e;
             }
             store.truncateEventsAfter(conn, runId, info.generation(), upToSeq);
-            store.unconsumeSignalsAfter(conn, runId, upToSeq);
+            store.unconsumeSignalsAfter(conn, runId, info.generation(), upToSeq);
             pusher.push(def.wakeUp(runId).build());
             return true;
         });

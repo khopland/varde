@@ -168,6 +168,27 @@ schema; the release's section says what changed and what to do about it.
   auto-configurations.
 - `varde-micrometer`: cancelled tasks are counted, as `outcome=cancelled`, and the push observation covers the insert
   and its transaction, so a rollback marks it as failed.
+- `varde-crypto`: a subject shredded while its first task was being encrypted could keep a working key although `shred`
+  reported success, and `rotate` could fail with a duplicate key. Creating a subject's first key is now serialized with
+  both.
+- `varde-crypto`: encrypting a task wraps a data key with the KEK only when the subject has no key yet, instead of on
+  every push, and reads the key once instead of twice. Wrapping on every push used up the KEK's limit of 2^32 random
+  IVs. Plaintext and data keys are wiped from memory after use.
+- **Breaking:** `varde-crypto`: a task that an encrypted batch handler returns no decision for is retried, as
+  documented. It used to be completed as a success.
+- `varde-resilience`: a half-open `CircuitBreaker` no longer stops claiming for good when its probe ends without an
+  outcome, for example because the payload could not be decoded or the task was released. An `Error` from a handler
+  now counts as a failure.
+- `varde-resilience`: `RateLimit` wakes deferred tasks and topics when a claim gives tokens back, `available(name)` no
+  longer adds a bucket for an unknown name, slow recounts no longer run back to back, and one malformed override row no
+  longer blocks the others. A `per` beyond about 292 years is refused.
+- `varde-recurring`: resuming a paused schedule continues at its next regular time instead of firing at once for the
+  time it was paused. This also goes for resuming it in the dashboard.
+- `varde-recurring`: nodes no longer poll every 50 ms while another node fires the due schedules, a fixed rate keeps its
+  phase after a failed fire, and each pass needs fewer round trips. The `schedule` table gets a `phase_at`
+  column: `migrate()`, which the starter runs by default, adds it to a 0.1.0 table.
+- `varde-recurring`: cron expressions accept `7/step` for the day of week, and a date that never comes, such as
+  `0 0 31 2 *`, is refused when the expression is parsed.
 - `varde-recurring`: `VardeScheduler.fireDueOnce()` waits for a fire already running in the same scheduler instead of
   skipping the schedules it holds.
 - `varde-bom`: importing the BOM no longer pins the versions of third-party libraries, only Varde's own modules.

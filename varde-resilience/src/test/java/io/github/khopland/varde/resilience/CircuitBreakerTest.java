@@ -1,33 +1,43 @@
 package io.github.khopland.varde.resilience;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.ClaimGate.ClaimPermit;
 import io.github.khopland.varde.junit.ExtensionHarness;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.resilience.CircuitBreaker.State;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CircuitBreakerTest {
 
@@ -178,6 +188,103 @@ class CircuitBreakerTest {
         }
     }
 
+    /** A probe that never reaches an interceptor, or ends without an outcome, must not hold the only probe slot. */
+    @Test
+    void aProbeThatEndsWithoutAnOutcomeGivesItsSlotBackAndWakesTheTopic() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            ClaimGate gate = Objects.requireNonNull(cb.claimGate(API, TopicOptions.builder().build()));
+            open(h);
+            h.advanceClock(Duration.ofSeconds(30));
+            assertThat(gate.beforeClaim(10)).isEqualTo(ClaimPermit.allow(1));
+            gate.afterClaim(1, 1);
+            assertThat(gate.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+
+            gate.onBatchFinished(1);
+
+            assertThat(h.woken()).containsExactly(API);
+            assertThat(cb.state(API)).isEqualTo(State.HALF_OPEN);
+            assertThat(gate.beforeClaim(10)).isEqualTo(ClaimPermit.allow(1));
+
+            // A probe that did record an outcome has already settled the circuit.
+            h.run(API, TestTask.of("probe", "x"), CircuitBreakerTest::fail);
+            h.clearWoken();
+            gate.onBatchFinished(1);
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+            assertThat(h.woken()).isEmpty();
+        }
+    }
+
+    @Test
+    void anErrorFromTheProbeIsRecordedAndRethrown() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            open(h);
+            h.advanceClock(Duration.ofSeconds(30));
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(1);
+            // breaker() only counts IOException, so this says nothing about the downstream
+            assertThatThrownBy(() -> h.run(API, TestTask.of("p", "x"), t -> {
+                throw new AssertionError("bug");
+            })).isInstanceOf(AssertionError.class);
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(1);
+            assertThatThrownBy(() -> h.runBatch(API, List.of(TestTask.of("p", "x")), t -> {
+                throw new AssertionError("bug");
+            })).isInstanceOf(AssertionError.class);
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(1);
+        }
+
+        CircuitBreaker countsAll = CircuitBreaker.builder().failureThreshold(1).build();
+        try (ExtensionHarness h = ExtensionHarness.of(countsAll).topic(API).start()) {
+            assertThatThrownBy(() -> h.run(API, TestTask.of("p", "x"), t -> {
+                throw new AssertionError("bug");
+            })).isInstanceOf(AssertionError.class);
+            assertThat(countsAll.state(API)).isEqualTo(State.OPEN);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("NullAway")
+    void aBatchHandlerThatReturnsNullCountsAsAFailure() {
+        CircuitBreaker cb = CircuitBreaker.builder().failureThreshold(1).build();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            h.runBatch(API, List.of(TestTask.of("a", "x")), t -> null);
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+        }
+    }
+
+    /** Outcomes of one batch apply as a unit: a success in it must not wake workers into a circuit that reopened. */
+    @Test
+    void aBatchThatEndsWithTheCircuitOpenWakesNobody() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            open(h);
+            List<Task<String>> batch = new ArrayList<>();
+            for (int i = 1; i <= 4; i++) {
+                batch.add(TestTask.of("t" + i, "x").withId(i));
+            }
+            h.runBatch(API, batch, tasks -> {
+                Map<Long, Decision> out = new LinkedHashMap<>();
+                for (Task<String> t : tasks) {
+                    out.put(t.id(), t.id() == 1 ? Decision.success() : fail(t));
+                }
+                return out;
+            });
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+            assertThat(h.woken()).isEmpty();
+
+            h.runBatch(API, batch, tasks -> Map.of());
+            assertThat(cb.state(API)).isEqualTo(State.CLOSED);
+            assertThat(h.woken()).containsExactly(API);
+        }
+    }
+
+    private static void open(ExtensionHarness h) {
+        for (int i = 0; i < 3; i++) {
+            h.run(API, TestTask.of("f" + i, "x"), CircuitBreakerTest::fail);
+        }
+        h.clearWoken();
+    }
+
     /** The breaker on a real engine: workers stop claiming while open, probe on the virtual clock, and recover. */
     @Nested
     class OnTheEngine {
@@ -236,6 +343,84 @@ class CircuitBreakerTest {
             assertThat(done).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
             assertThat(cb.state(PaymentsTopic.class)).isEqualTo(State.CLOSED);
             assertThat(paid).hasSize(5);
+        }
+    }
+
+    /** A probe whose payload does not decode is dead-lettered without reaching an interceptor. */
+    @Nested
+    class UndecodableProbeOnTheEngine {
+
+        private final AtomicBoolean down = new AtomicBoolean(true);
+        private final List<String> handled = new CopyOnWriteArrayList<>();
+        private final CircuitBreaker cb = CircuitBreaker.builder()
+            .failureThreshold(1).openDuration(Duration.ofSeconds(30)).build();
+
+        private final class NumbersHandler implements NumbersTopic, TopicHandler<Picky> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).retryPolicy(RetryPolicy.none());
+            }
+
+            @Override
+            public Decision handle(Task<Picky> task) {
+                handled.add(task.identifier());
+                return down.get() ? Decision.deadLetter(new IOException("503")) : Decision.success();
+            }
+        }
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create().configure(b -> b
+            .codecs(new PickyCodecs())
+            .extension(cb)
+            .handler(new NumbersHandler()));
+
+        @Test
+        void theNextTaskProbesInstead() {
+            ext.varde().push(TaskDraft.of(NumbersTopic.class, "opens-the-circuit", new Picky("ok")));
+            ext.tester().awaitIdle(Duration.ofSeconds(10));
+            assertThat(cb.state(NumbersTopic.class)).isEqualTo(State.OPEN);
+
+            down.set(false);
+            ext.varde().push(TaskDraft.of(NumbersTopic.class, "undecodable", new Picky("bad")));
+            ext.varde().push(TaskDraft.of(NumbersTopic.class, "recovers", new Picky("ok")));
+            ext.tester().drain(NumbersTopic.class, Duration.ofSeconds(20));
+
+            assertThat(handled).containsExactly("opens-the-circuit", "recovers");
+            assertThat(cb.state(NumbersTopic.class)).isEqualTo(State.CLOSED);
+        }
+    }
+
+    record Picky(String value) {}
+
+    @VardeName("cb-numbers")
+    interface NumbersTopic extends TopicSpec<Picky> {}
+
+    private static final class PickyCodecs implements PayloadCodecs {
+        @Override
+        public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
+            if (!type.equals(TypeRef.of(Picky.class))) {
+                return null;
+            }
+            return new PayloadCodec<Picky>() {
+                @Override
+                public String contentType() {
+                    return "text/plain";
+                }
+
+                @Override
+                public byte[] encode(Picky payload) {
+                    return payload.value().getBytes(StandardCharsets.UTF_8);
+                }
+
+                @Override
+                public Picky decode(byte[] bytes) {
+                    String value = new String(bytes, StandardCharsets.UTF_8);
+                    if (value.equals("bad")) {
+                        throw new IllegalArgumentException("cannot decode");
+                    }
+                    return new Picky(value);
+                }
+            };
         }
     }
 }

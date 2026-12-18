@@ -58,7 +58,7 @@ varde.start();
 |---|---|
 | `use(service)` | Every method of the service's interfaces as a step |
 | `step`, `run` | Your code, at least once |
-| `call`, `callVoid` | The same, with an idempotency key (`<workflow>/<runId>/<seq>`) to send to external APIs |
+| `call`, `callVoid` | The same, with an idempotency key (`<workflow>/<runId>/<seq>`, see below) to send to external APIs |
 | `transact`, `transactVoid` | Your SQL exactly once, in the transaction that records the step |
 | `push`, `coalesce`, `replace` | A task push, once |
 | `all`, `mapParallel`, `race` | Branches at the same time, each with its own journal |
@@ -67,7 +67,17 @@ varde.start();
 | `continueAsNew` | Starts over with new input and an empty journal, for long-running loops |
 
 `StepOptions` gives a step its own retry policy and timeout, and `catchable(true)` lets the workflow catch its final
-failure as a `StepFailedException`.
+failure as a `StepFailedException`. A timeout interrupts the attempt and moves on, so an attempt that ignores the
+interrupt can overlap the next one.
+
+The idempotency key is the same on every retry of a step. After `continueAsNew` or `rerunFromStart` it also names the
+generation (`<workflow>/<runId>/g1/<seq>`), and in a parallel branch the branch.
+
+`race` ends as soon as one branch returns. The others are interrupted and record nothing more, but a step they had
+already done stays done: register a `compensate` in the branch if it needs undoing when the run fails.
+
+`startChild` with a business key that already names a run returns that run. If another run started it, this run checks
+on it every 30 seconds instead of being woken when it finishes.
 
 A workflow that throws is retried with `WorkflowOptions.retryPolicy`, replaying what is already done. After
 `maxAttempts` failures in a row without progress the run ends as `FAILED`, and `await` throws `FlowFailedException`.
@@ -99,11 +109,17 @@ switch (flow.awaitAny(Wait.signal(Approval.class), Wait.timer(Duration.ofHours(2
 - **One run per business key.** `KeyUniqueness` is `FOREVER` (default), `WHILE_OPEN` or `forDuration(window)`. A
   duplicate start returns the existing run with `created() == false`.
 - **`flows.admin()`** lists runs, shows journals, signals and children, and can `terminate`, `revive`,
-  `retryFromFailure`, `rerunFromStart` or `resetToSeq`. `flows.cancel(runId, reason)` cancels and runs compensations.
+  `retryFromFailure`, `rerunFromStart` or `resetToSeq`. `flows.cancel(runId, reason)` cancels and runs compensations,
+  also for a run that gave up compensating. A run that stays `STUCK` after a cancel can only be ended with `terminate`.
+- **`retryFromFailure`** keeps every completed step, also those that were compensated. To do those again, use
+  `resetToSeq` or `rerunFromStart`. `resetToSeq` clears published state that only the removed entries had set.
 - **Under the hood** each workflow has a `SINGULAR` topic `flow.<name>` keyed by run id, so a run has one activation at a
   time. Every journal write is fenced, so a paused node that lost its lease can't record anything.
 - **`await`** is woken by `NOTIFY` from the node that finished the run and checks again every second.
-- **Finished runs** are deleted after `WorkflowOptions.retention` (30 days).
+- **Finished runs** are deleted after `WorkflowOptions.retention` (30 days), by a pass that each processing node makes
+  every `runPruneInterval` (one hour).
+- **`continueAsNew`** deletes the previous generations' journal and the signals they took. Signals with a deduplication
+  key stay for the retention period, so that a repeated one is still dropped.
 
 Inputs, outputs, step results and signals are stored with the engine's codecs. A step that returns a generic collection
 needs `flow.use(...)` or a `TypeRef`.

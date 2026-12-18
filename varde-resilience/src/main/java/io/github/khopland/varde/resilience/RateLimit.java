@@ -3,6 +3,7 @@ package io.github.khopland.varde.resilience;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -61,6 +62,8 @@ public final class RateLimit implements TopicExtension {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimit.class);
     private static final String SHARED = "";
+    /** The longest period that fits in a {@code long} of nanoseconds (about 292 years). */
+    private static final Duration MAX_PER = Duration.ofNanos(Long.MAX_VALUE);
 
     private final String name;
     private final BiPredicate<String, TopicOptions> appliesTo;
@@ -71,6 +74,8 @@ public final class RateLimit implements TopicExtension {
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
     private volatile Settings settings;
     private volatile Map<String, Settings> dbOverrides = Map.of();
+    /** Malformed override rows already logged, so each is reported once and not at every sync. */
+    private volatile Set<VardeAdmin.RateLimitOverride> skippedOverrides = Set.of();
     private final AtomicBoolean recounting = new AtomicBoolean();
     private final ReentrantLock overrideSyncLock = new ReentrantLock();
     private volatile InstantSource clock = InstantSource.system();
@@ -129,13 +134,13 @@ public final class RateLimit implements TopicExtension {
             public ClaimPermit beforeClaim(int maxTasks) {
                 recountIfDue();
                 syncOverridesIfDue();
-                return bucket(key).take(maxTasks);
+                return bucket(key).take(topic, maxTasks);
             }
 
             @Override
             public void afterClaim(int allowed, int claimed) {
                 if (claimed < allowed) {
-                    bucket(key).refund(allowed - claimed);
+                    wake(bucket(key).refund(topic, allowed - claimed, claimed == 0));
                 }
             }
         };
@@ -185,9 +190,13 @@ public final class RateLimit implements TopicExtension {
             settings = next;
         }
         log.info("Rate limit '{}' changed to {}", name, next.describe());
+        wake(gatedTopics);
+    }
+
+    private void wake(Collection<String> topics) {
         ExtensionContext ctx = context;
         if (ctx != null) {
-            for (String topic : gatedTopics) {
+            for (String topic : topics) {
                 ctx.wakeTopic(topic);
             }
         }
@@ -200,7 +209,10 @@ public final class RateLimit implements TopicExtension {
 
     /** Whole tokens available now in {@code topic}'s bucket (or the shared bucket). */
     public int available(String topic) {
-        return bucket(shared ? SHARED : topic).available();
+        String key = shared ? SHARED : Objects.requireNonNull(topic, "topic");
+        // A bucket exists once a worker has claimed through it; until then it would be full
+        Bucket bucket = buckets.get(key);
+        return bucket != null ? bucket.available() : (int) Math.floor(capacity(key));
     }
 
     /** Returns true if a persisted DB override is currently active for {@code topic} (or this shared limit's name). */
@@ -246,8 +258,12 @@ public final class RateLimit implements TopicExtension {
         if (every == null || ctx == null) {
             return;
         }
-        Instant now = clock.instant();
-        if (now.isBefore(nextRecount) || !recounting.compareAndSet(false, true)) {
+        if (clock.instant().isBefore(nextRecount) || !recounting.compareAndSet(false, true)) {
+            return;
+        }
+        if (clock.instant().isBefore(nextRecount)) {
+            // Another worker finished a count between the two checks
+            recounting.set(false);
             return;
         }
         try {
@@ -265,7 +281,8 @@ public final class RateLimit implements TopicExtension {
         } catch (RuntimeException e) {
             log.warn("Rate limit '{}' could not count live nodes, keeping {}: {}", name, liveNodes, e.toString());
         } finally {
-            nextRecount = now.plus(every);
+            // From the end of the query: a slow count must not leave the next one already due
+            nextRecount = clock.instant().plus(every);
             recounting.set(false);
         }
     }
@@ -280,9 +297,13 @@ public final class RateLimit implements TopicExtension {
         if (every == null || ctx == null) {
             return;
         }
-        Instant now = clock.instant();
         if (!force) {
-            if (now.isBefore(nextOverrideSync) || !overrideSyncLock.tryLock()) {
+            if (clock.instant().isBefore(nextOverrideSync) || !overrideSyncLock.tryLock()) {
+                return;
+            }
+            if (clock.instant().isBefore(nextOverrideSync)) {
+                // Another worker finished a sync between the two checks
+                overrideSyncLock.unlock();
                 return;
             }
         } else {
@@ -290,9 +311,20 @@ public final class RateLimit implements TopicExtension {
         }
         try {
             Map<String, Settings> loaded = new LinkedHashMap<>();
+            Set<VardeAdmin.RateLimitOverride> skipped = new HashSet<>();
             for (VardeAdmin.RateLimitOverride o : ctx.admin().rateLimits()) {
-                loaded.put(o.topic(), new Settings(o.permits(), o.per(), o.burst()));
+                try {
+                    loaded.put(o.topic(), new Settings(o.permits(), o.per(), o.burst()));
+                } catch (RuntimeException e) {
+                    // One bad row must not keep the other topics on their old limits
+                    skipped.add(o);
+                    if (!skippedOverrides.contains(o)) {
+                        log.warn("Rate limit '{}' ignores the malformed DB override for topic '{}': {}",
+                            name, o.topic(), e.toString());
+                    }
+                }
             }
+            skippedOverrides = Set.copyOf(skipped);
             Map<String, Settings> next = Map.copyOf(loaded);
             if (!next.equals(dbOverrides)) {
                 synchronized (this) {
@@ -302,9 +334,7 @@ public final class RateLimit implements TopicExtension {
                     dbOverrides = next;
                 }
                 log.info("Rate limit '{}' synced {} DB override(s)", name, next.size());
-                for (String topic : gatedTopics) {
-                    ctx.wakeTopic(topic);
-                }
+                wake(gatedTopics);
             }
         } catch (RuntimeException e) {
             log.warn("Rate limit '{}' could not sync DB overrides: {}", name, e.toString());
@@ -376,6 +406,9 @@ public final class RateLimit implements TopicExtension {
         if (per.isNegative() || per.isZero()) {
             throw new IllegalArgumentException("per must be > 0");
         }
+        if (per.compareTo(MAX_PER) > 0) {
+            throw new IllegalArgumentException("per must be at most " + MAX_PER);
+        }
         return per;
     }
 
@@ -383,6 +416,8 @@ public final class RateLimit implements TopicExtension {
         private final String key;
         private double tokens;
         private Instant refilledAt;
+        /** Topics with a worker sleeping on this bucket; only a shared bucket can hold more than one. */
+        private final Set<String> waiting = new HashSet<>();
 
         Bucket(String key, Instant now) {
             this.key = key;
@@ -390,9 +425,10 @@ public final class RateLimit implements TopicExtension {
             this.refilledAt = now;
         }
 
-        synchronized ClaimGate.ClaimPermit take(int maxTasks) {
+        synchronized ClaimGate.ClaimPermit take(String topic, int maxTasks) {
             refill();
             if (tokens < 1.0) {
+                waiting.add(topic);
                 long nanos = (long) Math.ceil((1.0 - tokens) / rate(key));
                 return ClaimGate.ClaimPermit.defer(Duration.ofNanos(Math.max(1_000_000L, nanos)));
             }
@@ -401,9 +437,23 @@ public final class RateLimit implements TopicExtension {
             return ClaimGate.ClaimPermit.allow(granted);
         }
 
-        synchronized void refund(int unused) {
+        /**
+         * Puts tokens back and returns the topics to wake: their workers sleep until the next token is due, which may
+         * be long after these came back. A topic that claimed nothing has no work for its other workers either, so it
+         * is left out; waking it would only start the same empty claim again.
+         */
+        synchronized Set<String> refund(String topic, int unused, boolean claimedNothing) {
             refill();
             tokens = Math.min(capacity(key), tokens + unused);
+            if (claimedNothing) {
+                waiting.remove(topic);
+            }
+            if (waiting.isEmpty()) {
+                return Set.of();
+            }
+            Set<String> wake = Set.copyOf(waiting);
+            waiting.clear();
+            return wake;
         }
 
         synchronized int available() {

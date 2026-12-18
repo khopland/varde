@@ -140,7 +140,8 @@ RecurringSchedule<String> nightlyDigest() {
 
 `RecurringSchedule.fixedRate(...)` takes a `Duration` instead. Cron expressions have five fields. A time skipped by a
 daylight-saving change fires once after the change, and a repeated time fires once. Schedules coalesce: if the previous
-task is still waiting, the new one merges into it. Without Spring, create a `VardeScheduler`.
+task is still waiting, the new one merges into it. A schedule that was paused skips the times it missed and fires at its
+next regular one after it is resumed. Without Spring, create a `VardeScheduler`.
 
 ## Rate limits and circuit breakers (`varde-resilience`)
 

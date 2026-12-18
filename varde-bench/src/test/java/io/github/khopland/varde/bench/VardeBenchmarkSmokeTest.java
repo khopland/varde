@@ -61,6 +61,21 @@ class VardeBenchmarkSmokeTest {
     }
 
     @Test
+    void sustainedRunWithBatchHandlerFinishesEveryTask() throws Exception {
+        VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(
+            new String[] {"--duration=4s", "--rate=250", "--handler=batch", "--batch-size=16", "--handler-ms=5"});
+        SustainedBenchmark.Options opt = SustainedBenchmark.Options.from(cfg, Duration.ofSeconds(4));
+        assertThat(opt.batchHandler()).isTrue();
+
+        SustainedBenchmark.Report r = SustainedBenchmark.run(cfg, opt);
+
+        assertThat(r.pushed()).isGreaterThan(100);
+        assertThat(r.executed()).isEqualTo(r.pushed());
+        assertThat(r.retried()).isPositive();
+        assertThat(r.singularOverlaps()).isZero();
+    }
+
+    @Test
     void parsesSustainedDurationsAndRates() {
         assertThat(VardeBenchmark.parseDuration("90s")).isEqualTo(Duration.ofSeconds(90));
         assertThat(VardeBenchmark.parseDuration("10m")).isEqualTo(Duration.ofMinutes(10));
@@ -119,5 +134,22 @@ class VardeBenchmarkSmokeTest {
         assertThat(opt.handlerTime()).isZero();
         VardeBenchmark.Config io = VardeBenchmark.parseArgs(new String[] {"--scenario=soak-1h", "--handler-ms=2.5"});
         assertThat(SustainedBenchmark.Options.from(io, Duration.ofHours(1)).handlerTime()).isEqualTo(Duration.ofMillis(2).plusNanos(500_000));
+    }
+
+    @Test
+    void handlerFlagPicksTaskOrBatchHandlers() {
+        assertThat(VardeBenchmark.Claiming.from(List.of()).batchHandler()).isFalse();
+        assertThat(VardeBenchmark.Claiming.from(List.of("--handler=task")).batchHandler()).isFalse();
+        // For a batch handler concurrency counts batches: by default as many tasks in flight as a task handler
+        assertThat(VardeBenchmark.Claiming.from(List.of("--handler=batch")))
+            .isEqualTo(new VardeBenchmark.Claiming(16, 4, true));
+        assertThat(VardeBenchmark.Claiming.from(List.of("--handler=batch", "--batch-size=100")))
+            .isEqualTo(new VardeBenchmark.Claiming(100, 1, true));
+        assertThat(VardeBenchmark.Claiming.from(List.of("--handler=batch", "--batch-size=100", "--concurrency=8")))
+            .isEqualTo(new VardeBenchmark.Claiming(100, 8, true));
+        assertThatThrownBy(() -> VardeBenchmark.Claiming.from(List.of("--handler=bulk")))
+            .hasMessageContaining("--handler");
+        VardeBenchmark.Config cost = VardeBenchmark.parseArgs(new String[] {"--scenario=cost", "--handler=batch"});
+        assertThat(CostScenario.Options.of(cost.tasks(), VardeBenchmark.Claiming.from(cost.args())).batchHandler()).isTrue();
     }
 }

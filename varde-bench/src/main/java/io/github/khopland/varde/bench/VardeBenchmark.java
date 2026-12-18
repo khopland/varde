@@ -744,32 +744,51 @@ public final class VardeBenchmark {
     }
 
     /**
-     * How workers claim in load and {@code cost} runs: {@code --batch-size} (16) and {@code --concurrency} (64). A
-     * claim never fetches more than {@code concurrency} tasks, so concurrency defaults to at least the batch size.
+     * How workers claim and handle in load and {@code cost} runs: {@code --batch-size} (16), {@code --concurrency} and
+     * {@code --handler=task|batch} (task). With {@code task} the topics get a {@code TaskHandler}, and concurrency is how
+     * many tasks a node runs at once (64, or the batch size if that is larger, since a claim never fetches more). With
+     * {@code batch} they get a {@code BatchHandler}, as a {@code BatchTopicHandler} would: one call per claimed batch,
+     * and concurrency is how many batches run at once, by default enough for the same tasks in flight as {@code task}
+     * (4 batches of 16, or 1 of 100).
      */
-    record Claiming(int batchSize, int concurrency) {
+    record Claiming(int batchSize, int concurrency, boolean batchHandler) {
 
         static final Claiming DEFAULT = new Claiming(16, 64);
 
         Claiming {
-            if (batchSize < 1 || concurrency < batchSize) {
+            if (batchSize < 1 || concurrency < 1 || (!batchHandler && concurrency < batchSize)) {
                 throw new IllegalArgumentException("--batch-size must be at least 1 and at most --concurrency: "
                     + batchSize + " > " + concurrency);
             }
         }
 
+        Claiming(int batchSize, int concurrency) {
+            this(batchSize, concurrency, false);
+        }
+
         static Claiming from(List<String> args) {
             Integer batch = null;
             Integer concurrency = null;
+            boolean batchHandler = false;
             for (String arg : args) {
                 if (arg.startsWith("--batch-size=")) {
                     batch = Integer.parseInt(value(arg));
                 } else if (arg.startsWith("--concurrency=")) {
                     concurrency = Integer.parseInt(value(arg));
+                } else if (arg.startsWith("--handler=")) {
+                    batchHandler = switch (value(arg)) {
+                        case "task" -> false;
+                        case "batch" -> true;
+                        default -> throw new IllegalArgumentException("--handler must be task or batch: " + value(arg));
+                    };
                 }
             }
             int b = batch == null ? DEFAULT.batchSize() : batch;
-            return new Claiming(b, concurrency == null ? Math.max(DEFAULT.concurrency(), b) : concurrency);
+            if (concurrency != null) {
+                return new Claiming(b, concurrency, batchHandler);
+            }
+            int tasks = Math.max(DEFAULT.concurrency(), b);
+            return new Claiming(b, batchHandler ? Math.ceilDiv(tasks, Math.max(1, b)) : tasks, batchHandler);
         }
     }
 
@@ -792,7 +811,10 @@ public final class VardeBenchmark {
      *   <li>{@code --keep-succeeded-days=<n>} (0): record succeeded tasks in {@code task_outcome} and keep them n days</li>
      *   <li>{@code --batch-size=<n>} (16) and {@code --concurrency=<n>} (64, or the batch size if that is larger): the
      *       most tasks one claim fetches, and the most one node runs at once, in load and {@code cost} runs</li>
-     *   <li>{@code --handler-ms=<n>} (0): load-run handlers sleep this long, standing in for I/O</li>
+     *   <li>{@code --handler=task|batch} (task): run the topics with a {@code TaskHandler} or a {@code BatchHandler}
+     *       (one call per claimed batch; {@code --concurrency} then counts batches), in load and {@code cost} runs</li>
+     *   <li>{@code --handler-ms=<n>} (0): load-run handlers sleep this long, standing in for I/O; a batch handler sleeps
+     *       once per batch</li>
      *   <li>{@code --ramp-step=<n>}, {@code --ramp-every=<duration>} (5m) and {@code --ramp-max-p99=<ms>} (1000): step
      *       the rate up from {@code --rate} until it stops being healthy, and report the knee</li>
      *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>
@@ -802,7 +824,7 @@ public final class VardeBenchmark {
      */
     private static final java.util.regex.Pattern LOAD_MIX_FLAGS =
         java.util.regex.Pattern.compile(
-            "--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency|handler-ms)=");
+            "--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency|handler|handler-ms)=");
 
     static Config parseArgs(String[] rawArgs) {
         List<String> args = Scenarios.expand(Arrays.asList(rawArgs));

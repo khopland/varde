@@ -34,6 +34,11 @@ load and `cost` runs. A claim never fetches more than the concurrency, so `--bat
 Large batches suit a big backlog where latency matters less, for example `--scenario=backlog-10m --batch-size=100`.
 The handler does no work by default, so concurrency only matters once it waits: `--handler-ms=<n>` makes each call sleep
 that long first, as a handler calling another service would, for example `--batch-size=100 --concurrency=800 --handler-ms=50`.
+`--handler=batch` runs the topics with a `BatchHandler` instead, as a `BatchTopicHandler` would: one call per claimed
+batch, which sleeps `--handler-ms` once for the whole batch, like one bulk request. It applies to load and `cost` runs.
+For a batch handler `--concurrency` counts batches, not tasks, as it does in Varde, and defaults to as many tasks in flight
+as a task handler would have (4 batches of 16, or 1 of 100). `--handler=batch --batch-size=100 --concurrency=8
+--handler-ms=50` runs up to 800 tasks at once in 8 bulk calls.
 
 ## Against your own server
 

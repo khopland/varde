@@ -236,13 +236,15 @@ final class Housekeeper {
                     }
                     // Promoted or requeued tasks may belong to topics processed on other nodes
                     engine.announceTopics(res.topicIds());
+                    if (res.promoted() < 500 && res.expiredTtl() < 500 && res.reclaimed() < 500) {
+                        maybeAutoRevive(res.serverNow());
+                    }
                 } finally {
                     engine.housekeepExecLock.unlock();
                 }
                 if (res.promoted() >= 500 || res.expiredTtl() >= 500 || res.reclaimed() >= 500) {
                     continue;
                 }
-                maybeAutoRevive(res.serverNow());
                 if (res.nextWakeAt() != null) {
                     long delta = Duration.between(res.serverNow(), res.nextWakeAt()).toMillis();
                     sleepMs = Math.clamp(delta, 50L, 30_000L);
@@ -377,15 +379,20 @@ final class Housekeeper {
      * {@link DeadLetterAutoRevive} policy configured. Returns the number of dead letters revived.
      */
     public int autoReviveDeadLettersOnce() {
-        int total = 0;
-        PostgresProtocol.TopicEffect effect;
-        do {
-            effect = engine.tx.inTransaction(engine.dataSource,
-                conn -> engine.protocol.autoReviveDeadLetters(conn, VardeEngine.PURGE_BATCH));
-            total += effect.affected();
-            engine.announceTopics(effect.topicIds());
-        } while (effect.affected() >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
-        return total;
+        engine.housekeepExecLock.lock();
+        try {
+            int total = 0;
+            PostgresProtocol.TopicEffect effect;
+            do {
+                effect = engine.tx.inTransaction(engine.dataSource,
+                    conn -> engine.protocol.autoReviveDeadLetters(conn, VardeEngine.PURGE_BATCH));
+                total += effect.affected();
+                engine.announceTopics(effect.topicIds());
+            } while (effect.affected() >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
+            return total;
+        } finally {
+            engine.housekeepExecLock.unlock();
+        }
     }
 
     private void maybeAutoRevive(Instant serverNow) {

@@ -249,7 +249,8 @@ final class FeedImprovementsTest {
                 .configure(feeds)
                 .build()) {
             varde.start();
-            waitUntil(() -> feeds.status("auto-stop").stream().anyMatch(PartitionStatus::partitionPaused));
+            waitUntil(() -> feeds.status("auto-stop").stream().anyMatch(PartitionStatus::partitionPaused)
+                && outcomes.contains(FeedObserver.PollOutcome.STOPPED));
             PartitionStatus st = feeds.status("auto-stop").getFirst();
             assertThat(st.partitionPaused()).isTrue();
             assertThat(st.pausedBy()).isEqualTo("varde-auto-stop");

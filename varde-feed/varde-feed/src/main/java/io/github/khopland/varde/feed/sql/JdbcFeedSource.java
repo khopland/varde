@@ -21,7 +21,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Polls a SQL table by a {@code bigint} cursor column that grows in <em>commit</em> order.
- * Implements {@link Bounded}, {@link SeeksToLatest}, and {@link Lag}.
+ * Implements {@link ReverseCursorSource}, {@link Bounded}, and {@link Lag}.
  *
  * <p><strong>The cursor column must never commit out of order.</strong> Each read takes the rows
  * after the cursor ({@code WHERE col > ?}) and moves the cursor past the last one, so a row that

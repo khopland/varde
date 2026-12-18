@@ -140,6 +140,7 @@ final class SustainedBenchmark {
             double deadLetter = 0;
             boolean listen = true;
             int keepSucceededDays = 0;
+            VardeBenchmark.Claiming claiming = VardeBenchmark.Claiming.from(cfg.args());
             for (String arg : cfg.args()) {
                 String value = arg.substring(arg.indexOf('=') + 1).trim();
                 if (arg.startsWith("--singular-share=")) {
@@ -155,7 +156,8 @@ final class SustainedBenchmark {
                 }
             }
             return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
-                cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5), 64, 16,
+                cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5),
+                claiming.concurrency(), claiming.batchSize(),
                 Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays);
         }
     }

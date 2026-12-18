@@ -54,8 +54,8 @@ final class CostScenario {
             }
         }
 
-        static Options of(int tasks) {
-            return new Options(tasks, 256, 16, 64);
+        static Options of(int tasks, VardeBenchmark.Claiming claiming) {
+            return new Options(tasks, 256, claiming.batchSize(), claiming.concurrency());
         }
     }
 

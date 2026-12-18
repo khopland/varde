@@ -171,9 +171,9 @@ daylight-saving change fires once after the change, and a repeated time fires on
 task is still waiting, the new one merges into it. A schedule that was paused skips the times it missed and fires at its
 next regular one after it is resumed. Without Spring, create a `VardeScheduler`.
 
-## Rate limits and circuit breakers (`varde-resilience`)
+## Rate limits, circuit breakers, and priority pools (`varde-resilience`)
 
-Both work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
+All three work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
 `Varde.Builder.extension(...)`.
 
 ```java
@@ -183,6 +183,12 @@ CircuitBreaker.builder().topics(PaymentsHandler.class)
     .failureThreshold(5)
     .openDuration(Duration.ofSeconds(30))
     .failureWhen(e -> e instanceof IOException)
+    .build();
+
+PrioritizingTaskLimiter.builder(16)
+    .priority(SoknadHandler.class, 10)
+    .priority(HovedkjoringHandler.class, 0)
+    .reserve(10, 4)
     .build();
 ```
 
@@ -197,6 +203,11 @@ A `RateLimit` is per node, so N nodes run up to N times the rate. Options:
 
 A `CircuitBreaker` stops claiming after consecutive failures, then lets one task through to probe. Each node opens its
 own, and `health().extensionDiagnostics()` shows the state.
+
+A `PrioritizingTaskLimiter` shares a node-wide pool of worker permits across topics so batch or backfill topics cannot
+starve interactive ones on the same pod. Higher integer priorities take freed permits first, and `.reserve(minPriority,
+permits)` caps lower-priority topics to `maxPermits - permits` combined so high-priority tasks start immediately even
+when a backfill is running. `health().extensionDiagnostics()` shows current permit usage and waiters.
 
 To write your own, implement `TopicExtension` (claim gates and interceptors) and test it with `ExtensionHarness` from
 `varde-junit`.

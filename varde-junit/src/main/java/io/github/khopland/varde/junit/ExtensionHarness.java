@@ -190,6 +190,21 @@ public final class ExtensionHarness implements AutoCloseable {
         return new Claim(limit, claimed, null);
     }
 
+    /**
+     * Notifies {@code topic}'s claim gates that {@code claimed} previously claimed tasks finished executing,
+     * invoking {@link ClaimGate#onBatchFinished(int)} in reverse gate order just as the engine does.
+     */
+    public void finishBatch(String topic, int claimed) {
+        requireStarted();
+        if (claimed < 1) {
+            throw new IllegalArgumentException("claimed must be >= 1");
+        }
+        List<ClaimGate> chain = gates(topic);
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            chain.get(i).onBatchFinished(claimed);
+        }
+    }
+
     private static void unwind(List<ClaimGate> chain, int[] granted, int acquired, int claimed) {
         for (int i = acquired - 1; i >= 0; i--) {
             chain.get(i).afterClaim(granted[i], Math.min(claimed, granted[i]));

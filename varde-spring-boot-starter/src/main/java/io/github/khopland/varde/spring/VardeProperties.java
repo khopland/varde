@@ -10,6 +10,7 @@ import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 
 import org.jspecify.annotations.Nullable;
@@ -405,6 +406,7 @@ public class VardeProperties {
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
         private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
+        private final HealthOverride health = new HealthOverride();
 
         public @Nullable Ordering getOrdering() {
             return ordering;
@@ -498,11 +500,16 @@ public class VardeProperties {
             return deadLetterAutoRevive;
         }
 
+        public HealthOverride getHealth() {
+            return health;
+        }
+
         TopicOptions applyTo(TopicOptions base) {
             TopicOptions.Builder b = base.toBuilder()
                 .retryPolicy(retry.applyTo(base.retryPolicy()))
                 .retention(retention.applyTo(base.retention()))
-                .deadLetterAutoRevive(deadLetterAutoRevive.applyTo(base.deadLetterAutoRevive()));
+                .deadLetterAutoRevive(deadLetterAutoRevive.applyTo(base.deadLetterAutoRevive()))
+                .healthPolicy(health.applyTo(base.healthPolicy()));
             applyFields(b);
             return b.build();
         }
@@ -516,6 +523,9 @@ public class VardeProperties {
             }
             if (deadLetterAutoRevive.hasAnyOverride()) {
                 b.deadLetterAutoRevive(deadLetterAutoRevive.applyTo(null));
+            }
+            if (health.hasAnyOverride()) {
+                b.healthPolicy(health.applyTo(null));
             }
             applyFields(b);
         }
@@ -720,6 +730,90 @@ public class VardeProperties {
         }
     }
 
+    /**
+     * Per-topic SLA health overrides under {@code varde.defaults.health.*} and
+     * {@code varde.topics.<name>.health.*}. Local to this node and not stored in {@code varde.topic}.
+     */
+    public static final class HealthOverride {
+        private @Nullable Boolean enabled;
+        private @Nullable Double maxFailureRate;
+        private @Nullable Duration maxIdleTime;
+        private @Nullable Duration failureWindow;
+        private @Nullable Long minSamples;
+
+        public @Nullable Boolean getEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(@Nullable Boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public @Nullable Double getMaxFailureRate() {
+            return maxFailureRate;
+        }
+
+        public void setMaxFailureRate(@Nullable Double maxFailureRate) {
+            this.maxFailureRate = maxFailureRate;
+        }
+
+        public @Nullable Duration getMaxIdleTime() {
+            return maxIdleTime;
+        }
+
+        public void setMaxIdleTime(@Nullable Duration maxIdleTime) {
+            this.maxIdleTime = maxIdleTime;
+        }
+
+        public @Nullable Duration getFailureWindow() {
+            return failureWindow;
+        }
+
+        public void setFailureWindow(@Nullable Duration failureWindow) {
+            this.failureWindow = failureWindow;
+        }
+
+        public @Nullable Long getMinSamples() {
+            return minSamples;
+        }
+
+        public void setMinSamples(@Nullable Long minSamples) {
+            this.minSamples = minSamples;
+        }
+
+        boolean hasAnyOverride() {
+            return enabled != null || maxFailureRate != null || maxIdleTime != null
+                || failureWindow != null || minSamples != null;
+        }
+
+        @Nullable TopicHealthPolicy applyTo(@Nullable TopicHealthPolicy base) {
+            if (!hasAnyOverride()) {
+                return base;
+            }
+            if (Boolean.FALSE.equals(enabled)) {
+                return null;
+            }
+            Double effectiveFailureRate = maxFailureRate != null
+                ? maxFailureRate
+                : (base != null ? base.maxFailureRate() : null);
+            Duration effectiveIdleTime = maxIdleTime != null
+                ? maxIdleTime
+                : (base != null ? base.maxIdleTime() : null);
+            Duration effectiveWindow = failureWindow != null
+                ? failureWindow
+                : (base != null ? base.failureWindow() : TopicHealthPolicy.DEFAULT_FAILURE_WINDOW);
+            long effectiveMinSamples = minSamples != null
+                ? minSamples
+                : (base != null ? base.minSamples() : TopicHealthPolicy.DEFAULT_MIN_SAMPLES);
+            return new TopicHealthPolicy(
+                effectiveFailureRate,
+                effectiveIdleTime,
+                effectiveWindow,
+                effectiveMinSamples
+            );
+        }
+    }
+
     /** Per-topic retry overrides under {@code varde.topics.<name>.retry.*}; preserves Java exception classifiers. */
     public static final class RetryOverride {
         private @Nullable Duration initialDelay;
@@ -820,6 +914,10 @@ public class VardeProperties {
     public static final class Metrics {
         private boolean queueGaugesEnabled = true;
         private Duration queueRefreshInterval = Duration.ofSeconds(10);
+        private Duration queueQueryTimeout = Duration.ofSeconds(5);
+        private double queueBackoffFactor = 4.0;
+        /** Upper bound for adaptive/failure backoff on queue gauge refreshes (defaults to 5m, or queue-refresh-interval if larger). */
+        private @Nullable Duration queueMaxRefreshInterval;
 
         public boolean isQueueGaugesEnabled() {
             return queueGaugesEnabled;
@@ -838,6 +936,40 @@ public class VardeProperties {
                 throw new IllegalArgumentException("varde.metrics.queue-refresh-interval must be > 0");
             }
             this.queueRefreshInterval = queueRefreshInterval;
+        }
+
+        public Duration getQueueQueryTimeout() {
+            return queueQueryTimeout;
+        }
+
+        public void setQueueQueryTimeout(Duration queueQueryTimeout) {
+            if (queueQueryTimeout.isNegative()) {
+                throw new IllegalArgumentException("varde.metrics.queue-query-timeout must be >= 0");
+            }
+            this.queueQueryTimeout = queueQueryTimeout;
+        }
+
+        public double getQueueBackoffFactor() {
+            return queueBackoffFactor;
+        }
+
+        public void setQueueBackoffFactor(double queueBackoffFactor) {
+            if (!Double.isFinite(queueBackoffFactor) || queueBackoffFactor < 1.0) {
+                throw new IllegalArgumentException("varde.metrics.queue-backoff-factor must be >= 1.0");
+            }
+            this.queueBackoffFactor = queueBackoffFactor;
+        }
+
+        public @Nullable Duration getQueueMaxRefreshInterval() {
+            return queueMaxRefreshInterval;
+        }
+
+        public void setQueueMaxRefreshInterval(@Nullable Duration queueMaxRefreshInterval) {
+            if (queueMaxRefreshInterval != null
+                && (queueMaxRefreshInterval.isZero() || queueMaxRefreshInterval.isNegative())) {
+                throw new IllegalArgumentException("varde.metrics.queue-max-refresh-interval must be > 0");
+            }
+            this.queueMaxRefreshInterval = queueMaxRefreshInterval;
         }
     }
 

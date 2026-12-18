@@ -53,6 +53,9 @@ final class DecisionCommitter<T> {
         long commitStart = runs.isEmpty() ? 0L : System.nanoTime();
         try {
             CommitResult result = commitDecisions(rows, handles, decisions, claimLimit, activeContexts);
+            if (worker.healthWindow != null) {
+                recordHealthOutcomes(rows, decisions, result);
+            }
             if (!runs.isEmpty()) {
                 emitOutcomes(rows, handles, decisions, runs, durationNanos, EngineSupport.sinceNanos(commitStart), result);
             }
@@ -84,6 +87,9 @@ final class DecisionCommitter<T> {
                 long singleStart = runs.isEmpty() ? 0L : System.nanoTime();
                 try {
                     CommitResult single = commitDecisions(singleRow, singleHandle, singleDecision, 0, activeContexts);
+                    if (worker.healthWindow != null) {
+                        recordHealthOutcomes(singleRow, singleDecision, single);
+                    }
                     if (!runs.isEmpty()) {
                         emitOutcomes(singleRow, singleHandle, singleDecision, runs, singleDur, EngineSupport.sinceNanos(singleStart), single);
                     }
@@ -625,6 +631,46 @@ final class DecisionCommitter<T> {
             due = Housekeeper.NextDue.earliest(due, Housekeeper.NextDue.after(PushPath.durationToMicros(l.delay())));
         }
         return due;
+    }
+
+    private void recordHealthOutcomes(
+        List<PostgresProtocol.ClaimedRow> rows,
+        Decision[] decisions,
+        CommitResult result
+    ) {
+        TopicHealthWindow window = worker.healthWindow;
+        if (window == null || result.rolledBack()) {
+            return;
+        }
+        Outcomes outcomes = result.outcomes();
+        long succeeded = 0L;
+        long failed = 0L;
+        for (int i = 0; i < rows.size(); i++) {
+            long taskId = rows.get(i).taskId();
+            if (outcomes.fenced.contains(taskId) || outcomes.cancelHonored.contains(taskId)) {
+                continue;
+            }
+            Decision d = decisions[i] != null ? decisions[i] : EngineSupport.MISSING_DECISION;
+            switch (d) {
+                case Decision.Success _ -> succeeded++;
+                case Decision.Retry r -> {
+                    PostgresProtocol.FailOutcome fo = outcomes.failed.get(taskId);
+                    if (fo != null && !fo.cancelled() && (r.counted() || fo.dead())) {
+                        failed++;
+                    }
+                }
+                case Decision.DeadLetter _ -> {
+                    PostgresProtocol.FailOutcome fo = outcomes.failed.get(taskId);
+                    if (fo != null && !fo.cancelled()) {
+                        failed++;
+                    }
+                }
+                default -> {}
+            }
+        }
+        if (succeeded > 0 || failed > 0) {
+            window.record(engine.engineNow(), succeeded, failed);
+        }
     }
 
     private static @Nullable String outcomeStep(@Nullable ActiveTaskHandle<?> handle) {

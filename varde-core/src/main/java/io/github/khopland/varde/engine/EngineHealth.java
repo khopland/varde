@@ -1,17 +1,28 @@
 package io.github.khopland.varde.engine;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import io.github.khopland.varde.TopicHealthPolicy;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
 
-/** Builds the engine's health report: fencing, worker liveness, config drift, and extension diagnostics. */
+/** Builds the engine's health report: fencing, worker liveness, config drift, per-topic SLAs, and extension diagnostics. */
 final class EngineHealth {
+
+    private static final Duration SLA_QUERY_TIMEOUT = Duration.ofSeconds(2);
 
     private final VardeEngine engine;
 
@@ -66,7 +77,7 @@ final class EngineHealth {
         long id = engine.nodeId.get();
         Map<String, Map<String, String>> extDiag = collectExtensionDiagnostics();
         if (!running || isFencedNow || !hbOk) {
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag, List.of());
         }
         // M11: Bounded tryAcquire so health probes never block indefinitely under worker saturation
         boolean acquired = false;
@@ -74,27 +85,150 @@ final class EngineHealth {
             acquired = engine.dbInFlight.tryAcquire(2, TimeUnit.SECONDS);
             if (!acquired) {
                 return new VardeHealth(VardeHealth.Status.DEGRADED, id, true, false, hbOk, hbAt,
-                    List.of("dbInFlight saturated"), extDiag);
+                    List.of("dbInFlight saturated"), extDiag, List.of());
             }
-            // One read-only statement: no BEGIN/COMMIT round trips
+            List<InternalTopic<?>> regs = List.copyOf(engine.registrations.values());
+            List<SlaTarget> slaTopics = selectSlaTopics(regs);
+            // One read-only statement when no topic configures a health policy: no BEGIN/COMMIT round trips
             return engine.tx.inAutoCommitDirect(engine.dataSource, conn -> {
-                List<String> drifts = engine.protocol.findTopicConfigDrifts(conn, List.copyOf(engine.registrations.values()));
-                VardeHealth.Status status = drifts.isEmpty()
+                List<String> drifts = engine.protocol.findTopicConfigDrifts(conn, regs);
+                List<VardeHealth.TopicIssue> topicIssues = slaTopics.isEmpty()
+                    ? List.of()
+                    : evaluateTopicHealth(conn, slaTopics);
+                VardeHealth.Status status = drifts.isEmpty() && topicIssues.isEmpty()
                     ? VardeHealth.Status.UP
                     : VardeHealth.Status.DEGRADED;
-                return new VardeHealth(status, id, true, false, true, hbAt, drifts, extDiag);
+                return new VardeHealth(status, id, true, false, true, hbAt, drifts, extDiag, topicIssues);
             });
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag, List.of());
         } catch (RuntimeException e) {
             VardeEngine.log.debug("Varde health probe failed for node {}: {}", id, e.getMessage(), e);
-            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag);
+            return new VardeHealth(VardeHealth.Status.DOWN, id, running, isFencedNow, hbOk, hbAt, List.of(), extDiag, List.of());
         } finally {
             if (acquired) {
                 engine.dbInFlight.release();
             }
         }
+    }
+
+    private record SlaTarget(String topic, TopicHealthPolicy policy) {}
+
+    private static List<SlaTarget> selectSlaTopics(List<InternalTopic<?>> regs) {
+        List<SlaTarget> result = null;
+        for (InternalTopic<?> reg : regs) {
+            var options = reg.options();
+            if (options != null && options.healthPolicy() != null) {
+                if (result == null) {
+                    result = new ArrayList<>();
+                }
+                result.add(new SlaTarget(reg.name(), options.healthPolicy()));
+            }
+        }
+        if (result == null) {
+            return List.of();
+        }
+        result.sort(Comparator.comparing(SlaTarget::topic));
+        return result;
+    }
+
+    private List<VardeHealth.TopicIssue> evaluateTopicHealth(Connection conn, List<SlaTarget> slaTopics)
+        throws SQLException {
+        Connection timedConn = QueryTimeouts.wrap(conn, SLA_QUERY_TIMEOUT);
+        List<VardeAdmin.TopicQueueSnapshot> snapshotList = engine.protocol.queueSnapshots(timedConn);
+        Map<String, VardeAdmin.TopicQueueSnapshot> snapshots = new HashMap<>(snapshotList.size() * 2);
+        Instant dbNow = null;
+        for (VardeAdmin.TopicQueueSnapshot s : snapshotList) {
+            snapshots.put(s.topic(), s);
+            if (dbNow == null) {
+                dbNow = s.takenAt();
+            }
+        }
+        Instant now = dbNow != null ? dbNow : engine.engineNow();
+        Instant localNow = engine.engineNow();
+
+        Map<Duration, Map<String, VardeAdmin.OutcomeCounts>> outcomesByWindow = new HashMap<>();
+        for (SlaTarget target : slaTopics) {
+            TopicHealthPolicy policy = target.policy();
+            if (policy.maxFailureRate() != null && !outcomesByWindow.containsKey(policy.failureWindow())) {
+                List<VardeAdmin.OutcomeCounts> rows = engine.protocol.outcomeCounts(
+                    timedConn, null, now.minus(policy.failureWindow()), now);
+                Map<String, VardeAdmin.OutcomeCounts> byTopic = new HashMap<>(rows.size() * 2);
+                for (VardeAdmin.OutcomeCounts c : rows) {
+                    byTopic.put(c.topic(), c);
+                }
+                outcomesByWindow.put(policy.failureWindow(), byTopic);
+            }
+        }
+
+        List<VardeHealth.TopicIssue> issues = new ArrayList<>();
+        for (SlaTarget target : slaTopics) {
+            String topic = target.topic();
+            TopicHealthPolicy policy = target.policy();
+            VardeAdmin.TopicQueueSnapshot snap = snapshots.get(topic);
+            Duration maxIdle = policy.maxIdleTime();
+            if (maxIdle != null && snap != null && snap.ready() > 0 && snap.oldestReadyAt() != null) {
+                Duration idle = Duration.between(snap.oldestReadyAt(), snap.takenAt());
+                if (idle.compareTo(maxIdle) > 0) {
+                    issues.add(new VardeHealth.TopicIssue(
+                        topic,
+                        VardeHealth.IssueKind.IDLE_TIME,
+                        String.format(Locale.ROOT, "oldest ready task waiting %s (max %s, %d ready)",
+                            formatDuration(idle), formatDuration(maxIdle), snap.ready())
+                    ));
+                }
+            }
+            Double maxFailureRate = policy.maxFailureRate();
+            if (maxFailureRate != null) {
+                Map<String, VardeAdmin.OutcomeCounts> windowCounts = outcomesByWindow.get(policy.failureWindow());
+                VardeAdmin.OutcomeCounts dbOutcomes = windowCounts != null ? windowCounts.get(topic) : null;
+                long dbSucceeded = dbOutcomes != null ? dbOutcomes.count(VardeAdmin.Outcome.SUCCEEDED) : 0L;
+                long dbFailing = snap != null ? snap.failing() : 0L;
+                TopicHealthWindow.Counts local = localHealthCounts(topic, localNow);
+                long succeeded = Math.max(dbSucceeded, local.succeeded());
+                long failed = Math.max(dbFailing, local.failed());
+                long total = succeeded + failed;
+                if (total >= policy.minSamples()) {
+                    double rate = (double) failed / (double) total;
+                    if (rate > maxFailureRate) {
+                        issues.add(new VardeHealth.TopicIssue(
+                            topic,
+                            VardeHealth.IssueKind.FAILURE_RATE,
+                            String.format(Locale.ROOT, "failure rate %.1f%% (%d/%d) exceeds max %.1f%%",
+                                rate * 100.0, failed, total, maxFailureRate * 100.0)
+                        ));
+                    }
+                }
+            }
+        }
+        return issues;
+    }
+
+    private TopicHealthWindow.Counts localHealthCounts(String topic, Instant now) {
+        Integer topicId = engine.topicIds.get(topic);
+        if (topicId == null) {
+            return TopicHealthWindow.Counts.ZERO;
+        }
+        TopicWorker<?> worker = engine.workersByTopicId.get(topicId);
+        if (worker == null || worker.healthWindow == null) {
+            return TopicHealthWindow.Counts.ZERO;
+        }
+        return worker.healthWindow.snapshot(now);
+    }
+
+    private static String formatDuration(Duration d) {
+        long seconds = d.toSeconds();
+        if (seconds < 60) {
+            return seconds + "s";
+        }
+        if (seconds % 3600 == 0) {
+            return (seconds / 3600) + "h";
+        }
+        if (seconds % 60 == 0) {
+            return (seconds / 60) + "m";
+        }
+        return (seconds / 60) + "m" + (seconds % 60) + "s";
     }
 
     Map<String, Map<String, String>> collectExtensionDiagnostics() {

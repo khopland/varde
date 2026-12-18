@@ -40,11 +40,10 @@ import org.jspecify.annotations.Nullable;
  *       {@link Context#probe}.</li>
  *   <li>An exception in a per-task step ({@link Builder#withEach}, {@link Builder#withEachConcurrent},
  *       {@link Builder#sendAtEnd}) retries that task only. An exception in a batch step
- *       ({@link Builder#with}, {@link Builder#prefetch}) retries every active task. Inside
+ *       ({@link Builder#with}, {@link Builder#prefetch}) retries every task still active. Inside
  *       {@link Builder#parallel}, each branch follows the same rules independently and results are
- *       merged with {@link Decision#merge} at the join.</li>
- *       ({@link Builder#with}, {@link Builder#prefetch}) retries every task still active. The topic's
- *       {@link RetryPolicy} classifies both, as for any other handler.</li>
+ *       merged with {@link Decision#merge} at the join. The topic's {@link RetryPolicy} classifies
+ *       failures, as for any other handler.</li>
  *   <li>A task whose cancellation was requested leaves before its next step.</li>
  *   <li>When the batch deadline or shutdown interrupts the thread, tasks already decided keep their
  *       decision and the rest retry.</li>

@@ -80,7 +80,7 @@ public class OrdersHandler implements PipelineHandler<Order> {
 | `stepConcurrency(maxConcurrency)` | Sets the default per-batch cap for `withEachConcurrent` and `doEachConcurrent` steps in this pipeline (default `16`) |
 | `with([name,] (tasks, ctx) -> decisions)` | Runs once for all active tasks. Tasks absent from the map or mapped to `Decision.success()` continue |
 | `prefetch([name,] (tasks, ctx) -> ...)` | Runs once for all active tasks without changing decisions, typically to register batch data on `ctx` |
-| `deduplicate([name])` / `deduplicateBy([name,] (task, ctx) -> key)` | Keeps the first active task in claim order for each non-null key and marks later duplicates in the batch filtered |
+| `deduplicate([name])` / `deduplicateBy([name,] (task, ctx) -> key)` | Keeps the latest active task (highest `task.id()`) for each non-null key and marks older duplicates in the batch filtered |
 | `skipIf([name, [reason,]] (task, ctx) -> skip)` | Marks active tasks where the predicate returns `true` as `Decision.filtered(reason)`; tasks returning `false` continue |
 | `parallel([name,] first, second)` / `parallel([name,] list)` | Runs two or more per-task steps concurrently on virtual threads and merges their decisions with `Decision.merge` |
 | `onCommit([name,] (conn, task, ctx) -> ...)` | Registers a `Task.onCommit` hook for each active task, executed on Varde's completion transaction when the task succeeds |

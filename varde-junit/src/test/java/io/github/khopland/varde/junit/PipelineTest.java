@@ -570,7 +570,7 @@ class PipelineTest {
     }
 
     @Test
-    void deduplicateAndDeduplicateByKeepFirstAndIgnoreNullKeys() {
+    void deduplicateAndDeduplicateByKeepLatestAndIgnoreNullKeys() {
         List<TestTask<Order>> byId = List.of(
             TestTask.of("dup", new Order("a", 1)).withId(1),
             TestTask.of("uniq", new Order("b", 2)).withId(2),
@@ -579,11 +579,22 @@ class PipelineTest {
         Pipeline<Order> dedupId = Pipeline.<Order>builder().deduplicate().build();
         assertThat(dedupId.stepNames()).containsExactly("deduplicate");
         assertThat(dedupId.handle(new ArrayList<>(byId))).containsExactly(
-            Map.entry(1L, Decision.success()),
+            Map.entry(1L, Decision.filtered("duplicate in batch")),
             Map.entry(2L, Decision.success()),
-            Map.entry(3L, Decision.filtered("duplicate in batch")));
+            Map.entry(3L, Decision.success()));
+        assertThat(byId.getFirst().outcomeStep()).isEqualTo("deduplicate");
 
-        // Derived key: null keys remain distinct; duplicate non-null keys filter later tasks; per-task failure stays isolated
+        // Out-of-ID-order batch (e.g. priority claim): highest task.id() still wins
+        List<TestTask<Order>> outOfOrder = List.of(
+            TestTask.of("dup", new Order("newest", 30)).withId(30),
+            TestTask.of("dup", new Order("oldest", 10)).withId(10),
+            TestTask.of("dup", new Order("middle", 20)).withId(20));
+        assertThat(dedupId.handle(new ArrayList<>(outOfOrder))).containsExactly(
+            Map.entry(30L, Decision.success()),
+            Map.entry(10L, Decision.filtered("duplicate in batch")),
+            Map.entry(20L, Decision.filtered("duplicate in batch")));
+
+        // Derived key: null keys remain distinct; duplicate non-null keys filter older tasks; per-task failure stays isolated
         Pipeline<Order> dedupCustomer = Pipeline.<Order>builder()
             .deduplicateBy("by-customer", (task, _) -> {
                 if ("boom".equals(task.payload().customer())) {
@@ -601,9 +612,10 @@ class PipelineTest {
         Map<Long, Decision> res = dedupCustomer.handle(new ArrayList<>(byCustomer));
         assertThat(res.get(1L)).isEqualTo(Decision.success());
         assertThat(res.get(2L)).isEqualTo(Decision.success());
-        assertThat(res.get(3L)).isEqualTo(Decision.success());
+        assertThat(res.get(3L)).isEqualTo(Decision.filtered("duplicate in batch"));
+        assertThat(byCustomer.get(2).outcomeStep()).isEqualTo("by-customer");
         assertThat(retryCause(res.get(4L))).hasMessage("bad key");
-        assertThat(res.get(5L)).isEqualTo(Decision.filtered("duplicate in batch"));
+        assertThat(res.get(5L)).isEqualTo(Decision.success());
     }
 
     @Test

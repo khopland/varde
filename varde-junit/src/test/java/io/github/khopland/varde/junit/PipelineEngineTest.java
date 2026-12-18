@@ -344,8 +344,8 @@ class PipelineEngineTest {
     @Test
     void pipelineBuiltInStepsAndForTopicHandlersWorkEndToEnd() {
         ext.varde().pushAll(List.of(
+            TaskDraft.of(SyncTopic.class, "k-1", "one-stale"),
             TaskDraft.of(SyncTopic.class, "k-1", "one"),
-            TaskDraft.of(SyncTopic.class, "k-1", "one-dup"),
             TaskDraft.of(SyncTopic.class, "k-2", " "),
             TaskDraft.of(SyncTopic.class, "k-3", "three")));
 

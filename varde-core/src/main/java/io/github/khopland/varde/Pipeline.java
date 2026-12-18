@@ -1016,8 +1016,9 @@ public final class Pipeline<T> implements BatchHandler<T> {
         }
 
         /**
-         * Deduplicates active tasks in the batch by {@link Task#identifier()}, keeping the first
-         * active task in claim order and marking later duplicates {@link Decision#filtered(String)}.
+         * Deduplicates active tasks in the batch by {@link Task#identifier()}, keeping the latest
+         * active task (highest {@link Task#id()}) and marking older duplicates
+         * {@link Decision#filtered(String)}.
          */
         public Builder<T> deduplicate() {
             return deduplicate("deduplicate");
@@ -1029,8 +1030,9 @@ public final class Pipeline<T> implements BatchHandler<T> {
         }
 
         /**
-         * Deduplicates active tasks in the batch by a derived key, keeping the first active task in
-         * claim order for each non-null key and marking later duplicates {@link Decision#filtered(String)}.
+         * Deduplicates active tasks in the batch by a derived key, keeping the latest active task
+         * (highest {@link Task#id()}) for each non-null key and marking older duplicates
+         * {@link Decision#filtered(String)}.
          */
         public Builder<T> deduplicateBy(KeyExtractor<T> key) {
             return deduplicateBy(defaultStepName(), key);
@@ -1041,10 +1043,19 @@ public final class Pipeline<T> implements BatchHandler<T> {
             String stepName = requireStepName(name);
             Objects.requireNonNull(key, "key");
             return add(stepName, run -> {
-                Set<Object> seen = new HashSet<>();
+                Map<Object, Integer> latestByKey = new HashMap<>();
                 run.each(stepName, (slot, task) -> {
                     Object k = key.key(task, run.context());
-                    if (k != null && !seen.add(k)) {
+                    if (k == null) {
+                        return;
+                    }
+                    Integer prevSlot = latestByKey.get(k);
+                    if (prevSlot == null) {
+                        latestByKey.put(k, slot);
+                    } else if (task.id() >= run.task(prevSlot).id()) {
+                        run.applyDecision(prevSlot, stepName, Decision.filtered("duplicate in batch"));
+                        latestByKey.put(k, slot);
+                    } else {
                         run.applyDecision(slot, stepName, Decision.filtered("duplicate in batch"));
                     }
                 });

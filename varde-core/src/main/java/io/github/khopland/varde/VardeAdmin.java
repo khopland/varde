@@ -97,10 +97,27 @@ public interface VardeAdmin {
     int discardDeadLetters(long... taskIds);
 
     /**
+     * Discards dead letters with optional operator audit metadata ({@code reason} and {@code discardedBy}),
+     * recorded on the resulting {@link CompletedTask} and {@link TaskSummary} while preserving {@code lastError}.
+     */
+    default int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds) {
+        return discardDeadLetters(taskIds);
+    }
+
+    /**
      * Discards dead letters belonging to {@code topic}; task ids belonging to other topics are ignored.
      */
     default int discardDeadLetters(String topic, long... taskIds) {
         throw new UnsupportedOperationException("Topic-scoped discardDeadLetters is not supported by this VardeAdmin implementation");
+    }
+
+    /**
+     * Discards dead letters belonging to {@code topic} with optional operator audit metadata.
+     */
+    default int discardDeadLetters(
+        String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
+    ) {
+        return discardDeadLetters(topic, taskIds);
     }
 
     /**
@@ -109,6 +126,14 @@ public interface VardeAdmin {
      * {@link #reviveDeadLetters(Selector)}.
      */
     int discardDeadLetters(Selector selector);
+
+    /**
+     * Discards up to {@link Selector#limit()} dead letters matching {@code selector} with optional operator
+     * audit metadata.
+     */
+    default int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy) {
+        return discardDeadLetters(selector);
+    }
 
     /** Promotes scheduled or retrying tasks immediately to ready state and wakes workers on every node. */
     int runNow(long... taskIds);
@@ -522,6 +547,22 @@ public interface VardeAdmin {
         return List.of();
     }
 
+    /** Returns the persisted live rate-limit override for {@code topic}, or empty if none is set. */
+    default Optional<RateLimitOverride> rateLimit(Class<? extends TopicSpec<?>> topic) {
+        return rateLimit(SpecResolver.topicName(topic));
+    }
+
+    /** Returns the persisted live rate-limit override for {@code topic}, or empty if none is set. */
+    default Optional<RateLimitOverride> rateLimit(String topic) {
+        Objects.requireNonNull(topic, "topic");
+        for (RateLimitOverride override : rateLimits()) {
+            if (override.topic().equals(topic)) {
+                return Optional.of(override);
+            }
+        }
+        return Optional.empty();
+    }
+
     /**
      * Dry-run count of all tasks matching {@code selector} in {@code scope}, ignoring {@link Selector#limit()}.
      * Validates that {@code selector} only uses filters applicable to {@code scope}.
@@ -931,8 +972,28 @@ public interface VardeAdmin {
         Instant createdAt,
         @Nullable Instant completedAt,
         @Nullable String lastError,
-        Map<String, String> headers
+        Map<String, String> headers,
+        @Nullable String discardReason,
+        @Nullable String discardedBy
     ) {
+        public TaskSummary(
+            long taskId,
+            String topic,
+            String identifier,
+            String state,
+            int claims,
+            int failures,
+            @Nullable Long parentId,
+            @Nullable Long rootId,
+            Instant createdAt,
+            @Nullable Instant completedAt,
+            @Nullable String lastError,
+            Map<String, String> headers
+        ) {
+            this(taskId, topic, identifier, state, claims, failures, parentId, rootId, createdAt, completedAt,
+                lastError, headers, null, null);
+        }
+
         public TaskSummary(
             long taskId,
             String topic,
@@ -947,7 +1008,7 @@ public interface VardeAdmin {
             @Nullable String lastError
         ) {
             this(taskId, topic, identifier, state, claims, failures, parentId, rootId, createdAt, completedAt,
-                lastError, Map.of());
+                lastError, Map.of(), null, null);
         }
 
         public TaskSummary {
@@ -970,8 +1031,21 @@ public interface VardeAdmin {
         @Nullable Instant pausedAt,
         boolean processingLocally,
         @Nullable String pausedReason,
-        @Nullable String pausedBy
+        @Nullable String pausedBy,
+        @Nullable DeadLetterAutoRevive deadLetterAutoRevive
     ) {
+        public TopicInfo(
+            String name,
+            Ordering ordering,
+            Retention retention,
+            @Nullable Instant pausedAt,
+            boolean processingLocally,
+            @Nullable String pausedReason,
+            @Nullable String pausedBy
+        ) {
+            this(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy, null);
+        }
+
         public TopicInfo(
             String name,
             Ordering ordering,
@@ -979,7 +1053,7 @@ public interface VardeAdmin {
             @Nullable Instant pausedAt,
             boolean processingLocally
         ) {
-            this(name, ordering, retention, pausedAt, processingLocally, null, null);
+            this(name, ordering, retention, pausedAt, processingLocally, null, null, null);
         }
 
         public boolean paused() {
@@ -1098,8 +1172,24 @@ public interface VardeAdmin {
         int failures,
         Instant createdAt,
         Instant completedAt,
-        @Nullable String lastError
+        @Nullable String lastError,
+        @Nullable String discardReason,
+        @Nullable String discardedBy
     ) {
+        public CompletedTask(
+            long taskId,
+            String topic,
+            String identifier,
+            Outcome outcome,
+            int claims,
+            int failures,
+            Instant createdAt,
+            Instant completedAt,
+            @Nullable String lastError
+        ) {
+            this(taskId, topic, identifier, outcome, claims, failures, createdAt, completedAt, lastError, null, null);
+        }
+
         /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter reason. */
         public @Nullable String detail() {
             return lastError;

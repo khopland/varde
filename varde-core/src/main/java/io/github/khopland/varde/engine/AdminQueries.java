@@ -224,7 +224,8 @@ final class AdminQueries {
                     pausedTs != null ? pausedTs.toInstant() : null,
                     processingLocally.contains(name),
                     rs.getString(10),
-                    rs.getString(11)
+                    rs.getString(11),
+                    TopicStore.readAutoRevive(rs, 12)
                 ));
             }
         }
@@ -460,7 +461,9 @@ final class AdminQueries {
             rs.getInt(5),
             rs.getTimestamp(6).toInstant(),
             rs.getTimestamp(7).toInstant(),
-            rs.getString(8)
+            rs.getString(8),
+            rs.getString(9),
+            rs.getString(10)
         );
     }
 
@@ -492,7 +495,8 @@ final class AdminQueries {
             """ + inner + """
             )
             SELECT v.id, v.topic, v.identifier, v.state, v.claims, v.failures,
-                   v.parent_id, v.root_id, v.created_at, v.completed_at, v.last_error, v.headers
+                   v.parent_id, v.root_id, v.created_at, v.completed_at, v.last_error, v.headers,
+                   v.discard_reason, v.discarded_by
             FROM target t
             JOIN varde.task_view v ON v.id = t.task_id
             ORDER BY v.id""" + " " + dir + "\n";
@@ -543,7 +547,8 @@ final class AdminQueries {
         }
         String sql = """
             SELECT id, topic, identifier, state, claims, failures,
-                   parent_id, root_id, created_at, completed_at, last_error, headers
+                   parent_id, root_id, created_at, completed_at, last_error, headers,
+                   discard_reason, discarded_by
             FROM varde.task_view
             WHERE id = ? OR root_id = ?
             ORDER BY id ASC
@@ -573,18 +578,36 @@ final class AdminQueries {
         try (PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                out.add(new VardeAdmin.RateLimitOverride(
-                    rs.getString(1),
-                    rs.getInt(2),
-                    java.time.Duration.ofMillis(rs.getLong(3)),
-                    rs.getInt(4),
-                    rs.getTimestamp(5).toInstant(),
-                    rs.getString(6),
-                    rs.getLong(7)
-                ));
+                out.add(readRateLimitOverride(rs));
             }
         }
         return out;
+    }
+
+    Optional<VardeAdmin.RateLimitOverride> rateLimit(Connection conn, String topic) throws SQLException {
+        String sql = """
+            SELECT topic_name, permits, per_ms, burst, updated_at, updated_by, revision
+            FROM varde.topic_rate_limit
+            WHERE topic_name = ?
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, topic);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(readRateLimitOverride(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    private static VardeAdmin.RateLimitOverride readRateLimitOverride(ResultSet rs) throws SQLException {
+        return new VardeAdmin.RateLimitOverride(
+            rs.getString(1),
+            rs.getInt(2),
+            java.time.Duration.ofMillis(rs.getLong(3)),
+            rs.getInt(4),
+            rs.getTimestamp(5).toInstant(),
+            rs.getString(6),
+            rs.getLong(7)
+        );
     }
 
     static VardeAdmin.TaskSummary readTaskSummary(ResultSet rs) throws SQLException {
@@ -605,7 +628,9 @@ final class AdminQueries {
             rs.getTimestamp(9).toInstant(),
             completedTs != null ? completedTs.toInstant() : null,
             rs.getString(11),
-            HeadersJson.decode(rs.getString(12))
+            HeadersJson.decode(rs.getString(12)),
+            rs.getString(13),
+            rs.getString(14)
         );
     }
 }

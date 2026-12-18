@@ -14,8 +14,8 @@ you call them from a service that doesn't process the topic.
 | Run work | `runNow`, `reviveDeadLetters`, `reviveWithPayload`, `replay` (a finished task), `resumeSuspended`, `pushRaw` |
 | Hold work | `suspend`, `pause` and `resume` (a whole topic, on every node) |
 | Move work | `reschedule`, `reprioritize` (`FIFO` topics only) |
-| Remove work | `cancel`, `discardDeadLetters`, `deleteTopic` |
-| Limit work | `setRateLimit`, `clearRateLimit`, `rateLimits` |
+| Remove work | `cancel`, `discardDeadLetters` (with optional `reason` and `discardedBy`), `deleteTopic` |
+| Limit work | `setRateLimit`, `clearRateLimit`, `rateLimit`, `rateLimits` |
 | Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `indexStats` |
 
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
@@ -79,6 +79,11 @@ With the Spring starter:
 - `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
   `varde-feed` runs and `/varde/admin/flows` when `varde-flow` runs. It has no security of its own, so cover the path
   with yours. `varde.admin.path` moves all three.
+  - `POST /varde/admin/topics/{topic}/dead-letters/discard` accepts optional `reason` and `discardedBy` fields, stored on
+    the discarded outcome and returned by `GET /varde/admin/tasks/{taskId}`.
+  - `GET`, `PUT`, and `DELETE /varde/admin/rate-limits/{topic}` support HTTP `ETag`, `If-Match`, and `If-None-Match`
+    headers for optimistic concurrency (`304 Not Modified` on `GET`, `412 Precondition Failed` on write mismatch). The
+    existing `expectedRevision` field continues to return `409 Conflict` when used without precondition headers.
 
 ## Health
 
@@ -128,4 +133,5 @@ LIMIT 50;
 ```
 
 `state` is `ready`, `active`, `scheduled`, `suspended`, `dead_letter`, `succeeded`, `cancelled`, `expired`, `discarded` or
-`filtered`. For tasks that finished as succeeded, `last_error` holds the text from `Decision.success(detail)`.
+`filtered`. For tasks that finished as succeeded, `last_error` holds the text from `Decision.success(detail)`. For
+discarded dead letters, `discard_reason` and `discarded_by` hold the audit metadata when supplied.

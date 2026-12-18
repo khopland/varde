@@ -10,8 +10,10 @@ import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -160,6 +162,12 @@ final class AdminStore {
     }
 
     TopicEffect discardDeadLetters(Connection conn, AdminTarget target) throws SQLException {
+        return discardDeadLetters(conn, target, null, null);
+    }
+
+    TopicEffect discardDeadLetters(
+        Connection conn, AdminTarget target, @Nullable String reason, @Nullable String discardedBy
+    ) throws SQLException {
         if (target.isEmpty()) {
             return new TopicEffect(0, Set.of());
         }
@@ -167,8 +175,25 @@ final class AdminStore {
         List<Object> params = new ArrayList<>();
         String targetSql = target.deadLetterSql(conn, params);
         String sql = Sql.load("admin/discard_dead_letters").formatted(targetSql);
+        params.add(encodeDiscardAudit(reason, discardedBy));
         params.add(ts);
         return executeTopicEffect(conn, sql, params);
+    }
+
+    private static @Nullable String encodeDiscardAudit(@Nullable String reason, @Nullable String discardedBy) {
+        String cleanReason = reason != null ? EngineSupport.formatReason(reason) : null;
+        String cleanBy = discardedBy != null ? EngineSupport.formatReason(discardedBy) : null;
+        if (cleanReason == null && cleanBy == null) {
+            return null;
+        }
+        Map<String, String> meta = new LinkedHashMap<>(2);
+        if (cleanReason != null) {
+            meta.put("discard_reason", cleanReason);
+        }
+        if (cleanBy != null) {
+            meta.put("discarded_by", cleanBy);
+        }
+        return HeadersJson.encode(meta);
     }
 
     TopicEffect runNow(Connection conn, AdminTarget target) throws SQLException {

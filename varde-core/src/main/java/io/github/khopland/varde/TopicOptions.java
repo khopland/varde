@@ -32,8 +32,11 @@ import org.jspecify.annotations.Nullable;
  *       each push an index entry; on any other topic those two operations scan the topic's waiting tasks.
  *       Stored in {@code varde.topic}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
- *       Bump this whenever changing persisted settings (ordering, replaceable, retry policy, or retention) so newer
- *       nodes upgrade the row while restarting older nodes never overwrite it.</li>
+ *       Bump this whenever changing persisted settings (ordering, replaceable, retry policy, retention, or
+ *       dead-letter auto-revive) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
+ *   <li>{@code deadLetterAutoRevive}: optional policy for automatically reviving dead-lettered tasks after a delay,
+ *       with an optional maximum number of automatic revivals. {@code null} disables automatic revival. Stored in
+ *       {@code varde.topic}.</li>
  *   <li>{@code synchronousCommit}: optional per-topic override for Postgres {@code synchronous_commit} on
  *       Varde-owned transactions and auto-commit queue operations ({@code null} inherits
  *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
@@ -51,8 +54,27 @@ public record TopicOptions(
     Duration listeningPollInterval,
     @Nullable Boolean synchronousCommit,
     @Nullable Boolean startPaused,
-    boolean replaceable
+    boolean replaceable,
+    @Nullable DeadLetterAutoRevive deadLetterAutoRevive
 ) {
+
+    public TopicOptions(
+        Ordering ordering,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval,
+        @Nullable Boolean synchronousCommit,
+        @Nullable Boolean startPaused,
+        boolean replaceable
+    ) {
+        this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, null);
+    }
 
     public TopicOptions(
         Ordering ordering,
@@ -68,7 +90,7 @@ public record TopicOptions(
         @Nullable Boolean startPaused
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, false);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, false, null);
     }
 
     public TopicOptions(
@@ -84,7 +106,7 @@ public record TopicOptions(
         @Nullable Boolean synchronousCommit
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null, false);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null, false, null);
     }
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -144,7 +166,8 @@ public record TopicOptions(
             .listeningPollInterval(listeningPollInterval)
             .synchronousCommit(synchronousCommit)
             .startPaused(startPaused)
-            .replaceable(replaceable);
+            .replaceable(replaceable)
+            .deadLetterAutoRevive(deadLetterAutoRevive);
     }
 
     public static final class Builder {
@@ -160,6 +183,7 @@ public record TopicOptions(
         private @Nullable Boolean synchronousCommit;
         private @Nullable Boolean startPaused;
         private boolean replaceable;
+        private @Nullable DeadLetterAutoRevive deadLetterAutoRevive;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -248,6 +272,15 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * Configures automatic revival of dead-lettered tasks after a delay, or {@code null} to disable it
+         * (default {@code null}). A stored setting: bump {@link #settingsVersion} when changing it.
+         */
+        public Builder deadLetterAutoRevive(@Nullable DeadLetterAutoRevive deadLetterAutoRevive) {
+            this.deadLetterAutoRevive = deadLetterAutoRevive;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(
                 ordering,
@@ -261,7 +294,8 @@ public record TopicOptions(
                 listeningPollInterval,
                 synchronousCommit,
                 startPaused,
-                replaceable
+                replaceable,
+                deadLetterAutoRevive
             );
         }
     }

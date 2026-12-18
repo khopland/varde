@@ -137,15 +137,28 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public int discardDeadLetters(String topic, long... taskIds) {
-        PostgresProtocol.TopicEffect discarded = byTopicIds(topic, taskIds, engine.protocol::discardDeadLetters);
+        return discardDeadLetters(topic, null, null, taskIds);
+    }
+
+    @Override
+    public int discardDeadLetters(
+        String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
+    ) {
+        PostgresProtocol.TopicEffect discarded = byTopicIds(topic, taskIds,
+            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy));
         engine.announceTopics(discarded.topicIds());
         return discarded.affected();
     }
 
     @Override
     public int discardDeadLetters(Selector selector) {
-        PostgresProtocol.TopicEffect discarded =
-            bulk(selector, AdminTarget.Kind.DEAD_LETTER, engine.protocol::discardDeadLetters);
+        return discardDeadLetters(selector, null, null);
+    }
+
+    @Override
+    public int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy) {
+        PostgresProtocol.TopicEffect discarded = bulk(selector, AdminTarget.Kind.DEAD_LETTER,
+            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy));
         engine.announceTopics(discarded.topicIds());
         return discarded.affected();
     }
@@ -426,10 +439,16 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public int discardDeadLetters(long... taskIds) {
+        return discardDeadLetters(null, null, taskIds);
+    }
+
+    @Override
+    public int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds) {
         if (taskIds.length == 0) {
             return 0;
         }
-        PostgresProtocol.TopicEffect discarded = engine.tx.inTransaction(dataSource, conn -> engine.protocol.discardDeadLetters(conn, taskIds));
+        PostgresProtocol.TopicEffect discarded = engine.tx.inTransaction(dataSource,
+            conn -> engine.protocol.discardDeadLetters(conn, AdminTarget.ids(taskIds), reason, discardedBy));
         return discarded.affected();
     }
 
@@ -787,6 +806,12 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<RateLimitOverride> rateLimits() {
         return engine.tx.inTransaction(dataSource, engine.protocol::rateLimits);
+    }
+
+    @Override
+    public Optional<RateLimitOverride> rateLimit(String topic) {
+        Objects.requireNonNull(topic, "topic");
+        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.rateLimit(conn, topic));
     }
 
     @FunctionalInterface

@@ -116,6 +116,7 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `retryPolicy` | `standard()` | See above |
+| `deadLetterAutoRevive` | unset | Automatically revive dead letters after a delay (`DeadLetterAutoRevive.after(...)` or `forever(...)`) |
 | `retention` | see below | How long finished tasks are kept |
 | `pollInterval` | 250 ms | Polling while the node's `LISTEN` connection is down |
 | `listeningPollInterval` | 2 s | Safety-net polling while it is up |
@@ -131,9 +132,15 @@ line, and a delayed task that never ran does not block others. Push order is tas
 for one key, the later push can commit and run first. The [`Ordering`](../varde-core/src/main/java/io/github/khopland/varde/Ordering.java)
 Javadoc has the full contract.
 
-**Changing stored settings.** Ordering, retry policy and retention are stored in `varde.topic`. Bump `settingsVersion`
+**Changing stored settings.** Ordering, retry policy, retention, `replaceable` and `deadLetterAutoRevive` are stored in
+`varde.topic`. Bump `settingsVersion`
 when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
 and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup.
+
+**Dead-letter auto-revive.** Set `deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofHours(1), 3))` (or
+`forever(delay)`) when a topic's failures are mostly transient downstream outages. Housekeeping revives due dead letters
+once their `dead_at` is past the delay, stops after `maxRevives` automatic revivals, and skips paused topics. Manually
+reviving a dead letter resets its automatic revival count.
 
 ## Retention
 

@@ -290,7 +290,8 @@ public final class EngineTestHooks {
         return engine.tx.inTransaction(engine.dataSource, conn -> {
             try (var ps = conn.prepareStatement("""
                 SELECT id, topic, identifier, state, claims, failures, parent_id, root_id,
-                       created_at, completed_at, last_error, headers
+                       created_at, completed_at, last_error, headers,
+                       discard_reason, discarded_by
                 FROM varde.task_view
                 WHERE id = ? OR root_id = ?
                 ORDER BY id

@@ -67,8 +67,24 @@ public interface BatchContext extends AutoCloseable {
     }
 
     /**
+     * Called once after the batch's completion transaction commits, for the tasks in the batch
+     * that committed as {@link Decision.Success}, and before {@link #close()}.
+     *
+     * <p>Use this for side effects that must only run after Varde's database transaction is
+     * durable (for example publishing to an external broker, invalidating a cache, or updating
+     * metrics). Not called when the transaction rolls back, is fenced, or has no succeeded tasks.
+     * When a batch commit falls back to per-task commits, this is called once per succeeded task
+     * whose transaction commits.
+     *
+     * <p>Runtime exceptions thrown here are logged and do not roll back the committed tasks or
+     * prevent subsequent contexts from running {@code afterCommit} and {@link #close()}.
+     */
+    default void afterCommit(List<? extends Task<?>> succeeded) {}
+
+    /**
      * Releases any batch-local resources. Always called in reverse registration order after the
-     * batch commits or fails, even if a handler, {@link #apply}, or {@link #onCommit} threw.
+     * batch commits or fails, even if a handler, {@link #apply}, {@link #onCommit}, or
+     * {@link #afterCommit} threw.
      */
     @Override
     default void close() {}

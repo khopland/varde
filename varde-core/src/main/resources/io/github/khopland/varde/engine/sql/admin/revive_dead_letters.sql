@@ -20,7 +20,7 @@ rq AS (
            s.identifier, NULL, false, COALESCE(t.replaceable, false), 0, 1, ?,
            s.content_type, s.payload,
            s.headers,
-           COALESCE(s.system_meta, '{}'::jsonb) || jsonb_build_object('revived_from', s.task_id),
+           (COALESCE(s.system_meta, '{}'::jsonb) - 'auto_revives') || jsonb_build_object('revived_from', s.task_id),
            s.parent_id, s.root_id
     FROM src s
     LEFT JOIN varde.topic t ON t.id = s.topic_id

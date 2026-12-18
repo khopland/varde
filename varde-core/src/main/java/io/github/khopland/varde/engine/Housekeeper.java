@@ -9,6 +9,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
+import io.github.khopland.varde.DeadLetterAutoRevive;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.extension.InternalTopic;
+
 import org.jspecify.annotations.Nullable;
 
 /** Heartbeat and self-fencing, orphan reconciliation, the event-driven housekeeper loop, and periodic maintenance (reindex, retention and pruning). */
@@ -157,6 +161,7 @@ final class Housekeeper {
     private record PlannedWake(Instant serverTime, long nanoTime) {}
 
     private volatile @Nullable PlannedWake plannedWake;
+    private volatile @Nullable Instant lastAutoReviveAt;
 
     /**
      * When the earliest of some newly scheduled tasks is due: at a point in database time, a delay after a
@@ -231,6 +236,9 @@ final class Housekeeper {
                     }
                     // Promoted or requeued tasks may belong to topics processed on other nodes
                     engine.announceTopics(res.topicIds());
+                    if (res.promoted() < 500 && res.expiredTtl() < 500 && res.reclaimed() < 500) {
+                        maybeAutoRevive(res.serverNow());
+                    }
                 } finally {
                     engine.housekeepExecLock.unlock();
                 }
@@ -240,6 +248,10 @@ final class Housekeeper {
                 if (res.nextWakeAt() != null) {
                     long delta = Duration.between(res.serverNow(), res.nextWakeAt()).toMillis();
                     sleepMs = Math.clamp(delta, 50L, 30_000L);
+                }
+                Long localAutoReviveCap = localAutoReviveSleepCapMs();
+                if (localAutoReviveCap != null && localAutoReviveCap < sleepMs) {
+                    sleepMs = localAutoReviveCap;
                 }
                 sleepMs += jitterMillis(sleepMs);
                 plannedWake = new PlannedWake(
@@ -362,6 +374,60 @@ final class Housekeeper {
         return total;
     }
 
+    /**
+     * Automatically revives due dead letters across unpaused topics that have a
+     * {@link DeadLetterAutoRevive} policy configured. Returns the number of dead letters revived.
+     */
+    public int autoReviveDeadLettersOnce() {
+        engine.housekeepExecLock.lock();
+        try {
+            int total = 0;
+            PostgresProtocol.TopicEffect effect;
+            do {
+                effect = engine.tx.inTransaction(engine.dataSource,
+                    conn -> engine.protocol.autoReviveDeadLetters(conn, VardeEngine.PURGE_BATCH));
+                total += effect.affected();
+                engine.announceTopics(effect.topicIds());
+            } while (effect.affected() >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
+            return total;
+        } finally {
+            engine.housekeepExecLock.unlock();
+        }
+    }
+
+    private void maybeAutoRevive(Instant serverNow) {
+        Long cap = localAutoReviveSleepCapMs();
+        long intervalMs = cap != null ? cap : 30_000L;
+        Instant last = lastAutoReviveAt;
+        if (last != null && !serverNow.isBefore(last)
+                && Duration.between(last, serverNow).toMillis() < intervalMs) {
+            return;
+        }
+        lastAutoReviveAt = serverNow;
+        try {
+            autoReviveDeadLettersOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Dead-letter auto-revive failed: {}", e.getMessage());
+        }
+    }
+
+    private @Nullable Long localAutoReviveSleepCapMs() {
+        long minMs = Long.MAX_VALUE;
+        for (InternalTopic<?> reg : engine.registrations.values()) {
+            TopicOptions opts = reg.options();
+            if (opts != null && opts.deadLetterAutoRevive() != null) {
+                long afterMs = opts.deadLetterAutoRevive().after().toMillis();
+                if (afterMs < minMs) {
+                    minMs = afterMs;
+                }
+            }
+        }
+        if (minMs == Long.MAX_VALUE) {
+            return null;
+        }
+        return Math.clamp(minMs, 1_000L, 30_000L);
+    }
+
     void runMaintenance() {
         if (engine.draining.get() || engine.closed.get() || engine.healthReporter.isFenced()) {
             return;
@@ -372,6 +438,11 @@ final class Housekeeper {
             } catch (RuntimeException e) {
                 VardeEngine.log.warn("Index maintenance failed: {}", e.getMessage());
             }
+        }
+        try {
+            autoReviveDeadLettersOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Dead-letter auto-revive failed: {}", e.getMessage());
         }
         try {
             purgeExpiredOutcomesOnce();

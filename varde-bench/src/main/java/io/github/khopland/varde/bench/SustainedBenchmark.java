@@ -36,7 +36,6 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
@@ -90,7 +89,8 @@ final class SustainedBenchmark {
         double deadLetterShare,
         boolean listen,
         int keepSucceededDays,
-        Duration handlerTime
+        Duration handlerTime,
+        boolean batchHandler
     ) {
         Options {
             if (duration.isNegative() || duration.isZero()) {
@@ -124,13 +124,13 @@ final class SustainedBenchmark {
         Options withRate(int newRate) {
             return new Options(duration, newRate, nodes, singularShare, singularKeys, retryShare, payloadBytes, warmup,
                 seedReady, role, runId, sampleInterval, statementsInterval, concurrency, batchSize, drainTimeout,
-                deadLetterShare, listen, keepSucceededDays, handlerTime);
+                deadLetterShare, listen, keepSucceededDays, handlerTime, batchHandler);
         }
 
         static Options of(Duration duration, int rate, int nodes) {
             return new Options(duration, rate, Math.max(1, nodes), 0.3, 1_000, 0.02, 256, Duration.ZERO, 0, Role.ALL,
                 "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true, 0,
-                Duration.ZERO);
+                Duration.ZERO, false);
         }
 
         /**
@@ -139,7 +139,8 @@ final class SustainedBenchmark {
          * {@code --listen=false} (workers poll instead of holding a {@code LISTEN} connection) and
          * {@code --keep-succeeded-days} (0, Varde's default: succeeded tasks leave no {@code task_outcome} row) and
          * {@code --handler-ms} (0: each handler call sleeps this long first, standing in for I/O, so
-         * {@code --concurrency} matters as it does for a handler that calls another service).
+         * {@code --concurrency} matters as it does for a handler that calls another service; a batch handler sleeps once
+         * per batch) and {@code --handler=batch} (see {@link VardeBenchmark.Claiming}).
          */
         static Options from(VardeBenchmark.Config cfg, Duration duration) {
             double singular = 0.3;
@@ -168,7 +169,7 @@ final class SustainedBenchmark {
             return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
                 cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5),
                 claiming.concurrency(), claiming.batchSize(),
-                Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays, handlerTime);
+                Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays, handlerTime, claiming.batchHandler());
         }
     }
 
@@ -643,8 +644,6 @@ final class SustainedBenchmark {
         List<Varde> startNodes(DataSource engineDs, String namePrefix) {
             long retryThreshold = Math.round(opt.retryShare() * 10_000);
             long deadLetterThreshold = retryThreshold + Math.round(opt.deadLetterShare() * 10_000);
-            TaskHandler<byte[]> handler = task -> handle(task, retryThreshold, deadLetterThreshold, null);
-            TaskHandler<byte[]> singularHandler = task -> handle(task, retryThreshold, deadLetterThreshold, activeKeys);
             Retention retention = Retention.defaults().withSucceeded(Duration.ofDays(opt.keepSucceededDays()));
             List<Varde> nodes = new ArrayList<>();
             for (int n = 0; n < opt.nodes(); n++) {
@@ -652,14 +651,14 @@ final class SustainedBenchmark {
                     .nodeName(namePrefix + n)
                     .migrateSchema(false)
                     .listenNotifications(opt.listen())
-                    .internalTopic(InternalTopic.of(FIFO, BYTES,
+                    .internalTopic(topic(FIFO,
                         TopicOptions.builder().concurrency(opt.concurrency()).batchSize(opt.batchSize())
                             .retention(retention).build(),
-                        handler))
-                    .internalTopic(InternalTopic.of(SINGULAR, BYTES,
+                        retryThreshold, deadLetterThreshold, null))
+                    .internalTopic(topic(SINGULAR,
                         TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(opt.concurrency())
                             .batchSize(opt.batchSize()).retention(retention).build(),
-                        singularHandler))
+                        retryThreshold, deadLetterThreshold, activeKeys))
                     .build();
                 node.start();
                 nodes.add(node);
@@ -668,54 +667,104 @@ final class SustainedBenchmark {
         }
 
         /**
+         * A task handler that sleeps {@code --handler-ms} per task, or with {@code --handler=batch} a batch handler
+         * that sleeps it once per claimed batch and then decides each task the same way.
+         */
+        private InternalTopic<byte[]> topic(
+            String name, TopicOptions options, long retryThreshold, long deadLetterThreshold, @Nullable Set<String> keys
+        ) {
+            if (!opt.batchHandler()) {
+                return InternalTopic.of(name, BYTES, options, task -> {
+                    List<Task<byte[]>> one = List.of(task);
+                    hold(keys, one);
+                    try {
+                        return pause()
+                            ? decide(task, retryThreshold, deadLetterThreshold)
+                            : Decision.retryAfter(Duration.ofSeconds(1), new InterruptedException());
+                    } finally {
+                        release(keys, one);
+                    }
+                });
+            }
+            return InternalTopic.batch(name, BYTES, options, batch -> {
+                hold(keys, batch);
+                try {
+                    Map<Long, Decision> decisions = HashMap.newHashMap(batch.size());
+                    boolean ran = pause();
+                    for (Task<byte[]> task : batch) {
+                        decisions.put(task.id(), ran
+                            ? decide(task, retryThreshold, deadLetterThreshold)
+                            : Decision.retryAfter(Duration.ofSeconds(1), new InterruptedException()));
+                    }
+                    return decisions;
+                } finally {
+                    release(keys, batch);
+                }
+            });
+        }
+
+        /** Marks the SINGULAR keys running, counting one already running as an overlap. */
+        private void hold(@Nullable Set<String> keys, List<Task<byte[]>> tasks) {
+            if (keys != null) {
+                for (Task<byte[]> task : tasks) {
+                    if (!keys.add(task.identifier())) {
+                        overlaps.incrementAndGet();
+                    }
+                }
+            }
+        }
+
+        private static void release(@Nullable Set<String> keys, List<Task<byte[]>> tasks) {
+            if (keys != null) {
+                for (Task<byte[]> task : tasks) {
+                    keys.remove(task.identifier());
+                }
+            }
+        }
+
+        /** Sleeps {@code --handler-ms}; false if interrupted. */
+        private boolean pause() {
+            if (handlerNanos > 0) {
+                try {
+                    Thread.sleep(Duration.ofNanos(handlerNanos));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
          * Tasks are bucketed by a hash of their id: below {@code retryThreshold} (of 10,000) the first attempt fails
          * and retries after a second; from there to {@code deadLetterThreshold} the first two attempts fail and the
          * third goes to dead letters. Either way the task counts as executed once, when it is finished.
          */
-        private Decision handle(
-            Task<byte[]> task, long retryThreshold, long deadLetterThreshold, @Nullable Set<String> keys
-        ) {
-            if (keys != null && !keys.add(task.identifier())) {
-                overlaps.incrementAndGet();
+        private Decision decide(Task<byte[]> task, long retryThreshold, long deadLetterThreshold) {
+            byte[] payload = task.payload();
+            byte kind = payload != null && payload.length >= PAYLOAD_HEADER ? payload[8] : WARMUP;
+            long bucket = Math.floorMod(task.id() * 0x9E3779B97F4A7C15L, 10_000L);
+            if (task.failures() == 0 && payload != null && kind != WARMUP) {
+                if (kind == MEASURED) {
+                    latency.recordSince(ByteBuffer.wrap(payload).getLong());
+                }
+                if (bucket < deadLetterThreshold) {
+                    retried.incrementAndGet();
+                    return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
+                }
+            } else if (kind != WARMUP && bucket >= retryThreshold && bucket < deadLetterThreshold) {
+                if (task.failures() < 2) {
+                    retried.incrementAndGet();
+                    return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
+                }
+                deadLettered.incrementAndGet();
+                executed.incrementAndGet();
+                return Decision.deadLetter(new IllegalStateException("varde-bench dead letter"));
             }
-            try {
-                if (handlerNanos > 0) {
-                    try {
-                        Thread.sleep(Duration.ofNanos(handlerNanos));
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return Decision.retryAfter(Duration.ofSeconds(1), e);
-                    }
-                }
-                byte[] payload = task.payload();
-                byte kind = payload != null && payload.length >= PAYLOAD_HEADER ? payload[8] : WARMUP;
-                long bucket = Math.floorMod(task.id() * 0x9E3779B97F4A7C15L, 10_000L);
-                if (task.failures() == 0 && payload != null && kind != WARMUP) {
-                    if (kind == MEASURED) {
-                        latency.recordSince(ByteBuffer.wrap(payload).getLong());
-                    }
-                    if (bucket < deadLetterThreshold) {
-                        retried.incrementAndGet();
-                        return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
-                    }
-                } else if (kind != WARMUP && bucket >= retryThreshold && bucket < deadLetterThreshold) {
-                    if (task.failures() < 2) {
-                        retried.incrementAndGet();
-                        return Decision.retryAfter(Duration.ofSeconds(1), new IllegalStateException("varde-bench retry"));
-                    }
-                    deadLettered.incrementAndGet();
-                    executed.incrementAndGet();
-                    return Decision.deadLetter(new IllegalStateException("varde-bench dead letter"));
-                }
-                if (kind != WARMUP) {
-                    executed.incrementAndGet();
-                }
-                return Decision.success();
-            } finally {
-                if (keys != null) {
-                    keys.remove(task.identifier());
-                }
+            if (kind != WARMUP) {
+                executed.incrementAndGet();
             }
+            return Decision.success();
         }
     }
 

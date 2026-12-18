@@ -3,6 +3,7 @@ package io.github.khopland.varde.bench;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -16,6 +17,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
@@ -47,7 +49,7 @@ final class CostScenario {
 
     private CostScenario() {}
 
-    record Options(int tasks, int payloadBytes, int batchSize, int concurrency) {
+    record Options(int tasks, int payloadBytes, int batchSize, int concurrency, boolean batchHandler) {
         Options {
             if (tasks < 100) {
                 throw new IllegalArgumentException("the cost scenario needs --tasks of at least 100: " + tasks);
@@ -55,7 +57,7 @@ final class CostScenario {
         }
 
         static Options of(int tasks, VardeBenchmark.Claiming claiming) {
-            return new Options(tasks, 256, claiming.batchSize(), claiming.concurrency());
+            return new Options(tasks, 256, claiming.batchSize(), claiming.concurrency(), claiming.batchHandler());
         }
     }
 
@@ -166,7 +168,7 @@ final class CostScenario {
             return Decision.success();
         };
         return measure(name, db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
-            b -> b.internalTopic(InternalTopic.of(topic, BYTES, topicOptions(opt, Ordering.FIFO), handler)), executed);
+            b -> b.internalTopic(topic(topic, opt, Ordering.FIFO, handler)), executed);
     }
 
     private static Phase singularPhase(
@@ -180,7 +182,7 @@ final class CostScenario {
         }
         AtomicLong executed = new AtomicLong();
         return measure("singular", db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
-            b -> b.internalTopic(InternalTopic.of(topic, BYTES, topicOptions(opt, Ordering.SINGULAR), task -> {
+            b -> b.internalTopic(topic(topic, opt, Ordering.SINGULAR, task -> {
                 executed.incrementAndGet();
                 return Decision.success();
             })), executed);
@@ -200,7 +202,7 @@ final class CostScenario {
         }
         AtomicLong executed = new AtomicLong();
         return measure("coalesce", db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
-            b -> b.internalTopic(InternalTopic.of(topic, BYTES, topicOptions(opt, Ordering.SINGULAR), task -> {
+            b -> b.internalTopic(topic(topic, opt, Ordering.SINGULAR, task -> {
                 executed.incrementAndGet();
                 return Decision.success();
             })), executed);
@@ -222,6 +224,23 @@ final class CostScenario {
             }
         }
         return enqueued;
+    }
+
+    /**
+     * The phase's topic: {@code handler} as is, or with {@code --handler=batch} a batch handler that runs it for each
+     * task of the claimed batch.
+     */
+    private static InternalTopic<byte[]> topic(String name, Options opt, Ordering ordering, TaskHandler<byte[]> handler) {
+        if (!opt.batchHandler()) {
+            return InternalTopic.of(name, BYTES, topicOptions(opt, ordering), handler);
+        }
+        return InternalTopic.batch(name, BYTES, topicOptions(opt, ordering), batch -> {
+            Map<Long, Decision> decisions = HashMap.newHashMap(batch.size());
+            for (Task<byte[]> task : batch) {
+                decisions.put(task.id(), handler.handle(task));
+            }
+            return decisions;
+        });
     }
 
     private static TopicOptions topicOptions(Options opt, Ordering ordering) {

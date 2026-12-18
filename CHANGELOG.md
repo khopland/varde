@@ -130,6 +130,8 @@ schema; the release's section says what changed and what to do about it.
 - `varde-spring-boot-starter`: with `varde.admin.enabled=true` and `varde-flow`, `VardeFlowAdminController` mounts
   `/varde/admin/flows` to list and inspect runs and to cancel, terminate, revive, retry, rerun and reset them. A
   `vardeFlow` health indicator is `DOWN` while runs are `STUCK` or `COMPENSATION_FAILED`.
+- `varde-junit`: `TestTask.encoded(...)` round-trips a test payload through a `PayloadCodec` or `PayloadCodecs` so
+  serialization issues surface in unit tests without a database.
 - `varde-spring-boot-starter`: `@VardeTest` provides a `FlowTester` bean, and its reset also deletes workflow runs, feed
   state and `PostgresKeyStore` keys. `VardeTester.addAfterResetHook` and `wipeTables`, and `VardeFeeds.resetForTests`,
   support this.

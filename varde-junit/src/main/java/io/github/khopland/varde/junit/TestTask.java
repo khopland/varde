@@ -16,7 +16,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.CommitHook;
+import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.SpecResolver.TopicDescriptor;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
@@ -103,6 +106,52 @@ public final class TestTask<T> implements Task<T> {
     /** A task on this topic. */
     public static <T> TestTask<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
         return of(identifier, payload).withTopic(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+    }
+
+    /**
+     * Like {@link #of(String, Object)}, but encodes {@code payload} with {@code codec} and decodes it back first.
+     * Catches serialization bugs (missing Jackson annotations, polymorphic types, precision loss) without a database.
+     */
+    public static <T> TestTask<T> encoded(PayloadCodec<T> codec, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(codec, "codec");
+        T roundTripped = payload != null ? codec.decode(codec.encode(payload)) : null;
+        return of(identifier, roundTripped);
+    }
+
+    /** Like {@link #encoded(PayloadCodec, String, Object)}, on this topic. */
+    public static <T> TestTask<T> encoded(
+        Class<? extends TopicSpec<T>> topic,
+        PayloadCodec<T> codec,
+        String identifier,
+        @Nullable T payload
+    ) {
+        Objects.requireNonNull(topic, "topic");
+        return encoded(codec, identifier, payload).withTopic(SpecResolver.topicName(topic));
+    }
+
+    /**
+     * Like {@link #of(Class, String, Object)}, but resolves a {@link PayloadCodec} for the topic's payload type
+     * from {@code codecs} (falling back to {@link PayloadCodecs#builtIn()}, as the engine does) and round-trips
+     * {@code payload} through it.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> TestTask<T> encoded(
+        Class<? extends TopicSpec<T>> topic,
+        PayloadCodecs codecs,
+        String identifier,
+        @Nullable T payload
+    ) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(codecs, "codecs");
+        TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
+        PayloadCodec<?> codec = codecs.codecFor(desc.payloadType());
+        if (codec == null) {
+            codec = PayloadCodecs.builtIn().codecFor(desc.payloadType());
+        }
+        if (codec == null) {
+            throw new IllegalStateException("No PayloadCodec registered for " + desc.payloadType());
+        }
+        return encoded((PayloadCodec<T>) codec, identifier, payload).withTopic(desc.name());
     }
 
     public TestTask<T> withId(long id) {

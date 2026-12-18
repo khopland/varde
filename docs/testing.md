@@ -99,7 +99,8 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 ## Without a database
 
 - `TestTask.of(identifier, payload)` is a `Task` for calling a handler directly. It records staged pushes and commit
-  hooks.
+  hooks. Use `TestTask.encoded(codec, identifier, payload)` (or `TestTask.encoded(Handler.class, codecs, identifier, payload)`)
+  to round-trip the payload through its codec first and catch serialization bugs without a database.
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
 

@@ -1,0 +1,113 @@
+package io.github.khopland.varde.junit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
+
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+/** {@link TestTask#encoded} round-trips payloads through a {@link PayloadCodec} or {@link PayloadCodecs}. */
+class TestTaskEncodedTest {
+
+    record Order(String id, int cents) {}
+
+    /** Has no default constructor or JsonCreator, so Jackson cannot decode it. */
+    static final class Unserializable {
+        private final String secret;
+
+        Unserializable(String secret) {
+            this.secret = secret;
+        }
+
+        String secret() {
+            return secret;
+        }
+    }
+
+    static final class OrdersHandler implements TopicHandler<Order> {
+        @Override
+        public Decision handle(Task<Order> task) {
+            return Decision.success();
+        }
+    }
+
+    static final class BatchOrdersTopic implements TopicSpec<List<Order>> {}
+
+    static final class RawBytesTopic implements TopicSpec<byte[]> {}
+
+    static final class BrokenTopic implements TopicSpec<Unserializable> {}
+
+    private static final PayloadCodecs JSON = new JacksonPayloadCodecs(JsonMapper.builder().build());
+
+    @Test
+    void roundTripsThroughExplicitCodec() {
+        PayloadCodec<String> upperCodec = new PayloadCodec<>() {
+            @Override
+            public String contentType() {
+                return "upper";
+            }
+
+            @Override
+            public byte[] encode(String payload) {
+                return payload.toUpperCase(java.util.Locale.ROOT).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            }
+
+            @Override
+            public String decode(byte[] bytes) {
+                return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+            }
+        };
+
+        TestTask<String> task = TestTask.encoded(upperCodec, "k-1", "hello");
+        assertThat(task.topic()).isEqualTo("test");
+        assertThat(task.identifier()).isEqualTo("k-1");
+        assertThat(task.payload()).isEqualTo("HELLO");
+    }
+
+    @Test
+    void roundTripsThroughTopicAndPayloadCodecsIncludingGenericTypes() {
+        Order original = new Order("ord-1", 4200);
+        TestTask<Order> single = TestTask.encoded(OrdersHandler.class, JSON, "ord-1", original);
+        assertThat(single.topic()).isEqualTo("orders");
+        assertThat(single.payload()).isEqualTo(original);
+        assertThat(single.payload()).isNotSameAs(original);
+
+        List<Order> batch = List.of(new Order("a", 10), new Order("b", 20));
+        TestTask<List<Order>> listTask = TestTask.encoded(BatchOrdersTopic.class, JSON, "batch-1", batch);
+        assertThat(listTask.topic()).isEqualTo("batch-orders");
+        assertThat(listTask.payload()).containsExactlyElementsOf(batch);
+    }
+
+    @Test
+    void fallsBackToBuiltInCodecsAndPreservesNullPayloads() {
+        byte[] raw = new byte[] { 1, 2, 3 };
+        TestTask<byte[]> bytesTask = TestTask.encoded(RawBytesTopic.class, JSON, "bin-1", raw);
+        assertThat(bytesTask.payload()).containsExactly(1, 2, 3);
+        assertThat(bytesTask.payload()).isNotSameAs(raw);
+
+        TestTask<Order> nullTask = TestTask.encoded(OrdersHandler.class, JSON, "ord-null", null);
+        assertThat(nullTask.payload()).isNull();
+    }
+
+    @Test
+    void surfacesCodecFailuresAndMissingCodecs() {
+        assertThatThrownBy(() -> TestTask.encoded(BrokenTopic.class, JSON, "bad-1", new Unserializable("x")))
+            .isInstanceOf(RuntimeException.class);
+
+        PayloadCodecs empty = type -> null;
+        assertThatIllegalStateException()
+            .isThrownBy(() -> TestTask.encoded(OrdersHandler.class, empty, "ord-1", new Order("1", 1)))
+            .withMessageContaining("No PayloadCodec registered");
+    }
+}

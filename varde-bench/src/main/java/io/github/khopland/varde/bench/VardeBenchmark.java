@@ -792,6 +792,7 @@ public final class VardeBenchmark {
      *   <li>{@code --keep-succeeded-days=<n>} (0): record succeeded tasks in {@code task_outcome} and keep them n days</li>
      *   <li>{@code --batch-size=<n>} (16) and {@code --concurrency=<n>} (64, or the batch size if that is larger): the
      *       most tasks one claim fetches, and the most one node runs at once, in load and {@code cost} runs</li>
+     *   <li>{@code --handler-ms=<n>} (0): load-run handlers sleep this long, standing in for I/O</li>
      *   <li>{@code --ramp-step=<n>}, {@code --ramp-every=<duration>} (5m) and {@code --ramp-max-p99=<ms>} (1000): step
      *       the rate up from {@code --rate} until it stops being healthy, and report the knee</li>
      *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>
@@ -801,7 +802,7 @@ public final class VardeBenchmark {
      */
     private static final java.util.regex.Pattern LOAD_MIX_FLAGS =
         java.util.regex.Pattern.compile(
-            "--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency)=");
+            "--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency|handler-ms)=");
 
     static Config parseArgs(String[] rawArgs) {
         List<String> args = Scenarios.expand(Arrays.asList(rawArgs));

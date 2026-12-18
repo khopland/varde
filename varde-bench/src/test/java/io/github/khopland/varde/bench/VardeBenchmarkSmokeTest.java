@@ -114,6 +114,10 @@ class VardeBenchmarkSmokeTest {
         assertThatThrownBy(() -> VardeBenchmark.Claiming.from(List.of("--batch-size=100", "--concurrency=64")))
             .hasMessageContaining("--batch-size");
         VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(new String[] {"--scenario=soak-1h", "--batch-size=100"});
-        assertThat(SustainedBenchmark.Options.from(cfg, Duration.ofHours(1)).batchSize()).isEqualTo(100);
+        SustainedBenchmark.Options opt = SustainedBenchmark.Options.from(cfg, Duration.ofHours(1));
+        assertThat(opt.batchSize()).isEqualTo(100);
+        assertThat(opt.handlerTime()).isZero();
+        VardeBenchmark.Config io = VardeBenchmark.parseArgs(new String[] {"--scenario=soak-1h", "--handler-ms=2.5"});
+        assertThat(SustainedBenchmark.Options.from(io, Duration.ofHours(1)).handlerTime()).isEqualTo(Duration.ofMillis(2).plusNanos(500_000));
     }
 }

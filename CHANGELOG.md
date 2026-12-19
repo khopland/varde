@@ -84,6 +84,8 @@ schema; the release's section says what changed and what to do about it.
   may inject `Varde` and the services that push to it. `varde.defaults.*`, `varde.feed.defaults.*`,
   `varde.feed.feeds.<name>.*`, `varde.flow.defaults.*` and `varde.flow.workflows.<name>.*` configure options, applied
   after the handler's own `configure(...)` (the defaults before it).
+- `varde-ui`: the result of a workflow action on the Flows page shows as a toast rather than a banner. The task
+  drawer no longer has an empty Checkpoints tab.
 
 ### Added
 

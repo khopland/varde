@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gauge, Pause, Play, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { useCapabilities } from '@/lib/use-capabilities';
 import type { RateLimitEntry } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
 import { formatNumber, formatRelativeTime } from '@/lib/utils';
@@ -31,10 +32,7 @@ export function TopicsPage() {
   const [ratePerSec, setRatePerSec] = React.useState('25');
   const [burst, setBurst] = React.useState('50');
 
-  const { data: capabilities } = useQuery({
-    queryKey: ['capabilities'],
-    queryFn: api.capabilities,
-  });
+  const { data: capabilities } = useCapabilities();
 
   const { data: overview, isLoading } = useQuery({
     queryKey: ['overview'],

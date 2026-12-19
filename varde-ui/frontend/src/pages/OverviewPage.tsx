@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Clock, Pause, Play, RotateCcw, Server, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { useCapabilities } from '@/lib/use-capabilities';
 import { useAppContext } from '@/lib/app-context';
 import { formatDurationMs, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -17,10 +18,7 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const { data: capabilities } = useQuery({
-    queryKey: ['capabilities'],
-    queryFn: api.capabilities,
-  });
+  const { data: capabilities } = useCapabilities();
 
   const { data: overview, isLoading } = useQuery({
     queryKey: ['overview'],

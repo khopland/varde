@@ -77,7 +77,6 @@ export interface TaskSummary {
 export interface TaskDetail extends TaskSummary {
   payload: string | null;
   headers: string | null;
-  checkpoints: Record<string, string>;
 }
 
 export interface AttemptSummary {

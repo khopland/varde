@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FastForward, GitBranch, PauseCircle, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { useCapabilities } from '@/lib/use-capabilities';
 import { useAppContext } from '@/lib/app-context';
 import { taskActions } from '@/lib/task-actions';
 import { formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
@@ -17,10 +18,7 @@ export function TaskDetailDrawer() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const { data: capabilities } = useQuery({
-    queryKey: ['capabilities'],
-    queryFn: api.capabilities,
-  });
+  const { data: capabilities } = useCapabilities();
 
   const {
     data: task,
@@ -47,68 +45,54 @@ export function TaskDetailDrawer() {
     void queryClient.invalidateQueries({ queryKey: ['overview'] });
   };
 
-  const retryMutation = useMutation({
-    mutationFn: (id: number) => api.retryTask(id),
-    onSuccess: (res) => {
-      if (res.affected > 0) toast.success(`Task #${selectedTaskId} revived for retry`);
-      else toast.warning(`No dead-letter task revived for #${selectedTaskId}`);
-      invalidateAll();
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
+  /** One task action: toasts whether it changed the task, then refreshes what it may have changed. */
+  const useTaskAction = (
+    run: (id: number) => Promise<{ affected: number }>,
+    done: (id: number) => string,
+    notDone: (id: number) => string,
+  ) =>
+    useMutation({
+      mutationFn: (id: number) => run(id),
+      onSuccess: (res, id) => {
+        if (res.affected > 0) toast.success(done(id));
+        else toast.warning(notDone(id));
+        invalidateAll();
+      },
+      onError: (err: Error) => toast.error(err.message),
+    });
 
-  const discardMutation = useMutation({
-    mutationFn: (id: number) => api.discardTask(id),
-    onSuccess: (res) => {
-      if (res.affected > 0) toast.success(`Task #${selectedTaskId} discarded`);
-      else toast.warning(`No dead-letter task discarded for #${selectedTaskId}`);
-      invalidateAll();
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const runNowMutation = useMutation({
-    mutationFn: (id: number) => api.runNowTask(id),
-    onSuccess: (res) => {
-      if (res.affected > 0) toast.success(`Task #${selectedTaskId} scheduled immediately`);
-      else toast.warning(`Task #${selectedTaskId} was not eligible for run-now`);
-      invalidateAll();
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const cancelMutation = useMutation({
-    mutationFn: (id: number) => api.cancelTask(id),
-    onSuccess: (res) => {
-      if (res.affected > 0) toast.success(`Task #${selectedTaskId} canceled`);
-      else toast.warning(`Task #${selectedTaskId} was not queued or active`);
-      invalidateAll();
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const suspendMutation = useMutation({
-    mutationFn: (id: number) => api.suspendTask(id),
-    onSuccess: (res) => {
-      if (res.affected > 0) toast.success(`Task #${selectedTaskId} suspended`);
-      else toast.warning(`Task #${selectedTaskId} was not ready or scheduled`);
-      invalidateAll();
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const resumeMutation = useMutation({
-    mutationFn: (id: number) => api.resumeTask(id),
-    onSuccess: (res) => {
-      if (res.affected > 0) toast.success(`Task #${selectedTaskId} resumed`);
-      else toast.warning(`Task #${selectedTaskId} was not suspended`);
-      invalidateAll();
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
+  const retryMutation = useTaskAction(
+    api.retryTask,
+    (id) => `Task #${id} revived for retry`,
+    (id) => `No dead-letter task revived for #${id}`,
+  );
+  const discardMutation = useTaskAction(
+    api.discardTask,
+    (id) => `Task #${id} discarded`,
+    (id) => `No dead-letter task discarded for #${id}`,
+  );
+  const runNowMutation = useTaskAction(
+    api.runNowTask,
+    (id) => `Task #${id} scheduled immediately`,
+    (id) => `Task #${id} was not eligible for run-now`,
+  );
+  const cancelMutation = useTaskAction(
+    api.cancelTask,
+    (id) => `Task #${id} canceled`,
+    (id) => `Task #${id} was not queued or active`,
+  );
+  const suspendMutation = useTaskAction(
+    api.suspendTask,
+    (id) => `Task #${id} suspended`,
+    (id) => `Task #${id} was not ready or scheduled`,
+  );
+  const resumeMutation = useTaskAction(
+    api.resumeTask,
+    (id) => `Task #${id} resumed`,
+    (id) => `Task #${id} was not suspended`,
+  );
 
   const canMutate = capabilities?.canMutate ?? false;
-  const checkpointEntries = task ? Object.entries(task.checkpoints) : [];
   const isDeadLetter = task?.state === 'FAILED';
   const actions = taskActions(task?.state);
   const canRunNow = actions.runNow;
@@ -309,7 +293,6 @@ export function TaskDetailDrawer() {
                 <TabsList>
                   <TabsTrigger value="payload">Payload &amp; headers</TabsTrigger>
                   <TabsTrigger value="attempts">Attempts ({attempts.length})</TabsTrigger>
-                  <TabsTrigger value="checkpoints">Checkpoints ({checkpointEntries.length})</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="payload" className="space-y-3">
@@ -364,20 +347,6 @@ export function TaskDetailDrawer() {
                   )}
                 </TabsContent>
 
-                <TabsContent value="checkpoints" className="space-y-2">
-                  {checkpointEntries.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
-                      No checkpoints saved for this task.
-                    </div>
-                  ) : (
-                    checkpointEntries.map(([key, val]) => (
-                      <div key={key} className="space-y-1">
-                        <div className="font-mono text-xs font-medium">{key}</div>
-                        <JsonCodeBlock value={val} maxHeight="max-h-36" />
-                      </div>
-                    ))
-                  )}
-                </TabsContent>
               </Tabs>
             </div>
           )}

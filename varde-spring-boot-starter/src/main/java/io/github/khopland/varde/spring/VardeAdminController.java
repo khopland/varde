@@ -4,12 +4,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Varde;
@@ -44,10 +42,12 @@ public class VardeAdminController {
 
     private final Varde varde;
     private final VardeAdmin admin;
+    private final RateLimitPreconditions preconditions;
 
     public VardeAdminController(Varde varde) {
         this.varde = Objects.requireNonNull(varde, "varde");
         this.admin = varde.admin();
+        this.preconditions = new RateLimitPreconditions(admin);
     }
 
     @GetMapping("/health")
@@ -266,7 +266,7 @@ public class VardeAdminController {
         if (body == null || body.scope() == null) {
             throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
         }
-        return admin.query(body.scope(), toQuerySelector(topic, body), Boolean.TRUE.equals(body.descending()));
+        return admin.query(body.scope(), toSelector(topic, body, 50), Boolean.TRUE.equals(body.descending()));
     }
 
     @PostMapping("/topics/{topic}/dry-run")
@@ -277,7 +277,7 @@ public class VardeAdminController {
         if (body == null || body.scope() == null) {
             throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
         }
-        VardeAdmin.Selector selector = toDryRunSelector(topic, body);
+        VardeAdmin.Selector selector = toSelector(topic, body, 50);
         long count = admin.count(body.scope(), selector);
         List<VardeAdmin.TaskSummary> preview = admin.preview(body.scope(), selector);
         return new DryRunResponse(count, preview);
@@ -300,8 +300,7 @@ public class VardeAdminController {
         VardeAdmin.RateLimitOverride override = found.get();
         String etag = formatEtag(override.revision());
         if (ifNoneMatch != null && !ifNoneMatch.isBlank()) {
-            ParsedIfHeader parsed = parseIfHeader(ifNoneMatch, HttpHeaders.IF_NONE_MATCH);
-            if (parsed.matchesWeak(override.revision())) {
+            if (RateLimitPreconditions.ifNoneMatches(ifNoneMatch, override.revision())) {
                 return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
             }
         }
@@ -325,9 +324,9 @@ public class VardeAdminController {
         }
         Long expectedRevision = body.expectedRevision();
         if (ifMatchHeader != null) {
-            expectedRevision = resolveIfMatchRevision(topic, ifMatchHeader, expectedRevision);
+            expectedRevision = preconditions.ifMatchRevision(topic, ifMatchHeader, expectedRevision);
         } else if (ifNoneMatchHeader != null) {
-            expectedRevision = resolveIfNoneMatchForWrite(topic, ifNoneMatchHeader, expectedRevision);
+            expectedRevision = preconditions.ifNoneMatchRevision(topic, ifNoneMatchHeader, expectedRevision);
         }
         int burst = body.burst() != null ? body.burst() : body.permits();
         try {
@@ -351,7 +350,7 @@ public class VardeAdminController {
     ) {
         String ifMatchHeader = (ifMatch != null && !ifMatch.isBlank()) ? ifMatch : null;
         Long effectiveRevision = ifMatchHeader != null
-            ? resolveIfMatchRevision(topic, ifMatchHeader, expectedRevision)
+            ? preconditions.ifMatchRevision(topic, ifMatchHeader, expectedRevision)
             : expectedRevision;
         try {
             boolean cleared = admin.clearRateLimit(topic, effectiveRevision);
@@ -398,295 +397,110 @@ public class VardeAdminController {
         return out;
     }
 
-    private static VardeAdmin.Selector toSelector(String topic, @Nullable BulkActionRequest body) {
+    private static VardeAdmin.Selector toSelector(String topic, @Nullable SelectorFields body) {
+        return toSelector(topic, body, 100);
+    }
+
+    /** The selector a request's filters describe; {@code defaultLimit} applies when it sets no limit. */
+    private static VardeAdmin.Selector toSelector(String topic, @Nullable SelectorFields body, int defaultLimit) {
         VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
-            .limit(body != null && body.limit() != null ? body.limit() : 100);
-        if (body != null) {
-            if (body.identifier() != null) {
-                b.identifier(body.identifier());
-            }
-            if (body.errorContains() != null) {
-                b.errorContains(body.errorContains());
-            }
-            if (body.headers() != null && !body.headers().isEmpty()) {
-                b.headers(body.headers());
-            }
-            if (body.createdAfter() != null) {
-                b.createdAfter(body.createdAfter());
-            }
-            if (body.createdBefore() != null) {
-                b.createdBefore(body.createdBefore());
-            }
+            .limit(body != null && body.limit() != null ? body.limit() : defaultLimit);
+        if (body == null) {
+            return b.build();
+        }
+        if (body.identifier() != null) {
+            b.identifier(body.identifier());
+        }
+        if (body.state() != null) {
+            b.state(body.state());
+        }
+        if (body.errorContains() != null) {
+            b.errorContains(body.errorContains());
+        }
+        if (body.outcome() != null) {
+            b.outcome(body.outcome());
+        }
+        if (body.headers() != null && !body.headers().isEmpty()) {
+            b.headers(body.headers());
+        }
+        if (body.createdAfter() != null) {
+            b.createdAfter(body.createdAfter());
+        }
+        if (body.createdBefore() != null) {
+            b.createdBefore(body.createdBefore());
+        }
+        if (body.deadAfter() != null) {
+            b.deadAfter(body.deadAfter());
+        }
+        if (body.deadBefore() != null) {
+            b.deadBefore(body.deadBefore());
+        }
+        if (body.completedAfter() != null || body.completedBefore() != null) {
+            b.completedBetween(body.completedAfter(), body.completedBefore());
+        }
+        if (body.afterTaskId() != null && body.afterTaskId() > 0) {
+            b.afterTaskId(body.afterTaskId());
+        }
+        if (body.beforeTaskId() != null && body.beforeTaskId() > 0) {
+            b.beforeTaskId(body.beforeTaskId());
         }
         return b.build();
     }
 
-    private static VardeAdmin.Selector toSelector(String topic, @Nullable DiscardDeadLettersRequest body) {
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
-            .limit(body != null && body.limit() != null ? body.limit() : 100);
-        if (body != null) {
-            if (body.identifier() != null) {
-                b.identifier(body.identifier());
-            }
-            if (body.errorContains() != null) {
-                b.errorContains(body.errorContains());
-            }
-            if (body.headers() != null && !body.headers().isEmpty()) {
-                b.headers(body.headers());
-            }
-            if (body.createdAfter() != null) {
-                b.createdAfter(body.createdAfter());
-            }
-            if (body.createdBefore() != null) {
-                b.createdBefore(body.createdBefore());
-            }
-        }
-        return b.build();
-    }
+    /**
+     * The filters a request body may carry to select tasks. A body without some of them leaves them out, which
+     * selects on them not at all.
+     */
+    interface SelectorFields {
+        @Nullable String identifier();
 
-    private static VardeAdmin.Selector toSelector(String topic, @Nullable SuspendRequest body) {
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
-            .limit(body != null && body.limit() != null ? body.limit() : 100);
-        if (body != null) {
-            if (body.identifier() != null) {
-                b.identifier(body.identifier());
-            }
-            if (body.headers() != null && !body.headers().isEmpty()) {
-                b.headers(body.headers());
-            }
-            if (body.createdAfter() != null) {
-                b.createdAfter(body.createdAfter());
-            }
-            if (body.createdBefore() != null) {
-                b.createdBefore(body.createdBefore());
-            }
+        default VardeAdmin.@Nullable QueueState state() {
+            return null;
         }
-        return b.build();
-    }
 
-    private static VardeAdmin.Selector toDryRunSelector(String topic, DryRunRequest body) {
-        return buildSelector(topic, body.identifier(), body.state(), body.errorContains(), body.outcome(),
-            body.headers(), body.createdAfter(), body.createdBefore(), body.deadAfter(), body.deadBefore(),
-            body.completedAfter(), body.completedBefore(), body.afterTaskId(), body.beforeTaskId(),
-            body.limit() != null ? body.limit() : 50);
-    }
+        default @Nullable String errorContains() {
+            return null;
+        }
 
-    private static VardeAdmin.Selector toQuerySelector(String topic, QueryRequest body) {
-        return buildSelector(topic, body.identifier(), body.state(), body.errorContains(), body.outcome(),
-            body.headers(), body.createdAfter(), body.createdBefore(), body.deadAfter(), body.deadBefore(),
-            body.completedAfter(), body.completedBefore(), body.afterTaskId(), body.beforeTaskId(),
-            body.limit() != null ? body.limit() : 50);
-    }
+        default VardeAdmin.@Nullable Outcome outcome() {
+            return null;
+        }
 
-    private static VardeAdmin.Selector buildSelector(
-        String topic,
-        @Nullable String identifier,
-        VardeAdmin.@Nullable QueueState state,
-        @Nullable String errorContains,
-        VardeAdmin.@Nullable Outcome outcome,
-        @Nullable Map<String, String> headers,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore,
-        @Nullable Instant deadAfter,
-        @Nullable Instant deadBefore,
-        @Nullable Instant completedAfter,
-        @Nullable Instant completedBefore,
-        @Nullable Long afterTaskId,
-        @Nullable Long beforeTaskId,
-        int limit
-    ) {
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic).limit(limit);
-        if (identifier != null) {
-            b.identifier(identifier);
+        @Nullable Map<String, String> headers();
+
+        @Nullable Instant createdAfter();
+
+        @Nullable Instant createdBefore();
+
+        default @Nullable Instant deadAfter() {
+            return null;
         }
-        if (state != null) {
-            b.state(state);
+
+        default @Nullable Instant deadBefore() {
+            return null;
         }
-        if (errorContains != null) {
-            b.errorContains(errorContains);
+
+        default @Nullable Instant completedAfter() {
+            return null;
         }
-        if (outcome != null) {
-            b.outcome(outcome);
+
+        default @Nullable Instant completedBefore() {
+            return null;
         }
-        if (headers != null && !headers.isEmpty()) {
-            b.headers(headers);
+
+        default @Nullable Long afterTaskId() {
+            return null;
         }
-        if (createdAfter != null) {
-            b.createdAfter(createdAfter);
+
+        default @Nullable Long beforeTaskId() {
+            return null;
         }
-        if (createdBefore != null) {
-            b.createdBefore(createdBefore);
-        }
-        if (deadAfter != null) {
-            b.deadAfter(deadAfter);
-        }
-        if (deadBefore != null) {
-            b.deadBefore(deadBefore);
-        }
-        if (completedAfter != null || completedBefore != null) {
-            b.completedBetween(completedAfter, completedBefore);
-        }
-        if (afterTaskId != null && afterTaskId > 0) {
-            b.afterTaskId(afterTaskId);
-        }
-        if (beforeTaskId != null && beforeTaskId > 0) {
-            b.beforeTaskId(beforeTaskId);
-        }
-        return b.build();
+
+        @Nullable Integer limit();
     }
 
     private static String formatEtag(long revision) {
         return "\"" + revision + "\"";
-    }
-
-    private Long resolveIfMatchRevision(String topic, String header, @Nullable Long expectedRevision) {
-        ParsedIfHeader parsed = parseIfHeader(header, HttpHeaders.IF_MATCH);
-        if (parsed.wildcard()) {
-            if (expectedRevision != null && expectedRevision == 0L) {
-                throw new IllegalArgumentException("If-Match: * conflicts with expectedRevision=0");
-            }
-            if (expectedRevision != null) {
-                return expectedRevision;
-            }
-            return admin.rateLimit(topic)
-                .map(VardeAdmin.RateLimitOverride::revision)
-                .orElseThrow(() -> new PreconditionFailedException(
-                    "No rate limit override exists for topic '" + topic + "'"));
-        }
-        Set<Long> strongRevisions = parsed.strongPositiveRevisions();
-        if (strongRevisions.isEmpty()) {
-            throw new PreconditionFailedException("If-Match header does not match any valid rate limit revision");
-        }
-        if (strongRevisions.size() == 1) {
-            long rev = strongRevisions.iterator().next();
-            if (expectedRevision != null && !expectedRevision.equals(rev)) {
-                throw new IllegalArgumentException("If-Match header conflicts with expectedRevision");
-            }
-            return rev;
-        }
-        if (expectedRevision != null && !strongRevisions.contains(expectedRevision)) {
-            throw new IllegalArgumentException("If-Match header conflicts with expectedRevision");
-        }
-        Optional<VardeAdmin.RateLimitOverride> current = admin.rateLimit(topic);
-        if (current.isEmpty() || !strongRevisions.contains(current.get().revision())) {
-            throw new PreconditionFailedException("Rate limit revision does not match If-Match header");
-        }
-        long currentRev = current.get().revision();
-        if (expectedRevision != null && !expectedRevision.equals(currentRev)) {
-            throw new PreconditionFailedException("Rate limit revision does not match expectedRevision");
-        }
-        return currentRev;
-    }
-
-    private @Nullable Long resolveIfNoneMatchForWrite(String topic, String header, @Nullable Long expectedRevision) {
-        ParsedIfHeader parsed = parseIfHeader(header, HttpHeaders.IF_NONE_MATCH);
-        if (parsed.wildcard()) {
-            if (expectedRevision != null && expectedRevision != 0L) {
-                throw new IllegalArgumentException("If-None-Match: * conflicts with expectedRevision=" + expectedRevision);
-            }
-            return 0L;
-        }
-        Optional<VardeAdmin.RateLimitOverride> current = admin.rateLimit(topic);
-        if (current.isPresent() && parsed.matchesWeak(current.get().revision())) {
-            throw new PreconditionFailedException(
-                "Rate limit revision " + current.get().revision() + " matched If-None-Match");
-        }
-        return expectedRevision;
-    }
-
-    private static ParsedIfHeader parseIfHeader(String raw, String headerName) {
-        String trimmed = raw.trim();
-        if (trimmed.equals("*")) {
-            return new ParsedIfHeader(true, List.of());
-        }
-        List<EntityTag> tags = new ArrayList<>();
-        int i = 0;
-        int len = trimmed.length();
-        while (i < len) {
-            while (i < len && (trimmed.charAt(i) == ' ' || trimmed.charAt(i) == '\t')) {
-                i++;
-            }
-            if (i >= len) {
-                throw new IllegalArgumentException("Invalid " + headerName + " header");
-            }
-            boolean weak = false;
-            if (trimmed.startsWith("W/", i)) {
-                weak = true;
-                i += 2;
-            }
-            if (i >= len || trimmed.charAt(i) != '"') {
-                throw new IllegalArgumentException("Invalid " + headerName + " header: expected quoted entity-tag");
-            }
-            int close = trimmed.indexOf('"', i + 1);
-            if (close < 0) {
-                throw new IllegalArgumentException("Invalid " + headerName + " header: unterminated entity-tag");
-            }
-            String value = trimmed.substring(i + 1, close);
-            tags.add(new EntityTag(weak, value));
-            i = close + 1;
-            while (i < len && (trimmed.charAt(i) == ' ' || trimmed.charAt(i) == '\t')) {
-                i++;
-            }
-            if (i < len) {
-                if (trimmed.charAt(i) != ',') {
-                    throw new IllegalArgumentException("Invalid " + headerName + " header: expected ',' between entity-tags");
-                }
-                i++;
-                if (i >= len) {
-                    throw new IllegalArgumentException("Invalid " + headerName + " header: trailing ','");
-                }
-            }
-        }
-        if (tags.isEmpty()) {
-            throw new IllegalArgumentException("Invalid " + headerName + " header");
-        }
-        return new ParsedIfHeader(false, tags);
-    }
-
-    private record EntityTag(boolean weak, String value) {
-        @Nullable Long strongPositiveRevision() {
-            if (weak || value.isEmpty()) {
-                return null;
-            }
-            for (int i = 0; i < value.length(); i++) {
-                char c = value.charAt(i);
-                if (c < '0' || c > '9') {
-                    return null;
-                }
-            }
-            try {
-                long rev = Long.parseLong(value);
-                return rev >= 1 ? rev : null;
-            } catch (NumberFormatException e) {
-                return null;
-            }
-        }
-    }
-
-    private record ParsedIfHeader(boolean wildcard, List<EntityTag> tags) {
-        boolean matchesWeak(long revision) {
-            if (wildcard) {
-                return true;
-            }
-            String rev = Long.toString(revision);
-            for (EntityTag tag : tags) {
-                if (tag.value().equals(rev)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        Set<Long> strongPositiveRevisions() {
-            Set<Long> out = new LinkedHashSet<>();
-            for (EntityTag tag : tags) {
-                Long rev = tag.strongPositiveRevision();
-                if (rev != null) {
-                    out.add(rev);
-                }
-            }
-            return out;
-        }
     }
 
     static final class PreconditionFailedException extends RuntimeException {
@@ -709,7 +523,7 @@ public class VardeAdminController {
         @Nullable Instant createdBefore,
         @Nullable String reason,
         @Nullable String discardedBy
-    ) {}
+    ) implements SelectorFields {}
 
     public record ManualTaskRequest(
         @Nullable String identifier,
@@ -730,7 +544,7 @@ public class VardeAdminController {
         @Nullable Instant createdBefore,
         @Nullable Integer limit,
         @Nullable String reason
-    ) {}
+    ) implements SelectorFields {}
 
     public record BulkActionRequest(
         @Nullable List<@Nullable Long> taskIds,
@@ -740,7 +554,7 @@ public class VardeAdminController {
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
         @Nullable Instant createdBefore
-    ) {
+    ) implements SelectorFields {
         public BulkActionRequest(
             @Nullable List<@Nullable Long> taskIds,
             @Nullable String identifier,
@@ -795,7 +609,7 @@ public class VardeAdminController {
         @Nullable Long beforeTaskId,
         @Nullable Integer limit,
         @Nullable Boolean descending
-    ) {}
+    ) implements SelectorFields {}
 
     public record DryRunRequest(
         VardeAdmin.@Nullable SelectorScope scope,
@@ -813,7 +627,7 @@ public class VardeAdminController {
         @Nullable Instant completedBefore,
         @Nullable Long afterTaskId,
         @Nullable Long beforeTaskId
-    ) {
+    ) implements SelectorFields {
         public DryRunRequest(
             VardeAdmin.@Nullable SelectorScope scope,
             @Nullable String identifier,

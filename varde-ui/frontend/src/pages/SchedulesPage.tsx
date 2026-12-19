@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Pause, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
+import { useCapabilities } from '@/lib/use-capabilities';
 import { useAppContext } from '@/lib/app-context';
 import { formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,10 +14,7 @@ export function SchedulesPage() {
   const { refreshMs, setSelectedTaskId } = useAppContext();
   const queryClient = useQueryClient();
 
-  const { data: capabilities } = useQuery({
-    queryKey: ['capabilities'],
-    queryFn: api.capabilities,
-  });
+  const { data: capabilities } = useCapabilities();
 
   const { data: schedules = [], isLoading } = useQuery({
     queryKey: ['schedules'],

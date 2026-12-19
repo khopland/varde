@@ -51,7 +51,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: null,
     payload: JSON.stringify({ orderId: 'ORD-88412', customerId: 'cust_901', totalNok: 14950, items: 4 }),
     headers: JSON.stringify({ traceId: 'tr-991a7c', source: 'checkout-api' }),
-    checkpoints: { validated: 'true', fanoutCount: '3' },
   },
   {
     id: 1002,
@@ -70,7 +69,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: null,
     payload: JSON.stringify({ orderId: 'ORD-88412', amountNok: 14950, provider: 'vipps' }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    checkpoints: { authRef: 'vp_772189' },
   },
   {
     id: 1003,
@@ -89,7 +87,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: 'Temporary lock timeout on warehouse_oslo_02',
     payload: JSON.stringify({ orderId: 'ORD-88412', warehouse: 'oslo-02', skus: ['SKU-11', 'SKU-24', 'SKU-90', 'SKU-99'] }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    checkpoints: { reserved: 'SKU-11,SKU-24' },
   },
   {
     id: 1004,
@@ -108,7 +105,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: 'HTTP 503 from carrier-gateway.bring.no (timeout after 5000ms)',
     payload: JSON.stringify({ orderId: 'ORD-88412', postalCode: '0150', weightGrams: 2400 }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    checkpoints: {},
   },
   {
     id: 1005,
@@ -127,7 +123,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
     payload: JSON.stringify({ orderId: 'ORD-88390', orgNumber: '999888777', locale: 'nb-NO' }),
     headers: JSON.stringify({ traceId: 'tr-782b1d' }),
-    checkpoints: {},
   },
   {
     id: 1006,
@@ -146,7 +141,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: null,
     payload: JSON.stringify({ template: 'payment-receipt', to: 'ops@example.org', orderId: 'ORD-88412' }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
-    checkpoints: {},
   },
   {
     id: 1007,
@@ -165,7 +159,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: 'Balance mismatch: expected 418920.00 NOK, actual 418915.50 NOK (delta -4.50)',
     payload: JSON.stringify({ date: '2026-04-20', currency: 'NOK', account: '1920-clearing' }),
     headers: JSON.stringify({ traceId: 'tr-510f0a' }),
-    checkpoints: { lastBatch: '90' },
   },
   {
     id: 1008,
@@ -184,7 +177,6 @@ const fixtureTasksData: TaskDetail[] = [
     lastError: null,
     payload: JSON.stringify({ template: 'daily-digest', to: 'team@example.org' }),
     headers: null,
-    checkpoints: {},
   },
 ];
 

@@ -91,35 +91,6 @@ public class VardeUiAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(name = "vardeUiLifecycle")
     public SmartLifecycle vardeUiLifecycle(VardeUiServer server, VardeProperties properties) {
-        return new SmartLifecycle() {
-            private volatile boolean running = false;
-
-            @Override
-            public boolean isAutoStartup() {
-                return properties.isAutoStart();
-            }
-
-            @Override
-            public void start() {
-                server.start();
-                running = true;
-            }
-
-            @Override
-            public void stop() {
-                running = false;
-                server.close();
-            }
-
-            @Override
-            public boolean isRunning() {
-                return running;
-            }
-
-            @Override
-            public int getPhase() {
-                return Integer.MAX_VALUE - 80;
-            }
-        };
+        return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 80, server::start, server::close);
     }
 }

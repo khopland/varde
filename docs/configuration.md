@@ -75,6 +75,12 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 `varde.recurring`, `varde.feed` and `varde.flow` each have a `migrate-schema` that follows
 `varde.migrate-schema` unless you set it.
 
+Each module binds its own properties bean, which you can inject: `VardeProperties` (`varde.*`), `VardeFeedProperties`
+(`varde.feed.*`), `VardeFlowProperties` (`varde.flow.*`), `VardeUiProperties` (`varde.ui.*`),
+`VardeRecurringProperties` (`varde.recurring.*`), `VardeAdminProperties` (`varde.admin.*`) and
+`VardeMetricsProperties` (`varde.metrics.*`). Feed enums such as `poison-policy` and `health-on-error` bind to their
+types, so a misspelt value fails at startup and your IDE completes the values.
+
 ## Schema migration
 
 With `varde.migrate-schema=true` Varde creates its schema and tables on startup and records the version in

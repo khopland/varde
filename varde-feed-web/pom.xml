@@ -6,16 +6,16 @@
 
   <parent>
     <groupId>io.github.khopland.varde</groupId>
-    <artifactId>varde-feed-parent</artifactId>
+    <artifactId>varde-parent</artifactId>
     <version>0.2.0-SNAPSHOT</version>
   </parent>
 
-  <artifactId>varde-feed-test</artifactId>
-  <name>Varde Feed Test</name>
-  <description>In-memory test feeds and TCKs for Varde Feed sources.</description>
+  <artifactId>varde-feed-web</artifactId>
+  <name>Varde Feed Web</name>
+  <description>Web and byte-log feed sources for Varde: Atom, RSS, JSON Feed, JSON-Seq, NDJSON, and SSE.</description>
 
   <properties>
-    <varde.module.name>io.github.khopland.varde.feed.test</varde.module.name>
+    <varde.module.name>io.github.khopland.varde.feed.web</varde.module.name>
   </properties>
 
   <dependencies>
@@ -24,25 +24,31 @@
       <artifactId>varde-feed</artifactId>
     </dependency>
     <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-junit</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.junit.jupiter</groupId>
-      <artifactId>junit-jupiter</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.assertj</groupId>
-      <artifactId>assertj-core</artifactId>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
     </dependency>
     <dependency>
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
     </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
 
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed-web</artifactId>
+      <artifactId>varde-junit</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

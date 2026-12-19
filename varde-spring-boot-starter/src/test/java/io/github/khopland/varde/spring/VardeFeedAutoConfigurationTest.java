@@ -37,8 +37,8 @@ class VardeFeedAutoConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(
             VardeFeedAutoConfiguration.class,
-            VardeFeedHealthAutoConfiguration.class,
-            VardeFeedMetricsAutoConfiguration.class
+            VardeHealthAutoConfiguration.class,
+            VardeMetricsAutoConfiguration.class
         ))
         .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
         .withBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new)
@@ -73,8 +73,7 @@ class VardeFeedAutoConfigurationTest {
     @Test
     void bindsNewHealthStopDedupAndRetryOverridesAndWiresFeedObservers() {
         runner.withConfiguration(AutoConfigurations.of(
-                VardeFeedMicrometerAutoConfiguration.class,
-                VardeFeedObservationAutoConfiguration.class
+                VardeObservabilityAutoConfiguration.class
             ))
             .withBean(ObservationRegistry.class, ObservationRegistry::create)
             .withPropertyValues(

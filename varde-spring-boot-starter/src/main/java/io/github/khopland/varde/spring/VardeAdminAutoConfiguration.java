@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFlowAutoConfiguration.class, VardeFeedAutoConfiguration.class})
 @ConditionalOnBean(Varde.class)
-@EnableConfigurationProperties(VardeProperties.class)
+@EnableConfigurationProperties({VardeProperties.class, VardeAdminProperties.class})
 public class VardeAdminAutoConfiguration {
 
     @Configuration(proxyBeanMethods = false)

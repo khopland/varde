@@ -79,9 +79,8 @@ The Central Portal limits how many files a namespace publishes each month (1,000
 `io.github.khopland`, shared with everything else published under it). Every artifact goes up as
 four files: the file, its `.asc` signature, and its MD5 and SHA-1 checksums. The `release` profile
 leaves out the optional SHA-256 and SHA-512 checksums, which would make it six. A Varde release has
-59 artifacts (a jar, sources jar, Javadoc jar and pom for each of the 14 library modules, plus the
-`varde-parent`, `varde-feed-parent` and `varde-bom` poms), so it costs about 236 files: four
-releases a month fit. A new library module adds 16 files to every release.
+58 artifacts (a jar, sources jar, Javadoc jar and pom for each of the 14 library modules, plus the
+`varde-parent` and `varde-bom` poms), so it costs about 232 files: four releases a month fit. A new library module adds 16 files to every release.
 
 To stay under it, try a release with a `-rc` tag first, which uploads nothing, and batch fixes
 into fewer releases.
@@ -99,6 +98,6 @@ The enforcer in the profile fails on a snapshot version or a snapshot dependency
 
 ## What is published
 
-Every module in the default build except `varde-bench`: `varde-parent`, `varde-bom`,
-`varde-feed-parent` and the library modules. `examples/` is not part of the build and is never
+Every module in the default build except `varde-bench`: `varde-parent`, `varde-bom` and the
+library modules. `examples/` is not part of the build and is never
 published.

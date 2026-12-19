@@ -109,6 +109,20 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** `varde-feed`: a `ReverseCursorSource` implements `readBackward(partition, cursor, stopAfter, max)`; the
   3-argument `readBackward` is a default that calls it with no `stopAfter`. A source that implemented only the 3-argument
   method must implement the 4-argument one, which now has no fallback for `Bounded` sources.
+- **Breaking:** `varde-spring-boot-starter`: each module binds its own properties class: `VardeFeedProperties`
+  (`varde.feed`), `VardeFlowProperties` (`varde.flow`), `VardeUiProperties` (`varde.ui`), `VardeRecurringProperties`
+  (`varde.recurring`), `VardeAdminProperties` (`varde.admin`) and `VardeMetricsProperties` (`varde.metrics`).
+  `VardeProperties` no longer has `getFeed()`, `getFlow()`, `getUi()`, `getRecurring()`, `getAdmin()` or
+  `getMetrics()`; inject the new class instead. Property keys are unchanged. The feed's `poison-policy`, `dedup-scope`,
+  `health-on-error` and `health-on-pause` bind to their enums, so an unknown value fails at startup.
+- **Breaking:** `varde-spring-boot-starter`: the health, metrics and observation auto-configurations are three classes,
+  `VardeHealthAutoConfiguration`, `VardeMetricsAutoConfiguration` and `VardeObservabilityAutoConfiguration`. Removed:
+  `VardeFeedHealthAutoConfiguration`, `VardeFlowHealthAutoConfiguration`, `VardeQueueMetricsAutoConfiguration`,
+  `VardeFeedMetricsAutoConfiguration`, `VardeFlowMetricsAutoConfiguration`, `VardeMicrometerAutoConfiguration`,
+  `VardeObservationAutoConfiguration`, `VardeFeedMicrometerAutoConfiguration` and
+  `VardeFeedObservationAutoConfiguration`. Update `spring.autoconfigure.exclude` entries that named them.
+- The `varde-feed-parent` pom is no longer published: the `varde-feed*` modules inherit from `varde-parent` directly.
+  Their artifact ids are unchanged.
 
 ### Added
 

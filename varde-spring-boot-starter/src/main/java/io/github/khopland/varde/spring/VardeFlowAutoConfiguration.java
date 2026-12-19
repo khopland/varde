@@ -31,14 +31,13 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnClass(VardeFlows.class)
 @ConditionalOnBean(DataSource.class)
 @ConditionalOnProperty(name = {"varde.enabled", "varde.flow.enabled"}, havingValue = "true", matchIfMissing = true)
-@EnableConfigurationProperties(VardeProperties.class)
+@EnableConfigurationProperties({VardeProperties.class, VardeFlowProperties.class})
 public class VardeFlowAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public VardeFlows vardeFlows(VardeProperties properties,
+    public VardeFlows vardeFlows(VardeProperties properties, VardeFlowProperties cfg,
                                  ObjectProvider<Consumer<VardeFlows.Builder>> customizers) {
-        VardeProperties.Flow cfg = properties.getFlow();
         VardeFlows.Builder builder = VardeFlows.builder()
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
             .runPruneInterval(cfg.getRunPruneInterval());
@@ -62,7 +61,7 @@ public class VardeFlowAutoConfiguration {
         return flows::configure;
     }
 
-    private static void applyOverride(VardeProperties.WorkflowOverride override, WorkflowOptions.Builder b) {
+    private static void applyOverride(VardeFlowProperties.WorkflowOverride override, WorkflowOptions.Builder b) {
         if (override.getConcurrency() != null) {
             b.concurrency(override.getConcurrency());
         }

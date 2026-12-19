@@ -36,11 +36,10 @@ class VardeClasspathOptionalityTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(
             VardeHeartbeatPoolAutoConfiguration.class,
-            VardeMicrometerAutoConfiguration.class,
-            VardeObservationAutoConfiguration.class,
+            VardeObservabilityAutoConfiguration.class,
             VardeFlowAutoConfiguration.class,
             VardeAutoConfiguration.class,
-            VardeQueueMetricsAutoConfiguration.class,
+            VardeMetricsAutoConfiguration.class,
             VardeRecurringAutoConfiguration.class,
             VardeUiAutoConfiguration.class
         ))

@@ -119,10 +119,9 @@ class VardeProductionConfigAndObservabilityTest {
     private ApplicationContextRunner baseRunner(EmbeddedVardePostgres.TestDatabase db) {
         return new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
-                VardeMicrometerAutoConfiguration.class,
-                VardeObservationAutoConfiguration.class,
+                VardeObservabilityAutoConfiguration.class,
                 VardeAutoConfiguration.class,
-                VardeQueueMetricsAutoConfiguration.class
+                VardeMetricsAutoConfiguration.class
             ))
             .withBean(DataSource.class, db::dataSource)
             .withPropertyValues(

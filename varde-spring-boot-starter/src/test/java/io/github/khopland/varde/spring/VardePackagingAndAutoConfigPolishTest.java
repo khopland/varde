@@ -56,7 +56,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Regression tests for packaging metadata ({@code spring-configuration-metadata.json}),
  * {@code varde.enabled=false}, Multi-DataSource resolution across optional auto-configurations,
- * workflow YAML retry overrides, Native Image reflection hints, and {@code VardeFlowMetricsAutoConfiguration}.
+ * workflow YAML retry overrides, Native Image reflection hints, and {@code VardeMetricsAutoConfiguration}.
  */
 class VardePackagingAndAutoConfigPolishTest {
 
@@ -86,14 +86,11 @@ class VardePackagingAndAutoConfigPolishTest {
         new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
                 VardeHeartbeatPoolAutoConfiguration.class,
-                VardeMicrometerAutoConfiguration.class,
-                VardeObservationAutoConfiguration.class,
+                VardeObservabilityAutoConfiguration.class,
                 VardeFeedAutoConfiguration.class,
                 VardeFlowAutoConfiguration.class,
                 VardeAutoConfiguration.class,
-                VardeQueueMetricsAutoConfiguration.class,
-                VardeFeedMetricsAutoConfiguration.class,
-                VardeFlowMetricsAutoConfiguration.class,
+                VardeMetricsAutoConfiguration.class,
                 VardeRecurringAutoConfiguration.class,
                 VardeUiAutoConfiguration.class
             ))
@@ -154,7 +151,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 .withConfiguration(AutoConfigurations.of(
                     VardeFlowAutoConfiguration.class,
                     VardeAutoConfiguration.class,
-                    VardeFlowMetricsAutoConfiguration.class
+                    VardeMetricsAutoConfiguration.class
                 ))
                 .withBean(DataSource.class, db::dataSource)
                 .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
@@ -190,22 +187,15 @@ class VardePackagingAndAutoConfigPolishTest {
 
     @Test
     void metricsAutoConfigurationsOrderAfterSimpleExportAndBackOffWithoutVardeMicrometer() {
-        assertThat(VardeQueueMetricsAutoConfiguration.class.getAnnotation(AutoConfiguration.class).afterName())
-            .contains("org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration");
-        assertThat(VardeFeedMetricsAutoConfiguration.class.getAnnotation(AutoConfiguration.class).afterName())
-            .contains("org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration");
-        assertThat(VardeFlowMetricsAutoConfiguration.class.getAnnotation(AutoConfiguration.class).afterName())
+        assertThat(VardeMetricsAutoConfiguration.class.getAnnotation(AutoConfiguration.class).afterName())
             .contains("org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration");
 
         // When Micrometer IS on the classpath but optional varde-micrometer is absent, starter loads cleanly
         new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
-                VardeMicrometerAutoConfiguration.class,
-                VardeObservationAutoConfiguration.class,
+                VardeObservabilityAutoConfiguration.class,
                 VardeAutoConfiguration.class,
-                VardeQueueMetricsAutoConfiguration.class,
-                VardeFeedMetricsAutoConfiguration.class,
-                VardeFlowMetricsAutoConfiguration.class
+                VardeMetricsAutoConfiguration.class
             ))
             .withClassLoader(new FilteredClassLoader(
                 MicrometerVardeObserver.class,

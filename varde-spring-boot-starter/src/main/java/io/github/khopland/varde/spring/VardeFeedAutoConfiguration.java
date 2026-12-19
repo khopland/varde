@@ -1,17 +1,13 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
-import java.util.Locale;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.feed.DedupScope;
 import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedHealthAction;
 import io.github.khopland.varde.feed.FeedObserver;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedPublication;
-import io.github.khopland.varde.feed.PoisonPolicy;
 import io.github.khopland.varde.feed.VardeFeeds;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -38,7 +34,7 @@ import org.springframework.context.annotation.Import;
 @ConditionalOnClass(VardeFeeds.class)
 @ConditionalOnBean(DataSource.class)
 @ConditionalOnProperty(name = {"varde.enabled", "varde.feed.enabled"}, havingValue = "true", matchIfMissing = true)
-@EnableConfigurationProperties(VardeProperties.class)
+@EnableConfigurationProperties({VardeProperties.class, VardeFeedProperties.class})
 @Import(PublishedFeedRegistrar.class)
 public class VardeFeedAutoConfiguration {
 
@@ -47,8 +43,9 @@ public class VardeFeedAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public VardeFeeds vardeFeeds(VardeProperties properties, ObjectProvider<FeedObserver> observers) {
-        VardeProperties.Feed cfg = properties.getFeed();
+    public VardeFeeds vardeFeeds(
+        VardeProperties properties, VardeFeedProperties cfg, ObjectProvider<FeedObserver> observers
+    ) {
         VardeFeeds.Builder builder = VardeFeeds.builder()
             .autoStart(cfg.isAutoStart())
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
@@ -78,7 +75,7 @@ public class VardeFeedAutoConfiguration {
         return feeds::configure;
     }
 
-    private static void applyOverride(VardeProperties.FeedOverride override, FeedOptions.Builder b) {
+    private static void applyOverride(VardeFeedProperties.FeedOverride override, FeedOptions.Builder b) {
         if (override.getPageSize() != null) {
             b.pageSize(override.getPageSize());
         }
@@ -88,8 +85,8 @@ public class VardeFeedAutoConfiguration {
         if (override.getConcurrency() != null) {
             b.concurrency(override.getConcurrency());
         }
-        if (override.getPoisonPolicy() != null && !override.getPoisonPolicy().isBlank()) {
-            b.poisonPolicy(PoisonPolicy.valueOf(override.getPoisonPolicy().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+        if (override.getPoisonPolicy() != null) {
+            b.poisonPolicy(override.getPoisonPolicy());
         }
         if (override.getStartPaused() != null) {
             b.startPaused(override.getStartPaused());
@@ -97,11 +94,11 @@ public class VardeFeedAutoConfiguration {
         if (override.getDedupRetention() != null) {
             b.dedupRetention(override.getDedupRetention());
         }
-        if (override.getDedupScope() != null && !override.getDedupScope().isBlank()) {
-            b.dedupScope(DedupScope.valueOf(override.getDedupScope().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+        if (override.getDedupScope() != null) {
+            b.dedupScope(override.getDedupScope());
         }
-        if (override.getHealthOnError() != null && !override.getHealthOnError().isBlank()) {
-            b.healthOnError(FeedHealthAction.valueOf(override.getHealthOnError().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+        if (override.getHealthOnError() != null) {
+            b.healthOnError(override.getHealthOnError());
         }
         if (override.getHealthGracePeriod() != null) {
             b.healthGracePeriod(override.getHealthGracePeriod());
@@ -113,9 +110,8 @@ public class VardeFeedAutoConfiguration {
             RetryPolicy existing = b.build().retryPolicy();
             b.retryPolicy(override.getRetry().applyTo(existing != null ? existing : DEFAULT_FEED_RETRY));
         }
-        if (override.getHealthOnPause() != null && !override.getHealthOnPause().isBlank()) {
-            b.healthOnPause(FeedHealthAction.valueOf(
-                override.getHealthOnPause().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+        if (override.getHealthOnPause() != null) {
+            b.healthOnPause(override.getHealthOnPause());
         }
         if (override.getPauseGracePeriod() != null) {
             b.pauseGracePeriod(override.getPauseGracePeriod());

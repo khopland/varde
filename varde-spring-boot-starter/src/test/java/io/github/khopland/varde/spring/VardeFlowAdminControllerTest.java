@@ -165,7 +165,7 @@ class VardeFlowAdminControllerTest {
                 VardeFlowAutoConfiguration.class,
                 VardeAutoConfiguration.class,
                 VardeAdminAutoConfiguration.class,
-                VardeFlowHealthAutoConfiguration.class))
+                VardeHealthAutoConfiguration.class))
             .withPropertyValues("varde.auto-start=false")
             .withBean(javax.sql.DataSource.class,
                 () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"));

@@ -59,6 +59,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             .registerPattern("io/github/khopland/varde/recurring/db/*")
             .registerPattern("io/github/khopland/varde/feed/db/*")
             .registerPattern("io/github/khopland/varde/flow/db/*")
+            .registerPattern("io/github/khopland/varde/flow/sql/*")
             .registerPattern("io/github/khopland/varde/ui/**");
 
         ReflectionHints reflection = hints.reflection();

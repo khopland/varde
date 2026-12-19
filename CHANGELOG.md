@@ -86,6 +86,11 @@ schema; the release's section says what changed and what to do about it.
   after the handler's own `configure(...)` (the defaults before it).
 - `varde-ui`: the result of a workflow action on the Flows page shows as a toast rather than a banner. The task
   drawer no longer has an empty Checkpoints tab.
+- `varde-ui`: pausing or resuming a feed from the dashboard goes through `VardeFeeds` when the feed is registered on
+  the node serving the dashboard, so resuming also seeds the feed's partitions and polls at once. Feeds it does not
+  know are still paused and resumed in SQL.
+- `Topic.TaskPusher` methods (`topic.from(task)`) return `@Nullable Void` instead of `void`. Source code compiles
+  unchanged; code compiled against the old signatures must be recompiled.
 
 ### Added
 

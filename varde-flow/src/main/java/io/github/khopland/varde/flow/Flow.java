@@ -273,58 +273,88 @@ public interface Flow {
     // -------------------------------------------------------------------------
 
     /** Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, journaled for replay. */
-    <T> PushResult push(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload);
+    default <T> PushResult push(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        return push(TaskDraft.of(topic, identifier, payload));
+    }
 
     /** Enqueues a key-only task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, journaled for replay. */
-    PushResult push(Class<? extends KeyTopicSpec> topic, String identifier);
+    default PushResult push(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return push(TaskDraft.of(topic, identifier));
+    }
 
     /** Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, journaled for replay. */
-    <T> PushResult replace(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload);
+    default <T> PushResult replace(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        return push(TaskDraft.builder(topic, identifier).payload(payload).replace().build());
+    }
 
     /** Enqueues a key-only task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, journaled for replay. */
-    PushResult replace(Class<? extends KeyTopicSpec> topic, String identifier);
+    default PushResult replace(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return push(TaskDraft.builder(topic, identifier).replace().build());
+    }
 
     /** Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE}, journaled for replay. */
-    <T> PushResult coalesce(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload);
+    default <T> PushResult coalesce(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
+        return push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
+    }
 
     /** Enqueues a key-only task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE}, journaled for replay. */
-    PushResult coalesce(Class<? extends KeyTopicSpec> topic, String identifier);
+    default PushResult coalesce(Class<? extends KeyTopicSpec> topic, String identifier) {
+        return push(TaskDraft.builder(topic, identifier).coalesce().build());
+    }
 
     /**
      * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, committed atomically
      * with a journal entry so replays return the recorded {@link PushResult} without pushing again.
      */
-    <T> PushResult push(Topic<T> topic, String identifier, @Nullable T payload);
+    default <T> PushResult push(Topic<T> topic, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.ofInternal(topic.name(), topic.payloadType(), identifier, payload));
+    }
 
     /**
      * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#APPEND}, committed
      * atomically with a journal entry so replays do not push again.
      */
-    PushResult push(Topic<Void> topic, String identifier);
+    default PushResult push(Topic<Void> topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.ofInternal(topic.name(), topic.payloadType(), identifier, null));
+    }
 
     /**
      * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, committed atomically
      * with a journal entry so replays do not push again.
      */
-    <T> PushResult replace(Topic<T> topic, String identifier, @Nullable T payload);
+    default <T> PushResult replace(Topic<T> topic, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).payload(payload).replace().build());
+    }
 
     /**
      * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#REPLACE}, committed
      * atomically with a journal entry so replays do not push again.
      */
-    PushResult replace(Topic<Void> topic, String identifier);
+    default PushResult replace(Topic<Void> topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).replace().build());
+    }
 
     /**
      * Enqueues a task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE}, committed atomically
      * with a journal entry so replays do not push again.
      */
-    <T> PushResult coalesce(Topic<T> topic, String identifier, @Nullable T payload);
+    default <T> PushResult coalesce(Topic<T> topic, String identifier, @Nullable T payload) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).payload(payload).coalesce().build());
+    }
 
     /**
      * Enqueues a payload-less task on {@code topic} with {@link io.github.khopland.varde.Insertion#COALESCE},
      * committed atomically with a journal entry so replays do not push again.
      */
-    PushResult coalesce(Topic<Void> topic, String identifier);
+    default PushResult coalesce(Topic<Void> topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        return push(TaskDraft.builderInternal(topic.name(), topic.payloadType(), identifier).coalesce().build());
+    }
 
     /**
      * Enqueues {@code draft} (for example built via {@link Topic#draft(String, Object)}) atomically with a journal

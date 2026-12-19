@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
@@ -198,9 +199,7 @@ final class FeedPoller {
         boolean runScopedDedup = feed.hasDeduplication() && feed.dedupScope() == DedupScope.RUN;
         String currentText = Objects.requireNonNull(row.cursor(), "cursor");
         boolean continuousBackward = feed.direction() == FeedDirection.BACKWARD;
-        boolean backward = continuousBackward
-            || feed.direction() == FeedDirection.BACKWARD_ONCE
-            || (feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD && !row.initialScanDone());
+        boolean backward = CursorAdvancePlan.readsBackward(feed.direction(), row.initialScanDone());
 
         @Nullable String burstUpper = row.upperCursor();
         @Nullable String burstLowerText = row.lowerCursor();
@@ -253,43 +252,10 @@ final class FeedPoller {
             }
         }
 
-        String readStartText = burstFirstPage ? Objects.requireNonNull(burstUpper, "burstUpper") : currentText;
-        boolean passEnded = stopped || !page.more() || (page.isEmpty() && nextText.equals(readStartText));
-        boolean burstEnded = continuousBackward && passEnded;
-        boolean transitionToForward = backward
-            && feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD
-            && passEnded;
-        boolean markInitialScanDone = transitionToForward || (burstEnded && !row.initialScanDone());
-        boolean markCompleted = !transitionToForward && !continuousBackward && (
-            stopped || (feed.direction().isOneShot() && passEnded)
-        );
-
-        String storedNextCursor;
-        @Nullable String storedLowerCursor;
-        @Nullable String storedUpperCursor;
-        if (continuousBackward) {
-            String upperHead = Objects.requireNonNull(burstUpper, "burstUpper");
-            if (burstEnded) {
-                storedNextCursor = upperHead;
-                storedLowerCursor = upperHead;
-                storedUpperCursor = null;
-            } else {
-                storedNextCursor = nextText;
-                storedLowerCursor = burstLowerText;
-                storedUpperCursor = upperHead;
-            }
-        } else if (transitionToForward) {
-            storedNextCursor = Objects.requireNonNullElse(row.forwardCursor(), nextText);
-            storedLowerCursor = null;
-            storedUpperCursor = null;
-        } else {
-            storedNextCursor = nextText;
-            storedLowerCursor = null;
-            storedUpperCursor = null;
-        }
-
-        if (!markCompleted && !transitionToForward && !continuousBackward
-                && page.isEmpty() && nextText.equals(currentText)) {
+        CursorAdvancePlan plan = CursorAdvancePlan.of(feed.direction(), row.initialScanDone(), row.forwardCursor(),
+            currentText, burstUpper, burstLowerText, burstFirstPage, nextText, page.more(), page.isEmpty(), stopped,
+            runScopedDedup);
+        if (plan.emptyPoll()) {
             if (runScopedDedup) {
                 store.clearRunSeenKeys(feed.name(), partition);
             }
@@ -299,220 +265,132 @@ final class FeedPoller {
             return pollAgainLater(feed, partition, task);
         }
 
-        // Single-page burst fast path: idle-started continuous BACKWARD burst that fits in one page
-        // has no prior rows in varde.feed_run_seen_key and needs none after commit.
-        boolean persistRunKeys = runScopedDedup && !(burstFirstPage && burstEnded);
-        boolean clearRunKeysAfterCommit = persistRunKeys && (passEnded || markCompleted || transitionToForward);
-
         // Fast in-memory filtering before any deduplication, TaskDraft creation, or DB writes
         List<E> accepted = feed.applyFilter(rawEntries);
-        final long expectedVersion = row.version();
+        long expectedVersion = row.version();
         boolean perEntryIsolation = !feed.isRelay()
             && !accepted.isEmpty()
             && (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER || row.skipFailing() > 0);
-        boolean delayNextPoll = burstEnded || (!continuousBackward && !page.more() && !transitionToForward);
+        Varde engine = vardeSupplier.get();
+        PageTally tally = new PageTally();
 
         if (!perEntryIsolation) {
             feed.sendIfRelay(accepted);
-            int ingestedCount;
-            Varde engine = vardeSupplier.get();
-            DataSource ds = dataSourceSupplier.get();
-            try (Connection conn = ds.getConnection()) {
-                boolean prevAuto = conn.getAutoCommit();
-                conn.setAutoCommit(false);
-                Varde.Pusher pusher = engine.on(conn);
-                try {
-                    Instant commitTime = clock.instant();
-                    List<E> unseen = runScopedDedup
-                        ? deduplicateRun(store, conn, feed, partition, accepted, persistRunKeys, new LinkedHashSet<>())
-                        : deduplicate(store, conn, feed, partition, accepted, commitTime);
-                    ingestedCount = unseen.size();
-                    if (!unseen.isEmpty()) {
-                        List<TaskDraft<?>> drafts = new ArrayList<>();
-                        FeedContext ctx = new FeedContext(partition, conn, drafts);
-                        feed.processPage(unseen, ctx);
-                        for (TaskDraft<?> draft : drafts) {
-                            pusher.push(draft);
-                        }
-                    }
-                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
-                            storedNextCursor, storedLowerCursor, storedUpperCursor,
-                            ingestedCount, 0, true, markCompleted, markInitialScanDone, commitTime)) {
-                        throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
-                    }
-                    if (clearRunKeysAfterCommit) {
-                        store.clearRunSeenKeys(conn, feed.name(), partition);
-                    }
-                    conn.commit();
-                    pusher.afterCommit();
-                } catch (Throwable t) {
-                    try {
-                        conn.rollback();
-                    } catch (SQLException suppressed) {
-                        t.addSuppressed(suppressed);
-                    }
-                    throw t;
-                } finally {
-                    if (!conn.isClosed()) {
-                        conn.setAutoCommit(prevAuto);
-                    }
-                }
-            }
-
-            if (!markCompleted) {
-                TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce();
-                if (delayNextPoll) {
-                    nextPoll.delay(feed.pollInterval());
-                }
-                task.push(nextPoll.build());
-            }
+            inTransaction(conn -> {
+                Instant commitTime = clock.instant();
+                List<E> unseen = runScopedDedup
+                    ? deduplicateRun(store, conn, feed, partition, accepted, plan.persistRunKeys(), new LinkedHashSet<>())
+                    : deduplicate(store, conn, feed, partition, accepted, commitTime);
+                tally.ingested = unseen.size();
+                process(feed, partition, conn, engine, unseen, tally);
+                commitAdvance(store, conn, feed, partition, expectedVersion, plan, tally, commitTime);
+            }, null);
             FeedObserver.PollOutcome outcome = rawEntries.isEmpty()
                 ? FeedObserver.PollOutcome.EMPTY
                 : FeedObserver.PollOutcome.PROCESSED;
-            observer.onPollCompleted(feed.name(), partition, false, outcome,
-                rawEntries.size(), accepted.size(), ingestedCount, 0, System.nanoTime() - startNanos);
-            return Decision.success();
+            return finishCursorPoll(feed, partition, task, plan, outcome, rawEntries.size(), accepted.size(), tally,
+                startNanos);
         }
 
         // Per-entry savepoint mode: isolates poison entries under DEAD_LETTER or operator skipFailing.
         Set<String> inMemoryRunSeen = new LinkedHashSet<>();
-        int ingestedCount = 0;
-        int rejectedCount = 0;
-        @Nullable E lastDoneEntry = null;
-        @Nullable Exception haltCause = null;
-        @Nullable String haltDetail = null;
-
-        Varde engine = vardeSupplier.get();
-        DataSource ds = dataSourceSupplier.get();
-        try (Connection conn = ds.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            List<Varde.Pusher> pushers = new ArrayList<>();
-            try {
-                Instant commitTime = clock.instant();
-                for (E entry : accepted) {
-                    Savepoint sp = conn.setSavepoint();
-                    Set<String> entryRunKeys = new LinkedHashSet<>();
-                    try {
-                        List<E> single = List.of(entry);
-                        List<E> unseen;
-                        if (runScopedDedup) {
-                            unseen = persistRunKeys
-                                ? deduplicateRun(store, conn, feed, partition, single, true, inMemoryRunSeen)
-                                : deduplicateInMemory(feed, single, inMemoryRunSeen, entryRunKeys);
-                        } else {
-                            unseen = deduplicate(store, conn, feed, partition, single, commitTime);
-                        }
-                        if (!unseen.isEmpty()) {
-                            List<TaskDraft<?>> entryDrafts = new ArrayList<>();
-                            FeedContext ctx = new FeedContext(partition, conn, entryDrafts);
-                            feed.processPage(unseen, ctx);
-                            Varde.Pusher pusher = engine.on(conn);
-                            for (TaskDraft<?> draft : entryDrafts) {
-                                pusher.push(draft);
-                            }
-                            conn.releaseSavepoint(sp);
-                            pushers.add(pusher);
-                            ingestedCount += unseen.size();
-                        } else {
-                            conn.releaseSavepoint(sp);
-                        }
-                        inMemoryRunSeen.addAll(entryRunKeys);
-                        lastDoneEntry = entry;
-                    } catch (Exception e) {
-                        conn.rollback(sp);
-                        String detail = FeedCursors.describe(e);
-                        boolean allowed;
-                        if (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
-                            log.error("Feed {}/{}: {}; dead-lettering entry (DEAD_LETTER)", feed.name(), partition, detail, e);
-                            allowed = true;
-                        } else if (store.takeSkipFailing(conn, feed.name(), partition, detail, clock.instant())) {
-                            log.warn("Feed {}/{}: {}; skipping entry as allowed by skipFailing", feed.name(), partition, detail, e);
-                            allowed = true;
-                        } else {
-                            allowed = false;
-                        }
-                        if (allowed) {
-                            List<TaskDraft<?>> dlqDrafts = new ArrayList<>();
-                            FeedContext dlqCtx = new FeedContext(partition, conn, dlqDrafts);
-                            feed.handleDeadLetter(entry, e, dlqCtx);
-                            if (!dlqDrafts.isEmpty()) {
-                                Varde.Pusher dlqPusher = engine.on(conn);
-                                for (TaskDraft<?> draft : dlqDrafts) {
-                                    dlqPusher.push(draft);
-                                }
-                                pushers.add(dlqPusher);
-                            }
-                            rejectedCount++;
-                            lastDoneEntry = entry;
-                        } else {
-                            haltCause = e;
-                            haltDetail = detail;
-                            break;
-                        }
-                    }
-                }
-
-                if (haltCause != null) {
-                    if ((ingestedCount > 0 || rejectedCount > 0)
-                            && !backward
-                            && source instanceof Bounded<?, ?> rawBounded
-                            && lastDoneEntry != null) {
-                        Bounded<E, C> bounded = (Bounded<E, C>) rawBounded;
-                        String partialCursor = FeedCursors.encodeChecked(
-                            source.cursors(), bounded.after(partition, lastDoneEntry));
-                        if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
-                                partialCursor, null, null,
-                                ingestedCount, rejectedCount, false, false, false, commitTime)) {
-                            throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
-                        }
-                        conn.commit();
-                        pushers.forEach(Varde.Pusher::afterCommit);
-                    } else {
-                        conn.rollback();
-                        throw haltCause;
-                    }
-                } else {
-                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
-                            storedNextCursor, storedLowerCursor, storedUpperCursor,
-                            ingestedCount, rejectedCount, true, markCompleted, markInitialScanDone, commitTime)) {
-                        throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
-                    }
-                    if (clearRunKeysAfterCommit) {
-                        store.clearRunSeenKeys(conn, feed.name(), partition);
-                    }
-                    conn.commit();
-                    pushers.forEach(Varde.Pusher::afterCommit);
-                }
-            } catch (Throwable t) {
+        inTransaction(conn -> {
+            Instant commitTime = clock.instant();
+            @Nullable E lastDoneEntry = null;
+            for (E entry : accepted) {
+                Set<String> entryRunKeys = new LinkedHashSet<>();
                 try {
-                    conn.rollback();
-                } catch (SQLException suppressed) {
-                    t.addSuppressed(suppressed);
+                    processUnderSavepoint(feed, partition, conn, engine, tally, () -> {
+                        List<E> single = List.of(entry);
+                        if (!runScopedDedup) {
+                            return deduplicate(store, conn, feed, partition, single, commitTime);
+                        }
+                        return plan.persistRunKeys()
+                            ? deduplicateRun(store, conn, feed, partition, single, true, inMemoryRunSeen)
+                            : deduplicateInMemory(feed, single, inMemoryRunSeen, entryRunKeys);
+                    });
+                    inMemoryRunSeen.addAll(entryRunKeys);
+                } catch (Exception e) {
+                    String detail = FeedCursors.describe(e);
+                    if (!rejectAllowed(store, conn, feed, partition, detail, e, "dead-lettering entry", "skipping entry")) {
+                        tally.halt(e, detail);
+                        break;
+                    }
+                    deadLetter(feed, partition, conn, engine, entry, e, tally);
+                    tally.rejected++;
                 }
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
+                lastDoneEntry = entry;
+            }
+
+            if (tally.haltCause == null) {
+                commitAdvance(store, conn, feed, partition, expectedVersion, plan, tally, commitTime);
+            } else if ((tally.ingested > 0 || tally.rejected > 0)
+                    && !backward
+                    && source instanceof Bounded<?, ?> rawBounded
+                    && lastDoneEntry != null) {
+                // Keep what was done before the poison entry and halt on it.
+                Bounded<E, C> bounded = (Bounded<E, C>) rawBounded;
+                String partialCursor = FeedCursors.encodeChecked(
+                    source.cursors(), bounded.after(partition, lastDoneEntry));
+                if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
+                        partialCursor, null, null,
+                        tally.ingested, tally.rejected, false, false, false, commitTime)) {
+                    throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
                 }
+                tally.commit(conn);
+            } else {
+                conn.rollback();
+                throw tally.haltCause;
             }
-        }
+        }, null);
 
-        if (haltCause != null) {
-            scope.onError(haltCause);
-            return halt(feed, partition, haltCause, Objects.requireNonNull(haltDetail),
-                rawEntries.size(), accepted.size(), ingestedCount, rejectedCount, startNanos);
+        if (tally.haltCause != null) {
+            scope.onError(tally.haltCause);
+            return halt(feed, partition, tally.haltCause, Objects.requireNonNull(tally.haltDetail),
+                rawEntries.size(), accepted.size(), tally.ingested, tally.rejected, startNanos);
         }
+        return finishCursorPoll(feed, partition, task, plan, FeedObserver.PollOutcome.PROCESSED,
+            rawEntries.size(), accepted.size(), tally, startNanos);
+    }
 
-        if (!markCompleted) {
-            TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce();
-            if (delayNextPoll) {
-                nextPoll.delay(feed.pollInterval());
-            }
-            task.push(nextPoll.build());
+    /** Advances the cursor as {@code plan} says, clears the run's dedup keys when it ended, and commits. */
+    private static void commitAdvance(
+        FeedStore store,
+        Connection conn,
+        Feed<?> feed,
+        String partition,
+        long expectedVersion,
+        CursorAdvancePlan plan,
+        PageTally tally,
+        Instant commitTime
+    ) throws SQLException {
+        if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
+                plan.nextCursor(), plan.lowerCursor(), plan.upperCursor(),
+                tally.ingested, tally.rejected, true, plan.markCompleted(), plan.markInitialScanDone(), commitTime)) {
+            throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
         }
-        observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.PROCESSED,
-            rawEntries.size(), accepted.size(), ingestedCount, rejectedCount, System.nanoTime() - startNanos);
+        if (plan.clearRunKeysAfterCommit()) {
+            store.clearRunSeenKeys(conn, feed.name(), partition);
+        }
+        tally.commit(conn);
+    }
+
+    private Decision finishCursorPoll(
+        Feed<?> feed,
+        String partition,
+        Task<String> task,
+        CursorAdvancePlan plan,
+        FeedObserver.PollOutcome outcome,
+        int rawCount,
+        int acceptedCount,
+        PageTally tally,
+        long startNanos
+    ) {
+        if (!plan.markCompleted()) {
+            scheduleNextPoll(feed, partition, task, plan.delayNextPoll());
+        }
+        observer.onPollCompleted(feed.name(), partition, false, outcome,
+            rawCount, acceptedCount, tally.ingested, tally.rejected, System.nanoTime() - startNanos);
         return Decision.success();
     }
 
@@ -631,7 +509,6 @@ final class FeedPoller {
     ) throws Exception {
         FeedStore store = storeSupplier.get();
         Varde engine = vardeSupplier.get();
-        DataSource ds = dataSourceSupplier.get();
         InstantSource clock = clockSupplier.get();
         AckSource<E, R> source = feed.ackSource();
         Instant now = clock.instant();
@@ -654,116 +531,65 @@ final class FeedPoller {
         List<R> receipts = new ArrayList<>(deliveries.size());
         List<R> rejected = new ArrayList<>();
         List<R> released = new ArrayList<>();
-        @Nullable Exception haltCause = null;
-        @Nullable String haltDetail = null;
-        int acceptedCount = 0;
-        int ingestedCount = 0;
+        int[] acceptedCount = {0};
+        PageTally tally = new PageTally();
 
         // Run each delivery under a savepoint inside the commit transaction so poison deliveries
         // roll back their SQL writes, dedup keys, and drafts without losing earlier healthy deliveries.
         // Each has a pusher of its own, so nothing announces what one pushed before it was rolled back.
-        try (Connection conn = ds.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            List<Varde.Pusher> pushers = new ArrayList<>();
-            try {
-                Instant commitTime = clock.instant();
-                for (int i = 0; i < deliveries.size(); i++) {
-                    Delivery<E, R> d = deliveries.get(i);
-                    @Nullable Exception failure = d.failure();
-                    boolean decoded = failure == null;
-                    if (decoded) {
-                        Savepoint sp = conn.setSavepoint();
-                        try {
+        inTransaction(conn -> {
+            Instant commitTime = clock.instant();
+            for (int i = 0; i < deliveries.size(); i++) {
+                Delivery<E, R> d = deliveries.get(i);
+                @Nullable Exception failure = d.failure();
+                boolean decoded = failure == null;
+                if (decoded) {
+                    try {
+                        processUnderSavepoint(feed, lane, conn, engine, tally, () -> {
                             List<E> kept = feed.applyFilter(List.of(d.entry()));
-                            acceptedCount += kept.size();
-                            List<E> unseen = deduplicate(store, conn, feed, lane, kept, commitTime);
-                            if (!unseen.isEmpty()) {
-                                List<TaskDraft<?>> deliveryDrafts = new ArrayList<>();
-                                FeedContext ctx = new FeedContext(lane, conn, deliveryDrafts);
-                                feed.processPage(unseen, ctx);
-                                Varde.Pusher pusher = engine.on(conn);
-                                for (TaskDraft<?> draft : deliveryDrafts) {
-                                    pusher.push(draft);
-                                }
-                                conn.releaseSavepoint(sp);
-                                pushers.add(pusher);
-                                ingestedCount += unseen.size();
-                            } else {
-                                conn.releaseSavepoint(sp);
-                            }
-                        } catch (Exception e) {
-                            conn.rollback(sp);
-                            failure = e;
-                        }
+                            acceptedCount[0] += kept.size();
+                            return deduplicate(store, conn, feed, lane, kept, commitTime);
+                        });
+                    } catch (Exception e) {
+                        failure = e;
                     }
-                    if (failure != null) {
-                        String detail = FeedCursors.describe(d, failure);
-                        boolean allowed;
-                        if (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
-                            log.error("Feed {}/{}: {}; rejecting it (DEAD_LETTER)", feed.name(), lane, detail, failure);
-                            allowed = true;
-                        } else if (store.takeSkipFailing(conn, feed.name(), lane, detail, clock.instant())) {
-                            log.warn("Feed {}/{}: {}; rejecting it as allowed by skipFailing", feed.name(), lane, detail, failure);
-                            allowed = true;
-                        } else {
-                            allowed = false;
-                        }
-                        if (allowed) {
-                            if (decoded) {
-                                List<TaskDraft<?>> dlqDrafts = new ArrayList<>();
-                                FeedContext dlqCtx = new FeedContext(lane, conn, dlqDrafts);
-                                feed.handleDeadLetter(d.entry(), failure, dlqCtx);
-                                if (!dlqDrafts.isEmpty()) {
-                                    Varde.Pusher dlqPusher = engine.on(conn);
-                                    for (TaskDraft<?> draft : dlqDrafts) {
-                                        dlqPusher.push(draft);
-                                    }
-                                    pushers.add(dlqPusher);
-                                }
-                            }
-                            rejected.add(d.receipt());
-                            continue;
-                        }
-                        haltCause = failure;
-                        haltDetail = detail;
+                }
+                if (failure != null) {
+                    String detail = FeedCursors.describe(d, failure);
+                    if (!rejectAllowed(store, conn, feed, lane, detail, failure, "rejecting it", "rejecting it")) {
+                        tally.halt(failure, detail);
                         for (int j = i; j < deliveries.size(); j++) {
                             released.add(deliveries.get(j).receipt());
                         }
                         break;
                     }
-                    receipts.add(d.receipt());
-                }
-
-                boolean halting = haltCause != null;
-                if (halting && receipts.isEmpty() && rejected.isEmpty()) {
-                    conn.rollback();
-                } else {
-                    if (!store.advancePartition(conn, feed.name(), lane, row.version(), null, ingestedCount,
-                            rejected.size(), !halting, commitTime)) {
-                        throw new FeedChangedException("Ack lane changed concurrently: " + feed.name() + "/" + lane);
+                    if (decoded) {
+                        deadLetter(feed, lane, conn, engine, d.entry(), failure, tally);
                     }
-                    conn.commit();
-                    pushers.forEach(Varde.Pusher::afterCommit);
+                    rejected.add(d.receipt());
+                    tally.rejected++;
+                    continue;
                 }
-            } catch (Throwable t) {
-                try {
-                    conn.rollback();
-                } catch (SQLException suppressed) {
-                    t.addSuppressed(suppressed);
-                }
-                List<R> all = new ArrayList<>(deliveries.size());
-                for (Delivery<E, R> d : deliveries) {
-                    all.add(d.receipt());
-                }
-                nackQuietly(source, lane, all, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
+                receipts.add(d.receipt());
             }
-        }
+
+            boolean halting = tally.haltCause != null;
+            if (halting && receipts.isEmpty() && rejected.isEmpty()) {
+                conn.rollback();
+            } else {
+                if (!store.advancePartition(conn, feed.name(), lane, row.version(), null, tally.ingested,
+                        tally.rejected, !halting, commitTime)) {
+                    throw new FeedChangedException("Ack lane changed concurrently: " + feed.name() + "/" + lane);
+                }
+                tally.commit(conn);
+            }
+        }, failure -> {
+            List<R> all = new ArrayList<>(deliveries.size());
+            for (Delivery<E, R> d : deliveries) {
+                all.add(d.receipt());
+            }
+            nackQuietly(source, lane, all, failure);
+        });
 
         if (!released.isEmpty()) {
             try {
@@ -789,20 +615,166 @@ final class FeedPoller {
             log.warn("Failed to ack {} deliveries on feed {}/{} after commit; broker may redeliver",
                 receipts.size(), feed.name(), lane, e);
         }
-        if (haltCause != null) {
-            scope.onError(haltCause);
-            return halt(feed, lane, haltCause, Objects.requireNonNull(haltDetail),
-                deliveries.size(), acceptedCount, ingestedCount, rejected.size(), startNanos);
+        if (tally.haltCause != null) {
+            scope.onError(tally.haltCause);
+            return halt(feed, lane, tally.haltCause, Objects.requireNonNull(tally.haltDetail),
+                deliveries.size(), acceptedCount[0], tally.ingested, tally.rejected, startNanos);
         }
 
-        TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, lane).coalesce();
-        if (deliveries.size() < feed.pageSize()) {
-            nextPoll.delay(feed.pollInterval());
-        }
-        task.push(nextPoll.build());
+        scheduleNextPoll(feed, lane, task, deliveries.size() < feed.pageSize());
         observer.onPollCompleted(feed.name(), lane, false, FeedObserver.PollOutcome.PROCESSED,
-            deliveries.size(), acceptedCount, ingestedCount, rejected.size(), System.nanoTime() - startNanos);
+            deliveries.size(), acceptedCount[0], tally.ingested, tally.rejected, System.nanoTime() - startNanos);
         return Decision.success();
+    }
+
+    /** What one poll's transaction did: its counts, the entry it halted on, and the pushers to announce. */
+    private static final class PageTally {
+        int ingested;
+        int rejected;
+        @Nullable Exception haltCause;
+        @Nullable String haltDetail;
+        final List<Varde.Pusher> pushers = new ArrayList<>();
+
+        void halt(Exception cause, String detail) {
+            haltCause = cause;
+            haltDetail = detail;
+        }
+
+        /** Commits, then wakes workers for what was pushed. */
+        void commit(Connection conn) throws SQLException {
+            conn.commit();
+            pushers.forEach(Varde.Pusher::afterCommit);
+        }
+    }
+
+    @FunctionalInterface
+    private interface TxWork {
+        void run(Connection conn) throws Exception;
+    }
+
+    /**
+     * Runs {@code work} in a transaction on a connection of its own; {@code work} commits. On a failure it rolls back
+     * and calls {@code onFailure} before rethrowing.
+     */
+    private void inTransaction(TxWork work, @Nullable Consumer<Throwable> onFailure) throws Exception {
+        try (Connection conn = dataSourceSupplier.get().getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                work.run(conn);
+            } catch (Throwable t) {
+                try {
+                    conn.rollback();
+                } catch (SQLException suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+                if (onFailure != null) {
+                    onFailure.accept(t);
+                }
+                throw t;
+            } finally {
+                if (!conn.isClosed()) {
+                    conn.setAutoCommit(prevAuto);
+                }
+            }
+        }
+    }
+
+    /** Hands {@code unseen} to the feed's processor and pushes its drafts on a pusher of their own. */
+    private static <E> void process(
+        Feed<E> feed,
+        String partition,
+        Connection conn,
+        Varde engine,
+        List<E> unseen,
+        PageTally tally
+    ) throws Exception {
+        if (unseen.isEmpty()) {
+            return;
+        }
+        List<TaskDraft<?>> drafts = new ArrayList<>();
+        feed.processPage(unseen, new FeedContext(partition, conn, drafts));
+        Varde.Pusher pusher = engine.on(conn);
+        for (TaskDraft<?> draft : drafts) {
+            pusher.push(draft);
+        }
+        tally.pushers.add(pusher);
+    }
+
+    @FunctionalInterface
+    private interface UnseenEntries<E> {
+        List<E> select() throws Exception;
+    }
+
+    /**
+     * Selects and processes one entry under a savepoint. A failure rolls back to the savepoint, so it undoes the
+     * entry's writes, dedup keys and drafts but keeps earlier entries, and is rethrown.
+     */
+    private static <E> void processUnderSavepoint(
+        Feed<E> feed,
+        String partition,
+        Connection conn,
+        Varde engine,
+        PageTally tally,
+        UnseenEntries<E> unseen
+    ) throws Exception {
+        Savepoint sp = conn.setSavepoint();
+        try {
+            List<E> selected = unseen.select();
+            process(feed, partition, conn, engine, selected, tally);
+            conn.releaseSavepoint(sp);
+            tally.ingested += selected.size();
+        } catch (Exception e) {
+            conn.rollback(sp);
+            throw e;
+        }
+    }
+
+    /**
+     * Whether a failed entry may be rejected rather than halt its partition: always under
+     * {@link PoisonPolicy#DEAD_LETTER}, else when the operator allowed it with {@code skipFailing}, which this uses up.
+     */
+    private boolean rejectAllowed(
+        FeedStore store,
+        Connection conn,
+        Feed<?> feed,
+        String partition,
+        String detail,
+        Exception failure,
+        String deadLetterAction,
+        String skipAction
+    ) throws SQLException {
+        if (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER) {
+            log.error("Feed {}/{}: {}; {} (DEAD_LETTER)", feed.name(), partition, detail, deadLetterAction, failure);
+            return true;
+        }
+        if (store.takeSkipFailing(conn, feed.name(), partition, detail, clockSupplier.get().instant())) {
+            log.warn("Feed {}/{}: {}; {} as allowed by skipFailing", feed.name(), partition, detail, skipAction,
+                failure);
+            return true;
+        }
+        return false;
+    }
+
+    /** Hands a rejected entry to the feed's dead-letter handler and pushes what it staged. */
+    private static <E> void deadLetter(
+        Feed<E> feed,
+        String partition,
+        Connection conn,
+        Varde engine,
+        E entry,
+        Exception failure,
+        PageTally tally
+    ) throws Exception {
+        List<TaskDraft<?>> drafts = new ArrayList<>();
+        feed.handleDeadLetter(entry, failure, new FeedContext(partition, conn, drafts));
+        if (!drafts.isEmpty()) {
+            Varde.Pusher pusher = engine.on(conn);
+            for (TaskDraft<?> draft : drafts) {
+                pusher.push(draft);
+            }
+            tally.pushers.add(pusher);
+        }
     }
 
     private Decision halt(
@@ -831,8 +803,17 @@ final class FeedPoller {
     }
 
     private static Decision pollAgainLater(Feed<?> feed, String partition, Task<String> task) {
-        task.push(TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce().delay(feed.pollInterval()).build());
+        scheduleNextPoll(feed, partition, task, true);
         return Decision.success();
+    }
+
+    /** Coalesces the partition's next poll, after the poll interval when {@code delay}, else at once. */
+    private static void scheduleNextPoll(Feed<?> feed, String partition, Task<String> task, boolean delay) {
+        TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce();
+        if (delay) {
+            nextPoll.delay(feed.pollInterval());
+        }
+        task.push(nextPoll.build());
     }
 
     private static <E, R> void nackQuietly(AckSource<E, R> source, String lane, List<R> receipts, Throwable primary) {

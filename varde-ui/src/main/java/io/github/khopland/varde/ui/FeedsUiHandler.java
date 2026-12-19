@@ -15,8 +15,8 @@ import org.jspecify.annotations.Nullable;
  * HTTP handler for live {@link VardeFeeds} admin operations on {@code /api/feeds/*}:
  * peek, poll-now, reset, complete, seek, skip-failing, clear-dedup, and replay start/cancel.
  *
- * <p>Feed and partition pause/resume stay handled by {@link VardeUiServer} via SQL so standalone
- * dashboards without a local {@link VardeFeeds} instance continue to work unchanged.
+ * <p>Feed and partition pause/resume go through {@link VardeFeeds} for the feeds it has registered;
+ * {@link VardeUiServer} pauses other feeds in SQL, so a standalone dashboard works without one.
  */
 final class FeedsUiHandler implements FeedsUiEndpoint {
 
@@ -24,6 +24,28 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
 
     FeedsUiHandler(VardeFeeds feeds) {
         this.feeds = Objects.requireNonNull(feeds, "feeds");
+    }
+
+    @Override
+    public boolean manages(String feed) {
+        return feeds.feeds().stream().anyMatch(f -> f.name().equals(feed));
+    }
+
+    @Override
+    public void setPaused(
+        String feed, @Nullable String partition, boolean paused, @Nullable String reason, String pausedBy
+    ) {
+        if (partition == null) {
+            if (paused) {
+                feeds.pause(feed, reason, pausedBy);
+            } else {
+                feeds.resume(feed);
+            }
+        } else if (paused) {
+            feeds.pause(feed, partition, reason, pausedBy);
+        } else {
+            feeds.resume(feed, partition);
+        }
     }
 
     @Override

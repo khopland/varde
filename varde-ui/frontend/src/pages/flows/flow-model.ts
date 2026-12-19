@@ -106,11 +106,7 @@ export function buildFlowGraph(
       title: `${run.flowName} v${run.flowVersion}`,
       subtitle: run.businessKey ? `key: ${run.businessKey}` : run.runId,
       state: run.state,
-      meta: run.waitingSignal
-        ? `waiting: ${run.waitingSignal}`
-        : (run.generation ?? 0) > 0
-          ? `gen ${run.generation}`
-          : formatRelativeTime(run.updatedAt),
+      meta: (run.generation ?? 0) > 0 ? `gen ${run.generation}` : formatRelativeTime(run.updatedAt),
       error: run.error,
       kind: 'flow',
       runId: run.runId,
@@ -134,7 +130,6 @@ export function buildFlowGraph(
     return rootId;
   };
 
-  const linkedChildIds = new Set<string>();
   const childStartNodeIds: string[] = [];
 
   for (const ev of filteredEvents) {
@@ -148,7 +143,6 @@ export function buildFlowGraph(
     const metaParts: string[] = [];
     if (ev.durationMs != null) metaParts.push(formatDurationMs(ev.durationMs));
     if (ev.attempt && ev.attempt > 1) metaParts.push(`attempt ${ev.attempt}`);
-    if (ev.taskId != null) metaParts.push(`task #${ev.taskId}`);
     if (metaParts.length === 0) metaParts.push(formatRelativeTime(ev.createdAt));
 
     const subtitleParts: string[] = [ev.kind];
@@ -166,8 +160,6 @@ export function buildFlowGraph(
         meta: metaParts.join(' · '),
         error: ev.errorJson ?? null,
         kind: ev.kind.toUpperCase().includes('WAIT') ? 'wait' : 'step',
-        taskId: ev.taskId,
-        runId: ev.childRunId,
       },
     });
     edges.push({
@@ -193,41 +185,11 @@ export function buildFlowGraph(
       childStartNodeIds.push(nodeId);
     }
 
-    if (ev.childRunId) {
-      linkedChildIds.add(ev.childRunId);
-      const childRun = children.find((c) => c.runId === ev.childRunId);
-      const childNodeId = `child-run-${ev.childRunId}`;
-      if (!nodes.some((n) => n.id === childNodeId)) {
-        nodes.push({
-          id: childNodeId,
-          type: 'varde',
-          position: { x: 0, y: 0 },
-          data: {
-            title: childRun ? `${childRun.flowName} v${childRun.flowVersion}` : ev.childRunId,
-            subtitle: childRun?.businessKey ? `child · ${childRun.businessKey}` : 'Child flow',
-            state: childRun?.state ?? 'RUNNING',
-            meta: ev.childRunId,
-            error: childRun?.error ?? null,
-            kind: 'flow',
-            runId: ev.childRunId,
-          },
-        });
-        edges.push({
-          id: `fe-child-${nodeId}-${childNodeId}`,
-          source: nodeId,
-          target: childNodeId,
-          animated: childRun?.state === 'RUNNING',
-          markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
-          style: { stroke: 'var(--primary)', strokeWidth: 1.5, strokeDasharray: '4 3' },
-        });
-      }
-    }
   }
 
-  // Link any child runs from detail.children that weren't referenced via ev.childRunId
+  // Hang each child run off a child-start step, in order, or off the root
   let childStartIdx = 0;
   for (const childRun of children) {
-    if (linkedChildIds.has(childRun.runId)) continue;
     const childNodeId = `child-run-${childRun.runId}`;
     const anchor = childStartNodeIds[childStartIdx++] ?? rootId;
     nodes.push({

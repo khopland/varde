@@ -2,16 +2,13 @@ package io.github.khopland.varde.bench;
 
 import java.nio.ByteBuffer;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -28,7 +25,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
@@ -39,6 +35,10 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.bench.SustainedReport.Report;
+import io.github.khopland.varde.bench.SustainedReport.Sample;
+import io.github.khopland.varde.bench.SustainedReport.Step;
+import io.github.khopland.varde.bench.SustainedReport.WorkerReport;
 import io.github.khopland.varde.extension.InternalTopic;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -140,7 +140,7 @@ final class SustainedBenchmark {
          * {@code --keep-succeeded-days} (0, Varde's default: succeeded tasks leave no {@code task_outcome} row) and
          * {@code --handler-ms} (0: each handler call sleeps this long first, standing in for I/O, so
          * {@code --concurrency} matters as it does for a handler that calls another service; a batch handler sleeps once
-         * per batch) and {@code --handler=batch} (see {@link VardeBenchmark.Claiming}).
+         * per batch) and {@code --handler=batch} (see {@link Claiming}).
          */
         static Options from(VardeBenchmark.Config cfg, Duration duration) {
             double singular = 0.3;
@@ -149,7 +149,7 @@ final class SustainedBenchmark {
             boolean listen = true;
             int keepSucceededDays = 0;
             Duration handlerTime = Duration.ZERO;
-            VardeBenchmark.Claiming claiming = VardeBenchmark.Claiming.from(cfg.args());
+            Claiming claiming = Claiming.from(cfg.args());
             for (String arg : cfg.args()) {
                 String value = arg.substring(arg.indexOf('=') + 1).trim();
                 if (arg.startsWith("--singular-share=")) {
@@ -209,7 +209,7 @@ final class SustainedBenchmark {
                 if (arg.startsWith("--ramp-step=")) {
                     step = Integer.parseInt(value.trim());
                 } else if (arg.startsWith("--ramp-every=")) {
-                    every = VardeBenchmark.parseDuration(value);
+                    every = BenchArgs.parseDuration(value);
                 } else if (arg.startsWith("--ramp-max-p99=")) {
                     maxP99 = Double.parseDouble(value.trim().replace("ms", ""));
                 }
@@ -218,164 +218,7 @@ final class SustainedBenchmark {
         }
     }
 
-    /**
-     * One step of a ramp.
-     *
-     * @param rate tasks/s offered
-     * @param seconds how long the step ran
-     * @param target tasks the step should have pushed
-     * @param pushed tasks it pushed (fewer when the producer fell behind)
-     * @param completedPerSec tasks executed per second during the step
-     * @param p50Ms push-to-start p50 of tasks that started during the step
-     * @param p99Ms push-to-start p99
-     * @param maxMs push-to-start max
-     * @param readyAtEnd ready backlog when the step ended
-     * @param healthy p99 within the limit, backlog under two seconds of work, and nearly every task pushed
-     */
-    record Step(
-        int rate, double seconds, long target, long pushed, double completedPerSec, double p50Ms, double p99Ms,
-        double maxMs, long readyAtEnd, boolean healthy
-    ) {}
-
-    record TableStat(
-        String table,
-        long inserted,
-        long updated,
-        long hotUpdated,
-        long deleted,
-        long deadTuplesEnd,
-        long autovacuums,
-        long autoanalyzes
-    ) {}
-
-    record IndexStat(String index, long scans, long tuplesRead, long bytesEnd, long bytesPeak) {}
-
-    record FunctionStat(String function, long calls, double totalMs) {}
-
-    record StatementStat(String query, long calls, long rows, double meanMs) {}
-
-    record WalRecordStat(String recordType, long count, long bytes) {}
-
-    /** WAL block references in the window for one Varde relation (partitions roll up to their parent). */
-    record WalRelationStat(String relation, String recordType, long count) {}
-
-    /**
-     * One line of {@code series.jsonl}.
-     *
-     * @param t seconds since sampling began (seed and warmup included)
-     * @param phase {@code seed}, {@code warmup}, {@code run} or {@code drain}: which part of the run the sample is from
-     * @param ready ready tasks
-     * @param active tasks running
-     * @param scheduled tasks waiting for a retry or a delay
-     * @param completedPerSec tasks executed per second since the previous sample (by this process's workers; a
-     *     producer without workers counts {@code task_outcome} inserts instead)
-     * @param p50Ms push-to-start p50 over this interval (this JVM's workers; 0 without any)
-     * @param p99Ms push-to-start p99 over this interval
-     * @param maxMs push-to-start max over this interval
-     * @param runQueueBytes {@code run_queue} with its indexes and TOAST
-     * @param indexBytes the {@code run_queue} indexes alone
-     * @param deadTuples dead tuples in {@code run_queue}
-     * @param autovacuums autovacuum runs on Varde tables so far
-     * @param walBytes WAL written since the run started
-     * @param checkpoints checkpoints since the run started; null where the server doesn't report them
-     * @param loadAverage this machine's one-minute load average divided by its processors
-     */
-    record Sample(
-        double t,
-        String phase,
-        long ready,
-        long active,
-        long scheduled,
-        double completedPerSec,
-        double p50Ms,
-        double p99Ms,
-        double maxMs,
-        long runQueueBytes,
-        long indexBytes,
-        long deadTuples,
-        long autovacuums,
-        long walBytes,
-        @Nullable Long checkpoints,
-        double loadAverage,
-        Map<String, Integer> waits,
-        double oldestXactSeconds,
-        Map<String, Long> indexReads
-    ) {}
-
-    record StatementsSnapshot(double t, List<StatementDelta> statements) {}
-
-    record StatementDelta(String query, long calls, long rows, double totalMs, double meanMs, long sharedBuffers) {}
-
-    record Report(
-        String scenario,
-        String role,
-        String runId,
-        String server,
-        Map<String, String> settings,
-        Options options,
-        double seedSeconds,
-        double seedPerSec,
-        double warmupSeconds,
-        double seconds,
-        long pushed,
-        long executed,
-        long retried,
-        long deadLettered,
-        double drainSecondsAfterStop,
-        double p50Ms,
-        double p95Ms,
-        double p99Ms,
-        double p999Ms,
-        double maxMs,
-        @Nullable String latencyHistogram,
-        long maxReady,
-        long maxRunQueueBytes,
-        int singularOverlaps,
-        long transactions,
-        long walBytes,
-        long walRecords,
-        long walFpi,
-        long roundTrips,
-        long purgedOutcomeRows,
-        List<TableStat> tables,
-        List<IndexStat> indexes,
-        List<FunctionStat> functions,
-        List<StatementStat> statements,
-        long walWindowTasks,
-        List<WalRecordStat> walWindow,
-        List<WalRelationStat> walByRelation,
-        List<String> notes,
-        List<Sample> samples,
-        List<Step> steps,
-        @Nullable Integer kneeRate,
-        @Nullable String rampStop
-    ) {
-        double perTask(long value) {
-            return value / (double) Math.max(1, executed);
-        }
-    }
-
-    /** What a {@code --role=worker} JVM reports: its share of executions and its latency histogram. */
-    record WorkerReport(
-        String scenario,
-        String role,
-        String runId,
-        int nodes,
-        double seconds,
-        long executed,
-        long retried,
-        long deadLettered,
-        int singularOverlaps,
-        double p50Ms,
-        double p99Ms,
-        double maxMs,
-        @Nullable String latencyHistogram,
-        long roundTrips,
-        List<String> notes
-    ) {}
-
     private static final Duration WAL_WINDOW = Duration.ofSeconds(60);
-    private static final long WAL_CHUNK_BYTES = 32L << 20;
     private static final TypeRef<byte[]> BYTES = TypeRef.of(byte[].class);
     private static final String FIFO = "sustained-fifo";
     private static final String SINGULAR = "sustained-singular";
@@ -395,14 +238,14 @@ final class SustainedBenchmark {
             throw new IllegalArgumentException("--ramp-step needs --role=all: the ramp reads the workers' latency");
         }
         List<String> notes = Collections.synchronizedList(new ArrayList<>());
-        try (VardeBenchmark.BenchDb db = VardeBenchmark.openDb(cfg)) {
+        try (BenchDb db = BenchDb.open(cfg)) {
             DataSource ds = db.raw();
             DataSource engineDs = db.dataSource();
             Varde migrator = Varde.builder(engineDs).nodeName("bench-migrate").processingEnabled(false).build();
             migrator.start();
             migrator.close();
-            Control control = Control.create(ds, opt.runId());
-            prepareStatistics(ds, cfg.jdbcUrl() == null, notes);
+            ClusterControl control = ClusterControl.create(ds, opt.runId());
+            PostgresStatsCollector.prepareStatistics(ds, cfg.jdbcUrl() == null, notes);
             bundle.fingerprint(Fingerprint.collect(ds, cfg.fingerprintExtras()));
 
             WorkerState workers = new WorkerState(opt);
@@ -416,7 +259,7 @@ final class SustainedBenchmark {
             boolean nodesClosed = false;
             try {
                 producer.start();
-                Monitor monitor = new Monitor(ds, bundle, workers.latency, notes,
+                SustainedMonitor monitor = new SustainedMonitor(ds, bundle, workers.latency, notes,
                     opt.role() == Role.ALL ? workers.executed::get : null);
 
                 // Seed the backlog before any worker runs, so it really is a backlog
@@ -449,8 +292,8 @@ final class SustainedBenchmark {
                 }
 
                 workers.latency.reset();
-                Snapshot before = Snapshot.take(ds);
-                resetStatements(ds);
+                PostgresStatsCollector.Snapshot before = PostgresStatsCollector.Snapshot.take(ds);
+                PostgresStatsCollector.resetStatements(ds);
                 long roundTripsBefore = db.roundTrips();
                 long startNs = System.nanoTime();
                 monitor.start("run");
@@ -461,15 +304,15 @@ final class SustainedBenchmark {
                     opt.statementsInterval().toMillis(), TimeUnit.MILLISECONDS));
 
                 Duration windowStart = opt.duration().multipliedBy(2).dividedBy(5);
-                AtomicReference<@Nullable WalMark> windowMark = new AtomicReference<>();
-                AtomicReference<@Nullable WalWindow> window = new AtomicReference<>();
+                AtomicReference<PostgresStatsCollector.@Nullable WalMark> windowMark = new AtomicReference<>();
+                AtomicReference<PostgresStatsCollector.@Nullable WalWindow> window = new AtomicReference<>();
                 AtomicLong measuredExecuted = workers.executed;
                 if (opt.duration().compareTo(WAL_WINDOW.multipliedBy(2)) >= 0 && opt.role() == Role.ALL) {
-                    timers.add(sampler.schedule(() -> windowMark.set(WalMark.take(ds, measuredExecuted.get())),
+                    timers.add(sampler.schedule(() -> windowMark.set(PostgresStatsCollector.WalMark.take(ds, measuredExecuted.get())),
                         windowStart.toMillis(), TimeUnit.MILLISECONDS));
                     // Decode the window as soon as it closes: on a long run its WAL is recycled soon after
                     timers.add(sampler.schedule(
-                        () -> window.set(WalWindow.read(ds, windowMark.get(), measuredExecuted.get(), notes)),
+                        () -> window.set(PostgresStatsCollector.WalWindow.read(ds, windowMark.get(), measuredExecuted.get(), notes)),
                         windowStart.plus(WAL_WINDOW).toMillis(), TimeUnit.MILLISECONDS));
                 } else if (opt.role() == Role.ALL) {
                     notes.add("No WAL record window: runs shorter than 2 minutes skip it.");
@@ -515,7 +358,7 @@ final class SustainedBenchmark {
                     hikari.getHikariPoolMXBean().softEvictConnections();
                 }
                 Thread.sleep(1_500);
-                Snapshot after = Snapshot.take(ds);
+                PostgresStatsCollector.Snapshot after = PostgresStatsCollector.Snapshot.take(ds);
                 if (monitor.missed.get() > 0) {
                     notes.add(monitor.missed.get() + " sample(s) failed.");
                 }
@@ -524,15 +367,15 @@ final class SustainedBenchmark {
                         + "(run merge). Per-task figures here divide by tasks pushed.");
                 }
 
-                WalWindow walWindow = Optional.ofNullable(window.get()).orElse(WalWindow.EMPTY);
+                PostgresStatsCollector.WalWindow walWindow = Optional.ofNullable(window.get()).orElse(PostgresStatsCollector.WalWindow.EMPTY);
                 Histogram latency = workers.latency.total();
                 long executed = opt.role() == Role.ALL ? workers.executed.get() : pushed;
                 Report report = new Report(
                     scenario,
                     opt.role().name().toLowerCase(Locale.ROOT),
                     opt.runId(),
-                    serverVersion(ds),
-                    settings(ds),
+                    PostgresStatsCollector.serverVersion(ds),
+                    PostgresStatsCollector.settings(ds),
                     opt,
                     seedSeconds,
                     seedSeconds > 0 ? opt.seedReady() / seedSeconds : 0,
@@ -557,11 +400,11 @@ final class SustainedBenchmark {
                     after.walRecords() - before.walRecords(),
                     after.walFpi() - before.walFpi(),
                     roundTrips,
-                    deleted(after, before, "task_outcome"),
-                    tableDiff(before, after),
-                    indexDiff(before, after, monitor.indexPeak),
-                    functionDiff(before, after),
-                    statements(ds, notes),
+                    PostgresStatsCollector.deleted(after, before, "task_outcome"),
+                    PostgresStatsCollector.tableDiff(before, after),
+                    PostgresStatsCollector.indexDiff(before, after, monitor.indexPeak),
+                    PostgresStatsCollector.functionDiff(before, after),
+                    PostgresStatsCollector.statements(ds, notes),
                     walWindow.tasks(),
                     walWindow.records(),
                     walWindow.relations(),
@@ -571,7 +414,7 @@ final class SustainedBenchmark {
                     rampOutcome == null ? null : rampOutcome.knee(),
                     rampOutcome == null ? null : rampOutcome.stop());
                 if (cfg.dropAfter() && cfg.jdbcUrl() != null) {
-                    VardeBenchmark.dropSchemas(ds);
+                    BenchDb.dropSchemas(ds);
                 }
                 return report;
             } finally {
@@ -586,9 +429,9 @@ final class SustainedBenchmark {
     /** Runs a {@code --role=worker} JVM until the producer marks the run done. */
     static WorkerReport runWorker(VardeBenchmark.Config cfg, Options opt, Bundle bundle, String scenario) throws Exception {
         List<String> notes = Collections.synchronizedList(new ArrayList<>());
-        try (VardeBenchmark.BenchDb db = VardeBenchmark.openDb(cfg)) {
+        try (BenchDb db = BenchDb.open(cfg)) {
             DataSource ds = db.raw();
-            Control control = Control.await(ds, opt.runId(), Duration.ofHours(12));
+            ClusterControl control = ClusterControl.await(ds, opt.runId(), Duration.ofHours(12));
             control.awaitEvent("ready", Duration.ofHours(12));
             bundle.fingerprint(Fingerprint.collect(ds, cfg.fingerprintExtras()));
             WorkerState workers = new WorkerState(opt);
@@ -779,7 +622,7 @@ final class SustainedBenchmark {
 
     /** Runs {@link Ramp} steps from {@code startEpoch}; each step's intended push times follow on from the last. */
     private static RampOutcome ramp(
-        Varde producer, Options opt, Ramp ramp, long startEpoch, Monitor monitor, WorkerState workers
+        Varde producer, Options opt, Ramp ramp, long startEpoch, SustainedMonitor monitor, WorkerState workers
     ) throws InterruptedException {
         List<Step> steps = new ArrayList<>();
         long endAll = startEpoch + opt.duration().toNanos();
@@ -974,771 +817,5 @@ final class SustainedBenchmark {
             n += dash < 0 ? 1 : Integer.parseInt(part.substring(dash + 1)) - Integer.parseInt(part.substring(0, dash)) + 1;
         }
         return n;
-    }
-
-    // -------------------------------------------------------------------------------------------------
-    // Coordination between JVMs
-    // -------------------------------------------------------------------------------------------------
-
-    /** Rows in {@code varde_bench.control}: one per run and event ({@code ready}, {@code done}). */
-    static final class Control {
-        private final DataSource ds;
-        private final String runId;
-
-        private Control(DataSource ds, String runId) {
-            this.ds = ds;
-            this.runId = runId;
-        }
-
-        static Control create(DataSource ds, String runId) throws SQLException {
-            try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-                st.execute("/*bench*/ CREATE SCHEMA IF NOT EXISTS varde_bench");
-                st.execute("""
-                    /*bench*/ CREATE TABLE IF NOT EXISTS varde_bench.control (
-                        run_id text NOT NULL,
-                        event  text NOT NULL,
-                        at     timestamptz NOT NULL DEFAULT clock_timestamp(),
-                        PRIMARY KEY (run_id, event)
-                    )
-                    """);
-            }
-            try (Connection conn = ds.getConnection();
-                 PreparedStatement ps = conn.prepareStatement("/*bench*/ DELETE FROM varde_bench.control WHERE run_id = ?")) {
-                ps.setString(1, runId);
-                ps.executeUpdate();
-            }
-            return new Control(ds, runId);
-        }
-
-        /** Waits for a producer to create the control table, then returns a handle on it. */
-        static Control await(DataSource ds, String runId, Duration limit) throws Exception {
-            long deadline = System.nanoTime() + limit.toNanos();
-            while (System.nanoTime() < deadline) {
-                try (Connection conn = ds.getConnection();
-                     Statement st = conn.createStatement();
-                     ResultSet rs = st.executeQuery("/*bench*/ SELECT to_regclass('varde_bench.control') IS NOT NULL")) {
-                    rs.next();
-                    if (rs.getBoolean(1)) {
-                        return new Control(ds, runId);
-                    }
-                }
-                Thread.sleep(1_000);
-            }
-            throw new IllegalStateException("No producer created varde_bench.control within " + limit);
-        }
-
-        void mark(String event) throws SQLException {
-            try (Connection conn = ds.getConnection();
-                 PreparedStatement ps = conn.prepareStatement(
-                     "/*bench*/ INSERT INTO varde_bench.control (run_id, event) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
-                ps.setString(1, runId);
-                ps.setString(2, event);
-                ps.executeUpdate();
-            }
-        }
-
-        boolean has(String event) throws SQLException {
-            try (Connection conn = ds.getConnection();
-                 PreparedStatement ps = conn.prepareStatement(
-                     "/*bench*/ SELECT EXISTS (SELECT 1 FROM varde_bench.control WHERE run_id = ? AND event = ?)")) {
-                ps.setString(1, runId);
-                ps.setString(2, event);
-                try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    return rs.getBoolean(1);
-                }
-            }
-        }
-
-        void awaitEvent(String event, Duration limit) throws Exception {
-            long deadline = System.nanoTime() + limit.toNanos();
-            while (!has(event)) {
-                if (System.nanoTime() > deadline) {
-                    throw new IllegalStateException("Run " + runId + " was not marked " + event + " within " + limit);
-                }
-                Thread.sleep(500);
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------------------------------
-    // Time series
-    // -------------------------------------------------------------------------------------------------
-
-    /** Samples the queue and server every {@code --sample-interval} and the top statements less often. */
-    private static final class Monitor {
-        private final DataSource ds;
-        private final Bundle bundle;
-        private final LatencyRecorder latency;
-        private final List<String> notes;
-        private final @Nullable LongSupplier executed;
-        private final List<Sample> samples = Collections.synchronizedList(new ArrayList<>());
-        final Map<String, Long> indexPeak = new ConcurrentHashMap<>();
-        final AtomicLong maxReady = new AtomicLong();
-        final AtomicLong maxRunQueueBytes = new AtomicLong();
-        final AtomicInteger missed = new AtomicInteger();
-        private volatile String phase = "run";
-        private final long originNs = System.nanoTime();
-        private final long walOrigin;
-        private final @Nullable Long checkpointOrigin;
-        private long lastCompleted = -1;
-        private long lastSampleNs;
-        private long lastReady;
-        private final Map<String, Long> lastIndexReads = new java.util.HashMap<>();
-        private final Histogram window = new Histogram(3);
-        private final Map<Long, long[]> lastStatements = new HashMap<>();
-        private final Map<Long, Double> lastStatementMs = new HashMap<>();
-
-        /**
-         * @param executed the local workers' execution count, or null when they run elsewhere: then completions are
-         *     counted from {@code task_outcome} inserts, which miss successes unless succeeded outcomes are kept
-         */
-        Monitor(DataSource ds, Bundle bundle, LatencyRecorder latency, List<String> notes,
-                @Nullable LongSupplier executed) throws SQLException {
-            this.ds = ds;
-            this.executed = executed;
-            this.bundle = bundle;
-            this.latency = latency;
-            this.notes = notes;
-            this.walOrigin = walPosition(ds);
-            this.checkpointOrigin = checkpoints(ds);
-        }
-
-        void phase(String phase) {
-            this.phase = phase;
-        }
-
-        void start(String phase) {
-            this.phase = phase;
-        }
-
-        List<Sample> samples() {
-            synchronized (samples) {
-                return List.copyOf(samples);
-            }
-        }
-
-        /** Latency recorded by the samples since the previous call (call {@link #sample()} first to include now). */
-        synchronized Histogram takeWindow() {
-            Histogram copy = window.copy();
-            window.reset();
-            return copy;
-        }
-
-        /** The ready backlog at the latest sample. */
-        synchronized long lastReady() {
-            return lastReady;
-        }
-
-        synchronized void sample() {
-            try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-                long ready;
-                long active;
-                long scheduled;
-                long bytes;
-                long dead;
-                try (ResultSet rs = st.executeQuery("""
-                    /*bench*/ SELECT count(*) FILTER (WHERE state = 0), count(*) FILTER (WHERE state = 1),
-                           count(*) FILTER (WHERE state = 2), pg_total_relation_size('varde.run_queue'),
-                           (SELECT n_dead_tup FROM pg_stat_user_tables WHERE relid = 'varde.run_queue'::regclass)
-                    FROM varde.run_queue
-                    """)) {
-                    rs.next();
-                    ready = rs.getLong(1);
-                    active = rs.getLong(2);
-                    scheduled = rs.getLong(3);
-                    bytes = rs.getLong(4);
-                    dead = rs.getLong(5);
-                }
-                long indexBytes = 0;
-                // Index entries each run_queue index returned since the last sample: claims that walk dead
-                // entries at the head of a queue index show up here long before they show up as latency
-                Map<String, Long> indexReads = new java.util.TreeMap<>();
-                try (ResultSet rs = st.executeQuery(
-                    "/*bench*/ SELECT indexrelname::text, pg_relation_size(indexrelid), idx_tup_read "
-                        + "FROM pg_stat_user_indexes WHERE schemaname = 'varde' AND relname = 'run_queue'")) {
-                    while (rs.next()) {
-                        String index = rs.getString(1);
-                        indexPeak.merge(index, rs.getLong(2), Math::max);
-                        indexBytes += rs.getLong(2);
-                        Long previous = lastIndexReads.put(index, rs.getLong(3));
-                        long delta = previous == null ? 0 : rs.getLong(3) - previous;
-                        if (delta > 0) {
-                            indexReads.put(index.replace("run_queue_", ""), delta);
-                        }
-                    }
-                }
-                long completed;
-                long autovacuums;
-                try (ResultSet rs = st.executeQuery("""
-                    /*bench*/ SELECT COALESCE(sum(n_tup_ins) FILTER (WHERE COALESCE(p.relname, c.relname) = 'task_outcome'), 0),
-                           COALESCE(sum(s.autovacuum_count), 0)
-                    FROM pg_stat_user_tables s
-                    JOIN pg_class c ON c.oid = s.relid
-                    LEFT JOIN pg_inherits i ON i.inhrelid = c.oid
-                    LEFT JOIN pg_class p ON p.oid = i.inhparent
-                    WHERE s.schemaname = 'varde'
-                    """)) {
-                    rs.next();
-                    LongSupplier local = executed;
-                    completed = local != null ? local.getAsLong() : rs.getLong(1);
-                    autovacuums = rs.getLong(2);
-                }
-                // What the database's active sessions wait on right now: "running" when on CPU, and autovacuum
-                // workers apart. A stall shows up as a pile-up on one lock or I/O event.
-                Map<String, Integer> waits = new java.util.TreeMap<>();
-                double oldestXact = 0;
-                try (ResultSet rs = st.executeQuery("""
-                    /*bench*/ SELECT CASE WHEN backend_type = 'autovacuum worker' THEN 'autovacuum/' ELSE '' END
-                               || COALESCE(wait_event_type || ':' || wait_event, 'running'),
-                           count(*)::int, COALESCE(max(EXTRACT(EPOCH FROM now() - xact_start)), 0)
-                    FROM pg_stat_activity
-                    WHERE datname = current_database() AND pid <> pg_backend_pid()
-                      AND (state = 'active' OR backend_type = 'autovacuum worker'
-                           OR state = 'idle in transaction')
-                    GROUP BY 1
-                    """)) {
-                    while (rs.next()) {
-                        waits.put(rs.getString(1), rs.getInt(2));
-                        oldestXact = Math.max(oldestXact, rs.getDouble(3));
-                    }
-                }
-                long now = System.nanoTime();
-                double rate = lastCompleted < 0 || now == lastSampleNs ? 0
-                    : (completed - lastCompleted) / ((now - lastSampleNs) / 1e9);
-                lastCompleted = completed;
-                lastSampleNs = now;
-                Histogram h = latency.interval();
-                window.add(h);
-                lastReady = ready;
-                Long cp = checkpoints(ds);
-                Long cpOrigin = checkpointOrigin;
-                Sample s = new Sample((now - originNs) / 1e9, phase, ready, active, scheduled, rate,
-                    LatencyRecorder.ms(h, 50), LatencyRecorder.ms(h, 99), LatencyRecorder.maxMs(h), bytes, indexBytes, dead,
-                    autovacuums, walPosition(ds) - walOrigin, cp == null || cpOrigin == null ? null : cp - cpOrigin,
-                    loadAverage(), Collections.unmodifiableMap(waits), oldestXact,
-                    Collections.unmodifiableMap(indexReads));
-                samples.add(s);
-                bundle.series(s);
-                maxReady.accumulateAndGet(ready, Math::max);
-                maxRunQueueBytes.accumulateAndGet(bytes, Math::max);
-            } catch (SQLException e) {
-                missed.incrementAndGet();
-            }
-        }
-
-        /** Writes the 20 statements with the most execution time since the previous snapshot. */
-        synchronized void statements() {
-            if (!statementsAvailable(ds)) {
-                return;
-            }
-            List<StatementDelta> deltas = new ArrayList<>();
-            try (Connection conn = ds.getConnection();
-                 Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("""
-                     /*bench*/ SELECT queryid, left(regexp_replace(query, '\\s+', ' ', 'g'), 300), calls, rows,
-                            total_exec_time, shared_blks_hit + shared_blks_read
-                     FROM pg_stat_statements
-                     WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                       AND query NOT LIKE '/*bench*/%'
-                     """)) {
-                while (rs.next()) {
-                    long id = rs.getLong(1);
-                    long calls = rs.getLong(3);
-                    long rows = rs.getLong(4);
-                    double ms = rs.getDouble(5);
-                    long buffers = rs.getLong(6);
-                    long[] prev = lastStatements.getOrDefault(id, new long[3]);
-                    double prevMs = lastStatementMs.getOrDefault(id, 0.0);
-                    long dCalls = calls - prev[0];
-                    if (dCalls > 0) {
-                        deltas.add(new StatementDelta(rs.getString(2), dCalls, rows - prev[1], ms - prevMs,
-                            (ms - prevMs) / dCalls, buffers - prev[2]));
-                    }
-                    lastStatements.put(id, new long[] {calls, rows, buffers});
-                    lastStatementMs.put(id, ms);
-                }
-            } catch (SQLException e) {
-                notes.add("Statement snapshot failed: " + e.getMessage());
-                return;
-            }
-            deltas.sort(Comparator.comparingDouble(StatementDelta::totalMs).reversed());
-            bundle.statements(new StatementsSnapshot((System.nanoTime() - originNs) / 1e9,
-                List.copyOf(deltas.subList(0, Math.min(20, deltas.size())))));
-        }
-
-        private static long walPosition(DataSource ds) throws SQLException {
-            try (Connection conn = ds.getConnection();
-                 Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery(
-                     "/*bench*/ SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")) {
-                rs.next();
-                return rs.getLong(1);
-            }
-        }
-
-        private static @Nullable Long checkpoints(DataSource ds) {
-            try (Connection conn = ds.getConnection();
-                 Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery(
-                     "/*bench*/ SELECT num_timed + num_requested FROM pg_stat_checkpointer")) {
-                rs.next();
-                return rs.getLong(1);
-            } catch (SQLException e) {
-                return null;
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------------------------------
-    // Statistics
-    // -------------------------------------------------------------------------------------------------
-
-    private static void prepareStatistics(DataSource ds, boolean embedded, List<String> notes) {
-        // Only when the server doesn't track them already: setting it per database needs a superuser
-        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-            st.execute("/*bench*/ DO $$ BEGIN IF current_setting('track_functions') = 'none' THEN "
-                + "EXECUTE format('ALTER DATABASE %I SET track_functions = ''pl''', current_database()); END IF; END $$");
-        } catch (SQLException e) {
-            notes.add("Function statistics unavailable (track_functions): " + e.getMessage());
-        }
-        tryExecute(ds, "/*bench*/ CREATE EXTENSION IF NOT EXISTS pg_walinspect", "pg_walinspect unavailable", notes);
-        if (embedded) {
-            // Keep the WAL window readable across checkpoints (our own throwaway server only)
-            tryExecute(ds, "/*bench*/ ALTER SYSTEM SET wal_keep_size = '1GB'", "wal_keep_size not set", notes);
-            tryExecute(ds, "/*bench*/ SELECT pg_reload_conf()", "reload failed", notes);
-            notes.add("Embedded Postgres runs with fsync, synchronous_commit and full_page_writes off, so WAL "
-                + "bytes have no full-page images; use --jdbc-url for production-like WAL numbers.");
-        }
-        if (statementsPreloaded(ds)) {
-            tryExecute(ds, "/*bench*/ CREATE EXTENSION IF NOT EXISTS pg_stat_statements", "pg_stat_statements unavailable",
-                notes);
-        } else {
-            notes.add("pg_stat_statements is not in shared_preload_libraries; statement counts skipped.");
-        }
-        // New connections pick up the database-level track_functions setting
-        if (ds instanceof HikariDataSource hikari && hikari.getHikariPoolMXBean() != null) {
-            hikari.getHikariPoolMXBean().softEvictConnections();
-        }
-    }
-
-    private static boolean statementsPreloaded(DataSource ds) {
-        try (Connection conn = ds.getConnection();
-             Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery(
-                 "/*bench*/ SELECT current_setting('shared_preload_libraries') LIKE '%pg_stat_statements%'")) {
-            rs.next();
-            return rs.getBoolean(1);
-        } catch (SQLException e) {
-            return false;
-        }
-    }
-
-    private static boolean statementsAvailable(DataSource ds) {
-        try (Connection conn = ds.getConnection();
-             Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery(
-                 "/*bench*/ SELECT current_setting('shared_preload_libraries') LIKE '%pg_stat_statements%' "
-                     + "AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements')")) {
-            rs.next();
-            return rs.getBoolean(1);
-        } catch (SQLException e) {
-            return false;
-        }
-    }
-
-    private static void resetStatements(DataSource ds) {
-        if (statementsAvailable(ds)) {
-            tryExecute(ds, "/*bench*/ SELECT pg_stat_statements_reset()", "pg_stat_statements_reset failed", new ArrayList<>());
-        }
-    }
-
-    private static void tryExecute(DataSource ds, String sql, String failure, List<String> notes) {
-        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-            st.execute(sql);
-        } catch (SQLException e) {
-            notes.add(failure + ": " + e.getMessage());
-        }
-    }
-
-    private record TableRow(long ins, long upd, long hot, long del, long dead, long autovacuum, long autoanalyze) {}
-
-    private record IndexRow(long scans, long tuplesRead, long bytes) {}
-
-    private record FunctionRow(long calls, double totalMs) {}
-
-    private record Snapshot(
-        long transactions,
-        long walBytes,
-        long walRecords,
-        long walFpi,
-        Map<String, TableRow> tables,
-        Map<String, IndexRow> indexes,
-        Map<String, FunctionRow> functions
-    ) {
-        static Snapshot take(DataSource ds) throws SQLException {
-            try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
-                long xacts;
-                try (ResultSet rs = st.executeQuery(
-                    "/*bench*/ SELECT xact_commit + xact_rollback FROM pg_stat_database WHERE datname = current_database()")) {
-                    rs.next();
-                    xacts = rs.getLong(1);
-                }
-                long walBytes;
-                long walRecords;
-                long walFpi;
-                try (ResultSet rs = st.executeQuery("/*bench*/ SELECT wal_bytes::bigint, wal_records, wal_fpi FROM pg_stat_wal")) {
-                    rs.next();
-                    walBytes = rs.getLong(1);
-                    walRecords = rs.getLong(2);
-                    walFpi = rs.getLong(3);
-                }
-                Map<String, TableRow> tables = new LinkedHashMap<>();
-                try (ResultSet rs = st.executeQuery("""
-                    /*bench*/ SELECT COALESCE(p.relname, c.relname)::text, sum(s.n_tup_ins), sum(s.n_tup_upd),
-                           sum(s.n_tup_hot_upd), sum(s.n_tup_del), sum(s.n_dead_tup), sum(s.autovacuum_count),
-                           sum(s.autoanalyze_count)
-                    FROM pg_stat_user_tables s
-                    JOIN pg_class c ON c.oid = s.relid
-                    LEFT JOIN pg_inherits i ON i.inhrelid = c.oid
-                    LEFT JOIN pg_class p ON p.oid = i.inhparent
-                    WHERE s.schemaname = 'varde'
-                    GROUP BY 1 ORDER BY 1
-                    """)) {
-                    while (rs.next()) {
-                        tables.put(rs.getString(1), new TableRow(rs.getLong(2), rs.getLong(3), rs.getLong(4),
-                            rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getLong(8)));
-                    }
-                }
-                Map<String, IndexRow> indexes = new LinkedHashMap<>();
-                try (ResultSet rs = st.executeQuery("""
-                    /*bench*/ SELECT indexrelname::text, idx_scan, idx_tup_read, pg_relation_size(indexrelid)
-                    FROM pg_stat_user_indexes
-                    WHERE schemaname = 'varde' AND relname = 'run_queue'
-                    ORDER BY 1
-                    """)) {
-                    while (rs.next()) {
-                        indexes.put(rs.getString(1), new IndexRow(rs.getLong(2), rs.getLong(3), rs.getLong(4)));
-                    }
-                }
-                Map<String, FunctionRow> functions = new LinkedHashMap<>();
-                try (ResultSet rs = st.executeQuery(
-                    "/*bench*/ SELECT funcname::text, sum(calls), sum(total_time) FROM pg_stat_user_functions "
-                        + "WHERE schemaname = 'varde' GROUP BY 1 ORDER BY 1")) {
-                    while (rs.next()) {
-                        functions.put(rs.getString(1), new FunctionRow(rs.getLong(2), rs.getDouble(3)));
-                    }
-                }
-                return new Snapshot(xacts, walBytes, walRecords, walFpi, tables, indexes, functions);
-            }
-        }
-    }
-
-    private record WalMark(String lsn, long executed) {
-        static @Nullable WalMark take(DataSource ds, long executed) {
-            try (Connection conn = ds.getConnection();
-                 Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("/*bench*/ SELECT pg_current_wal_insert_lsn()::text")) {
-                rs.next();
-                return new WalMark(rs.getString(1), executed);
-            } catch (SQLException e) {
-                return null;
-            }
-        }
-    }
-
-    private record WalWindow(long tasks, List<WalRecordStat> records, List<WalRelationStat> relations) {
-        static final WalWindow EMPTY = new WalWindow(0, List.of(), List.of());
-
-        static @Nullable WalWindow read(DataSource ds, @Nullable WalMark from, long executedNow, List<String> notes) {
-            WalMark to = WalMark.take(ds, executedNow);
-            if (from == null || to == null) {
-                notes.add("WAL record window skipped: could not read the WAL position.");
-                return null;
-            }
-            return new WalWindow(to.executed() - from.executed(), walStats(ds, from.lsn(), to.lsn(), notes),
-                walByRelation(ds, from.lsn(), to.lsn(), notes));
-        }
-    }
-
-    /**
-     * Splits {@code [from, to)} into {@link #WAL_CHUNK_BYTES} pieces, so each pg_walinspect query decodes a short
-     * range. One query over a whole window at 1,800 tasks/s ran for 24 s, and a snapshot held that long keeps
-     * vacuum from removing the dead rows the run is measuring. A record is counted in the chunk it starts in.
-     */
-    static List<String[]> walChunks(String from, String to) {
-        long start = lsn(from);
-        long end = lsn(to);
-        List<String[]> out = new ArrayList<>();
-        for (long a = start; a < end; a += WAL_CHUNK_BYTES) {
-            out.add(new String[] {lsnText(a), lsnText(Math.min(end, a + WAL_CHUNK_BYTES))});
-        }
-        return out;
-    }
-
-    static long lsn(String text) {
-        int slash = text.indexOf('/');
-        return (Long.parseLong(text.substring(0, slash), 16) << 32) | Long.parseLong(text.substring(slash + 1), 16);
-    }
-
-    static String lsnText(long lsn) {
-        return Long.toHexString(lsn >>> 32).toUpperCase(Locale.ROOT) + "/" + Long.toHexString(lsn & 0xFFFF_FFFFL).toUpperCase(Locale.ROOT);
-    }
-
-    private static List<WalRecordStat> walStats(DataSource ds, String from, String to, List<String> notes) {
-        Map<String, long[]> byType = new HashMap<>();
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 /*bench*/ SELECT "resource_manager/record_type", count, combined_size
-                 FROM pg_get_wal_stats(?::pg_lsn, ?::pg_lsn, true)
-                 WHERE count > 0
-                 """)) {
-            for (String[] chunk : walChunks(from, to)) {
-                ps.setString(1, chunk[0]);
-                ps.setString(2, chunk[1]);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        long[] sums = byType.computeIfAbsent(rs.getString(1), k -> new long[2]);
-                        sums[0] += rs.getLong(2);
-                        sums[1] += rs.getLong(3);
-                    }
-                }
-            }
-        } catch (SQLException e) {
-            notes.add("WAL record window unavailable (pg_walinspect, or WAL recycled; raise wal_keep_size): "
-                + e.getMessage());
-            return List.of();
-        }
-        List<WalRecordStat> out = new ArrayList<>();
-        byType.forEach((type, sums) -> out.add(new WalRecordStat(type, sums[0], sums[1])));
-        out.sort(Comparator.comparingLong(WalRecordStat::count).reversed().thenComparing(WalRecordStat::recordType));
-        return out;
-    }
-
-    private static List<WalRelationStat> walByRelation(DataSource ds, String from, String to, List<String> notes) {
-        Map<List<String>, Long> byRelation = new HashMap<>();
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 /*bench*/ SELECT COALESCE(p.relname, c.relname)::text, b.resource_manager || '/' || b.record_type, count(*)
-                 FROM pg_get_wal_block_info(?::pg_lsn, ?::pg_lsn, false) b
-                 JOIN pg_class c ON c.relfilenode = b.relfilenode
-                 JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'varde'
-                 LEFT JOIN pg_inherits i ON i.inhrelid = c.oid
-                 LEFT JOIN pg_class p ON p.oid = i.inhparent
-                 WHERE b.reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-                 GROUP BY 1, 2
-                 """)) {
-            for (String[] chunk : walChunks(from, to)) {
-                ps.setString(1, chunk[0]);
-                ps.setString(2, chunk[1]);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        byRelation.merge(List.of(rs.getString(1), rs.getString(2)), rs.getLong(3), Long::sum);
-                    }
-                }
-            }
-        } catch (SQLException e) {
-            notes.add("WAL per-relation window unavailable: " + e.getMessage());
-            return List.of();
-        }
-        List<WalRelationStat> out = new ArrayList<>();
-        byRelation.forEach((key, count) -> out.add(new WalRelationStat(key.get(0), key.get(1), count)));
-        out.sort(Comparator.comparingLong(WalRelationStat::count).reversed()
-            .thenComparing(WalRelationStat::relation).thenComparing(WalRelationStat::recordType));
-        return out;
-    }
-
-    private static List<StatementStat> statements(DataSource ds, List<String> notes) {
-        if (!statementsAvailable(ds)) {
-            return List.of();
-        }
-        List<StatementStat> out = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
-             Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("""
-                 /*bench*/ SELECT regexp_replace(query, '\\s+', ' ', 'g'), calls, rows, mean_exec_time
-                 FROM pg_stat_statements
-                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND query NOT LIKE '/*bench*/%'
-                 ORDER BY calls DESC
-                 LIMIT 15
-                 """)) {
-            while (rs.next()) {
-                out.add(new StatementStat(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getDouble(4)));
-            }
-        } catch (SQLException e) {
-            notes.add("pg_stat_statements read failed: " + e.getMessage());
-        }
-        return out;
-    }
-
-    private static List<TableStat> tableDiff(Snapshot before, Snapshot after) {
-        List<TableStat> out = new ArrayList<>();
-        after.tables().forEach((table, a) -> {
-            TableRow b = Optional.ofNullable(before.tables().get(table)).orElse(new TableRow(0, 0, 0, 0, 0, 0, 0));
-            out.add(new TableStat(table, a.ins() - b.ins(), a.upd() - b.upd(), a.hot() - b.hot(), a.del() - b.del(),
-                a.dead(), a.autovacuum() - b.autovacuum(), a.autoanalyze() - b.autoanalyze()));
-        });
-        return out;
-    }
-
-    private static long deleted(Snapshot after, Snapshot before, String table) {
-        TableRow a = after.tables().get(table);
-        TableRow b = before.tables().get(table);
-        return (a != null ? a.del() : 0) - (b != null ? b.del() : 0);
-    }
-
-    private static List<IndexStat> indexDiff(Snapshot before, Snapshot after, Map<String, Long> peak) {
-        List<IndexStat> out = new ArrayList<>();
-        after.indexes().forEach((index, a) -> {
-            IndexRow b = Optional.ofNullable(before.indexes().get(index)).orElse(new IndexRow(0, 0, 0));
-            out.add(new IndexStat(index, a.scans() - b.scans(), a.tuplesRead() - b.tuplesRead(), a.bytes(),
-                Math.max(a.bytes(), peak.getOrDefault(index, 0L))));
-        });
-        out.sort(Comparator.comparingLong(IndexStat::scans).reversed());
-        return out;
-    }
-
-    private static List<FunctionStat> functionDiff(Snapshot before, Snapshot after) {
-        List<FunctionStat> out = new ArrayList<>();
-        after.functions().forEach((fn, a) -> {
-            FunctionRow b = Optional.ofNullable(before.functions().get(fn)).orElse(new FunctionRow(0, 0));
-            if (a.calls() - b.calls() > 0) {
-                out.add(new FunctionStat(fn, a.calls() - b.calls(), a.totalMs() - b.totalMs()));
-            }
-        });
-        out.sort(Comparator.comparingLong(FunctionStat::calls).reversed());
-        return out;
-    }
-
-    private static String serverVersion(DataSource ds) throws SQLException {
-        try (Connection conn = ds.getConnection();
-             Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("/*bench*/ SELECT current_setting('server_version')")) {
-            rs.next();
-            return "PostgreSQL " + rs.getString(1);
-        }
-    }
-
-    private static Map<String, String> settings(DataSource ds) throws SQLException {
-        Map<String, String> out = new LinkedHashMap<>();
-        try (Connection conn = ds.getConnection();
-             Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("""
-                 /*bench*/ SELECT name, setting || COALESCE(unit, '') FROM pg_settings
-                 WHERE name IN ('fsync', 'synchronous_commit', 'full_page_writes', 'shared_buffers', 'max_wal_size',
-                                'autovacuum', 'autovacuum_naptime', 'track_functions')
-                 ORDER BY name
-                 """)) {
-            while (rs.next()) {
-                out.put(rs.getString(1), rs.getString(2));
-            }
-        }
-        return out;
-    }
-
-    // -------------------------------------------------------------------------------------------------
-    // Output
-    // -------------------------------------------------------------------------------------------------
-
-    static void print(Report r) {
-        System.out.println();
-        System.out.printf(Locale.ROOT, "%s run (%s, role %s): %s, %d tasks/s target for %s, %d worker node(s)%n",
-            r.scenario(), r.runId(), r.role(), r.server(), r.options().rate(), r.options().duration(), r.options().nodes());
-        System.out.println("Settings: " + r.settings());
-        if (r.seedSeconds() > 0) {
-            System.out.printf(Locale.ROOT, "Seeded %,d tasks in %.1f s (%.0f/s)%n", r.options().seedReady(), r.seedSeconds(),
-                r.seedPerSec());
-        }
-        if (r.warmupSeconds() > 0) {
-            System.out.printf(Locale.ROOT, "Warmed up for %.1f s (not measured)%n", r.warmupSeconds());
-        }
-        System.out.printf(Locale.ROOT,
-            "Pushed %,d, executed %,d (%.0f/s), retried %,d, dead-lettered %,d, drained %.1f s after the producer stopped%n",
-            r.pushed(), r.executed(), r.executed() / Math.max(0.001, r.seconds()), r.retried(), r.deadLettered(),
-            r.drainSecondsAfterStop());
-        System.out.printf(Locale.ROOT,
-            "Push-to-start latency (from intended push time): p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, p99.9 %.1f ms, max %.1f ms%n",
-            r.p50Ms(), r.p95Ms(), r.p99Ms(), r.p999Ms(), r.maxMs());
-        System.out.printf(Locale.ROOT, "Max ready backlog %,d, max run_queue size %.1f MB, SINGULAR overlaps %d%n",
-            r.maxReady(), r.maxRunQueueBytes() / 1048576.0, r.singularOverlaps());
-        System.out.printf(Locale.ROOT,
-            "Per task: %.2f transactions, %.2f round trips, %.0f WAL bytes, %.1f WAL records, %.3f full-page images%n",
-            r.perTask(r.transactions()), r.perTask(r.roundTrips()), r.perTask(r.walBytes()), r.perTask(r.walRecords()),
-            r.perTask(r.walFpi()));
-        System.out.printf(Locale.ROOT, "task_outcome rows purged by purgeExpiredOutcomes: %,d%n", r.purgedOutcomeRows());
-        if (!r.steps().isEmpty()) {
-            System.out.printf(Locale.ROOT, "Ramp: %d steps, stopped because %s. Knee (last healthy step): %s%n",
-                r.steps().size(), r.rampStop(), r.kneeRate() == null ? "none" : r.kneeRate() + " tasks/s");
-        }
-
-        if (!r.functions().isEmpty()) {
-            System.out.println();
-            System.out.printf(Locale.ROOT, "%-34s %12s %10s %12s%n", "Function", "Calls", "Per task", "Total ms");
-            for (FunctionStat f : r.functions()) {
-                System.out.printf(Locale.ROOT, "%-34s %,12d %10.3f %,12.0f%n", f.function(), f.calls(), r.perTask(f.calls()),
-                    f.totalMs());
-            }
-        }
-        if (!r.statements().isEmpty()) {
-            System.out.println();
-            System.out.printf(Locale.ROOT, "%-80s %12s %10s %9s%n", "Statement (top by calls)", "Calls", "Per task", "Mean ms");
-            for (StatementStat s : r.statements()) {
-                String q = s.query().length() > 80 ? s.query().substring(0, 77) + "..." : s.query();
-                System.out.printf(Locale.ROOT, "%-80s %,12d %10.3f %9.3f%n", q, s.calls(), r.perTask(s.calls()), s.meanMs());
-            }
-        }
-        System.out.println();
-        System.out.printf(Locale.ROOT, "%-14s %10s %10s %10s %10s %9s %8s %8s%n",
-            "Table", "Ins/task", "Upd/task", "HOT %", "Del/task", "Dead end", "Autovac", "Autoanl");
-        for (TableStat t : r.tables()) {
-            double hot = t.updated() == 0 ? 0 : 100.0 * t.hotUpdated() / t.updated();
-            System.out.printf(Locale.ROOT, "%-14s %10.3f %10.3f %9.1f%% %10.3f %,9d %8d %8d%n", t.table(),
-                r.perTask(t.inserted()), r.perTask(t.updated()), hot, r.perTask(t.deleted()), t.deadTuplesEnd(),
-                t.autovacuums(), t.autoanalyzes());
-        }
-        System.out.println();
-        System.out.printf(Locale.ROOT, "%-34s %12s %10s %10s %10s%n", "run_queue index", "Scans", "Scans/task", "End KB", "Peak KB");
-        for (IndexStat i : r.indexes()) {
-            System.out.printf(Locale.ROOT, "%-34s %,12d %10.3f %10.0f %10.0f%n", i.index(), i.scans(), r.perTask(i.scans()),
-                i.bytesEnd() / 1024.0, i.bytesPeak() / 1024.0);
-        }
-        if (!r.walWindow().isEmpty()) {
-            System.out.println();
-            System.out.printf(Locale.ROOT, "WAL records per task over a 60 s steady-state window (%,d tasks)%n", r.walWindowTasks());
-            System.out.printf(Locale.ROOT, "%-34s %12s %12s%n", "Record type", "Per task", "Bytes/task");
-            for (WalRecordStat w : r.walWindow().subList(0, Math.min(15, r.walWindow().size()))) {
-                double tasks = Math.max(1, r.walWindowTasks());
-                System.out.printf(Locale.ROOT, "%-34s %12.2f %12.0f%n", w.recordType(), w.count() / tasks, w.bytes() / tasks);
-            }
-        }
-        if (!r.walByRelation().isEmpty()) {
-            System.out.println();
-            System.out.println("WAL block references per task by relation (same window; Btree/INSERT_LEAF = index tuples)");
-            System.out.printf(Locale.ROOT, "%-34s %-28s %10s%n", "Relation", "Record type", "Per task");
-            double tasks = Math.max(1, r.walWindowTasks());
-            for (WalRelationStat w : r.walByRelation()) {
-                if (w.count() / tasks >= 0.01) {
-                    System.out.printf(Locale.ROOT, "%-34s %-28s %10.2f%n", w.relation(), w.recordType(), w.count() / tasks);
-                }
-            }
-        }
-        for (String note : r.notes()) {
-            System.out.println("Note: " + note);
-        }
-        System.out.println();
-    }
-
-    static void print(WorkerReport r) {
-        System.out.printf(Locale.ROOT,
-            "%nWorker (%s, %d node(s)): executed %,d over %.0f s, retried %,d, SINGULAR overlaps %d, "
-                + "push-to-start p50 %.1f ms, p99 %.1f ms, max %.1f ms, %d round trips%n",
-            r.runId(), r.nodes(), r.executed(), r.seconds(), r.retried(), r.singularOverlaps(), r.p50Ms(), r.p99Ms(),
-            r.maxMs(), r.roundTrips());
-    }
-
-    /** The report as JSON. */
-    static String toJson(Report r) {
-        return BenchJson.pretty(r);
     }
 }

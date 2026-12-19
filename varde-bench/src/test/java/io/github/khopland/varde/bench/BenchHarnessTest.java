@@ -147,12 +147,12 @@ class BenchHarnessTest {
 
     @Test
     void presetFlagsReachTheScenarios() {
-        VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(new String[] {"--scenario=ramp", "--ramp-every=1m"});
+        VardeBenchmark.Config cfg = BenchArgs.parseArgs(new String[] {"--scenario=ramp", "--ramp-every=1m"});
         SustainedBenchmark.Ramp ramp = SustainedBenchmark.Ramp.from(cfg.args());
         assertThat(ramp).isNotNull();
         assertThat(ramp.step()).isEqualTo(250);
         assertThat(ramp.every()).isEqualTo(java.time.Duration.ofMinutes(1));
-        assertThat(SustainedBenchmark.Options.from(VardeBenchmark.parseArgs(new String[] {"--scenario=retry-heavy"}),
+        assertThat(SustainedBenchmark.Options.from(BenchArgs.parseArgs(new String[] {"--scenario=retry-heavy"}),
             java.time.Duration.ofMinutes(1)).deadLetterShare()).isEqualTo(0.01);
     }
 
@@ -165,14 +165,14 @@ class BenchHarnessTest {
 
     @Test
     void walWindowIsDecodedInShortChunksThatCoverItExactly() {
-        assertThat(SustainedBenchmark.lsn("1A/FF000028")).isEqualTo((0x1AL << 32) | 0xFF000028L);
-        assertThat(SustainedBenchmark.lsnText((0x1AL << 32) | 0xFF000028L)).isEqualTo("1A/FF000028");
+        assertThat(PostgresStatsCollector.lsn("1A/FF000028")).isEqualTo((0x1AL << 32) | 0xFF000028L);
+        assertThat(PostgresStatsCollector.lsnText((0x1AL << 32) | 0xFF000028L)).isEqualTo("1A/FF000028");
 
         // 80 MB across a 4 GB segment-number boundary: 32 + 32 + 16 MB, contiguous, ending at `to`
-        List<String[]> chunks = SustainedBenchmark.walChunks("0/FC000000", "1/1000000");
+        List<String[]> chunks = PostgresStatsCollector.walChunks("0/FC000000", "1/1000000");
         assertThat(chunks).extracting(c -> c[0] + ".." + c[1])
             .containsExactly("0/FC000000..0/FE000000", "0/FE000000..1/0", "1/0..1/1000000");
-        assertThat(SustainedBenchmark.walChunks("0/1000", "0/1000")).isEmpty();
+        assertThat(PostgresStatsCollector.walChunks("0/1000", "0/1000")).isEmpty();
     }
 
     @Test
@@ -234,40 +234,40 @@ class BenchHarnessTest {
 
     @Test
     void scenarioPresetsGoFirstSoArgumentsOverrideThem() {
-        VardeBenchmark.Config cfg = VardeBenchmark.parseArgs(new String[] {"--scenario=soak-1h", "--rate=600"});
+        VardeBenchmark.Config cfg = BenchArgs.parseArgs(new String[] {"--scenario=soak-1h", "--rate=600"});
         assertThat(cfg.scenario()).isEqualTo("soak-1h");
         assertThat(cfg.rate()).isEqualTo(600);
         assertThat(cfg.duration()).hasHours(1);
         assertThat(cfg.warmup()).hasMinutes(2);
 
-        VardeBenchmark.Config backlog = VardeBenchmark.parseArgs(new String[] {"--scenario=backlog-10m"});
+        VardeBenchmark.Config backlog = BenchArgs.parseArgs(new String[] {"--scenario=backlog-10m"});
         assertThat(backlog.seedReady()).isEqualTo(10_000_000L);
         assertThat(backlog.rate()).isZero();
 
-        VardeBenchmark.Config sweep = VardeBenchmark.parseArgs(new String[] {"--scenario=singular-sweep", "--sweep-keys=10,2k"});
+        VardeBenchmark.Config sweep = BenchArgs.parseArgs(new String[] {"--scenario=singular-sweep", "--sweep-keys=10,2k"});
         SweepScenario.Options sweepOptions = SweepScenario.Options.from(sweep.args(), sweep.tasks());
         assertThat(sweepOptions.keys()).containsExactly(10, 2_000);
         assertThat(sweepOptions.active()).isEqualTo(SweepScenario.Options.DEFAULT_ACTIVE);
         assertThat(sweepOptions.tasks()).isEqualTo(20_000);
 
-        assertThat(VardeBenchmark.parseArgs(new String[0]).scenario()).isEqualTo("matrix");
-        assertThat(VardeBenchmark.parseArgs(new String[] {"--duration=1m"}).scenario()).isEqualTo("sustained");
-        assertThatThrownBy(() -> VardeBenchmark.parseArgs(new String[] {"--scenario=nope"}))
+        assertThat(BenchArgs.parseArgs(new String[0]).scenario()).isEqualTo("matrix");
+        assertThat(BenchArgs.parseArgs(new String[] {"--duration=1m"}).scenario()).isEqualTo("sustained");
+        assertThatThrownBy(() -> BenchArgs.parseArgs(new String[] {"--scenario=nope"}))
             .hasMessageContaining("Known:");
-        assertThatThrownBy(() -> VardeBenchmark.parseArgs(new String[] {"--role=worker"}))
+        assertThatThrownBy(() -> BenchArgs.parseArgs(new String[] {"--role=worker"}))
             .hasMessageContaining("--run-id");
-        assertThat(VardeBenchmark.parseArgs(new String[] {"--password=secret"}).args()).containsExactly("--password=***");
-        assertThat(VardeBenchmark.parseArgs(new String[] {"--fingerprint=Disk=NV3"}).fingerprintExtras())
+        assertThat(BenchArgs.parseArgs(new String[] {"--password=secret"}).args()).containsExactly("--password=***");
+        assertThat(BenchArgs.parseArgs(new String[] {"--fingerprint=Disk=NV3"}).fingerprintExtras())
             .containsEntry("disk", "NV3");
     }
 
     @Test
     void parsesCounts() {
-        assertThat(VardeBenchmark.parseCount("1000")).isEqualTo(1_000);
-        assertThat(VardeBenchmark.parseCount("500k")).isEqualTo(500_000);
-        assertThat(VardeBenchmark.parseCount("10M")).isEqualTo(10_000_000);
-        assertThat(VardeBenchmark.parseCount("1_000_000")).isEqualTo(1_000_000);
-        assertThatThrownBy(() -> VardeBenchmark.parseCount("lots")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(BenchArgs.parseCount("1000")).isEqualTo(1_000);
+        assertThat(BenchArgs.parseCount("500k")).isEqualTo(500_000);
+        assertThat(BenchArgs.parseCount("10M")).isEqualTo(10_000_000);
+        assertThat(BenchArgs.parseCount("1_000_000")).isEqualTo(1_000_000);
+        assertThatThrownBy(() -> BenchArgs.parseCount("lots")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -57,7 +57,7 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
         boolean anyDown = false;
         boolean anyDegraded = false;
         for (Feed<?> feed : feeds.feeds()) {
-            FeedStatus feedStatus = feeds.feedStatus(feed.name());
+            FeedStatus feedStatus = feeds.admin().feedStatus(feed.name());
             List<PartitionStatus> partitions = feedStatus.partitions();
             long paused = partitions.stream().filter(PartitionStatus::paused).count();
             long maxLag = partitions.stream()

@@ -56,7 +56,7 @@ final class CostScenario {
             }
         }
 
-        static Options of(int tasks, VardeBenchmark.Claiming claiming) {
+        static Options of(int tasks, Claiming claiming) {
             return new Options(tasks, 256, claiming.batchSize(), claiming.concurrency(), claiming.batchHandler());
         }
     }
@@ -108,7 +108,7 @@ final class CostScenario {
 
     static Result run(VardeBenchmark.Config cfg, Options opt) throws Exception {
         List<String> notes = Collections.synchronizedList(new ArrayList<>());
-        try (VardeBenchmark.BenchDb db = VardeBenchmark.openDb(cfg)) {
+        try (BenchDb db = BenchDb.open(cfg)) {
             Varde migrator = Varde.builder(db.dataSource()).nodeName("bench-cost-migrate").processingEnabled(false).build();
             migrator.start();
             migrator.close();
@@ -151,7 +151,7 @@ final class CostScenario {
     }
 
     private static Phase fifoPhase(
-        String name, VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count,
+        String name, BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count,
         boolean failOnce
     ) throws Exception {
         String topic = "cost-" + name;
@@ -172,7 +172,7 @@ final class CostScenario {
     }
 
     private static Phase singularPhase(
-        VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count
+        BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count
     ) throws Exception {
         String topic = "cost-singular";
         int keys = Math.max(1, count / 6);
@@ -189,7 +189,7 @@ final class CostScenario {
     }
 
     private static Phase coalescePhase(
-        VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count
+        BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count
     ) throws Exception {
         String topic = "cost-coalesce";
         int keys = Math.max(1, count / 20);
@@ -254,7 +254,7 @@ final class CostScenario {
 
     private static Phase measure(
         String name,
-        VardeBenchmark.BenchDb db,
+        BenchDb db,
         CostProbe probe,
         Options opt,
         long pushed,

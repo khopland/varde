@@ -40,7 +40,7 @@ final class ContinuousBackwardFeedTest {
     final VardeExtension ext = VardeExtension.create().manualProcessing();
 
     private static void drainFeedBurst(VardeTester tester, VardeFeeds feeds, String feedName) {
-        feeds.pollNow(feedName);
+        feeds.admin().pollNow(feedName);
         try (var _ = tester.claimOnly("feed." + feedName)) {
             tester.awaitIdle();
         }
@@ -65,7 +65,7 @@ final class ContinuousBackwardFeedTest {
             // Burst 1 (3 pages of 2): newest-first 6..1 -> keeps p1:6, p2:5, p3:4
             drainFeedBurst(tester, feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4");
-            PartitionStatus st = feeds.status("cont-back").getFirst();
+            PartitionStatus st = feeds.admin().status("cont-back").getFirst();
             assertThat(st.completed()).isFalse();
             assertThat(st.initialScanDone()).isTrue();
             assertThat(st.cursor()).isEqualTo("6");
@@ -79,7 +79,7 @@ final class ContinuousBackwardFeedTest {
             // Burst 2 (multi-page: 4 entries across 2 pages): previously seen p1 and p2 are allowed again,
             // collapsed within burst 2 to p2:10, p1:9, p4:8 (p1:7 skipped).
             source.append(List.of("p1:7", "p4:8", "p1:9", "p2:10"));
-            feeds.pollNow("cont-back");
+            feeds.admin().pollNow("cont-back");
             // Process page 1 of burst 2 only; append p5:11 mid-burst!
             tester.step("feed.cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9");
@@ -89,14 +89,14 @@ final class ContinuousBackwardFeedTest {
             // Finish page 2 of burst 2: p4:8 processed, p1:7 collapsed, burst 2 completes at cursor 10
             tester.step("feed.cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8");
-            assertThat(feeds.status("cont-back").getFirst().cursor()).isEqualTo("10");
+            assertThat(feeds.admin().status("cont-back").getFirst().cursor()).isEqualTo("10");
             assertThat(countRows("feed_run_seen_key", "cont-back")).isZero();
 
             // Burst 3 (single-page fast path): picks up p5:11 and p5:12 (collapsed to p5:12)
             source.append("p5:12");
             drainFeedBurst(tester, feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8", "p5:12");
-            assertThat(feeds.status("cont-back").getFirst().cursor()).isEqualTo("12");
+            assertThat(feeds.admin().status("cont-back").getFirst().cursor()).isEqualTo("12");
             assertThat(countRows("feed_seen_key", "cont-back")).isZero();
             assertThat(countRows("feed_run_seen_key", "cont-back")).isZero();
         }
@@ -136,7 +136,7 @@ final class ContinuousBackwardFeedTest {
             drainFeedBurst(t2, feeds2, "crash-back");
             // Older p1:4, p2:2, p1:1 are still deduplicated; only unseen p3:3 is emitted!
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:3");
-            assertThat(feeds2.status("crash-back").getFirst().cursor()).isEqualTo("6");
+            assertThat(feeds2.admin().status("crash-back").getFirst().cursor()).isEqualTo("6");
             assertThat(countRows("feed_run_seen_key", "crash-back")).isZero();
 
             // Next burst after restart allows p1 again
@@ -164,22 +164,22 @@ final class ContinuousBackwardFeedTest {
             // Initial empty scan completes cleanly and transitions to idle
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).isEmpty();
-            assertThat(feeds.status("empty-back").getFirst().initialScanDone()).isTrue();
-            assertThat(feeds.status("empty-back").getFirst().cursor()).isEqualTo("0");
+            assertThat(feeds.admin().status("empty-back").getFirst().initialScanDone()).isTrue();
+            assertThat(feeds.admin().status("empty-back").getFirst().cursor()).isEqualTo("0");
 
             // Append entries; next poll runs a burst from 3 down to 0
             source.append(List.of("a:1", "b:2", "a:3"));
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2");
-            assertThat(feeds.status("empty-back").getFirst().cursor()).isEqualTo("3");
+            assertThat(feeds.admin().status("empty-back").getFirst().cursor()).isEqualTo("3");
 
             // Seek back to cursor "1" -> next burst scans (1, 3] = [a:3, b:2]
-            feeds.seek("empty-back", FeedSource.SINGLE, "1");
+            feeds.admin().seek("empty-back", FeedSource.SINGLE, "1");
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2", "a:3", "b:2");
 
             // resetAndRestart rescans everything from latest down to beginning
-            feeds.resetAndRestart("empty-back");
+            feeds.admin().resetAndRestart("empty-back");
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2", "a:3", "b:2", "a:3", "b:2");
         }

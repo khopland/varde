@@ -18,10 +18,7 @@ export interface TopicStats {
   retry: number;
   suspended: number;
   failed: number;
-  done: number;
-  canceled: number;
   paused: boolean;
-  oldestReadyAt: string | null;
 }
 
 export interface Overview {
@@ -30,8 +27,6 @@ export interface Overview {
   retry: number;
   suspended: number;
   failed: number;
-  done: number;
-  canceled: number;
   liveNodes: number;
   pausedTopics: number;
   topics: TopicStats[];
@@ -44,7 +39,6 @@ export interface SnapshotPoint {
   running: number;
   retry: number;
   failed: number;
-  done: number;
   oldestReadyAgeMs: number;
 }
 
@@ -52,8 +46,6 @@ export interface NodeSummary {
   nodeId: string;
   lastSeenAt: string;
   startedAt: string;
-  maxInflight: number;
-  inflight: number;
   live: boolean;
 }
 
@@ -92,7 +84,6 @@ export interface RateLimitEntry {
   topic: string;
   ratePerSec: number;
   burst: number;
-  tokens: number;
   refilledAt: string;
 }
 
@@ -138,8 +129,6 @@ export interface FlowRunSummary {
   inputJson: string | null;
   outputJson: string | null;
   error: string | null;
-  wakeAt: string | null;
-  waitingSignal: string | null;
   parentRunId: string | null;
   rootRunId: string;
   createdAt: string;
@@ -158,8 +147,6 @@ export interface FlowEvent {
   durationMs?: number | null;
   payloadJson: string | null;
   errorJson?: string | null;
-  taskId: number | null;
-  childRunId: string | null;
   createdAt: string;
 }
 
@@ -188,7 +175,6 @@ export interface FeedSummary {
   activeLeases: number;
   errorCount: number;
   totalProcessed: number;
-  pendingReplays: number;
   lastUpdatedAt: string | null;
 }
 
@@ -197,9 +183,6 @@ export interface FeedPartition {
   partitionKey: string;
   cursor: string;
   paused: boolean;
-  ownerNode: string | null;
-  leaseUntil: string | null;
-  leaseActive: boolean;
   consecutiveErrors: number;
   lastError: string | null;
   nextPollAt: string | null;
@@ -215,7 +198,6 @@ export interface FeedReplay {
   toCursor: string | null;
   state: string;
   itemsReplayed: number;
-  error: string | null;
   createdAt: string;
   completedAt: string | null;
 }
@@ -234,7 +216,6 @@ export interface FeedHistoryEntry {
   feedName: string;
   partitionKey: string;
   cursor: string;
-  itemsCount: number;
   recordedAt: string;
 }
 
@@ -251,11 +232,8 @@ export interface ScheduleSummary {
   topic: string;
   cron: string;
   timezone: string;
-  payload: string | null;
   paused: boolean;
   nextRunAt: string | null;
   lastRunAt: string | null;
-  lastTaskId: number | null;
-  createdAt: string | null;
   updatedAt: string | null;
 }

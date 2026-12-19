@@ -73,6 +73,10 @@ class OrderFlowTest {
 | `assertPushed`, `assertNothingPushed`, `pushed` | Check what was pushed |
 | `assertSucceeded`, `assertDeadLettered`, `assertFiltered`, `assertSuspended`, `assertNoDeadLetters` | Check how tasks ended |
 | `advanceClock` | Moves the database clock, without fencing the node |
+| `close` | Stops capturing the engines' pushes and removes its `failNext` failures; `VardeExtension` and `@VardeTest` close theirs |
+
+A tester you make yourself with `VardeTester.of(varde)` hooks into the engine until you close it, so close it (or use
+try-with-resources) when you make several on one long-lived engine.
 
 ## Manual processing
 

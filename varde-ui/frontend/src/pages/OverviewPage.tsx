@@ -1,6 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, Clock, Pause, Play, RotateCcw, Server, Zap } from 'lucide-react';
+import { AlertTriangle, Clock, Pause, Play, RotateCcw, Server, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
@@ -73,7 +73,7 @@ export function OverviewPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <MetricCard
           label="Ready"
           value={overview?.ready ?? 0}
@@ -102,13 +102,6 @@ export function OverviewPage() {
           accent="red"
           icon={<AlertTriangle className="h-3.5 w-3.5 text-red-500" />}
           onClick={() => goTasks({ state: 'FAILED' })}
-        />
-        <MetricCard
-          label="Done"
-          value={overview?.done ?? 0}
-          accent="teal"
-          icon={<CheckCircle2 className="h-3.5 w-3.5 text-teal-500" />}
-          onClick={() => goTasks({ state: 'DONE' })}
         />
         <MetricCard
           label="Live nodes"
@@ -173,20 +166,19 @@ export function OverviewPage() {
                   <TableHead className="text-right">Retry</TableHead>
                   <TableHead className="text-right">Susp.</TableHead>
                   <TableHead className="text-right">Failed</TableHead>
-                  <TableHead>Lag</TableHead>
                   <TableHead className="text-right">Control</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {isLoading ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-6 text-center text-muted-foreground">
+                    <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
                       Loading topics...
                     </TableCell>
                   </TableRow>
                 ) : !overview || overview.topics.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-6 text-center text-muted-foreground">
+                    <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
                       No topics recorded yet.
                     </TableCell>
                   </TableRow>
@@ -212,7 +204,6 @@ export function OverviewPage() {
                       <TableCell className="text-right font-mono tabular-nums text-red-500">
                         {formatNumber(t.failed)}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">{formatRelativeTime(t.oldestReadyAt)}</TableCell>
                       <TableCell className="text-right">
                         <Button
                           variant="ghost"

@@ -4,8 +4,8 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Read-only page returned by {@link VardeFeeds#peekBeginning}, {@link VardeFeeds#peekLatest},
- * {@link VardeFeeds#peekCurrent}, {@link VardeFeeds#peekAt}, or {@link VardeFeeds#peekBackward}.
+ * Read-only page returned by {@link FeedAdmin#peekBeginning}, {@link FeedAdmin#peekLatest},
+ * {@link FeedAdmin#peekCurrent}, {@link FeedAdmin#peekAt}, or {@link FeedAdmin#peekBackward}.
  * Peeking never modifies cursors, deduplication state, or downstream tasks.
  *
  * @param <E> feed entry type

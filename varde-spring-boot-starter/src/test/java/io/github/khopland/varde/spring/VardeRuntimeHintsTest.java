@@ -72,6 +72,7 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/resilience/sql/rate_limit_take.sql",
             "io/github/khopland/varde/recurring/db/V001__varde_recurring.sql",
             "io/github/khopland/varde/feed/db/V001__varde_feed.sql",
+            "io/github/khopland/varde/feed/sql/advance_partition.sql",
             "io/github/khopland/varde/flow/db/V001__varde_flow.sql",
             "io/github/khopland/varde/ui/static/index.html");
 

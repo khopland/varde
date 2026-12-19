@@ -5,7 +5,7 @@ package io.github.khopland.varde.feed;
  * delivery it can't take: one its source can't decode, or whose filter or route throws.
  *
  * <p>Set via {@link FeedOptions.Builder#poisonPolicy(PoisonPolicy)}. Cursor feeds always halt, since an ordered
- * log can't skip an entry; an operator moves past one with {@link VardeFeeds#seek}.
+ * log can't skip an entry; an operator moves past one with {@link FeedAdmin#seek}.
  */
 public enum PoisonPolicy {
 
@@ -14,7 +14,7 @@ public enum PoisonPolicy {
      * one and the rest of the batch go back to the broker, and the lane retries with backoff. The
      * partition is marked failing ({@link PartitionStatus#failing()}, the {@code varde.feed.failing}
      * gauge, and the feed health indicator) until a poll succeeds, typically once a fixed decoder
-     * is deployed. {@link VardeFeeds#skipFailing(String)} rejects one failing delivery to move on.
+     * is deployed. {@link FeedAdmin#skipFailing(String)} rejects one failing delivery to move on.
      * Nothing is lost, but on a queue that redelivers in order (RabbitMQ) the lane makes no
      * progress until the failure is fixed or skipped.
      */

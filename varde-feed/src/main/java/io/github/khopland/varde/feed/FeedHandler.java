@@ -99,7 +99,7 @@ public interface FeedHandler<E> {
 
     /**
      * Optional callback invoked inside the commit transaction when a poison entry is skipped on a
-     * cursor-backed feed under {@link PoisonPolicy#DEAD_LETTER} or {@link VardeFeeds#skipFailing}.
+     * cursor-backed feed under {@link PoisonPolicy#DEAD_LETTER} or {@link FeedAdmin#skipFailing}.
      * The failed entry's savepoint has already been rolled back; any SQL or tasks emitted on
      * {@code ctx} commit atomically with the cursor advance.
      */
@@ -117,7 +117,7 @@ public interface FeedHandler<E> {
     }
 
     /**
-     * Optional callback invoked for each partition reset via {@link VardeFeeds#resetAndRestart} or
+     * Optional callback invoked for each partition reset via {@link FeedAdmin#resetAndRestart} or
      * {@link FeedClient#resetAndRestart()}.
      */
     default void onReset(String partition) {}

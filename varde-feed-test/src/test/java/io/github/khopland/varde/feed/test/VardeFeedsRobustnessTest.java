@@ -115,9 +115,9 @@ final class VardeFeedsRobustnessTest {
         received.clear();
 
         replaySource.emptyReads.set(2);
-        String id = feeds.replay("replayable", "0", "0", "3");
+        String id = feeds.admin().replay("replayable", "0", "0", "3");
         pollReady(REPLAY_POLLS);
-        assertThat(feeds.replays("replayable", true)).singleElement()
+        assertThat(feeds.admin().replays("replayable", true)).singleElement()
             .extracting(ReplayStatus::state).isEqualTo(ReplayStatus.State.RUNNING);
 
         for (int i = 0; i < 3; i++) {
@@ -125,7 +125,7 @@ final class VardeFeedsRobustnessTest {
             pollReady(REPLAY_POLLS);
         }
         ext.tester().drainOnly(RobustOutHandler.class);
-        ReplayStatus status = feeds.replays("replayable", true).getFirst();
+        ReplayStatus status = feeds.admin().replays("replayable", true).getFirst();
         assertThat(status.id()).isEqualTo(id);
         assertThat(status.state()).isEqualTo(ReplayStatus.State.COMPLETED);
         assertThat(status.itemsReplayed()).isEqualTo(3);
@@ -135,12 +135,12 @@ final class VardeFeedsRobustnessTest {
     @Test
     void replayPastTheEndOfTheSourceFinishesOnceCaughtUp() {
         replaySource.items.addAll(List.of("r0", "r1"));
-        feeds.replay("replayable", "0", "0", "100");
+        feeds.admin().replay("replayable", "0", "0", "100");
         for (int i = 0; i < 3; i++) {
             pollReady(REPLAY_POLLS);
             ext.tester().advanceClock(Duration.ofSeconds(15));
         }
-        ReplayStatus status = feeds.replays("replayable", true).stream()
+        ReplayStatus status = feeds.admin().replays("replayable", true).stream()
             .filter(r -> r.toCursor().equals("100")).findFirst().orElseThrow();
         assertThat(status.state()).isEqualTo(ReplayStatus.State.COMPLETED);
         assertThat(status.itemsReplayed()).isEqualTo(2);
@@ -149,22 +149,22 @@ final class VardeFeedsRobustnessTest {
     @Test
     void pausingAWholeFeedCoversPartitionsFoundLater() {
         unreachable.reachable.set(true);
-        feeds.pause("multi");
+        feeds.admin().pause("multi");
         multiSource.addPartition("b");
         feeds.seedAllPartitions();
-        assertThat(feeds.status("multi")).extracting(PartitionStatus::partition, PartitionStatus::paused)
+        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::partition, PartitionStatus::paused)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("a", true),
                 org.assertj.core.groups.Tuple.tuple("b", true));
 
         // Pausing the feed doesn't touch the partitions' own flags
-        assertThat(feeds.status("multi")).extracting(PartitionStatus::partitionPaused).containsOnly(false);
-        assertThat(feeds.status("multi")).extracting(PartitionStatus::feedPaused).containsOnly(true);
+        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::partitionPaused).containsOnly(false);
+        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::feedPaused).containsOnly(true);
 
-        feeds.resume("multi");
+        feeds.admin().resume("multi");
         multiSource.addPartition("c");
         feeds.seedAllPartitions();
-        assertThat(feeds.status("multi")).extracting(PartitionStatus::paused).containsOnly(false);
+        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::paused).containsOnly(false);
     }
 
     @Test
@@ -173,18 +173,18 @@ final class VardeFeedsRobustnessTest {
         multiSource.addPartition("b");
         feeds.seedAllPartitions();
 
-        feeds.pause("multi", "b");
-        feeds.pause("multi");
-        feeds.resume("multi");
-        assertThat(feeds.status("multi")).extracting(PartitionStatus::partition, PartitionStatus::paused)
+        feeds.admin().pause("multi", "b");
+        feeds.admin().pause("multi");
+        feeds.admin().resume("multi");
+        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::partition, PartitionStatus::paused)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("a", false),
                 org.assertj.core.groups.Tuple.tuple("b", true));
 
         // Resuming a partition while its feed is paused keeps it paused by the feed
-        feeds.pause("multi");
-        feeds.resume("multi", "b");
-        PartitionStatus b = feeds.status("multi").get(1);
+        feeds.admin().pause("multi");
+        feeds.admin().resume("multi", "b");
+        PartitionStatus b = feeds.admin().status("multi").get(1);
         assertThat(b.partitionPaused()).isFalse();
         assertThat(b.feedPaused()).isTrue();
         assertThat(b.paused()).isTrue();
@@ -195,20 +195,20 @@ final class VardeFeedsRobustnessTest {
         String polls = "feed.hooked";
         hooked.items.add("m1");
         // The feed is paused while the poll is between its read and its commit
-        hooked.onRead = () -> feeds.pause("hooked");
+        hooked.onRead = () -> feeds.admin().pause("hooked");
         pollReady(polls);
         ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).isEmpty();
-        PartitionStatus fenced = feeds.status("hooked").getFirst();
+        PartitionStatus fenced = feeds.admin().status("hooked").getFirst();
         assertThat(fenced.cursor()).isEqualTo("0");
         assertThat(fenced.failing()).isFalse();
 
         hooked.onRead = () -> { };
-        feeds.resume("hooked");
+        feeds.admin().resume("hooked");
         pollReady(polls);
         ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("m1");
-        assertThat(feeds.status("hooked").getFirst().cursor()).isEqualTo("1");
+        assertThat(feeds.admin().status("hooked").getFirst().cursor()).isEqualTo("1");
     }
 
     @Test
@@ -219,7 +219,7 @@ final class VardeFeedsRobustnessTest {
         ext.tester().advanceClock(Duration.ofSeconds(15));
         pollReady(BROKEN_POLLS);
 
-        PartitionStatus failing = feeds.status("broken").getFirst();
+        PartitionStatus failing = feeds.admin().status("broken").getFirst();
         assertThat(failing.failing()).isTrue();
         assertThat(failing.lastError()).contains("decoder boom");
 
@@ -231,14 +231,14 @@ final class VardeFeedsRobustnessTest {
         pollReady(BROKEN_POLLS);
         ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("b1");
-        assertThat(feeds.status("broken").getFirst().failing()).isFalse();
+        assertThat(feeds.admin().status("broken").getFirst().failing()).isFalse();
     }
 
     @Test
     void cursorFeedsAllowDeadLetterAndSkipFailing() {
         assertThat(VardeFeeds.of(new DeadLetterCursorFeed()).feeds()).hasSize(1);
-        feeds.skipFailing("idle");
-        assertThat(feeds.status("idle")).isNotEmpty();
+        feeds.admin().skipFailing("idle");
+        assertThat(feeds.admin().status("idle")).isNotEmpty();
     }
 
     // -------------------------------------------------------------------------

@@ -45,7 +45,6 @@ export function ClusterPage() {
               <TableRow>
                 <TableHead>Node ID</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead>Inflight / Capacity</TableHead>
                 <TableHead>Last heartbeat</TableHead>
                 <TableHead>Started</TableHead>
               </TableRow>
@@ -53,37 +52,23 @@ export function ClusterPage() {
             <TableBody>
               {nodesLoading ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
                     Loading nodes...
                   </TableCell>
                 </TableRow>
               ) : nodes.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
                     No worker nodes registered yet.
                   </TableCell>
                 </TableRow>
               ) : (
                 nodes.map((n) => {
-                  const pct = n.maxInflight > 0 ? Math.round((n.inflight / n.maxInflight) * 100) : 0;
                   return (
                     <TableRow key={n.nodeId}>
                       <TableCell className="font-mono font-medium">{n.nodeId}</TableCell>
                       <TableCell>
                         <StatusBadge state={n.live ? 'LIVE' : 'STALE'} />
-                      </TableCell>
-                      <TableCell className="w-60">
-                        <div className="flex items-center gap-2">
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-emerald-500 transition-all"
-                              style={{ width: `${Math.min(100, pct)}%` }}
-                            />
-                          </div>
-                          <span className="w-16 text-right font-mono text-[11px] tabular-nums">
-                            {n.inflight}/{n.maxInflight}
-                          </span>
-                        </div>
                       </TableCell>
                       <TableCell className="font-mono text-[11px]" title={formatTimestamp(n.lastSeenAt)}>
                         {formatRelativeTime(n.lastSeenAt)}

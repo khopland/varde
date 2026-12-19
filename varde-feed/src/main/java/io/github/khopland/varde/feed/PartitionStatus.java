@@ -7,10 +7,10 @@ import org.jspecify.annotations.Nullable;
 /**
  * Current state of one feed partition.
  *
- * @param partitionPaused the partition is paused on its own ({@link VardeFeeds#pause(String, String)})
- * @param feedPaused its whole feed is paused ({@link VardeFeeds#pause(String)})
+ * @param partitionPaused the partition is paused on its own ({@link FeedAdmin#pause(String, String)})
+ * @param feedPaused its whole feed is paused ({@link FeedAdmin#pause(String)})
  * @param itemsRejected deliveries rejected under {@link PoisonPolicy#DEAD_LETTER} or skipped with
- *     {@link VardeFeeds#skipFailing(String)}
+ *     {@link FeedAdmin#skipFailing(String)}
  * @param failures consecutive failed polls; reset by the next successful poll
  * @param failingSince when the current run of failed polls began, or {@code null} when healthy
  * @param lastError the latest failure, or {@code null} when healthy

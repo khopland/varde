@@ -220,8 +220,8 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
 };
 
 const fixtureRateLimits: RateLimitEntry[] = [
-  { topic: 'shipping.quote', ratePerSec: 25, burst: 50, tokens: 18.4, refilledAt: iso(-1) },
-  { topic: 'notifications.email', ratePerSec: 100, burst: 250, tokens: 248.0, refilledAt: iso(-1) },
+  { topic: 'shipping.quote', ratePerSec: 25, burst: 50, refilledAt: iso(-1) },
+  { topic: 'notifications.email', ratePerSec: 100, burst: 250, refilledAt: iso(-1) },
 ];
 
 const fixtureFlows: FlowRunDetail[] = [
@@ -234,8 +234,6 @@ const fixtureFlows: FlowRunDetail[] = [
       inputJson: JSON.stringify({ orderId: 'ORD-88412', customerId: 'cust_901', amountNok: 14950 }),
       outputJson: null,
       error: null,
-      wakeAt: iso(1800),
-      waitingSignal: 'warehouse.packed',
       parentRunId: null,
       rootRunId: 'flw_01JRX8K2M9A4P0',
       createdAt: iso(-185),
@@ -243,12 +241,12 @@ const fixtureFlows: FlowRunDetail[] = [
       completedAt: null,
     },
     events: [
-      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ orderId: 'ORD-88412' }), taskId: null, childRunId: null, createdAt: iso(-185) },
-      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'validate-order', payloadJson: JSON.stringify({ ok: true }), taskId: 1001, childRunId: null, createdAt: iso(-178) },
-      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'authorize-payment', payloadJson: JSON.stringify({ authRef: 'vp_772189' }), taskId: 1002, childRunId: null, createdAt: iso(-168) },
-      { generation: 0, branchPath: 'b0', seq: 4, kind: 'CHILD_FLOW_STARTED', status: 'OK', stepName: 'reserve-inventory', payloadJson: null, taskId: null, childRunId: 'flw_01JRX8K9B2C1D0', createdAt: iso(-167) },
-      { generation: 0, branchPath: 'b1', seq: 4, kind: 'STEP_STARTED', status: 'OK', stepName: 'request-shipping-quote', payloadJson: null, taskId: 1004, childRunId: null, createdAt: iso(-165) },
-      { generation: 0, branchPath: '', seq: 5, kind: 'WAIT_SIGNAL', status: 'OK', stepName: 'await-warehouse-pack', payloadJson: JSON.stringify({ signal: 'warehouse.packed' }), taskId: null, childRunId: null, createdAt: iso(-15) },
+      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ orderId: 'ORD-88412' }), createdAt: iso(-185) },
+      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'validate-order', payloadJson: JSON.stringify({ ok: true }), createdAt: iso(-178) },
+      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'authorize-payment', payloadJson: JSON.stringify({ authRef: 'vp_772189' }), createdAt: iso(-168) },
+      { generation: 0, branchPath: 'b0', seq: 4, kind: 'CHILD_FLOW_STARTED', status: 'OK', stepName: 'reserve-inventory', payloadJson: null, createdAt: iso(-167) },
+      { generation: 0, branchPath: 'b1', seq: 4, kind: 'STEP_STARTED', status: 'OK', stepName: 'request-shipping-quote', payloadJson: null, createdAt: iso(-165) },
+      { generation: 0, branchPath: '', seq: 5, kind: 'WAIT_SIGNAL', status: 'OK', stepName: 'await-warehouse-pack', payloadJson: JSON.stringify({ signal: 'warehouse.packed' }), createdAt: iso(-15) },
     ],
     state: {
       paymentRef: '"vp_772189"',
@@ -267,8 +265,6 @@ const fixtureFlows: FlowRunDetail[] = [
         inputJson: JSON.stringify({ warehouse: 'oslo-02', items: 4 }),
         outputJson: null,
         error: null,
-        wakeAt: null,
-        waitingSignal: null,
         parentRunId: 'flw_01JRX8K2M9A4P0',
         rootRunId: 'flw_01JRX8K2M9A4P0',
         createdAt: iso(-167),
@@ -286,8 +282,6 @@ const fixtureFlows: FlowRunDetail[] = [
       inputJson: JSON.stringify({ period: '2026-03' }),
       outputJson: JSON.stringify({ settledCount: 412, totalNok: 2890120 }),
       error: null,
-      wakeAt: null,
-      waitingSignal: null,
       parentRunId: null,
       rootRunId: 'flw_01JRX7F1Q8Z2E9',
       createdAt: iso(-4200),
@@ -295,10 +289,10 @@ const fixtureFlows: FlowRunDetail[] = [
       completedAt: iso(-3910),
     },
     events: [
-      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-4200) },
-      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'fetch-ledger', payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-4100) },
-      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'generate-payouts', payloadJson: null, taskId: null, childRunId: null, createdAt: iso(-3980) },
-      { generation: 0, branchPath: '', seq: 4, kind: 'FLOW_COMPLETED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ settledCount: 412 }), taskId: null, childRunId: null, createdAt: iso(-3910) },
+      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: null, createdAt: iso(-4200) },
+      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'fetch-ledger', payloadJson: null, createdAt: iso(-4100) },
+      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'generate-payouts', payloadJson: null, createdAt: iso(-3980) },
+      { generation: 0, branchPath: '', seq: 4, kind: 'FLOW_COMPLETED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ settledCount: 412 }), createdAt: iso(-3910) },
     ],
     state: { settledCount: '412' },
     signals: [],
@@ -316,9 +310,6 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         partitionKey: 'p-0',
         cursor: 'seq:9841205',
         paused: false,
-        ownerNode: 'varde-worker-eu-01',
-        leaseUntil: iso(28),
-        leaseActive: true,
         consecutiveErrors: 0,
         lastError: null,
         nextPollAt: iso(2),
@@ -330,9 +321,6 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         partitionKey: 'p-1',
         cursor: 'seq:9840998',
         paused: false,
-        ownerNode: 'varde-worker-eu-02',
-        leaseUntil: iso(24),
-        leaseActive: true,
         consecutiveErrors: 2,
         lastError: 'Upstream HTTP 429 Too Many Requests (Retry-After: 5s)',
         nextPollAt: iso(5),
@@ -349,15 +337,14 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         toCursor: 'seq:9810000',
         state: 'DONE',
         itemsReplayed: 10000,
-        error: null,
         createdAt: iso(-7200),
         completedAt: iso(-7110),
       },
     ],
     history: [
-      { id: 101, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841205', itemsCount: 142, recordedAt: iso(-5) },
-      { id: 100, feedName: 'customer-events', partitionKey: 'p-1', cursor: 'seq:9840998', itemsCount: 98, recordedAt: iso(-12) },
-      { id: 99, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841063', itemsCount: 155, recordedAt: iso(-65) },
+      { id: 101, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841205', recordedAt: iso(-5) },
+      { id: 100, feedName: 'customer-events', partitionKey: 'p-1', cursor: 'seq:9840998', recordedAt: iso(-12) },
+      { id: 99, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841063', recordedAt: iso(-65) },
     ],
   },
   'billing-updates': {
@@ -369,9 +356,6 @@ const fixtureFeeds: Record<string, FeedDetail> = {
         partitionKey: 'default',
         cursor: '2026-04-20T09:15:00Z#441',
         paused: true,
-        ownerNode: null,
-        leaseUntil: iso(-300),
-        leaseActive: false,
         consecutiveErrors: 0,
         lastError: null,
         nextPollAt: null,
@@ -381,7 +365,7 @@ const fixtureFeeds: Record<string, FeedDetail> = {
     ],
     replays: [],
     history: [
-      { id: 88, feedName: 'billing-updates', partitionKey: 'default', cursor: '2026-04-20T09:15:00Z#441', itemsCount: 24, recordedAt: iso(-310) },
+      { id: 88, feedName: 'billing-updates', partitionKey: 'default', cursor: '2026-04-20T09:15:00Z#441', recordedAt: iso(-310) },
     ],
   },
 };
@@ -392,12 +376,9 @@ const fixtureSchedules: ScheduleSummary[] = [
     topic: 'ledger.reconcile',
     cron: '0 2 * * *',
     timezone: 'Europe/Oslo',
-    payload: JSON.stringify({ currency: 'NOK' }),
     paused: false,
     nextRunAt: iso(28800),
     lastRunAt: iso(-57600),
-    lastTaskId: 1007,
-    createdAt: iso(-864000),
     updatedAt: iso(-57600),
   },
   {
@@ -405,12 +386,9 @@ const fixtureSchedules: ScheduleSummary[] = [
     topic: 'notifications.email',
     cron: '0 * * * *',
     timezone: 'UTC',
-    payload: JSON.stringify({ template: 'hourly-digest' }),
     paused: false,
     nextRunAt: iso(1920),
     lastRunAt: iso(-1680),
-    lastTaskId: 1008,
-    createdAt: iso(-432000),
     updatedAt: iso(-1680),
   },
   {
@@ -418,20 +396,17 @@ const fixtureSchedules: ScheduleSummary[] = [
     topic: 'maintenance.prune',
     cron: '30 4 * * 0',
     timezone: 'UTC',
-    payload: JSON.stringify({ retentionDays: 30 }),
     paused: true,
     nextRunAt: iso(259200),
     lastRunAt: iso(-345600),
-    lastTaskId: null,
-    createdAt: iso(-1200000),
     updatedAt: iso(-345600),
   },
 ];
 
 const fixtureNodes: NodeSummary[] = [
-  { nodeId: 'varde-worker-eu-01', lastSeenAt: iso(-2), startedAt: iso(-86400), maxInflight: 32, inflight: 11, live: true },
-  { nodeId: 'varde-worker-eu-02', lastSeenAt: iso(-3), startedAt: iso(-86300), maxInflight: 32, inflight: 9, live: true },
-  { nodeId: 'varde-worker-eu-03', lastSeenAt: iso(-420), startedAt: iso(-172800), maxInflight: 32, inflight: 0, live: false },
+  { nodeId: 'varde-worker-eu-01', lastSeenAt: iso(-2), startedAt: iso(-86400), live: true },
+  { nodeId: 'varde-worker-eu-02', lastSeenAt: iso(-3), startedAt: iso(-86300), live: true },
+  { nodeId: 'varde-worker-eu-03', lastSeenAt: iso(-420), startedAt: iso(-172800), live: false },
 ];
 
 const fixtureIndexStats: IndexStats[] = [
@@ -449,7 +424,6 @@ const fixtureSnapshots: SnapshotPoint[] = Array.from({ length: 24 }, (_, i) => {
     running: Math.max(1, Math.round(8 + Math.cos(i / 3) * 4)),
     retry: i % 5 === 0 ? 3 : 1,
     failed: i > 18 ? 2 : 1,
-    done: 1200 + i * 38,
     oldestReadyAgeMs: Math.round(450 + Math.abs(Math.sin(i / 2)) * 2100),
   };
 });
@@ -457,18 +431,14 @@ const fixtureSnapshots: SnapshotPoint[] = Array.from({ length: 24 }, (_, i) => {
 const pausedTopics = new Set<string>(['invoices.pdf']);
 
 export function getFixtureOverview(): Overview {
-  const byTopic = new Map<string, { ready: number; running: number; retry: number; suspended: number; failed: number; done: number; canceled: number; oldestReadyAt: string | null }>();
+  const byTopic = new Map<string, { ready: number; running: number; retry: number; suspended: number; failed: number }>();
   for (const t of fixtureTasksData) {
-    const cur = byTopic.get(t.topic) ?? { ready: 0, running: 0, retry: 0, suspended: 0, failed: 0, done: 0, canceled: 0, oldestReadyAt: null };
-    if (t.state === 'READY') {
-      cur.ready++;
-      if (!cur.oldestReadyAt || t.runAt < cur.oldestReadyAt) cur.oldestReadyAt = t.runAt;
-    } else if (t.state === 'RUNNING') cur.running++;
+    const cur = byTopic.get(t.topic) ?? { ready: 0, running: 0, retry: 0, suspended: 0, failed: 0 };
+    if (t.state === 'READY') cur.ready++;
+    else if (t.state === 'RUNNING') cur.running++;
     else if (t.state === 'RETRY') cur.retry++;
     else if (t.state === 'SUSPENDED') cur.suspended++;
     else if (t.state === 'FAILED') cur.failed++;
-    else if (t.state === 'DONE') cur.done++;
-    else if (t.state === 'CANCELED') cur.canceled++;
     byTopic.set(t.topic, cur);
   }
   const topics = Array.from(byTopic.entries()).map(([topic, c]) => ({
@@ -482,8 +452,6 @@ export function getFixtureOverview(): Overview {
     retry: topics.reduce((a, b) => a + b.retry, 0),
     suspended: topics.reduce((a, b) => a + b.suspended, 0),
     failed: topics.reduce((a, b) => a + b.failed, 0),
-    done: topics.reduce((a, b) => a + b.done, 0),
-    canceled: topics.reduce((a, b) => a + b.canceled, 0),
     liveNodes: fixtureNodes.filter((n) => n.live).length,
     pausedTopics: pausedTopics.size,
     topics,
@@ -587,10 +555,9 @@ export function getFixtureFeeds(): FeedSummary[] {
     name: f.name,
     paused: f.paused,
     partitionCount: f.partitions.length,
-    activeLeases: f.partitions.filter((p) => p.leaseActive).length,
+    activeLeases: f.partitions.filter((p) => !p.paused).length,
     errorCount: f.partitions.reduce((sum, p) => sum + p.consecutiveErrors, 0),
     totalProcessed: f.partitions.reduce((sum, p) => sum + p.itemsProcessed, 0),
-    pendingReplays: f.replays.filter((r) => r.state === 'PENDING' || r.state === 'RUNNING').length,
     lastUpdatedAt: f.partitions[0]?.updatedAt ?? null,
   }));
 }
@@ -623,10 +590,7 @@ export function mutateFixtureFeedPause(name: string, paused: boolean): void {
 
 export function mutateFixtureFeedPartitionPause(name: string, partition: string, paused: boolean): void {
   const p = fixtureFeeds[name]?.partitions.find((row) => row.partitionKey === partition);
-  if (p) {
-    p.paused = paused;
-    p.leaseActive = !paused;
-  }
+  if (p) p.paused = paused;
 }
 
 export function mutateFixtureFeedSeek(
@@ -657,7 +621,6 @@ export function mutateFixtureFeedReplayStart(
       toCursor: params.toCursor ?? params.toTime ?? null,
       state: 'PENDING',
       itemsReplayed: 0,
-      error: null,
       createdAt: new Date().toISOString(),
       completedAt: null,
     });

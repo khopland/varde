@@ -12,8 +12,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import io.github.khopland.varde.PushResult;
@@ -52,8 +54,11 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@link #setManualProcessing(boolean)} holds every topic so work only runs inside {@code drain} /
  *       {@code drainOnly} / {@code claimOnly}, which makes intermediate-state assertions race-free.</li>
  * </ul>
+ *
+ * <p>A tester captures pushes and injects failures through hooks on each engine; {@link #close()} removes them, so
+ * testers made one after another on a long-lived engine don't pile up.
  */
-public final class VardeTester {
+public final class VardeTester implements AutoCloseable {
 
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
@@ -71,6 +76,9 @@ public final class VardeTester {
     private final Set<Long> alreadyLostTaskIds = ConcurrentHashMap.newKeySet();
     private final Map<String, Queue<Throwable>> injectedFailures = new ConcurrentHashMap<>();
     private final List<Runnable> clockListeners = new CopyOnWriteArrayList<>();
+    private final VardeEngine.PushCaptureListener captureListener = this::capture;
+    private final Function<String, @Nullable Throwable> failureInjector = this::nextInjectedFailure;
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     private VardeTester(
         List<VardeEngine> engines,
@@ -84,8 +92,23 @@ public final class VardeTester {
         this.clockAdvancer = clockAdvancer;
         this.clockResetter = clockResetter;
         for (VardeEngine engine : this.engines) {
-            engine.testHooks().addPushCaptureListener(this::capture);
-            engine.testHooks().setFailureInjector(this::nextInjectedFailure);
+            engine.testHooks().addPushCaptureListener(captureListener);
+            engine.testHooks().setFailureInjector(failureInjector);
+        }
+    }
+
+    /**
+     * Detaches this tester from its engines: it stops capturing their pushes and removes its {@link #failNext}
+     * injector, unless another tester has installed its own since. The engines keep running. Idempotent.
+     */
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        for (VardeEngine engine : engines) {
+            engine.testHooks().removePushCaptureListener(captureListener);
+            engine.testHooks().clearFailureInjector(failureInjector);
         }
     }
 
@@ -218,14 +241,7 @@ public final class VardeTester {
                         throw new AssertionError("Timed out draining claim-gated tasks on " + topicName + ": " + stats);
                     }
                     Duration delta = gateDefer.get();
-                    if (clockAdvancer != null) {
-                        moveClock(clockAdvancer, delta.plusMillis(1));
-                    } else {
-                        long sleepMs = Math.min(Math.max(10L, delta.toMillis() + 5L),
-                            Math.max(10L, (deadline - System.nanoTime()) / 1_000_000L));
-                        sleepQuietly(sleepMs);
-                        wakeAll();
-                    }
+                    passTime(delta, delta.plusMillis(1), deadline, false);
                     continue;
                 }
             }
@@ -247,16 +263,28 @@ public final class VardeTester {
             }
             VardeEngine.NextScheduledRun next = nextOpt.get();
             Duration delta = Duration.between(next.dbNow(), next.nextRunAt());
-            if (clockAdvancer != null) {
-                moveClock(clockAdvancer, delta.isNegative() ? Duration.ofMillis(1) : delta.plusMillis(1));
-            } else {
-                long sleepMs = Math.min(Math.max(10L, delta.toMillis() + 5L),
-                    Math.max(10L, (deadline - System.nanoTime()) / 1_000_000L));
-                sleepQuietly(sleepMs);
-                runHousekeepingAll();
-                wakeAll();
-            }
+            passTime(delta, delta.isNegative() ? Duration.ofMillis(1) : delta.plusMillis(1), deadline, true);
         }
+    }
+
+    /**
+     * Lets {@code delta} pass for due work: moves the simulated clock by {@code clockStep} when one is attached,
+     * otherwise sleeps about {@code delta} (at least 10 ms, at most until {@code deadline}) and wakes the workers,
+     * running housekeeping first if {@code housekeeping}.
+     */
+    private void passTime(Duration delta, Duration clockStep, long deadline, boolean housekeeping) {
+        Consumer<Duration> advancer = clockAdvancer;
+        if (advancer != null) {
+            moveClock(advancer, clockStep);
+            return;
+        }
+        long sleepMs = Math.min(Math.max(10L, delta.toMillis() + 5L),
+            Math.max(10L, (deadline - System.nanoTime()) / 1_000_000L));
+        sleepQuietly(sleepMs);
+        if (housekeeping) {
+            runHousekeepingAll();
+        }
+        wakeAll();
     }
 
     /** Drains only {@code topic}, holding all other topics back in memory so downstream pushes remain queued. */
@@ -423,38 +451,27 @@ public final class VardeTester {
     }
 
     /** Committed push drafts targeting {@code topic}, in commit order. */
-    @SuppressWarnings("unchecked")
     public <T> List<TaskDraft<T>> pushed(Class<? extends TopicSpec<T>> topic) {
-        String name = SpecResolver.topicName(Objects.requireNonNull(topic, "topic"));
-        List<TaskDraft<T>> out = new ArrayList<>();
-        for (CapturedPush<?> c : captured) {
-            if (c.topicName().equals(name)) {
-                out.add((TaskDraft<T>) c.draft());
-            }
-        }
-        return List.copyOf(out);
+        return pushedTo(topicName(topic));
     }
 
     /** Committed push drafts targeting {@code topic}, in commit order. */
-    @SuppressWarnings("unchecked")
     public <T> List<TaskDraft<T>> pushed(Topic<T> topic) {
-        String name = Objects.requireNonNull(topic, "topic").name();
-        List<TaskDraft<T>> out = new ArrayList<>();
-        for (CapturedPush<?> c : captured) {
-            if (c.topicName().equals(name)) {
-                out.add((TaskDraft<T>) c.draft());
-            }
-        }
-        return List.copyOf(out);
+        return pushedTo(Objects.requireNonNull(topic, "topic").name());
     }
 
     /** Committed push drafts targeting the named topic, in commit order. */
     public List<TaskDraft<?>> pushed(String topicName) {
-        Objects.requireNonNull(topicName, "topicName");
-        List<TaskDraft<?>> out = new ArrayList<>();
+        return List.copyOf(pushedTo(Objects.requireNonNull(topicName, "topicName")));
+    }
+
+    /** The drafts captured for {@code topicName}, typed as its payload, which every push to it had. */
+    @SuppressWarnings("unchecked")
+    private <T> List<TaskDraft<T>> pushedTo(String topicName) {
+        List<TaskDraft<T>> out = new ArrayList<>();
         for (CapturedPush<?> c : captured) {
             if (c.topicName().equals(topicName)) {
-                out.add(c.draft());
+                out.add((TaskDraft<T>) c.draft());
             }
         }
         return List.copyOf(out);
@@ -462,17 +479,15 @@ public final class VardeTester {
 
     /** Committed payloads pushed to {@code topic}, in commit order. */
     public <T> List<@Nullable T> pushedPayloads(Class<? extends TopicSpec<T>> topic) {
-        List<TaskDraft<T>> drafts = pushed(topic);
-        List<@Nullable T> out = new ArrayList<>(drafts.size());
-        for (TaskDraft<T> d : drafts) {
-            out.add(d.payload());
-        }
-        return out;
+        return payloads(pushed(topic));
     }
 
     /** Committed payloads pushed to {@code topic}, in commit order. */
     public <T> List<@Nullable T> pushedPayloads(Topic<T> topic) {
-        List<TaskDraft<T>> drafts = pushed(topic);
+        return payloads(pushed(topic));
+    }
+
+    private static <T> List<@Nullable T> payloads(List<TaskDraft<T>> drafts) {
         List<@Nullable T> out = new ArrayList<>(drafts.size());
         for (TaskDraft<T> d : drafts) {
             out.add(d.payload());
@@ -798,12 +813,7 @@ public final class VardeTester {
     /** Asserts that the latest task {@code identifier} on the named topic was filtered with {@code reason}. */
     public VardeAdmin.TaskSummary assertFiltered(String topicName, String identifier, String reason) {
         Objects.requireNonNull(reason, "reason");
-        VardeAdmin.TaskSummary t = assertFiltered(topicName, identifier);
-        if (!reason.equals(t.lastError())) {
-            throw new AssertionError("Task '" + identifier + "' on '" + topicName
-                + "' was filtered with reason '" + t.lastError() + "', expected '" + reason + "'");
-        }
-        return t;
+        return assertReason(assertFiltered(topicName, identifier), topicName, identifier, "was filtered", reason);
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
@@ -849,10 +859,16 @@ public final class VardeTester {
     /** Asserts that the latest task {@code identifier} on the named topic is suspended with {@code reason}. */
     public VardeAdmin.TaskSummary assertSuspended(String topicName, String identifier, String reason) {
         Objects.requireNonNull(reason, "reason");
-        VardeAdmin.TaskSummary t = assertSuspended(topicName, identifier);
+        return assertReason(assertSuspended(topicName, identifier), topicName, identifier, "is suspended", reason);
+    }
+
+    /** Checks the reason a filtered or suspended task keeps as its last error; {@code state} says which it is. */
+    private static VardeAdmin.TaskSummary assertReason(
+        VardeAdmin.TaskSummary t, String topicName, String identifier, String state, String reason
+    ) {
         if (!reason.equals(t.lastError())) {
             throw new AssertionError("Task '" + identifier + "' on '" + topicName
-                + "' is suspended with reason '" + t.lastError() + "', expected '" + reason + "'");
+                + "' " + state + " with reason '" + t.lastError() + "', expected '" + reason + "'");
         }
         return t;
     }

@@ -25,6 +25,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.QueryTimeouts;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.extension.ExtensionContext;
@@ -660,24 +661,10 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 return result;
             }
             try (Connection conn = rt.flowStore().dataSource().getConnection()) {
-                boolean autoCommit = conn.getAutoCommit();
-                conn.setAutoCommit(false);
-                try {
-                    Varde.Pusher pusher = varde.on(conn);
-                    R result = work.run(rt, timed(conn, queryTimeout), pusher);
-                    conn.commit();
-                    pusher.afterCommit();
-                    return result;
-                } catch (SQLException | RuntimeException e) {
-                    try {
-                        conn.rollback();
-                    } catch (SQLException suppressed) {
-                        e.addSuppressed(suppressed);
-                    }
-                    throw e;
-                } finally {
-                    FlowStore.restoreAutoCommit(conn, autoCommit);
-                }
+                Varde.Pusher pusher = varde.on(conn);
+                R result = ExtensionJdbc.inTransaction(conn, c -> work.run(rt, timed(c, queryTimeout), pusher));
+                pusher.afterCommit();
+                return result;
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to " + what, e);

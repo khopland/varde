@@ -199,24 +199,6 @@ class VardeUiTest {
 
             ext.awaitIdle(UI_TOPIC, Duration.ofSeconds(5));
             assertThat(handled).containsExactly("payload-1");
-
-            // 7) Replay succeeded outcome via HTTP API
-            var outcomes = ext.varde().admin().recentOutcomes(UI_TOPIC, 5);
-            assertThat(outcomes).hasSize(1);
-            String completedAt = URLEncoder.encode(outcomes.getFirst().completedAt().toString(), StandardCharsets.UTF_8);
-            HttpResponse<String> replayed = client.send(
-                HttpRequest.newBuilder(URI.create(base + "/api/outcomes/" + outcomes.getFirst().taskId() + "/replay?completedAt=" + completedAt))
-                    .header("Authorization", "Bearer secret")
-                    .header("X-Varde-Csrf", "1")
-                    .POST(HttpRequest.BodyPublishers.noBody())
-                    .build(),
-                HttpResponse.BodyHandlers.ofString()
-            );
-            assertThat(replayed.statusCode()).isEqualTo(200);
-            assertThat(replayed.body()).contains("replayedTaskId");
-
-            ext.awaitIdle(UI_TOPIC, Duration.ofSeconds(5));
-            assertThat(handled).containsExactly("payload-1", "payload-1");
         }
     }
 
@@ -238,24 +220,19 @@ class VardeUiTest {
             assertThat(discarded.body()).contains("\"discarded\":1");
             HttpResponse<String> outcomes = get(client, base + "/api/topics/ui+orders/outcomes?limit=10");
             assertThat(outcomes.body()).contains("\"outcome\":\"DISCARDED\"");
-            // Windowed, filtered and keyset-paged outcome history plus per-outcome counts
+            // Windowed, filtered and keyset-paged outcome history
             String from = URLEncoder.encode(Instant.now().minusSeconds(3600).toString(), StandardCharsets.UTF_8);
             assertThat(get(client, base + "/api/topics/ui+orders/outcomes?outcome=discarded&from=" + from).body())
                 .contains("\"taskId\":" + poisoned.taskId(), "\"lastError\":");
             assertThat(get(client, base + "/api/topics/ui+orders/outcomes?outcome=SUCCEEDED").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/topics/ui+orders/outcomes?beforeAt=1970-01-02T00:00:00Z").body())
                 .isEqualTo("[]");
-            assertThat(get(client, base + "/api/topics/ui+orders/outcome-counts?from=" + from).body())
-                .contains("\"total\":1", "\"DISCARDED\":1", "\"SUCCEEDED\":0");
             assertThat(get(client, base + "/api/topics/ui+orders/outcomes?from=yesterday").statusCode()).isEqualTo(400);
             // Passing ?to=<past> without ?from anchors the default window at `to` instead of returning 400
             String pastTo = URLEncoder.encode(Instant.now().minus(Duration.ofDays(30)).toString(), StandardCharsets.UTF_8);
             HttpResponse<String> pastOutcomes = get(client, base + "/api/topics/ui+orders/outcomes?to=" + pastTo);
             assertThat(pastOutcomes.statusCode()).isEqualTo(200);
             assertThat(pastOutcomes.body()).isEqualTo("[]");
-            HttpResponse<String> pastCounts = get(client, base + "/api/topics/ui+orders/outcome-counts?to=" + pastTo);
-            assertThat(pastCounts.statusCode()).isEqualTo(200);
-            assertThat(pastCounts.body()).contains("\"total\":0");
 
             // Bulk dead-letter actions by topic, optionally narrowed to one identifier, in bounded batches
             for (String ident : List.of("bulk-a", "bulk-a", "bulk-b")) {

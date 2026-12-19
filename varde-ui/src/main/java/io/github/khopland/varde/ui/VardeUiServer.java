@@ -63,7 +63,6 @@ public final class VardeUiServer implements AutoCloseable {
     private static final String CSRF_HEADER = "X-Varde-Csrf";
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
-    private static final Duration DEFAULT_COUNTS_WINDOW = Duration.ofHours(24);
     /** The most of the outcome history one request scans, back from where it starts reading. */
     private static final Duration MAX_OUTCOMES_WINDOW = Duration.ofDays(31);
     private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
@@ -561,19 +560,6 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, UiJson.outcomes(admin().outcomes(topic, from, to, outcome, before, limit)));
             return true;
         }
-        String countsTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcome-counts");
-        if (countsTopic != null) {
-            String query = ex.getRequestURI().getRawQuery();
-            Instant now = Instant.now();
-            Instant rawFrom = UiHttp.parseQueryInstant(query, "from");
-            Instant rawTo = UiHttp.parseQueryInstant(query, "to");
-            Instant anchor = rawTo != null && rawTo.isBefore(now) ? rawTo : now;
-            Instant from = outcomesFrom(rawFrom, anchor, DEFAULT_COUNTS_WINDOW);
-            Instant to = rawTo != null ? rawTo : OPEN_END;
-            UiHttp.sendJson(ex, 200, UiJson.outcomeCounts(
-                admin().outcomeCounts(UiHttp.decodePathSegment(countsTopic), from, to)));
-            return true;
-        }
         String tasksTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks");
         if (tasksTopic != null) {
             String topic = UiHttp.decodePathSegment(tasksTopic);
@@ -625,19 +611,6 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
             return true;
         }
-        String replayIdStr = UiHttp.extractMiddle(path, "/api/outcomes/", "/replay");
-        if (replayIdStr != null) {
-            long id = Long.parseLong(replayIdStr);
-            Instant completedAt = UiHttp.parseQueryInstant(ex.getRequestURI().getRawQuery(), "completedAt");
-            if (completedAt == null) {
-                UiHttp.sendJson(ex, 400, "{\"error\":\"missing completedAt\"}");
-                return true;
-            }
-            Optional<Long> newId = admin.replay(id, completedAt);
-            UiHttp.sendJson(ex, newId.isPresent() ? 200 : 404,
-                newId.map(v -> "{\"replayedTaskId\":" + v + "}").orElse("{\"error\":\"not_found\"}"));
-            return true;
-        }
         String cancelIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/cancel");
         if (cancelIdStr != null) {
             int cancelled = admin.cancel(Long.parseLong(cancelIdStr));
@@ -686,30 +659,6 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
             return true;
         }
-        String rescheduleIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/reschedule");
-        if (rescheduleIdStr != null) {
-            long id = parseId(rescheduleIdStr);
-            Instant runAt = UiHttp.parseQueryInstant(ex.getRequestURI().getRawQuery(), "runAt");
-            if (runAt == null) {
-                UiHttp.sendJson(ex, 400, "{\"error\":\"missing runAt\"}");
-                return true;
-            }
-            int updated = admin.reschedule(runAt, id);
-            UiHttp.sendJson(ex, 200, "{\"rescheduled\":" + updated + "}");
-            return true;
-        }
-        String reprioritizeIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/reprioritize");
-        if (reprioritizeIdStr != null) {
-            long id = parseId(reprioritizeIdStr);
-            String pStr = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "priority");
-            if (pStr == null || pStr.isBlank()) {
-                UiHttp.sendJson(ex, 400, "{\"error\":\"missing priority\"}");
-                return true;
-            }
-            int updated = admin.reprioritize(Integer.parseInt(pStr), id);
-            UiHttp.sendJson(ex, 200, "{\"reprioritized\":" + updated + "}");
-            return true;
-        }
         String rateLimitClearTopic = UiHttp.extractMiddle(path, "/api/topics/", "/rate-limit/clear");
         if (rateLimitClearTopic != null) {
             boolean cleared = admin.clearRateLimit(UiHttp.decodePathSegment(rateLimitClearTopic));
@@ -741,13 +690,6 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"cancelled\":" + admin.cancel(sel) + "}");
             return true;
         }
-        String bulkRunNowTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/run-now");
-        if (bulkRunNowTopic != null) {
-            VardeAdmin.Selector sel = buildSelectorFromQuery(
-                UiHttp.decodePathSegment(bulkRunNowTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"promoted\":" + admin.runNow(sel) + "}");
-            return true;
-        }
         String bulkSuspendTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/suspend");
         if (bulkSuspendTopic != null) {
             VardeAdmin.Selector sel = buildSelectorFromQuery(
@@ -760,14 +702,6 @@ public final class VardeUiServer implements AutoCloseable {
             VardeAdmin.Selector sel = buildSelectorFromQuery(
                 UiHttp.decodePathSegment(bulkResumeTopic), ex.getRequestURI().getRawQuery(), 500);
             UiHttp.sendJson(ex, 200, "{\"resumed\":" + admin.resumeSuspended(sel) + "}");
-            return true;
-        }
-        String bulkReplayTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcomes/replay");
-        if (bulkReplayTopic != null) {
-            VardeAdmin.Selector sel = buildSelectorFromQuery(
-                UiHttp.decodePathSegment(bulkReplayTopic), ex.getRequestURI().getRawQuery(), 500);
-            VardeAdmin.ReplayResult res = admin.replay(sel);
-            UiHttp.sendJson(ex, 200, "{\"replayed\":" + res.replayed() + ",\"lastTaskId\":" + res.lastTaskId() + "}");
             return true;
         }
         if (path.startsWith("/api/feeds/") && (path.endsWith("/pause") || path.endsWith("/resume"))) {

@@ -409,7 +409,7 @@ final class PublishedFeedTest {
     }
 
     private void poll(String feed) {
-        feeds.pollNow(feed); // rather than at its next scheduled poll
+        feeds.admin().pollNow(feed); // rather than at its next scheduled poll
         try (var _ = ext.tester().claimOnly("feed." + feed)) {
             ext.tester().awaitIdle();
         }
@@ -424,7 +424,7 @@ final class PublishedFeedTest {
         try (var _ = ext.tester().claimOnly("feed." + feed)) {
             while (!done.getAsBoolean()) {
                 assertThat(System.nanoTime()).as("polled %s for 10 s", feed).isLessThan(deadline);
-                feeds.pollNow(feed);
+                feeds.admin().pollNow(feed);
                 Thread.sleep(20);
             }
         }

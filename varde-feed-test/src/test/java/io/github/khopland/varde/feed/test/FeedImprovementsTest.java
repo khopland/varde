@@ -79,7 +79,7 @@ final class FeedImprovementsTest {
                 .configure(feeds)
                 .build()) {
             varde.start();
-            waitUntil(() -> feeds.status("jdbc-rev").stream().anyMatch(PartitionStatus::initialScanDone));
+            waitUntil(() -> feeds.admin().status("jdbc-rev").stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass includes the newest row (5:e) down to 1:a in reverse order
             assertThat(seen).containsExactly("5:e", "4:d", "3:c", "2:b", "1:a");
 
@@ -88,7 +88,7 @@ final class FeedImprovementsTest {
                  Statement st = conn.createStatement()) {
                 st.execute("INSERT INTO rev_events (id, payload) VALUES (6, 'f'), (7, 'g')");
             }
-            feeds.pollNow("jdbc-rev");
+            feeds.admin().pollNow("jdbc-rev");
             waitUntil(() -> seen.size() == 7);
             assertThat(seen).containsExactly("5:e", "4:d", "3:c", "2:b", "1:a", "6:f", "7:g");
         }
@@ -137,7 +137,7 @@ final class FeedImprovementsTest {
                 .configure(feeds)
                 .build()) {
             varde.start();
-            waitUntil(() -> feeds.status("run-dedup").stream().anyMatch(PartitionStatus::initialScanDone));
+            waitUntil(() -> feeds.admin().status("run-dedup").stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass across 3 pages of 2: p1:6 and p2:5 kept, older p1:3, p2:2, p1:1 deduplicated in memory
             assertThat(processed).containsExactly("p1:6", "p2:5");
             assertThat(filterPageCalls.get()).isGreaterThanOrEqualTo(3);
@@ -153,7 +153,7 @@ final class FeedImprovementsTest {
 
             // Append a new p1 event; because the backward run ended and cleared memory, p1:7 IS processed
             source.append("p1:7");
-            feeds.pollNow("run-dedup");
+            feeds.admin().pollNow("run-dedup");
             waitUntil(() -> processed.size() == 3);
             assertThat(processed).containsExactly("p1:6", "p2:5", "p1:7");
         }
@@ -185,16 +185,16 @@ final class FeedImprovementsTest {
             waitUntil(() -> handled.size() == 2 && dlqOut.size() == 1);
             assertThat(handled).containsExactlyInAnyOrder("ok1", "ok2");
             assertThat(dlqOut).containsExactly("poison:bad payload");
-            PartitionStatus dlqStatus = feeds.status("cursor-dlq").getFirst();
+            PartitionStatus dlqStatus = feeds.admin().status("cursor-dlq").getFirst();
             assertThat(dlqStatus.itemsIngested()).isEqualTo(2);
             assertThat(dlqStatus.itemsRejected()).isEqualTo(1);
 
-            waitUntil(() -> feeds.status("cursor-skip").stream().anyMatch(PartitionStatus::failing));
-            feeds.skipFailing("cursor-skip", 1);
+            waitUntil(() -> feeds.admin().status("cursor-skip").stream().anyMatch(PartitionStatus::failing));
+            feeds.admin().skipFailing("cursor-skip", 1);
             waitUntil(() -> skippedHandled.size() == 2 && skippedDlq.size() == 1);
             assertThat(skippedHandled).containsExactlyInAnyOrder("s1", "s2");
             assertThat(skippedDlq).containsExactly("bad");
-            PartitionStatus skipStatus = feeds.status("cursor-skip").getFirst();
+            PartitionStatus skipStatus = feeds.admin().status("cursor-skip").getFirst();
             assertThat(skipStatus.failing()).isFalse();
             assertThat(skipStatus.itemsRejected()).isEqualTo(1);
         }
@@ -249,9 +249,9 @@ final class FeedImprovementsTest {
                 .configure(feeds)
                 .build()) {
             varde.start();
-            waitUntil(() -> feeds.status("auto-stop").stream().anyMatch(PartitionStatus::partitionPaused)
+            waitUntil(() -> feeds.admin().status("auto-stop").stream().anyMatch(PartitionStatus::partitionPaused)
                 && outcomes.contains(FeedObserver.PollOutcome.STOPPED));
-            PartitionStatus st = feeds.status("auto-stop").getFirst();
+            PartitionStatus st = feeds.admin().status("auto-stop").getFirst();
             assertThat(st.partitionPaused()).isTrue();
             assertThat(st.pausedBy()).isEqualTo("varde-auto-stop");
             assertThat(st.failures()).isEqualTo(2);
@@ -327,10 +327,10 @@ final class FeedImprovementsTest {
             assertThat(metaPage.atPosition()).isEqualTo(4L);
 
             // Verify FeedLogSource ReverseCursorSource works via peekLatest / peekBackward
-            PeekPage<FeedEvent<String>> latestTwo = feeds.peekLatest("seq-events-to-rev-sink", FeedSource.SINGLE, 2);
+            PeekPage<FeedEvent<String>> latestTwo = feeds.admin().peekLatest("seq-events-to-rev-sink", FeedSource.SINGLE, 2);
             assertThat(latestTwo.entries()).extracting(FeedEvent::position).containsExactly(4L, 3L);
             assertThat(latestTwo.more()).isTrue();
-            PeekPage<FeedEvent<String>> olderTwo = feeds.peekBackward(
+            PeekPage<FeedEvent<String>> olderTwo = feeds.admin().peekBackward(
                 "seq-events-to-rev-sink", FeedSource.SINGLE, latestTwo.nextCursor(), 2);
             assertThat(olderTwo.entries()).extracting(FeedEvent::position).containsExactly(2L, 1L);
             assertThat(olderTwo.more()).isFalse();

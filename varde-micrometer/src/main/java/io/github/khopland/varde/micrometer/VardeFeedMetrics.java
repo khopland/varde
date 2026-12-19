@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.feed.Feed;
+import io.github.khopland.varde.feed.FeedAdmin;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
 
@@ -26,7 +27,8 @@ import org.jspecify.annotations.Nullable;
  * <p>The partition snapshot is refreshed on a daemon thread with adaptive backoff, like
  * {@link VardeQueueMetrics}, so scrapes only read memory. Partition gauges are registered as
  * partitions are found, so a binder bound before the feeds start (as under Spring Boot) still
- * picks their partitions up once they run. {@link #close()} stops the refresh thread.
+ * picks their partitions up once they run. Each query runs with a timeout, like the queue's and flow's metrics,
+ * so a slow database fails a refresh instead of holding its thread. {@link #close()} stops the refresh thread.
  */
 public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
 
@@ -90,9 +92,10 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             if (!feeds.isRunning()) {
                 return null;
             }
+            FeedAdmin admin = feeds.admin().withQueryTimeout(VardeQueueMetrics.DEFAULT_QUERY_TIMEOUT);
             Map<Key, PartitionStatus> map = new LinkedHashMap<>();
             for (Feed<?> feed : feeds.feeds()) {
-                for (PartitionStatus st : feeds.status(feed.name())) {
+                for (PartitionStatus st : admin.status(feed.name())) {
                     map.put(new Key(st.feed(), st.partition()), st);
                 }
             }

@@ -7,7 +7,7 @@ import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
 import type { RateLimitEntry } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
-import { formatNumber, formatRelativeTime } from '@/lib/utils';
+import { formatNumber } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -138,22 +138,20 @@ export function TopicsPage() {
                 <TableHead className="text-right">Retry</TableHead>
                 <TableHead className="text-right">Suspended</TableHead>
                 <TableHead className="text-right">Failed</TableHead>
-                <TableHead className="text-right">Done</TableHead>
                 <TableHead>Rate limit</TableHead>
-                <TableHead>Oldest ready</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
                     Loading topics...
                   </TableCell>
                 </TableRow>
               ) : topics.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
                     No matching topics.
                   </TableCell>
                 </TableRow>
@@ -196,13 +194,9 @@ export function TopicsPage() {
                       <TableCell className="text-right font-mono tabular-nums text-red-500">
                         {formatNumber(t.failed)}
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                        {formatNumber(t.done)}
-                      </TableCell>
                       <TableCell className="font-mono text-[11px]">
                         {rl ? `${rl.ratePerSec}/s (burst ${rl.burst})` : <span className="text-muted-foreground">Unlimited</span>}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">{formatRelativeTime(t.oldestReadyAt)}</TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-1">
                           <Button

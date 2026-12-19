@@ -108,7 +108,8 @@ up after `lagTimeout` (5 seconds).
 
 ## Operating feeds
 
-`feeds.of(ReleasesFeed.class)` returns a client for one feed:
+`feeds.admin()` is the operator API for every feed, by name, and `feeds.of(ReleasesFeed.class)` returns the same actions
+bound to one feed:
 
 - **Control:** `pause` (with a reason), `resume`, `pollNow`, `complete`, `resetAndRestart`
 - **Position:** `seek`, `seekToTime`, `resetToBeginning`, `resetToLatest`
@@ -117,6 +118,9 @@ up after `lagTimeout` (5 seconds).
 
 After a seek or a reset, a `BACKWARD_THEN_FORWARD` feed reads forward from the new position; only `resetAndRestart` makes it
 scan backward again. A replay waits while its feed or partition is paused.
+
+`feeds.admin().withQueryTimeout(Duration.ofSeconds(5))` limits how long each of its statements may run, for callers such as
+a dashboard that shouldn't wait on a slow database. The feed metrics and the dashboard use it.
 
 The [dashboard](operations.md#dashboard-varde-ui) shows feeds, and [`varde.admin.enabled`](operations.md#http-endpoints)
 exposes these actions over HTTP.

@@ -85,7 +85,7 @@ final class VardeFeedsIntegrationTest {
         // "skip-noise" was filtered in memory before creating any Varde task
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5");
 
-        List<PartitionStatus> statuses = feeds.status("orders");
+        List<PartitionStatus> statuses = feeds.admin().status("orders");
         assertThat(statuses).hasSize(1);
         assertThat(statuses.getFirst().cursor()).isEqualTo("6");
         assertThat(statuses.getFirst().itemsIngested()).isEqualTo(5);
@@ -95,10 +95,10 @@ final class VardeFeedsIntegrationTest {
         ext.tester().advanceClock(Duration.ofSeconds(15));
         pollReady("feed.orders");
         assertThat(ext.varde().admin().stats(EventsHandler.class).ready()).isZero();
-        assertThat(feeds.status("orders").getFirst().cursor()).isEqualTo("8");
+        assertThat(feeds.admin().status("orders").getFirst().cursor()).isEqualTo("8");
 
         // Pause prevents new entries from being read
-        feeds.pause("orders");
+        feeds.admin().pause("orders");
         boundedSource.append("e6");
         ext.tester().advanceClock(Duration.ofSeconds(15));
         pollReady("feed.orders");
@@ -106,30 +106,30 @@ final class VardeFeedsIntegrationTest {
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5");
 
         // Resume picks up e6
-        feeds.resume("orders");
+        feeds.admin().resume("orders");
         pollReady("feed.orders");
         ext.tester().drainOnly(EventsHandler.class);
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5", "e6");
 
         // Bounded range replay [2..4] replays e2 and e3 with REPLAY_HEADER without moving live cursor
-        String replayId = feeds.replay("orders", "0", "2", "4");
+        String replayId = feeds.admin().replay("orders", "0", "2", "4");
         pollReady("feed.orders");
         ext.tester().drainOnly(EventsHandler.class);
         assertThat(receivedEvents).containsExactly("e1", "e2", "e3", "e4", "e5", "e6", "e2", "e3");
         assertThat(receivedReplayIds).containsExactly(replayId, replayId);
-        assertThat(feeds.status("orders").getFirst().cursor()).isEqualTo("9");
+        assertThat(feeds.admin().status("orders").getFirst().cursor()).isEqualTo("9");
 
-        List<ReplayStatus> allReplays = feeds.replays("orders", true);
+        List<ReplayStatus> allReplays = feeds.admin().replays("orders", true);
         assertThat(allReplays).hasSize(1);
         assertThat(allReplays.getFirst().state()).isEqualTo(ReplayStatus.State.COMPLETED);
         assertThat(allReplays.getFirst().itemsReplayed()).isEqualTo(2);
 
         // Seek back to 8 re-reads e6
-        feeds.seek("orders", "0", "8");
+        feeds.admin().seek("orders", "0", "8");
         pollReady("feed.orders");
         ext.tester().drainOnly(EventsHandler.class);
         assertThat(receivedEvents).endsWith("e6");
-        assertThat(feeds.history("orders", 10)).isNotEmpty();
+        assertThat(feeds.admin().history("orders", 10)).isNotEmpty();
     }
 
     @Test
@@ -159,7 +159,7 @@ final class VardeFeedsIntegrationTest {
         assertThat(receivedQueueEvents).containsExactly("q1");
         assertThat(queueSource.size()).isEqualTo(2);
         assertThat(queueSource.deadLetters()).isEmpty();
-        PartitionStatus failing = feeds.status("broker").getFirst();
+        PartitionStatus failing = feeds.admin().status("broker").getFirst();
         assertThat(failing.failing()).isTrue();
         assertThat(failing.failures()).isEqualTo(1);
         assertThat(failing.lastError()).contains("failed to filter or route").contains("routing boom");
@@ -168,7 +168,7 @@ final class VardeFeedsIntegrationTest {
         ext.tester().advanceClock(Duration.ofSeconds(10));
         pollReady("feed.broker");
         assertThat(queueSource.size()).isEqualTo(2);
-        assertThat(feeds.status("broker").getFirst().failures()).isEqualTo(2);
+        assertThat(feeds.admin().status("broker").getFirst().failures()).isEqualTo(2);
 
         // "Deploy" a fix: the retry takes everything and the lane is healthy again
         poisonFixed.set(true);
@@ -177,7 +177,7 @@ final class VardeFeedsIntegrationTest {
         ext.tester().drainOnly(QueueEventsHandler.class);
         assertThat(receivedQueueEvents).containsExactly("q1", "poison-1", "q2");
         assertThat(queueSource.size()).isZero();
-        PartitionStatus healthy = feeds.status("broker").getFirst();
+        PartitionStatus healthy = feeds.admin().status("broker").getFirst();
         assertThat(healthy.failing()).isFalse();
         assertThat(healthy.failures()).isZero();
         assertThat(healthy.lastError()).isNull();
@@ -188,24 +188,24 @@ final class VardeFeedsIntegrationTest {
         queueSource.send("poison-1").send("q2");
 
         pollReady("feed.broker");
-        assertThat(feeds.status("broker").getFirst().failing()).isTrue();
+        assertThat(feeds.admin().status("broker").getFirst().failing()).isTrue();
         assertThat(queueSource.size()).isEqualTo(2);
 
-        feeds.skipFailing("broker");
+        feeds.admin().skipFailing("broker");
         pollReady("feed.broker");
         ext.tester().drainOnly(QueueEventsHandler.class);
         assertThat(receivedQueueEvents).containsExactly("q2");
         assertThat(queueSource.deadLetters()).containsExactly("poison-1");
-        PartitionStatus status = feeds.status("broker").getFirst();
+        PartitionStatus status = feeds.admin().status("broker").getFirst();
         assertThat(status.failing()).isFalse();
         assertThat(status.itemsRejected()).isEqualTo(1);
-        assertThat(feeds.history("broker", 10)).extracting(h -> h.action()).contains("SKIP_FAILING", "SKIPPED_FAILING");
+        assertThat(feeds.admin().history("broker", 10)).extracting(h -> h.action()).contains("SKIP_FAILING", "SKIPPED_FAILING");
 
         // The allowance is used up: the next poison halts again
         queueSource.send("poison-2");
         ext.tester().advanceClock(Duration.ofSeconds(10));
         pollReady("feed.broker");
-        assertThat(feeds.status("broker").getFirst().failing()).isTrue();
+        assertThat(feeds.admin().status("broker").getFirst().failing()).isTrue();
         assertThat(queueSource.deadLetters()).containsExactly("poison-1");
     }
 
@@ -218,7 +218,7 @@ final class VardeFeedsIntegrationTest {
         assertThat(receivedQueueEvents).containsExactly("d1", "d2");
         assertThat(dlqSource.deadLetters()).containsExactly("poison-d");
         assertThat(dlqSource.size()).isZero();
-        PartitionStatus status = feeds.status("dlq").getFirst();
+        PartitionStatus status = feeds.admin().status("dlq").getFirst();
         assertThat(status.failing()).isFalse();
         assertThat(status.itemsRejected()).isEqualTo(1);
     }

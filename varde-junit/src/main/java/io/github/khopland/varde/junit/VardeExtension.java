@@ -128,7 +128,11 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
 
     @Override
     public void afterEach(ExtensionContext context) {
+        VardeTester attached = this.tester;
         this.tester = null;
+        if (attached != null) {
+            attached.close();
+        }
         Varde engine = this.varde;
         this.varde = null;
         if (engine != null) {

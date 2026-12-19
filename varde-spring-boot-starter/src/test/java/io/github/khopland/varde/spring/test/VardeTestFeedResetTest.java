@@ -78,16 +78,16 @@ class VardeTestFeedResetTest {
     @Order(1)
     void firstMethodReadsTheFeedAndPausesIt() throws InterruptedException {
         awaitSeen();
-        feeds.pause(FEED, "maintenance", "first-test");
-        assertThat(feeds.feedStatus(FEED).paused()).isTrue();
-        assertThat(feeds.history(FEED, 10)).isNotEmpty();
+        feeds.admin().pause(FEED, "maintenance", "first-test");
+        assertThat(feeds.admin().feedStatus(FEED).paused()).isTrue();
+        assertThat(feeds.admin().history(FEED, 10)).isNotEmpty();
     }
 
     @Test
     @Order(2)
     void secondMethodReadsTheFeedFromTheBeginningAgain() throws InterruptedException {
-        assertThat(feeds.feedStatus(FEED).paused()).isFalse();
-        assertThat(feeds.history(FEED, 10)).isEmpty();
+        assertThat(feeds.admin().feedStatus(FEED).paused()).isFalse();
+        assertThat(feeds.admin().history(FEED, 10)).isEmpty();
         awaitSeen();
     }
 

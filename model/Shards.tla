@@ -32,8 +32,11 @@
 (*    2, locks each key's head with FOR UPDATE SKIP LOCKED, and commits.    *)
 (*  - fail / later (TaskFailer): fenced on (task, claims, node, active);    *)
 (*    back to waiting (backoff, keeps its place) or ready.                  *)
-(*  - dead letter (TaskFailer), revive and discard of dead letters          *)
-(*    (AdminStore). Dead letters leave run_queue and do not block the lane. *)
+(*  - dead letter (TaskFailer), suspend (TaskFailer), revive/discard of     *)
+(*    dead letters and resume of suspended tasks (AdminStore). Under        *)
+(*    LaneBlocking = "none", dead letters and suspended tasks do not block  *)
+(*    the lane; under "dead", a dead letter blocks all ready tasks for the  *)
+(*    same key; under "dead_and_suspended", suspended tasks block too.      *)
 (*  - housekeeping (HousekeepingStore): promote with SKIP LOCKED, and the   *)
 (*    two-statement fenced requeue of a crashed node's active tasks.        *)
 (*  - node crash: in-flight transactions abort; the node's last commands    *)
@@ -72,6 +75,7 @@ CONSTANTS
     MaxEpoch,    \* bound on voluntary shard epoch churn (steals, expiries, explicit-tx claims)
     ClaimLimit,  \* batch size of one claim
     UseEpoch,    \* TRUE = epoch-fenced 1-RTT protocol; FALSE reproduces the READ COMMITTED race
+    LaneBlocking,\* "none" | "dead" | "dead_and_suspended" (varde.topic.lane_blocking)
     PushesStop,  \* liveness only: the application eventually stops pushing
     None         \* a model value: no lock holder, no node, no pending write
 
@@ -107,6 +111,7 @@ VARIABLES
     cand,         \* remaining head candidates (at most one per key), in claim order
     picked,       \* ids this claim has locked and will activate at commit
     snap,         \* the claim's READ COMMITTED snapshot of rows
+    snapDl,       \* the claim's READ COMMITTED snapshot of dead_letter
     ppc,          \* pusher phase: "idle" | "open"
     pend,         \* pusher's uncommitted write
     hpc,          \* housekeeper requeue phase: "idle" | "selected"
@@ -119,12 +124,12 @@ vars == <<rows, dl, settled, nextId, lock,
           shardOwner, shardLeased, shardEpoch, shardExLock, shardShLocks,
           localOwned, localEpoch, localBusy,
           alive, crashes,
-          wpc, wExpEpoch, wDone, wDoneClaims, cand, picked, snap,
+          wpc, wExpEpoch, wDone, wDoneClaims, cand, picked, snap, snapDl,
           ppc, pend, hpc, hsel, orderBad, running, pushing>>
 
 shardVars == <<shardOwner, shardLeased, shardEpoch, shardExLock, shardShLocks,
                localOwned, localEpoch, localBusy>>
-workerVars == <<wpc, wExpEpoch, wDone, wDoneClaims, cand, picked, snap>>
+workerVars == <<wpc, wExpEpoch, wDone, wDoneClaims, cand, picked, snap, snapDl>>
 
 -----------------------------------------------------------------------------
 (* Helpers *)
@@ -140,14 +145,16 @@ KeyOf(i) == rows[i].key
 \* Priority DESC, task_id ASC across ready tasks and claimed tasks waiting to run again.
 ClaimsBefore(R, i, j) == R[i].prio > R[j].prio \/ (R[i].prio = R[j].prio /\ i < j)
 
-Eligible(R, i) ==
+Eligible(R, D, i) ==
     /\ R[i].st = "ready"
     /\ ~\E a \in DOMAIN R : R[a].key = R[i].key /\ R[a].st = "active"
     /\ ~\E w \in DOMAIN R : R[w].key = R[i].key /\ R[w].st = "waiting" /\ R[w].claims > 0 /\ ClaimsBefore(R, w, i)
+    /\ (LaneBlocking = "none" \/ ~\E d \in DOMAIN D : D[d] = R[i].key)
+    /\ (LaneBlocking /= "dead_and_suspended" \/ ~\E s \in DOMAIN R : R[s].key = R[i].key /\ R[s].st = "suspended")
 
 \* DISTINCT ON (identifier) ORDER BY identifier, priority DESC, task_id ASC
-HeadCandidates(R) ==
-    LET elig == {i \in DOMAIN R : Eligible(R, i)}
+HeadCandidates(R, D) ==
+    LET elig == {i \in DOMAIN R : Eligible(R, D, i)}
     IN {i \in elig : ~\E j \in elig : R[j].key = R[i].key /\ ClaimsBefore(R, j, i)}
 
 RECURSIVE SortCand(_, _)
@@ -206,6 +213,7 @@ Init ==
     /\ cand = [w \in Workers |-> <<>>]
     /\ picked = [w \in Workers |-> {}]
     /\ snap = [w \in Workers |-> <<>>]
+    /\ snapDl = [w \in Workers |-> <<>>]
     /\ ppc = [p \in Pushers |-> "idle"]
     /\ pend = [p \in Pushers |-> None]
     /\ hpc = "idle"
@@ -325,6 +333,7 @@ OwnedSnap(w) ==
     /\ wDone' = [wDone EXCEPT ![w] = None]
     /\ wDoneClaims' = [wDoneClaims EXCEPT ![w] = 0]
     /\ snap' = [snap EXCEPT ![w] = rows]
+    /\ snapDl' = [snapDl EXCEPT ![w] = dl]
     /\ wpc' = [wpc EXCEPT ![w] = "o_snap"]
     /\ UNCHANGED <<rows, dl, settled, nextId, lock, shardOwner, shardLeased, shardEpoch,
                    shardExLock, shardShLocks, localOwned, localEpoch,
@@ -349,6 +358,7 @@ OwnedCompleteSnap(w, t) ==
     /\ wDone' = [wDone EXCEPT ![w] = t]
     /\ wDoneClaims' = [wDoneClaims EXCEPT ![w] = rows[t].claims]
     /\ snap' = [snap EXCEPT ![w] = rows]
+    /\ snapDl' = [snapDl EXCEPT ![w] = dl]
     /\ wpc' = [wpc EXCEPT ![w] = "o_snap"]
     /\ UNCHANGED <<rows, dl, settled, nextId, lock, shardOwner, shardLeased, shardEpoch,
                    shardExLock, shardShLocks, localOwned, localEpoch,
@@ -374,17 +384,18 @@ OwnedLockShare(w) ==
                /\ wDone' = [wDone EXCEPT ![w] = None]
                /\ wDoneClaims' = [wDoneClaims EXCEPT ![w] = 0]
                /\ snap' = [snap EXCEPT ![w] = <<>>]
+               /\ snapDl' = [snapDl EXCEPT ![w] = <<>>]
                /\ UNCHANGED <<lock, shardShLocks, cand>>
           ELSE IF shardOk
                THEN \* EPQ passed on singular_shard! Candidates come from STALE snapshot snap[w]
                     \* (minus d if fused completeAndClaim, since active_idents excludes del).
                     LET snapEff == IF d = None THEN snap[w] ELSE Drop(snap[w], d)
-                        heads == HeadCandidates(snapEff)
+                        heads == HeadCandidates(snapEff, snapDl[w])
                     IN /\ lock' = IF d = None THEN lock ELSE [lock EXCEPT ![d] = w]
                        /\ shardShLocks' = shardShLocks \cup {w}
                        /\ cand' = [cand EXCEPT ![w] = SortCand(snapEff, heads)]
                        /\ wpc' = [wpc EXCEPT ![w] = "o_scan"]
-                       /\ UNCHANGED <<localBusy, localOwned, wDone, wDoneClaims, snap>>
+                       /\ UNCHANGED <<localBusy, localOwned, wDone, wDoneClaims, snap, snapDl>>
                ELSE \* EPQ rejected singular_shard: claim 0 next tasks (still commit completion of d if present)
                     /\ IF d = None
                        THEN /\ localBusy' = [localBusy EXCEPT ![c] = FALSE]
@@ -392,6 +403,7 @@ OwnedLockShare(w) ==
                                                  IF localEpoch[c] = wExpEpoch[w] THEN FALSE ELSE @]
                             /\ wpc' = [wpc EXCEPT ![w] = "idle"]
                             /\ snap' = [snap EXCEPT ![w] = <<>>]
+                            /\ snapDl' = [snapDl EXCEPT ![w] = <<>>]
                             /\ UNCHANGED <<lock, shardShLocks, cand, wDone, wDoneClaims>>
                        ELSE \* Complete d atomically with 0 next claims, then evict lost shard lease
                             /\ lock' = [lock EXCEPT ![d] = w]
@@ -399,7 +411,7 @@ OwnedLockShare(w) ==
                                                  IF localEpoch[c] = wExpEpoch[w] THEN FALSE ELSE @]
                             /\ cand' = [cand EXCEPT ![w] = <<>>]
                             /\ wpc' = [wpc EXCEPT ![w] = "o_scan"]
-                            /\ UNCHANGED <<localBusy, shardShLocks, wDone, wDoneClaims, snap>>
+                            /\ UNCHANGED <<localBusy, shardShLocks, wDone, wDoneClaims, snap, snapDl>>
     /\ UNCHANGED <<rows, dl, settled, nextId, shardOwner, shardLeased, shardEpoch, shardExLock,
                    localEpoch, alive, crashes, wExpEpoch, picked, ppc, pend, hpc, hsel, orderBad, running, pushing>>
 
@@ -415,7 +427,7 @@ OwnedPick(w) ==
                   /\ orderBad' = (orderBad \/ OrderViolation(w, t))
              ELSE UNCHANGED <<lock, picked, orderBad>>
     /\ UNCHANGED <<rows, dl, settled, nextId, shardVars, alive, crashes,
-                   wpc, wExpEpoch, wDone, wDoneClaims, snap, ppc, pend, hpc, hsel, running, pushing>>
+                   wpc, wExpEpoch, wDone, wDoneClaims, snap, snapDl, ppc, pend, hpc, hsel, running, pushing>>
 
 OwnedCommit(w) ==
     /\ wpc[w] = "o_scan"
@@ -438,6 +450,7 @@ OwnedCommit(w) ==
           /\ cand' = [cand EXCEPT ![w] = <<>>]
           /\ picked' = [picked EXCEPT ![w] = {}]
           /\ snap' = [snap EXCEPT ![w] = <<>>]
+          /\ snapDl' = [snapDl EXCEPT ![w] = <<>>]
     /\ UNCHANGED <<dl, nextId, shardOwner, shardLeased, shardEpoch, shardExLock,
                    localOwned, localEpoch, alive, crashes, wExpEpoch, ppc, pend, hpc, hsel, orderBad, pushing>>
 
@@ -459,15 +472,16 @@ TxLockShard(w) ==
     /\ shardEpoch' = IF UseEpoch THEN shardEpoch + 1 ELSE shardEpoch
     /\ wpc' = [wpc EXCEPT ![w] = "x_locked"]
     /\ UNCHANGED <<rows, dl, settled, nextId, lock, shardShLocks, localOwned, localEpoch, localBusy,
-                   alive, crashes, wExpEpoch, wDone, wDoneClaims, cand, picked, snap,
+                   alive, crashes, wExpEpoch, wDone, wDoneClaims, cand, picked, snap, snapDl,
                    ppc, pend, hpc, hsel, orderBad, running, pushing>>
 
 \* Statement 2: takes a FRESH READ COMMITTED snapshot AFTER acquiring shardExLock.
 TxTakeSnap(w) ==
     /\ wpc[w] = "x_locked"
-    /\ LET heads == HeadCandidates(rows) IN
+    /\ LET heads == HeadCandidates(rows, dl) IN
        /\ cand' = [cand EXCEPT ![w] = SortCand(rows, heads)]
        /\ snap' = [snap EXCEPT ![w] = rows]
+       /\ snapDl' = [snapDl EXCEPT ![w] = dl]
        /\ wpc' = [wpc EXCEPT ![w] = "x_scan"]
     /\ UNCHANGED <<rows, dl, settled, nextId, lock, shardVars, alive, crashes,
                    wExpEpoch, wDone, wDoneClaims, picked, ppc, pend, hpc, hsel, orderBad, running, pushing>>
@@ -484,7 +498,7 @@ TxPick(w) ==
                   /\ orderBad' = (orderBad \/ OrderViolation(w, t))
              ELSE UNCHANGED <<lock, picked, orderBad>>
     /\ UNCHANGED <<rows, dl, settled, nextId, shardVars, alive, crashes,
-                   wpc, wExpEpoch, wDone, wDoneClaims, snap, ppc, pend, hpc, hsel, running, pushing>>
+                   wpc, wExpEpoch, wDone, wDoneClaims, snap, snapDl, ppc, pend, hpc, hsel, running, pushing>>
 
 TxCommit(w) ==
     /\ wpc[w] = "x_scan"
@@ -501,6 +515,7 @@ TxCommit(w) ==
        /\ cand' = [cand EXCEPT ![w] = <<>>]
        /\ picked' = [picked EXCEPT ![w] = {}]
        /\ snap' = [snap EXCEPT ![w] = <<>>]
+       /\ snapDl' = [snapDl EXCEPT ![w] = <<>>]
     /\ UNCHANGED <<dl, settled, nextId, shardOwner, shardLeased, shardEpoch, shardShLocks,
                    localOwned, localEpoch, localBusy, alive, crashes,
                    wExpEpoch, wDone, wDoneClaims, ppc, pend, hpc, hsel, orderBad, pushing>>
@@ -549,6 +564,16 @@ DeadLetter(c, t) ==
     /\ UNCHANGED <<settled, nextId, lock, shardVars, alive, crashes, workerVars,
                    ppc, pend, hpc, hsel, orderBad, pushing>>
 
+\* Handler Decision.suspend: atomically transitions active -> suspended (state = 3)
+Suspend(c, t) ==
+    /\ LaneBlocking = "dead_and_suspended"
+    /\ Held(c, t)
+    /\ running' = running \ {Exec(t, rows[t].claims, c)}
+    /\ rows[t].retries < MaxRetries
+    /\ rows' = [rows EXCEPT ![t].st = "suspended", ![t].node = None, ![t].retries = @ + 1]
+    /\ UNCHANGED <<dl, settled, nextId, lock, shardVars, alive, crashes, workerVars,
+                   ppc, pend, hpc, hsel, orderBad, pushing>>
+
 \* A crash aborts the node's open claims (its sessions end, so its locks go); its active tasks
 \* stay active until the housekeeper requeues them.
 Crash(c) ==
@@ -569,6 +594,7 @@ Crash(c) ==
        /\ cand' = [w \in Workers |-> IF w \in myW THEN <<>> ELSE cand[w]]
        /\ picked' = [w \in Workers |-> IF w \in myW THEN {} ELSE picked[w]]
        /\ snap' = [w \in Workers |-> IF w \in myW THEN <<>> ELSE snap[w]]
+       /\ snapDl' = [w \in Workers |-> IF w \in myW THEN <<>> ELSE snapDl[w]]
     /\ UNCHANGED <<rows, dl, settled, nextId, shardOwner, shardLeased, shardEpoch, localEpoch,
                    wExpEpoch, ppc, pend, hpc, hsel, orderBad, pushing>>
 
@@ -624,6 +650,14 @@ Discard(d) ==
     /\ UNCHANGED <<rows, nextId, lock, shardVars, alive, crashes, workerVars,
                    ppc, pend, hpc, hsel, orderBad, running, pushing>>
 
+Resume(t) ==
+    /\ t \in DOMAIN rows
+    /\ rows[t].st = "suspended"
+    /\ lock[t] = None
+    /\ rows' = [rows EXCEPT ![t].st = "ready"]
+    /\ UNCHANGED <<dl, settled, nextId, lock, shardVars, alive, crashes, workerVars,
+                   ppc, pend, hpc, hsel, orderBad, running, pushing>>
+
 -----------------------------------------------------------------------------
 PushStep(p) ==
     \/ \E k \in Keys, prio \in Prios, delayed \in BOOLEAN :
@@ -644,11 +678,13 @@ TxWorkerStep(w) ==
     \/ TxCommit(w)
 
 WorkStep(c) == \E t \in DOMAIN rows :
-    Complete(c, t) \/ RetryLater(c, t) \/ RetryNow(c, t) \/ DeadLetter(c, t)
+    Complete(c, t) \/ RetryLater(c, t) \/ RetryNow(c, t) \/ DeadLetter(c, t) \/ Suspend(c, t)
 
 HousekeepStep == (\E t \in DOMAIN rows : Promote(t)) \/ RequeueSelect \/ RequeueApply
 
-OperatorStep == \E d \in DOMAIN dl : Revive(d) \/ Discard(d)
+OperatorStep ==
+    \/ \E d \in DOMAIN dl : Revive(d) \/ Discard(d)
+    \/ \E t \in DOMAIN rows : Resume(t)
 
 Next ==
     \/ \E p \in Pushers : PushStep(p)
@@ -674,6 +710,7 @@ Fairness ==
     /\ \A t \in Ids : WF_vars(Promote(t))
     /\ WF_vars(RequeueSelect \/ RequeueApply)
     /\ WF_vars(\E d \in DOMAIN dl : Discard(d))
+    /\ WF_vars(\E t \in DOMAIN rows : Resume(t))
 
 FairSpec == Spec /\ Fairness
 
@@ -685,7 +722,7 @@ TypeOK ==
     /\ \A i \in DOMAIN rows :
           /\ rows[i].key \in Keys
           /\ rows[i].prio \in Prios
-          /\ rows[i].st \in {"ready", "active", "waiting"}
+          /\ rows[i].st \in {"ready", "active", "waiting", "suspended"}
           /\ (rows[i].st = "active") <=> (rows[i].node \in Claimers)
     /\ DOMAIN dl \subseteq Ids
     /\ nextId \in 1..(MaxId + 1)
@@ -702,6 +739,24 @@ Mutex ==
     \A k \in Keys :
         Cardinality({i \in DOMAIN rows :
             rows[i].key = k /\ ((rows[i].st = "active" /\ i \notin BeingDeleted) \/ i \in AllPicked)}) <= 1
+
+\* Under LaneBlocking /= "none", no task for a key is active (or being activated) while a dead letter
+\* exists for that key.
+DeadLetterBlocks ==
+    LaneBlocking = "none" \/
+    \A k \in Keys :
+        (\E d \in DOMAIN dl : dl[d] = k) =>
+            {i \in DOMAIN rows :
+                rows[i].key = k /\ ((rows[i].st = "active" /\ i \notin BeingDeleted) \/ i \in AllPicked)} = {}
+
+\* Under LaneBlocking = "dead_and_suspended", no task for a key is active (or being activated) while a
+\* suspended task exists for that key.
+SuspendedBlocks ==
+    LaneBlocking /= "dead_and_suspended" \/
+    \A k \in Keys :
+        (\E s \in DOMAIN rows : rows[s].key = k /\ rows[s].st = "suspended") =>
+            {i \in DOMAIN rows :
+                rows[i].key = k /\ ((rows[i].st = "active" /\ i \notin BeingDeleted) \/ i \in AllPicked)} = {}
 
 \* At most one execution per key on nodes that hold their lease.
 ExecMutex == \A k \in Keys : Cardinality({e \in running : e.key = k}) <= 1

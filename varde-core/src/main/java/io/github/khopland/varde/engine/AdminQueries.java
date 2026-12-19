@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.PostgresProtocol.NextScheduled;
@@ -225,7 +226,8 @@ final class AdminQueries {
                     processingLocally.contains(name),
                     rs.getString(10),
                     rs.getString(11),
-                    TopicStore.readAutoRevive(rs, 12)
+                    TopicStore.readAutoRevive(rs, 12),
+                    LaneBlocking.fromCode(rs.getShort(14))
                 ));
             }
         }

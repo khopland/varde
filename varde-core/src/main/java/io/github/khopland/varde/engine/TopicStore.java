@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.DeadLetterAutoRevive;
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
@@ -120,6 +121,7 @@ final class TopicStore {
                 int next = bindRetention(ps, 8, options.retention());
                 ps.setBoolean(next++, options.replaceable());
                 next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
+                ps.setShort(next++, options.laneBlocking().code());
                 ps.setInt(next, settingsVersion);
                 ps.setInt(next + 1, existing.id());
                 ps.executeUpdate();
@@ -245,7 +247,8 @@ final class TopicStore {
                     rs.getObject(9, Integer.class),
                     readRetention(rs, 10),
                     rs.getBoolean(16),
-                    readAutoRevive(rs, 17)
+                    readAutoRevive(rs, 17),
+                    rs.getShort(19)
                 );
             }
         }
@@ -264,7 +267,8 @@ final class TopicStore {
             rs.getObject(8, Integer.class),
             readRetention(rs, 9),
             rs.getBoolean(15),
-            readAutoRevive(rs, 16)
+            readAutoRevive(rs, 16),
+            rs.getShort(18)
         );
     }
 
@@ -294,6 +298,7 @@ final class TopicStore {
             int next = bindRetention(ps, 9, options.retention());
             ps.setBoolean(next++, options.replaceable());
             next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
+            ps.setShort(next++, options.laneBlocking().code());
             ps.setInt(next, options.settingsVersion());
             ps.setTimestamp(next + 1, Timestamp.from(now));
             if (startPaused) {
@@ -341,6 +346,10 @@ final class TopicStore {
         if (db.ordering() != opts.ordering().code()) {
             Ordering dbOrdering = Ordering.fromCode(db.ordering());
             diffs.add("ordering (local=" + opts.ordering() + ", db=" + dbOrdering + ")");
+        }
+        if (db.laneBlocking() != opts.laneBlocking().code()) {
+            LaneBlocking dbLb = LaneBlocking.fromCode(db.laneBlocking());
+            diffs.add("lane_blocking (local=" + opts.laneBlocking() + ", db=" + dbLb + ")");
         }
         if (db.retryInitialMs() != rp.initialDelay().toMillis()) {
             diffs.add("retry_initial_ms (local=" + rp.initialDelay().toMillis() + ", db=" + db.retryInitialMs() + ")");
@@ -397,9 +406,9 @@ final class TopicStore {
     static final String RETENTION_COLUMNS = "succeeded_retention_days, filtered_retention_days, cancelled_retention_days, "
         + "expired_retention_days, discarded_retention_days, dead_letter_retention_days";
 
-    /** {@link #RETENTION_COLUMNS}, {@code replaceable}, and dead-letter auto-revive settings. */
+    /** {@link #RETENTION_COLUMNS}, {@code replaceable}, dead-letter auto-revive, and {@code lane_blocking}. */
     static final String SETTINGS_COLUMNS = RETENTION_COLUMNS
-        + ", replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives";
+        + ", replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking";
 
     /** Binds the two dead-letter auto-revive columns from {@code index}; returns the next free parameter index. */
     static int bindAutoRevive(PreparedStatement ps, int index, @Nullable DeadLetterAutoRevive ar) throws SQLException {
@@ -463,6 +472,7 @@ final class TopicStore {
         @Nullable Integer settingsVersion,
         Retention retention,
         boolean replaceable,
-        @Nullable DeadLetterAutoRevive deadLetterAutoRevive
+        @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
+        short laneBlocking
     ) {}
 }

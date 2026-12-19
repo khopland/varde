@@ -261,12 +261,13 @@ final class PushPath {
         @Nullable String systemMetaJson
     ) {
         EngineSupport.validateNoNul(draft.identifier(), "identifier");
-        if (draft.insertion() == Insertion.REPLACE) {
+        if (draft.insertion() == Insertion.REPLACE || draft.insertion() == Insertion.SUPERSEDE) {
             // Only a topic this node owns has known options; a producer-only registration falls back to a scan
             TopicOptions options = engine.registeredTopicOptions(topicName);
             if (options != null && !options.replaceable()) {
-                throw new IllegalArgumentException("Topic '" + topicName + "' takes REPLACE pushes only when declared "
-                    + "with TopicOptions.builder().replaceable(true) (varde.topics." + topicName + ".replaceable=true)");
+                throw new IllegalArgumentException("Topic '" + topicName + "' takes " + draft.insertion()
+                    + " pushes only when declared with TopicOptions.builder().replaceable(true) (varde.topics."
+                    + topicName + ".replaceable=true)");
             }
         }
         if (draft.dedupKey() != null) {

@@ -143,20 +143,45 @@ public final class PublishedFeedSource<E> implements
 
     @Override
     public Page<PublishedEntry<E>, Long> readBackward(String partition, Long cursor, int max) throws Exception {
+        return readBackward(partition, cursor, null, max);
+    }
+
+    @Override
+    public Page<PublishedEntry<E>, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) throws Exception {
         if (max < 1) {
             throw new IllegalArgumentException("max must be >= 1, not " + max);
         }
+        if (stopAfter != null && cursor <= stopAfter) {
+            return Page.empty(stopAfter);
+        }
         long beforeExclusive = cursor == Long.MAX_VALUE ? Long.MAX_VALUE : cursor + 1;
         Response<E> response = fetch(withQuery("before=" + beforeExclusive + "&limit=" + max));
-        if (cursor <= response.trimmed()) {
-            return Page.empty(response.trimmed());
+        long floor = stopAfter == null ? response.trimmed() : Math.max(response.trimmed(), stopAfter);
+        if (cursor <= floor) {
+            return Page.empty(floor);
         }
         if (response.events().isEmpty()) {
-            return Page.empty(cursor);
+            return Page.empty(stopAfter != null ? floor : cursor);
         }
-        long oldest = response.events().getLast().position();
-        long next = Math.max(response.trimmed(), oldest - 1);
-        return Page.of(response.events(), next, response.more() && next > response.trimmed());
+        List<PublishedEntry<E>> events = response.events();
+        boolean hitFloor = false;
+        if (stopAfter != null) {
+            List<PublishedEntry<E>> kept = new ArrayList<>(events.size());
+            for (PublishedEntry<E> entry : events) {
+                if (entry.position() <= floor) {
+                    hitFloor = true;
+                    break;
+                }
+                kept.add(entry);
+            }
+            events = kept;
+            if (events.isEmpty()) {
+                return Page.empty(floor);
+            }
+        }
+        long oldest = events.getLast().position();
+        long next = Math.max(floor, oldest - 1);
+        return Page.of(events, next, !hitFloor && response.more() && next > floor);
     }
 
     private URI withQuery(String query) {

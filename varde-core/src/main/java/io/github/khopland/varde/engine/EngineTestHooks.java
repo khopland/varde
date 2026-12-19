@@ -226,6 +226,54 @@ public final class EngineTestHooks {
         });
     }
 
+    /**
+     * Test hook: true when {@code topicName} has at least one {@code READY} task that is currently claimable
+     * (not blocked by an active/retrying task, dead letter, or suspended task in the same {@code SINGULAR} lane).
+     */
+    public boolean hasClaimableReadyWork(String topicName) {
+        return engine.tx.inTransaction(engine.dataSource, conn -> {
+            Integer tid = engine.protocol.findTopicId(conn, topicName);
+            if (tid == null) {
+                return false;
+            }
+            try (var ps = conn.prepareStatement("""
+                SELECT 1
+                FROM varde.run_queue q
+                JOIN varde.topic t ON t.id = q.topic_id
+                WHERE q.topic_id = ?
+                  AND q.state = 0
+                  AND (t.ordering <> 1 OR (
+                      NOT EXISTS (
+                          SELECT 1 FROM varde.run_queue a
+                          WHERE a.topic_id = q.topic_id AND a.identifier = q.identifier AND a.state = 1
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM varde.run_queue w
+                          WHERE w.topic_id = q.topic_id AND w.identifier = q.identifier
+                            AND w.state = 2 AND w.claims > 0
+                            AND (w.priority > q.priority OR (w.priority = q.priority AND w.task_id < q.task_id))
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM varde.dead_letter d
+                          WHERE t.lane_blocking >= 1
+                            AND d.topic_id = q.topic_id AND d.identifier = q.identifier
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM varde.run_queue s
+                          WHERE t.lane_blocking >= 2
+                            AND s.topic_id = q.topic_id AND s.identifier = q.identifier AND s.state = 3
+                      )
+                  ))
+                LIMIT 1
+                """)) {
+                ps.setInt(1, tid);
+                try (var rs = ps.executeQuery()) {
+                    return rs.next();
+                }
+            }
+        });
+    }
+
     /** Test hook: true while a topic worker for {@code topicName} on this node is executing or committing a batch. */
     public boolean hasInFlightWorkers(String topicName) {
         Integer tid = engine.topicIds.get(topicName);

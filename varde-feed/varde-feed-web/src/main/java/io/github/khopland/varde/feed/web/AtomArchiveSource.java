@@ -215,11 +215,24 @@ public final class AtomArchiveSource implements ReverseCursorSource<FeedItem, Ar
 
     @Override
     public Page<FeedItem, ArchiveCursor> readBackward(String partition, ArchiveCursor cursor, int max) throws Exception {
+        return readBackward(partition, cursor, null, max);
+    }
+
+    @Override
+    public Page<FeedItem, ArchiveCursor> readBackward(
+        String partition,
+        ArchiveCursor cursor,
+        @Nullable ArchiveCursor stopAfter,
+        int max
+    ) throws Exception {
         if (max < 1) {
             throw new IllegalArgumentException("max must be >= 1, not " + max);
         }
         if (cursor.exhausted()) {
             return Page.empty(cursor);
+        }
+        if (stopAfter != null && cursor.equals(stopAfter)) {
+            return Page.empty(stopAfter);
         }
         URI head = head(partition);
         XmlFeeds.ArchiveDocument doc = fetch(head, cursor.page());
@@ -237,15 +250,34 @@ public final class AtomArchiveSource implements ReverseCursorSource<FeedItem, Ar
             }
             startIndex = found >= 0 ? found : newestFirst.size();
         }
-        List<FeedItem> remaining = startIndex < newestFirst.size()
-            ? newestFirst.subList(startIndex, newestFirst.size())
+        int endIndex = newestFirst.size();
+        boolean hitStop = false;
+        if (stopAfter != null) {
+            if (stopAfter.entryId() != null) {
+                int stopIdx = indexOfId(newestFirst, stopAfter.entryId());
+                if (stopIdx >= 0) {
+                    if (stopIdx <= startIndex) {
+                        return Page.empty(stopAfter);
+                    }
+                    endIndex = stopIdx;
+                    hitStop = true;
+                }
+            } else if (doc.self().equals(stopAfter.page())) {
+                hitStop = true;
+            }
+        }
+        List<FeedItem> remaining = startIndex < endIndex
+            ? newestFirst.subList(startIndex, endIndex)
             : List.of();
         URI prevArchive = allowedLink(head, doc, doc.prevArchive());
         if (remaining.isEmpty()) {
+            if (hitStop && stopAfter != null) {
+                return Page.empty(stopAfter);
+            }
             if (prevArchive != null) {
                 return Page.of(List.of(), ArchiveCursor.startOf(prevArchive), true);
             }
-            return Page.empty(ArchiveCursor.exhausted(doc.self()));
+            return Page.empty(stopAfter != null ? stopAfter : ArchiveCursor.exhausted(doc.self()));
         }
         int take = Math.min(max, remaining.size());
         List<FeedItem> page = List.copyOf(remaining.subList(0, take));
@@ -253,10 +285,13 @@ public final class AtomArchiveSource implements ReverseCursorSource<FeedItem, Ar
             String nextEntry = remaining.get(take).id();
             return Page.of(page, ArchiveCursor.at(doc.self(), nextEntry), true);
         }
+        if (hitStop && stopAfter != null) {
+            return Page.last(page, stopAfter);
+        }
         if (prevArchive != null) {
             return Page.of(page, ArchiveCursor.startOf(prevArchive), true);
         }
-        return Page.last(page, ArchiveCursor.exhausted(doc.self()));
+        return Page.last(page, stopAfter != null ? stopAfter : ArchiveCursor.exhausted(doc.self()));
     }
 
     private static int findForwardStart(

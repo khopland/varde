@@ -362,17 +362,31 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
      */
     @Override
     public Page<ConsumerRecord<K, V>, Long> readBackward(String partition, Long cursor, int max) throws Exception {
+        return readBackward(partition, cursor, null, max);
+    }
+
+    @Override
+    public Page<ConsumerRecord<K, V>, Long> readBackward(
+        String partition,
+        Long cursor,
+        @Nullable Long stopAfter,
+        int max
+    ) throws Exception {
         if (max < 1) {
             throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        if (stopAfter != null && cursor <= stopAfter) {
+            return Page.empty(stopAfter);
         }
         TopicPartition tp = partition(partition);
         return use(Math.max(1, max), consumer -> {
             long earliest = offset(consumer.beginningOffsets(List.of(tp), requestTimeout), tp);
+            long floor = stopAfter != null ? Math.max(earliest, stopAfter) : earliest;
             long end = Math.min(cursor, offset(consumer.endOffsets(List.of(tp), requestTimeout), tp));
-            if (end <= earliest) {
-                return Page.empty(earliest);
+            if (end <= floor) {
+                return Page.empty(floor);
             }
-            long from = Math.max(earliest, end - max);
+            long from = Math.max(floor, end - max);
             consumer.assign(List.of(tp));
             consumer.seek(tp, from);
             List<ConsumerRecord<K, V>> collected = pollRange(consumer, tp, end);
@@ -380,9 +394,9 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
             for (int i = collected.size() - 1; i >= 0; i--) {
                 reversed.add(collected.get(i));
             }
-            boolean more = from > earliest;
+            boolean more = from > floor;
             if (reversed.isEmpty()) {
-                return more ? Page.of(List.of(), from, true) : Page.last(List.of(), earliest);
+                return more ? Page.of(List.of(), from, true) : Page.last(List.of(), floor);
             }
             return Page.of(reversed, from, more);
         });

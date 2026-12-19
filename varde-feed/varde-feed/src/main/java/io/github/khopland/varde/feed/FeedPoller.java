@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -30,6 +29,7 @@ import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Delivery;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.source.PartitionedSource;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -45,10 +45,6 @@ final class FeedPoller {
     static final String MDC_PARTITION = "varde.partition";
     static final String MDC_REPLAY = "varde.replay";
 
-    private record RunKey(String feed, String partition) {}
-
-    private record RunSeen(long expectedVersion, Set<String> keys) {}
-
     private final BooleanSupplier started;
     private final Supplier<Varde> vardeSupplier;
     private final Supplier<DataSource> dataSourceSupplier;
@@ -56,7 +52,6 @@ final class FeedPoller {
     private final Supplier<InstantSource> clockSupplier;
     private final FeedObserver observer;
     private final FeedReplayRunner replayRunner;
-    private final ConcurrentHashMap<RunKey, RunSeen> runSeen = new ConcurrentHashMap<>();
 
     FeedPoller(
         BooleanSupplier started,
@@ -74,16 +69,6 @@ final class FeedPoller {
         this.observer = observer;
         this.replayRunner = new FeedReplayRunner(
             vardeSupplier, dataSourceSupplier, storeSupplier, clockSupplier, observer);
-    }
-
-    void clearRunDedup(@Nullable String feedName, @Nullable String partition) {
-        if (feedName == null) {
-            runSeen.clear();
-        } else if (partition == null) {
-            runSeen.keySet().removeIf(k -> k.feed().equals(feedName));
-        } else {
-            runSeen.remove(new RunKey(feedName, partition));
-        }
     }
 
     static void restoreMdc(String key, @Nullable String previous) {
@@ -196,9 +181,10 @@ final class FeedPoller {
         if (row == null || row.cursor() == null) {
             String initial = FeedCursors.encodeInitial(feed, partition);
             String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
-            row = store.ensurePartition(feed.name(), partition, initial, forward, now);
+            String upper = feed.direction() == FeedDirection.BACKWARD ? initial : null;
+            row = store.ensurePartition(feed.name(), partition, initial, forward, null, upper, now);
             if (row.cursor() == null) {
-                store.seekPartition(feed.name(), partition, initial, forward, false, false, "INIT", now);
+                store.seekPartition(feed.name(), partition, initial, forward, null, upper, false, false, "INIT", now);
                 row = store.findPartition(feed.name(), partition)
                     .orElseThrow(() -> new VardeException("Partition disappeared: " + feed.name() + "/" + partition));
             }
@@ -210,19 +196,49 @@ final class FeedPoller {
         }
 
         boolean runScopedDedup = feed.hasDeduplication() && feed.dedupScope() == DedupScope.RUN;
-        RunKey runKey = new RunKey(feed.name(), partition);
-        RunSeen existingRun = runScopedDedup ? runSeen.get(runKey) : null;
-        Set<String> priorRunKeys = (existingRun != null && existingRun.expectedVersion() == row.version())
-            ? existingRun.keys()
-            : Set.of();
-
         String currentText = Objects.requireNonNull(row.cursor(), "cursor");
-        C cursor = source.cursors().decode(currentText);
-        boolean backward = feed.direction() == FeedDirection.BACKWARD
+        boolean continuousBackward = feed.direction() == FeedDirection.BACKWARD;
+        boolean backward = continuousBackward
+            || feed.direction() == FeedDirection.BACKWARD_ONCE
             || (feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD && !row.initialScanDone());
-        Page<E, C> page = backward
-            ? feed.<C>reverseCursorSource().readBackward(partition, cursor, feed.pageSize())
-            : source.read(partition, cursor, feed.pageSize());
+
+        @Nullable String burstUpper = row.upperCursor();
+        @Nullable String burstLowerText = row.lowerCursor();
+        boolean burstFirstPage = false;
+        Page<E, C> page;
+
+        if (continuousBackward) {
+            ReverseCursorSource<E, C> reverseSource = feed.reverseCursorSource();
+            if (burstUpper == null) {
+                // Idle between bursts: check if latest has moved past the lower high-water mark.
+                C newLatest = reverseSource.latest(partition);
+                String newLatestText = FeedCursors.encodeChecked(source.cursors(), newLatest);
+                String effectiveLowerText = burstLowerText != null ? burstLowerText : currentText;
+                C effectiveLower = source.cursors().decode(effectiveLowerText);
+                boolean noNewEntries = newLatestText.equals(effectiveLowerText)
+                    || (source instanceof Bounded<?, ?> rawBounded
+                        && ((Bounded<E, C>) rawBounded).compare(partition, newLatest, effectiveLower) <= 0);
+                if (noNewEntries) {
+                    store.recordEmptyPoll(feed.name(), partition, row.version(), clock.instant());
+                    observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.EMPTY,
+                        0, 0, 0, 0, System.nanoTime() - startNanos);
+                    return pollAgainLater(feed, partition, task);
+                }
+                burstUpper = newLatestText;
+                burstLowerText = effectiveLowerText;
+                burstFirstPage = true;
+                page = reverseSource.readBackward(partition, newLatest, effectiveLower, feed.pageSize());
+            } else {
+                C cursor = source.cursors().decode(currentText);
+                @Nullable C stopAfter = burstLowerText != null ? source.cursors().decode(burstLowerText) : null;
+                page = reverseSource.readBackward(partition, cursor, stopAfter, feed.pageSize());
+            }
+        } else {
+            C cursor = source.cursors().decode(currentText);
+            page = backward
+                ? feed.<C>reverseCursorSource().readBackward(partition, cursor, feed.pageSize())
+                : source.read(partition, cursor, feed.pageSize());
+        }
         String nextText = FeedCursors.encodeChecked(source.cursors(), page.next());
 
         List<E> rawEntries = page.entries();
@@ -237,20 +253,45 @@ final class FeedPoller {
             }
         }
 
-        boolean passEnded = stopped || !page.more() || (page.isEmpty() && nextText.equals(currentText));
+        String readStartText = burstFirstPage ? Objects.requireNonNull(burstUpper, "burstUpper") : currentText;
+        boolean passEnded = stopped || !page.more() || (page.isEmpty() && nextText.equals(readStartText));
+        boolean burstEnded = continuousBackward && passEnded;
         boolean transitionToForward = backward
             && feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD
             && passEnded;
-        boolean markCompleted = !transitionToForward && (
+        boolean markInitialScanDone = transitionToForward || (burstEnded && !row.initialScanDone());
+        boolean markCompleted = !transitionToForward && !continuousBackward && (
             stopped || (feed.direction().isOneShot() && passEnded)
         );
-        String storedNextCursor = transitionToForward
-            ? Objects.requireNonNullElse(row.forwardCursor(), nextText)
-            : nextText;
 
-        if (!markCompleted && !transitionToForward && page.isEmpty() && nextText.equals(currentText)) {
+        String storedNextCursor;
+        @Nullable String storedLowerCursor;
+        @Nullable String storedUpperCursor;
+        if (continuousBackward) {
+            String upperHead = Objects.requireNonNull(burstUpper, "burstUpper");
+            if (burstEnded) {
+                storedNextCursor = upperHead;
+                storedLowerCursor = upperHead;
+                storedUpperCursor = null;
+            } else {
+                storedNextCursor = nextText;
+                storedLowerCursor = burstLowerText;
+                storedUpperCursor = upperHead;
+            }
+        } else if (transitionToForward) {
+            storedNextCursor = Objects.requireNonNullElse(row.forwardCursor(), nextText);
+            storedLowerCursor = null;
+            storedUpperCursor = null;
+        } else {
+            storedNextCursor = nextText;
+            storedLowerCursor = null;
+            storedUpperCursor = null;
+        }
+
+        if (!markCompleted && !transitionToForward && !continuousBackward
+                && page.isEmpty() && nextText.equals(currentText)) {
             if (runScopedDedup) {
-                runSeen.remove(runKey);
+                store.clearRunSeenKeys(feed.name(), partition);
             }
             store.recordEmptyPoll(feed.name(), partition, row.version(), clock.instant());
             observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.EMPTY,
@@ -258,16 +299,21 @@ final class FeedPoller {
             return pollAgainLater(feed, partition, task);
         }
 
+        // Single-page burst fast path: idle-started continuous BACKWARD burst that fits in one page
+        // has no prior rows in varde.feed_run_seen_key and needs none after commit.
+        boolean persistRunKeys = runScopedDedup && !(burstFirstPage && burstEnded);
+        boolean clearRunKeysAfterCommit = persistRunKeys && (passEnded || markCompleted || transitionToForward);
+
         // Fast in-memory filtering before any deduplication, TaskDraft creation, or DB writes
         List<E> accepted = feed.applyFilter(rawEntries);
         final long expectedVersion = row.version();
         boolean perEntryIsolation = !feed.isRelay()
             && !accepted.isEmpty()
             && (feed.poisonPolicy() == PoisonPolicy.DEAD_LETTER || row.skipFailing() > 0);
+        boolean delayNextPoll = burstEnded || (!continuousBackward && !page.more() && !transitionToForward);
 
         if (!perEntryIsolation) {
             feed.sendIfRelay(accepted);
-            Set<String> newRunKeys = new LinkedHashSet<>();
             int ingestedCount;
             Varde engine = vardeSupplier.get();
             DataSource ds = dataSourceSupplier.get();
@@ -278,7 +324,7 @@ final class FeedPoller {
                 try {
                     Instant commitTime = clock.instant();
                     List<E> unseen = runScopedDedup
-                        ? deduplicateInMemory(feed, accepted, priorRunKeys, newRunKeys)
+                        ? deduplicateRun(store, conn, feed, partition, accepted, persistRunKeys, new LinkedHashSet<>())
                         : deduplicate(store, conn, feed, partition, accepted, commitTime);
                     ingestedCount = unseen.size();
                     if (!unseen.isEmpty()) {
@@ -289,9 +335,13 @@ final class FeedPoller {
                             pusher.push(draft);
                         }
                     }
-                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, storedNextCursor,
-                            ingestedCount, 0, true, markCompleted, transitionToForward, commitTime)) {
+                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
+                            storedNextCursor, storedLowerCursor, storedUpperCursor,
+                            ingestedCount, 0, true, markCompleted, markInitialScanDone, commitTime)) {
                         throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+                    }
+                    if (clearRunKeysAfterCommit) {
+                        store.clearRunSeenKeys(conn, feed.name(), partition);
                     }
                     conn.commit();
                     pusher.afterCommit();
@@ -309,14 +359,9 @@ final class FeedPoller {
                 }
             }
 
-            if (runScopedDedup) {
-                updateRunSeen(runKey, expectedVersion + 1, priorRunKeys, newRunKeys,
-                    passEnded || markCompleted || transitionToForward);
-            }
-
             if (!markCompleted) {
                 TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce();
-                if (!page.more() && !transitionToForward) {
+                if (delayNextPoll) {
                     nextPoll.delay(feed.pollInterval());
                 }
                 task.push(nextPoll.build());
@@ -330,13 +375,12 @@ final class FeedPoller {
         }
 
         // Per-entry savepoint mode: isolates poison entries under DEAD_LETTER or operator skipFailing.
-        Set<String> newRunKeys = new LinkedHashSet<>();
+        Set<String> inMemoryRunSeen = new LinkedHashSet<>();
         int ingestedCount = 0;
         int rejectedCount = 0;
         @Nullable E lastDoneEntry = null;
         @Nullable Exception haltCause = null;
         @Nullable String haltDetail = null;
-        boolean partialCommitted = false;
 
         Varde engine = vardeSupplier.get();
         DataSource ds = dataSourceSupplier.get();
@@ -353,9 +397,9 @@ final class FeedPoller {
                         List<E> single = List.of(entry);
                         List<E> unseen;
                         if (runScopedDedup) {
-                            Set<String> combinedPrior = new LinkedHashSet<>(priorRunKeys);
-                            combinedPrior.addAll(newRunKeys);
-                            unseen = deduplicateInMemory(feed, single, combinedPrior, entryRunKeys);
+                            unseen = persistRunKeys
+                                ? deduplicateRun(store, conn, feed, partition, single, true, inMemoryRunSeen)
+                                : deduplicateInMemory(feed, single, inMemoryRunSeen, entryRunKeys);
                         } else {
                             unseen = deduplicate(store, conn, feed, partition, single, commitTime);
                         }
@@ -373,7 +417,7 @@ final class FeedPoller {
                         } else {
                             conn.releaseSavepoint(sp);
                         }
-                        newRunKeys.addAll(entryRunKeys);
+                        inMemoryRunSeen.addAll(entryRunKeys);
                         lastDoneEntry = entry;
                     } catch (Exception e) {
                         conn.rollback(sp);
@@ -417,21 +461,25 @@ final class FeedPoller {
                         Bounded<E, C> bounded = (Bounded<E, C>) rawBounded;
                         String partialCursor = FeedCursors.encodeChecked(
                             source.cursors(), bounded.after(partition, lastDoneEntry));
-                        if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, partialCursor,
+                        if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
+                                partialCursor, null, null,
                                 ingestedCount, rejectedCount, false, false, false, commitTime)) {
                             throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
                         }
                         conn.commit();
                         pushers.forEach(Varde.Pusher::afterCommit);
-                        partialCommitted = true;
                     } else {
                         conn.rollback();
                         throw haltCause;
                     }
                 } else {
-                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion, storedNextCursor,
-                            ingestedCount, rejectedCount, true, markCompleted, transitionToForward, commitTime)) {
+                    if (!store.advancePartition(conn, feed.name(), partition, expectedVersion,
+                            storedNextCursor, storedLowerCursor, storedUpperCursor,
+                            ingestedCount, rejectedCount, true, markCompleted, markInitialScanDone, commitTime)) {
                         throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
+                    }
+                    if (clearRunKeysAfterCommit) {
+                        store.clearRunSeenKeys(conn, feed.name(), partition);
                     }
                     conn.commit();
                     pushers.forEach(Varde.Pusher::afterCommit);
@@ -450,11 +498,6 @@ final class FeedPoller {
             }
         }
 
-        if (runScopedDedup) {
-            updateRunSeen(runKey, expectedVersion + 1, priorRunKeys, newRunKeys,
-                !partialCommitted && (passEnded || markCompleted || transitionToForward));
-        }
-
         if (haltCause != null) {
             scope.onError(haltCause);
             return halt(feed, partition, haltCause, Objects.requireNonNull(haltDetail),
@@ -463,7 +506,7 @@ final class FeedPoller {
 
         if (!markCompleted) {
             TaskDraft.Builder<String> nextPoll = TaskDraft.builderInternal(feed.topicName(), STRING_TYPE, partition).coalesce();
-            if (!page.more() && !transitionToForward) {
+            if (delayNextPoll) {
                 nextPoll.delay(feed.pollInterval());
             }
             task.push(nextPoll.build());
@@ -473,21 +516,48 @@ final class FeedPoller {
         return Decision.success();
     }
 
-    private void updateRunSeen(
-        RunKey runKey,
-        long nextExpectedVersion,
-        Set<String> priorRunKeys,
-        Set<String> newRunKeys,
-        boolean clearAfterCommit
-    ) {
-        if (clearAfterCommit) {
-            runSeen.remove(runKey);
-        } else if (!newRunKeys.isEmpty() || !priorRunKeys.isEmpty()) {
-            Set<String> merged = new LinkedHashSet<>(priorRunKeys.size() + newRunKeys.size());
-            merged.addAll(priorRunKeys);
-            merged.addAll(newRunKeys);
-            runSeen.put(runKey, new RunSeen(nextExpectedVersion, merged));
+    static <E> List<E> deduplicateRun(
+        FeedStore store,
+        Connection conn,
+        Feed<E> feed,
+        String partition,
+        List<E> accepted,
+        boolean persistToDb,
+        Set<String> inMemorySeen
+    ) throws SQLException {
+        if (!feed.hasDeduplication() || accepted.isEmpty()) {
+            return accepted;
         }
+        if (!persistToDb) {
+            return deduplicateInMemory(feed, accepted, Set.of(), inMemorySeen);
+        }
+        Set<String> seenInPage = new LinkedHashSet<>();
+        List<E> pageUnique = new ArrayList<>(accepted.size());
+        List<@Nullable String> entryKeys = new ArrayList<>(accepted.size());
+        List<String> keysToClaim = new ArrayList<>(accepted.size());
+        for (E entry : accepted) {
+            @Nullable String key = feed.dedupKey(entry);
+            if (key != null) {
+                if (!seenInPage.add(key)) {
+                    continue;
+                }
+                keysToClaim.add(key);
+            }
+            pageUnique.add(entry);
+            entryKeys.add(key);
+        }
+        if (keysToClaim.isEmpty()) {
+            return pageUnique;
+        }
+        Set<String> claimed = store.claimRunUnseenKeys(conn, feed.name(), partition, keysToClaim);
+        List<E> unseen = new ArrayList<>(pageUnique.size());
+        for (int i = 0; i < pageUnique.size(); i++) {
+            @Nullable String key = entryKeys.get(i);
+            if (key == null || claimed.contains(key)) {
+                unseen.add(pageUnique.get(i));
+            }
+        }
+        return unseen;
     }
 
     static <E> List<E> deduplicateInMemory(

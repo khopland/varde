@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 
 import org.jspecify.annotations.Nullable;
@@ -52,9 +53,17 @@ final class TaskClaimer {
     /** Leases/renews (and optionally steals ready) SINGULAR shards in {@code varde.singular_shard}. */
     static final String SQL_ACQUIRE_SINGULAR_SHARDS = Sql.load("claim/acquire_singular_shards");
 
-    static final String SQL_CLAIM_SINGULAR_OWNED_LEAN = singularOwnedClaimSql();
+    static final String SQL_CLAIM_SINGULAR_OWNED_LEAN = singularOwnedClaimSql(LaneBlocking.NONE);
+    static final String SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER =
+        singularOwnedClaimSql(LaneBlocking.ON_DEAD_LETTER);
+    static final String SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED =
+        singularOwnedClaimSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
-    static final String SQL_CLAIM_SINGULAR_BATCH = singularBatchSql();
+    static final String SQL_CLAIM_SINGULAR_BATCH = singularBatchSql(LaneBlocking.NONE);
+    static final String SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER =
+        singularBatchSql(LaneBlocking.ON_DEAD_LETTER);
+    static final String SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER_AND_SUSPENDED =
+        singularBatchSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned CLAIM_FIFO_WITH_CONTEXT = HotPlan.pin(SQL_CLAIM_FIFO_WITH_CONTEXT);
@@ -62,23 +71,78 @@ final class TaskClaimer {
     private static final HotPlan.Pinned LOCK_SHARDS_WITH_CONTEXT = HotPlan.pin(SQL_LOCK_SHARDS_WITH_CONTEXT);
     private static final HotPlan.Pinned LOCK_SHARDS_RANGE = HotPlan.pin(SQL_LOCK_SHARDS_RANGE);
     private static final HotPlan.Pinned ACQUIRE_SINGULAR_SHARDS = HotPlan.pin(SQL_ACQUIRE_SINGULAR_SHARDS);
-    private static final HotPlan.Pinned CLAIM_SINGULAR_OWNED_LEAN = HotPlan.pin(SQL_CLAIM_SINGULAR_OWNED_LEAN);
-    private static final HotPlan.Pinned CLAIM_SINGULAR_BATCH = HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH);
+    private static final HotPlan.Pinned[] CLAIM_SINGULAR_OWNED_LEAN = new HotPlan.Pinned[] {
+        HotPlan.pin(SQL_CLAIM_SINGULAR_OWNED_LEAN),
+        HotPlan.pin(SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER),
+        HotPlan.pin(SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED)
+    };
+    private static final HotPlan.Pinned[] CLAIM_SINGULAR_BATCH = new HotPlan.Pinned[] {
+        HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH),
+        HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER),
+        HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER_AND_SUSPENDED)
+    };
 
     static final int SHARD_LEASE_SECONDS = 15;
     private static final long SHARD_RENEW_INTERVAL_NANOS = 5_000_000_000L;
     private static final int MAX_STEAL_ATTEMPTS = 3;
 
+    /** Optional candidate predicates implementing {@link LaneBlocking} with zero overhead when {@code NONE}. */
+    static String laneBlockingPredicates(LaneBlocking laneBlocking, String shardExpr) {
+        return switch (laneBlocking) {
+            case NONE -> "";
+            case ON_DEAD_LETTER -> """
+                          AND NOT EXISTS (
+                              SELECT 1 FROM varde.dead_letter d
+                              WHERE d.topic_id = ?
+                                AND d.identifier = q.identifier
+                          )
+                """;
+            case ON_DEAD_LETTER_AND_SUSPENDED -> """
+                          AND NOT EXISTS (
+                              SELECT 1 FROM varde.dead_letter d
+                              WHERE d.topic_id = ?
+                                AND d.identifier = q.identifier
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM varde.run_queue s
+                              WHERE s.topic_id = ?
+                                AND s.lane_shard = %s
+                                AND s.state = 3
+                                AND s.lane_shard IS NOT NULL
+                                AND s.identifier = q.identifier
+                          )
+                """.formatted(shardExpr);
+        };
+    }
+
+    /** Binds the {@code topic_id} parameters required by {@link #laneBlockingPredicates(LaneBlocking, String)}. */
+    static int bindLaneBlockingPredicateParams(PreparedStatement ps, int idx, int topicId, LaneBlocking laneBlocking)
+            throws SQLException {
+        return switch (laneBlocking) {
+            case NONE -> idx;
+            case ON_DEAD_LETTER -> {
+                ps.setInt(idx++, topicId);
+                yield idx;
+            }
+            case ON_DEAD_LETTER_AND_SUSPENDED -> {
+                ps.setInt(idx++, topicId);
+                ps.setInt(idx++, topicId);
+                yield idx;
+            }
+        };
+    }
+
     /**
-     * The end of both 1-RTT SINGULAR statements: from the {@code owned}, {@code active_idents} and
-     * {@code has_waiting} CTEs to {@code claimed}. Parameters: topic, topic, candidates per shard, limit, node.
+     * The end of both 1-RTT SINGULAR statements: from the {@code owned}, {@code active_idents},
+     * {@code has_waiting}, and optional {@code has_dead}/{@code has_suspended} CTEs to {@code claimed}.
      *
      * <p>Candidates are locked and updated by {@code ctid}, which costs one buffer per row. A row that another
      * transaction updated after this statement's snapshot (a COALESCE push, say) has a newer {@code ctid} that
      * the snapshot cannot see, so whatever that leaves out is found again by primary key. Neither of the
      * {@code _moved} steps reads the table when no row moved.
      */
-    static final String SINGULAR_OWNED_PICK_AND_CLAIM = """
+    static String singularOwnedPickAndClaim(LaneBlocking laneBlocking) {
+        return """
             shard_candidates AS MATERIALIZED (
                 SELECT sc.tid, sc.task_id, sc.identifier, sc.priority
                 FROM owned o
@@ -105,6 +169,7 @@ final class TaskClaimer {
                                      OR (r.priority = q.priority AND r.task_id < q.task_id))
                           )
                       )
+            """ + laneBlockingPredicates(laneBlocking, "o.lane_shard") + """
                     ORDER BY q.priority DESC, q.task_id ASC
                     LIMIT ?
                 ) sc
@@ -165,8 +230,9 @@ final class TaskClaimer {
                 SELECT * FROM claimed_moved
             )
             """;
+    }
 
-    static String singularOwnedClaimSql() {
+    static String singularOwnedClaimSql(LaneBlocking laneBlocking) {
         return """
             WITH ts AS (
                 SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
@@ -174,6 +240,7 @@ final class TaskClaimer {
             ctx AS (
                 SELECT
                     t.ordering,
+                    t.lane_blocking,
                     (t.succeeded_retention_days > 0) AS record_succeeded,
                     (t.paused_at IS NULL AND EXISTS (
                         SELECT 1 FROM varde.node n
@@ -192,7 +259,7 @@ final class TaskClaimer {
                 WHERE ss.node_id = ?
                   AND ss.epoch = u.epoch
                   AND ss.lease_until > (SELECT ts.wall_now FROM ts)
-                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false)
+                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.lane_blocking = %d FROM ctx c), false)
                 ORDER BY ss.lane_shard ASC
                 FOR SHARE OF ss
             ),
@@ -213,11 +280,12 @@ final class TaskClaimer {
                       AND r.lane_shard IS NOT NULL
                 ) AS any_waiting
             ),
-            """ + SINGULAR_OWNED_PICK_AND_CLAIM + """
+            """.formatted(laneBlocking.code()) + singularOwnedPickAndClaim(laneBlocking) + """
             SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
                    c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id,
                    0::bigint AS owned_mask, false AS can_claim,
-                   0::smallint AS actual_ordering, false AS record_succeeded
+                   0::smallint AS actual_ordering, false AS record_succeeded,
+                   0::smallint AS actual_lane_blocking
             FROM claimed c
             UNION ALL
             SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int,
@@ -225,11 +293,12 @@ final class TaskClaimer {
                    COALESCE((SELECT bit_or(1::bigint << o.lane_shard) FROM owned o), 0::bigint),
                    COALESCE((SELECT cx.can_claim FROM ctx cx), false),
                    COALESCE((SELECT cx.ordering FROM ctx cx), -1::smallint),
-                   COALESCE((SELECT cx.record_succeeded FROM ctx cx), false)
+                   COALESCE((SELECT cx.record_succeeded FROM ctx cx), false),
+                   COALESCE((SELECT cx.lane_blocking FROM ctx cx), 0::smallint)
             """;
     }
 
-    private static String singularBatchSql() {
+    private static String singularBatchSql(LaneBlocking laneBlocking) {
         return """
             WITH active_idents AS MATERIALIZED (
                 SELECT a.identifier
@@ -271,6 +340,7 @@ final class TaskClaimer {
                                 AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
                           )
                       )
+            """ + laneBlockingPredicates(laneBlocking, "ls.shard") + """
                     ORDER BY q.priority DESC, q.task_id ASC
                     LIMIT ?
                 ) q
@@ -285,7 +355,12 @@ final class TaskClaimer {
                 FROM heads h
                 JOIN varde.run_queue q ON q.task_id = h.task_id
                 WHERE q.state = 0
-                  AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.id = ? AND t.paused_at IS NULL)
+                  AND EXISTS (
+                      SELECT 1 FROM varde.topic t
+                      WHERE t.id = ?
+                        AND t.paused_at IS NULL
+                        AND t.lane_blocking = %d
+                  )
                 ORDER BY h.ord ASC, h.priority DESC, q.task_id ASC
                 LIMIT ?
                 FOR UPDATE OF q SKIP LOCKED
@@ -302,7 +377,7 @@ final class TaskClaimer {
             SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
                    c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id
             FROM claimed c
-            """;
+            """.formatted(laneBlocking.code());
     }
 
     private final DbClock clock;
@@ -314,6 +389,8 @@ final class TaskClaimer {
     private final ConcurrentHashMap<Integer, Short> orderingHint = new ConcurrentHashMap<>();
     /** Non-authoritative hint ({@code topicId -> true} when {@code succeeded_retention_days > 0}). */
     private final ConcurrentHashMap<Integer, Boolean> recordSucceededHint = new ConcurrentHashMap<>();
+    /** Non-authoritative hint ({@code topicId -> LaneBlocking}) verified by every SINGULAR claim SQL statement. */
+    private final ConcurrentHashMap<Integer, LaneBlocking> laneBlockingHint = new ConcurrentHashMap<>();
     /** Per-(topic, node) SINGULAR shard lease ownership + in-flight same-node serialization masks. */
     private final ConcurrentHashMap<ShardKey, ShardLeases> shardLeases = new ConcurrentHashMap<>();
 
@@ -489,6 +566,14 @@ final class TaskClaimer {
 
     void recordSucceededHint(int topicId, boolean recordSucceeded) {
         recordSucceededHint.put(topicId, recordSucceeded);
+    }
+
+    LaneBlocking laneBlockingHint(int topicId) {
+        return laneBlockingHint.getOrDefault(topicId, LaneBlocking.NONE);
+    }
+
+    void recordLaneBlockingHint(int topicId, LaneBlocking laneBlocking) {
+        laneBlockingHint.put(topicId, laneBlocking);
     }
 
     static Short[] maskToShardArray(long mask) {
@@ -806,56 +891,70 @@ final class TaskClaimer {
         try {
             long offsetMicros = clock.offsetMicros();
             int perShardLimit = ownedPerShardLimit(limit, checkout.shards().length);
-            List<ClaimedRow> rows = new ArrayList<>();
-            long ownedMask = 0L;
-            boolean canClaim = false;
-            short actualOrdering = -1;
-            boolean recordSucceeded = false;
+            LaneBlocking hint = laneBlockingHint(topicId);
 
-            try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_SINGULAR_OWNED_LEAN, synchronousCommit)) {
-                int idx = 1;
-                ps.setLong(idx++, offsetMicros);
-                ps.setLong(idx++, nodeId);
-                ps.setInt(idx++, topicId);
-                ps.setArray(idx++, conn.createArrayOf("smallint", checkout.shards()));
-                ps.setArray(idx++, conn.createArrayOf("bigint", checkout.epochs()));
-                ps.setInt(idx++, topicId);
-                ps.setLong(idx++, nodeId);
-                ps.setInt(idx++, topicId);
-                ps.setInt(idx++, topicId);
-                ps.setInt(idx++, topicId);
-                ps.setInt(idx++, topicId);
-                ps.setInt(idx++, perShardLimit);
-                ps.setInt(idx++, limit);
-                ps.setLong(idx++, nodeId);
-                try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                    while (rs.next()) {
-                        rs.getLong(1);
-                        if (rs.wasNull()) {
-                            ownedMask = rs.getLong(12);
-                            canClaim = rs.getBoolean(13);
-                            actualOrdering = rs.getShort(14);
-                            recordSucceeded = rs.getBoolean(15);
-                        } else {
-                            rows.add(PostgresProtocol.readClaimedRow(rs));
+            for (int attempt = 0; attempt < 2; attempt++) {
+                List<ClaimedRow> rows = new ArrayList<>();
+                long ownedMask = 0L;
+                boolean canClaim = false;
+                short actualOrdering = -1;
+                boolean recordSucceeded = false;
+                short actualLaneBlocking = 0;
+
+                try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_SINGULAR_OWNED_LEAN[hint.code()], synchronousCommit)) {
+                    int idx = 1;
+                    ps.setLong(idx++, offsetMicros);
+                    ps.setLong(idx++, nodeId);
+                    ps.setInt(idx++, topicId);
+                    ps.setArray(idx++, conn.createArrayOf("smallint", checkout.shards()));
+                    ps.setArray(idx++, conn.createArrayOf("bigint", checkout.epochs()));
+                    ps.setInt(idx++, topicId);
+                    ps.setLong(idx++, nodeId);
+                    ps.setInt(idx++, topicId);
+                    ps.setInt(idx++, topicId);
+                    ps.setInt(idx++, topicId);
+                    ps.setInt(idx++, topicId);
+                    idx = bindLaneBlockingPredicateParams(ps, idx, topicId, hint);
+                    ps.setInt(idx++, perShardLimit);
+                    ps.setInt(idx++, limit);
+                    ps.setLong(idx, nodeId);
+                    try (ResultSet rs = HotPlan.executeQuery(ps)) {
+                        while (rs.next()) {
+                            rs.getLong(1);
+                            if (rs.wasNull()) {
+                                ownedMask = rs.getLong(12);
+                                canClaim = rs.getBoolean(13);
+                                actualOrdering = rs.getShort(14);
+                                recordSucceeded = rs.getBoolean(15);
+                                actualLaneBlocking = rs.getShort(16);
+                            } else {
+                                rows.add(PostgresProtocol.readClaimedRow(rs));
+                            }
                         }
                     }
                 }
-            }
 
-            // The statement finished. Unless it checked ownership below, it says nothing about the leases.
-            confirmedMask = checkout.mask();
-            recordSucceededHint(topicId, recordSucceeded);
-            if (actualOrdering == 0) {
-                recordOrderingHint(topicId, (short) 0);
-                return new OwnedClaimRes(List.of(), canClaim, true, 0L);
+                // The statement finished. Unless it checked ownership below, it says nothing about the leases.
+                confirmedMask = checkout.mask();
+                recordSucceededHint(topicId, recordSucceeded);
+                if (actualOrdering == 0) {
+                    recordOrderingHint(topicId, (short) 0);
+                    return new OwnedClaimRes(List.of(), canClaim, true, 0L);
+                }
+                if (actualOrdering != 1 || !canClaim) {
+                    return new OwnedClaimRes(List.of(), false, false, 0L);
+                }
+                if (actualLaneBlocking != hint.code()) {
+                    LaneBlocking actual = LaneBlocking.fromCode(actualLaneBlocking);
+                    recordLaneBlockingHint(topicId, actual);
+                    hint = actual;
+                    continue;
+                }
+                confirmedMask = ownedMask;
+                rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
+                return new OwnedClaimRes(rows, true, false, ownedMask);
             }
-            if (actualOrdering != 1 || !canClaim) {
-                return new OwnedClaimRes(List.of(), false, false, 0L);
-            }
-            confirmedMask = ownedMask;
-            rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-            return new OwnedClaimRes(rows, true, false, ownedMask);
+            return new OwnedClaimRes(List.of(), true, false, 0L);
         } finally {
             l.releaseShards(checkout, confirmedMask);
         }
@@ -876,6 +975,7 @@ final class TaskClaimer {
         boolean canClaim;
         Short[] lockedShards;
         int lastOff;
+        LaneBlocking laneBlocking;
 
         try (PreparedStatement ps = HotPlan.prepare(conn, LOCK_SHARDS_WITH_CONTEXT)) {
             ps.setLong(1, offsetMicros);
@@ -895,6 +995,7 @@ final class TaskClaimer {
                 canClaim = rs.getBoolean(2);
                 lockedShards = readShortArray(rs, 4);
                 lastOff = rs.getInt(5);
+                laneBlocking = LaneBlocking.fromCode(rs.getShort(6));
             }
         }
 
@@ -905,8 +1006,9 @@ final class TaskClaimer {
             recordOrderingHint(topicId, (short) 0);
             return claimFifoBody(conn, topicId, nodeId, limit);
         }
+        recordLaneBlockingHint(topicId, laneBlocking);
         return claimSingularFromLockedShards(
-            conn, topicId, nodeId, limit, start, lockedShards, lastOff, budget
+            conn, topicId, nodeId, limit, start, lockedShards, lastOff, budget, laneBlocking
         );
     }
 
@@ -917,12 +1019,23 @@ final class TaskClaimer {
         int limit,
         int startShard
     ) throws SQLException {
+        LaneBlocking laneBlocking = readLaneBlocking(conn, topicId);
+        recordLaneBlockingHint(topicId, laneBlocking);
         int start = startShard & 63;
         int budget = shardBudget(limit);
         ShardLockResult first = lockReadyShardsRange(conn, topicId, nodeId, start, 0, budget);
         return claimSingularFromLockedShards(
-            conn, topicId, nodeId, limit, start, first.shards(), first.lastOff(), budget
+            conn, topicId, nodeId, limit, start, first.shards(), first.lastOff(), budget, laneBlocking
         );
+    }
+
+    private static LaneBlocking readLaneBlocking(Connection conn, int topicId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT lane_blocking FROM varde.topic WHERE id = ?")) {
+            ps.setInt(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? LaneBlocking.fromCode(rs.getShort(1)) : LaneBlocking.NONE;
+            }
+        }
     }
 
     List<ClaimedRow> claimSingularFromLockedShards(
@@ -933,7 +1046,8 @@ final class TaskClaimer {
         int start,
         Short[] initialLockedShards,
         int initialLastOff,
-        int initialBudget
+        int initialBudget,
+        LaneBlocking laneBlocking
     ) throws SQLException {
         if (initialLockedShards.length == 0) {
             return List.of();
@@ -947,7 +1061,7 @@ final class TaskClaimer {
         while (true) {
             int remaining = result == null ? limit : limit - result.size();
             List<ClaimedRow> batch = claimLockedShardsBatch(
-                conn, topicId, nodeId, remaining, lockedShards
+                conn, topicId, nodeId, remaining, lockedShards, laneBlocking
             );
             if (!batch.isEmpty()) {
                 if (result == null) {
@@ -1011,10 +1125,11 @@ final class TaskClaimer {
         int topicId,
         long nodeId,
         int remaining,
-        Short[] lockedShards
+        Short[] lockedShards,
+        LaneBlocking laneBlocking
     ) throws SQLException {
         int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.length - 1) / lockedShards.length);
-        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_SINGULAR_BATCH)) {
+        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_SINGULAR_BATCH[laneBlocking.code()])) {
             Array shardsArray = conn.createArrayOf("smallint", lockedShards);
             int idx = 1;
             ps.setInt(idx++, topicId);
@@ -1023,6 +1138,7 @@ final class TaskClaimer {
             ps.setArray(idx++, shardsArray);
             ps.setInt(idx++, topicId);
             ps.setInt(idx++, topicId);
+            idx = bindLaneBlockingPredicateParams(ps, idx, topicId, laneBlocking);
             ps.setInt(idx++, perShardLimit);
             ps.setInt(idx++, topicId);
             ps.setInt(idx++, remaining);

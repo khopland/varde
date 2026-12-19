@@ -361,7 +361,6 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
      */
     public void resetForTests() {
         FeedStore s = requireStore();
-        poller.clearRunDedup(null, null);
         s.deleteAllForTests();
         logs.resetForTests();
         List<Feed<?>> registered = feeds();
@@ -436,23 +435,32 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     }
 
     /**
-     * Whether a partition sought to one cursor reads forward from there: a feed that scans backward first
-     * is then done with that. {@link #resetAndRestart(String)} starts the scan over instead.
+     * Whether a partition sought to one cursor has finished its initial backward scan:
+     * {@link FeedDirection#BACKWARD_THEN_FORWARD} reads forward from there and continuous
+     * {@link FeedDirection#BACKWARD} treats the sought cursor as its lower high-water mark.
+     * {@link #resetAndRestart(String)} starts the initial scan over instead.
      */
-    private static boolean readsForward(Feed<?> feed) {
-        return feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD;
+    private static boolean initialScanDoneOnSeek(Feed<?> feed) {
+        return feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD
+            || feed.direction() == FeedDirection.BACKWARD;
+    }
+
+    private static @Nullable String lowerOnSeek(Feed<?> feed, String cursor) {
+        return feed.direction() == FeedDirection.BACKWARD ? cursor : null;
     }
 
     /**
      * Moves the partition's cursor. A {@link FeedDirection#BACKWARD_THEN_FORWARD} feed reads forward from
-     * it, without finishing its backward scan.
+     * it, without finishing its backward scan; a continuous {@link FeedDirection#BACKWARD} feed treats it
+     * as its new high-water mark and scans future bursts down to it.
      */
     public void seek(String feedName, String partition, String cursorText) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
         Objects.requireNonNull(cursorText, "cursorText");
         FeedCursors.validateCursorText(feed, cursorText);
-        requireStore().seekPartition(feed.name(), partition, cursorText, null, readsForward(feed), false, "SEEK", clock.instant());
+        requireStore().seekPartition(feed.name(), partition, cursorText, null,
+            lowerOnSeek(feed, cursorText), null, initialScanDoneOnSeek(feed), false, "SEEK", clock.instant());
         wakePartition(feed, partition);
     }
 
@@ -460,7 +468,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
         String beginning = FeedCursors.encodeBeginning(feed, partition);
-        requireStore().seekPartition(feed.name(), partition, beginning, null, readsForward(feed), true, "RESET_BEGINNING", clock.instant());
+        requireStore().seekPartition(feed.name(), partition, beginning, null,
+            lowerOnSeek(feed, beginning), null, initialScanDoneOnSeek(feed), true, "RESET_BEGINNING", clock.instant());
         wakePartition(feed, partition);
     }
 
@@ -472,7 +481,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             Feed.checkPartition(p);
             String initial = FeedCursors.encodeInitial(feed, p);
             String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
-            seeks.add(new FeedStore.PartitionSeek(p, initial, forward, false));
+            String upper = feed.direction() == FeedDirection.BACKWARD ? initial : null;
+            seeks.add(new FeedStore.PartitionSeek(p, initial, forward, null, upper, false));
         }
         FeedStore s = requireStore();
         Instant now = clock.instant();
@@ -480,6 +490,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             s.seekAllPartitions(feed.name(), seeks, true, "RESET_RESTART",
                 feed.direction().startsBackward() ? "latest" : "beginning", now);
         } else {
+            s.clearRunSeenKeys(feed.name(), null);
             s.clearSeenKeys(feed.name(), null);
         }
         feed.runResetHooks(partitions);
@@ -500,9 +511,10 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         Feed.checkPartition(partition);
         String initial = FeedCursors.encodeInitial(feed, partition);
         String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
+        String upper = feed.direction() == FeedDirection.BACKWARD ? initial : null;
         FeedStore s = requireStore();
         Instant now = clock.instant();
-        s.seekPartition(feed.name(), partition, initial, forward, false, true, "RESET_RESTART", now);
+        s.seekPartition(feed.name(), partition, initial, forward, null, upper, false, true, "RESET_RESTART", now);
         List<String> single = List.of(partition);
         feed.runResetHooks(single);
         if (feed.source() instanceof PartitionedSource<?, ?, ?> ps) {
@@ -516,15 +528,15 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
 
     public int clearDeduplicationKeys(String feedName) {
         Feed<?> feed = requireFeed(feedName);
-        poller.clearRunDedup(feed.name(), null);
-        return requireStore().clearSeenKeys(feed.name(), null);
+        FeedStore s = requireStore();
+        return s.clearSeenKeys(feed.name(), null) + s.clearRunSeenKeys(feed.name(), null);
     }
 
     public int clearDeduplicationKeys(String feedName, String partition) {
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
-        poller.clearRunDedup(feed.name(), partition);
-        return requireStore().clearSeenKeys(feed.name(), partition);
+        FeedStore s = requireStore();
+        return s.clearSeenKeys(feed.name(), partition) + s.clearRunSeenKeys(feed.name(), partition);
     }
 
     /**
@@ -641,6 +653,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             cursor = FeedCursors.encodeInitial(feed, partition);
         }
         boolean backward = feed.direction() == FeedDirection.BACKWARD
+            || feed.direction() == FeedDirection.BACKWARD_ONCE
             || (feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD
                 && row.map(r -> !r.initialScanDone()).orElse(true));
         return backward
@@ -670,7 +683,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
         String latest = FeedCursors.encodeLatest(feed, partition);
-        requireStore().seekPartition(feed.name(), partition, latest, null, readsForward(feed), false, "RESET_LATEST", clock.instant());
+        requireStore().seekPartition(feed.name(), partition, latest, null,
+            lowerOnSeek(feed, latest), null, initialScanDoneOnSeek(feed), false, "RESET_LATEST", clock.instant());
         wakePartition(feed, partition);
     }
 
@@ -679,7 +693,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         Feed<?> feed = requireFeed(feedName);
         Feed.checkPartition(partition);
         String cursor = FeedCursors.encodeAtTime(feed, partition, time);
-        requireStore().seekPartition(feed.name(), partition, cursor, null, readsForward(feed), false, "SEEK_TIME", clock.instant());
+        requireStore().seekPartition(feed.name(), partition, cursor, null,
+            lowerOnSeek(feed, cursor), null, initialScanDoneOnSeek(feed), false, "SEEK_TIME", clock.instant());
         wakePartition(feed, partition);
     }
 
@@ -690,7 +705,9 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         List<FeedStore.PartitionSeek> seeks = new ArrayList<>(partitions.size());
         for (String p : partitions) {
             Feed.checkPartition(p);
-            seeks.add(new FeedStore.PartitionSeek(p, FeedCursors.encodeAtTime(feed, p, time), null, readsForward(feed)));
+            String cursor = FeedCursors.encodeAtTime(feed, p, time);
+            seeks.add(new FeedStore.PartitionSeek(
+                p, cursor, null, lowerOnSeek(feed, cursor), null, initialScanDoneOnSeek(feed)));
         }
         requireStore().seekAllPartitions(feed.name(), seeks, false, "SEEK_TIME_ALL", time.toString(), clock.instant());
         for (String p : partitions) {
@@ -856,7 +873,6 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             return;
         }
         started.set(false);
-        poller.clearRunDedup(null, null);
         keeper.stop();
         closeAllSourcesAndListeners();
     }

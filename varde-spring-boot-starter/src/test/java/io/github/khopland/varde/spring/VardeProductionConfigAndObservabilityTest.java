@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
@@ -219,6 +220,7 @@ class VardeProductionConfigAndObservabilityTest {
                     "varde.topics.[reports.fast].concurrency=12",
                     "varde.topics.[reports.fast].batch-size=25",
                     "varde.topics.[reports.fast].ordering=SINGULAR",
+                    "varde.topics.[reports.fast].lane-blocking=ON_DEAD_LETTER_AND_SUSPENDED",
                     "varde.topics.[reports.fast].batch-deadline=5m",
                     "varde.topics.[reports.fast].listening-poll-interval=250ms",
                     "varde.topics.[reports.fast].retention.succeeded=14d",
@@ -235,6 +237,7 @@ class VardeProductionConfigAndObservabilityTest {
                     assertThat(opts.concurrency()).isEqualTo(12);
                     assertThat(opts.batchSize()).isEqualTo(25);
                     assertThat(opts.ordering()).isEqualTo(Ordering.SINGULAR);
+                    assertThat(opts.laneBlocking()).isEqualTo(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
                     assertThat(opts.batchDeadline()).isEqualTo(Duration.ofMinutes(5));
                     assertThat(opts.listeningPollInterval()).isEqualTo(Duration.ofMillis(250));
                     assertThat(opts.retention().succeeded()).isEqualTo(Duration.ofDays(14));

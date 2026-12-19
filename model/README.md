@@ -16,6 +16,8 @@ requeue of a crashed node's tasks, node crashes with late (fenced) commands, and
 | Property | Meaning |
 |---|---|
 | `Mutex` | At most one task per key is active or being activated |
+| `DeadLetterBlocks` | Under `LaneBlocking /= "none"`, no task for a key is active or being activated while a dead letter exists for that key |
+| `SuspendedBlocks` | Under `LaneBlocking = "dead_and_suspended"`, no task for a key is active or being activated while a suspended task exists for that key |
 | `ExecMutex`, `ExecHeld` | A live node's execution is the only one for its key, and nothing takes it from under the node |
 | `Order` | A claim never takes a task while a task the claim saw ahead of it is still ahead of it (the `Ordering.SINGULAR` contract, modulo the documented commit-order caveat) |
 | `NoLostTask` | Every task id is exactly one of queued, dead letter, settled, or an open insert |

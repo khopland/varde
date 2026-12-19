@@ -211,6 +211,11 @@ public final class TaskDraft<T> {
             return this;
         }
 
+        public Builder<T> supersede() {
+            this.insertion = Insertion.SUPERSEDE;
+            return this;
+        }
+
         public Builder<T> priority(int priority) {
             if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
                 throw new IllegalArgumentException("priority out of smallint range: " + priority);
@@ -291,9 +296,9 @@ public final class TaskDraft<T> {
          * Builds the draft.
          *
          * @throws IllegalArgumentException if the draft combines options that contradict each other:
-         *     {@code dedupKey} with {@code COALESCE} or {@code REPLACE} (each is its own answer to "what if such a
-         *     task is already waiting?"), or {@code suspended} with {@code COALESCE} (later pushes could not merge
-         *     into a suspended task)
+         *     {@code dedupKey} with {@code COALESCE}, {@code REPLACE}, or {@code SUPERSEDE} (each is its own
+         *     answer to "what if such a task is already waiting?"), or {@code suspended} with {@code COALESCE}
+         *     (later pushes could not merge into a suspended task)
          */
         public TaskDraft<T> build() {
             if (dedupKey != null && insertion != Insertion.APPEND) {

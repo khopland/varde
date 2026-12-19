@@ -44,9 +44,10 @@ it with `builder.producerTopic(OrdersTopic.class)`, which never overwrites the c
 ## Pushing
 
 ```java
-varde.push(OrdersHandler.class, "order-42", order);      // always a new task
-varde.coalesce(StatsHandler.class, "customer-7", stats); // merge into one that is waiting and never ran
-varde.replace(PricesHandler.class, "sku-1", price);      // cancel waiting ones, then add this
+varde.push(OrdersHandler.class, "order-42", order);       // always a new task
+varde.coalesce(StatsHandler.class, "customer-7", stats);  // merge into one that is waiting and never ran
+varde.supersede(PricesHandler.class, "sku-1", price);     // cancel ready/scheduled ones, then add this
+varde.replace(PricesHandler.class, "sku-1", price);       // cancel ready/scheduled/suspended and dead letters, then add this
 
 varde.topic(OrdersHandler.class).draft("order-42", order)
     .delay(Duration.ofMinutes(10))
@@ -55,10 +56,12 @@ varde.topic(OrdersHandler.class).draft("order-42", order)
     .push();
 ```
 
-`replace` needs the topic declared with `TopicOptions.builder().replaceable(true)` (or
-`varde.topics.<name>.replaceable=true`). That indexes the topic's waiting tasks by key, which costs each of its pushes
-an index entry, so topics that never replace don't pay for it. Changing the setting is a stored-settings change: bump
-`settingsVersion` with it.
+Both `replace` and `supersede` need the topic declared with `TopicOptions.builder().replaceable(true)` (or
+`varde.topics.<name>.replaceable=true`). That indexes the topic's waiting (`READY`, `SCHEDULED`, `SUSPENDED`) tasks by
+key, which costs each of its pushes an index entry, so topics that never replace don't pay for it. `replace` also clears
+any `dead_letter` rows for the key (recording them as `CANCELLED` with their `lastError` preserved), which pairs with
+`LaneBlocking` to unblock a key when fresh state arrives; `supersede` leaves `SUSPENDED` tasks and dead letters alone.
+Changing `replaceable` is a stored-settings change: bump `settingsVersion` with it.
 
 A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
 or running) and `suspended(reason)`. `pushAll` sends many in one transaction.
@@ -112,6 +115,7 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 | Option | Default | Meaning |
 |---|---|---|
 | `ordering` | `FIFO` | `SINGULAR` runs one task per identifier at a time, in order |
+| `laneBlocking` | `NONE` | For `SINGULAR` topics: `ON_DEAD_LETTER` or `ON_DEAD_LETTER_AND_SUSPENDED` holds later tasks for a key while an earlier one is dead-lettered (or suspended) |
 | `concurrency` | 4 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
@@ -127,13 +131,16 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 Tasks claimed together run in parallel, and a slow one does not hold back the others or the next claim. Topics with a
 [`BatchContext`](pipelines.md#batch-contexts) are the exception: there, the whole batch commits together.
 
-**Ordering details.** In a `SINGULAR` topic a task waiting to retry keeps its place in line, a dead letter leaves the
-line, and a delayed task that never ran does not block others. Push order is task id order: if two open transactions push
-for one key, the later push can commit and run first. The [`Ordering`](../varde-core/src/main/java/io/github/khopland/varde/Ordering.java)
-Javadoc has the full contract.
+**Ordering details.** In a `SINGULAR` topic a task waiting to retry keeps its place in line, and a delayed task that
+never ran does not block others. By default (`LaneBlocking.NONE`), a dead letter or suspended task leaves the line so
+later tasks for that key proceed. Set `laneBlocking(LaneBlocking.ON_DEAD_LETTER)` to hold later tasks for a key while it
+has a dead letter, or `LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED` to hold them on suspended tasks too; a blocked key
+resumes once its blocking tasks are revived, discarded, resumed, cancelled, or cleared by `replace`. Push order is task
+id order: if two open transactions push for one key, the later push can commit and run first. The
+[`Ordering`](../varde-core/src/main/java/io/github/khopland/varde/Ordering.java) Javadoc has the full contract.
 
-**Changing stored settings.** Ordering, retry policy, retention, `replaceable` and `deadLetterAutoRevive` are stored in
-`varde.topic`. Bump `settingsVersion`
+**Changing stored settings.** Ordering, `laneBlocking`, retry policy, retention, `replaceable` and `deadLetterAutoRevive`
+are stored in `varde.topic`. Bump `settingsVersion`
 when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
 and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup.
 

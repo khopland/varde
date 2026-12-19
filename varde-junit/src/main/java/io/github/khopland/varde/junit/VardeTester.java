@@ -207,10 +207,11 @@ public final class VardeTester {
             if (isPaused(admin, topicName)) {
                 return stats;
             }
-            if (stats.ready() == 0 && stats.active() == 0 && stats.scheduled() == 0) {
+            boolean hasClaimable = stats.ready() > 0 && primary.testHooks().hasClaimableReadyWork(topicName);
+            if (!hasClaimable && stats.active() == 0 && stats.scheduled() == 0) {
                 return stats;
             }
-            if (stats.ready() > 0 && stats.active() == 0) {
+            if (hasClaimable && stats.active() == 0) {
                 Optional<Duration> gateDefer = earliestGateDeferDelay(topicName);
                 if (gateDefer.isPresent()) {
                     if (System.nanoTime() > deadline) {
@@ -228,7 +229,7 @@ public final class VardeTester {
                     continue;
                 }
             }
-            if (stats.ready() > 0 || stats.active() > 0) {
+            if (hasClaimable || stats.active() > 0) {
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("Timed out draining " + topicName + ": " + stats);
                 }
@@ -1115,7 +1116,9 @@ public final class VardeTester {
             if (stats.active() > 0) {
                 return true;
             }
-            return stats.ready() > 0 && !isDeferredEverywhere(focusedTopic);
+            return stats.ready() > 0
+                && !isDeferredEverywhere(focusedTopic)
+                && engines.getFirst().testHooks().hasClaimableReadyWork(focusedTopic);
         }
         for (VardeAdmin.TopicInfo info : admin.topics()) {
             if (info.paused() || !hasUnheldWorker(info.name())) {
@@ -1125,7 +1128,9 @@ public final class VardeTester {
             if (stats.active() > 0) {
                 return true;
             }
-            if (stats.ready() > 0 && !isDeferredEverywhere(info.name())) {
+            if (stats.ready() > 0
+                && !isDeferredEverywhere(info.name())
+                && engines.getFirst().testHooks().hasClaimableReadyWork(info.name())) {
                 return true;
             }
         }

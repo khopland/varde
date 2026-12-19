@@ -20,6 +20,8 @@ import java.util.TreeMap;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
+import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
@@ -50,6 +52,8 @@ class SqlStateMachineRandomTest {
     private record TopicConf(
         String name,
         Ordering ordering,
+        LaneBlocking laneBlocking,
+        boolean replaceable,
         long initialMs,
         double multiplier,
         long maxMs,
@@ -67,29 +71,31 @@ class SqlStateMachineRandomTest {
             );
             return TopicOptions.builder()
                 .ordering(ordering)
+                .laneBlocking(laneBlocking)
                 .retryPolicy(rp)
                 .succeededRetentionDays(7)
-                // One FIFO and one SINGULAR topic index waiting tasks by key, so cancelPending runs both ways
-                .replaceable(name.equals("rnd-budget") || name.equals("rnd-sing-a"))
+                .replaceable(replaceable)
                 .settingsVersion(0)
                 .build();
         }
     }
 
     private static final List<TopicConf> TOPICS = List.of(
-        new TopicConf("rnd-fifo", Ordering.FIFO, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE),
-        new TopicConf("rnd-budget", Ordering.FIFO, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE),
-        new TopicConf("rnd-sing-a", Ordering.SINGULAR, MINUTE, 2.0, 4 * MINUTE, 3, null),
-        new TopicConf("rnd-sing", Ordering.SINGULAR, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null)
+        new TopicConf("rnd-fifo", Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE),
+        new TopicConf("rnd-budget", Ordering.FIFO, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE),
+        new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, null),
+        new TopicConf("rnd-sing-b", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED, true, MINUTE, 2.0, 4 * MINUTE, 2, null),
+        new TopicConf("rnd-sing", Ordering.SINGULAR, LaneBlocking.NONE, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null)
     );
 
     /** Paths every CI run must reach, so a change to the generator cannot quietly stop testing them. */
     private static final List<String> REQUIRED_COVERAGE = List.of(
         "push.append", "push.coalesce-merge", "push.dedup-hit", "push.delayed",
+        "push.replace", "push.replace-dead", "push.supersede",
         "claim.task", "claim.paused", "claim.dead-node",
-        "claim.singular-blocked",
+        "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
         "fence.refused", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
-        "later", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
+        "later", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
         "reschedule.scheduled", "reschedule.ready", "reprioritize", "reprioritize.singular-skipped",
         "bulk.cancel", "bulk.cancel-request", "bulk.run-now", "bulk.revive", "bulk.discard",
@@ -264,46 +270,48 @@ class SqlStateMachineRandomTest {
         }
 
         private void randomOperation() throws SQLException {
-            int roll = rnd.nextInt(110);
-            if (roll < 26) {
+            int roll = rnd.nextInt(116);
+            if (roll < 28) {
                 push();
-            } else if (roll < 44) {
+            } else if (roll < 46) {
                 claim();
-            } else if (roll < 50) {
+            } else if (roll < 52) {
                 complete();
-            } else if (roll < 58) {
+            } else if (roll < 60) {
                 failTask();
-            } else if (roll < 61) {
-                later();
             } else if (roll < 63) {
-                filterOrCancelActive();
+                later();
             } else if (roll < 66) {
+                suspendOrResume();
+            } else if (roll < 68) {
+                filterOrCancelActive();
+            } else if (roll < 71) {
                 if (rnd.nextInt(3) == 0) {
                     cancelPending();
                 } else {
                     adminCancel();
                 }
-            } else if (roll < 69) {
+            } else if (roll < 74) {
                 reviveOrDiscard();
-            } else if (roll < 71) {
+            } else if (roll < 76) {
                 runNow();
-            } else if (roll < 73) {
+            } else if (roll < 78) {
                 replay();
-            } else if (roll < 80) {
+            } else if (roll < 85) {
                 advanceClock();
-            } else if (roll < 88) {
+            } else if (roll < 93) {
                 housekeep();
-            } else if (roll < 92) {
+            } else if (roll < 97) {
                 loseNode();
-            } else if (roll < 94) {
+            } else if (roll < 99) {
                 pauseOrResume();
-            } else if (roll < 100) {
-                completeAndClaim();
-            } else if (roll < 103) {
-                reschedule();
             } else if (roll < 105) {
+                completeAndClaim();
+            } else if (roll < 108) {
+                reschedule();
+            } else if (roll < 110) {
                 reprioritize();
-            } else if (roll < 107) {
+            } else if (roll < 113) {
                 bulkQueue();
             } else {
                 bulkDead();
@@ -442,10 +450,26 @@ class SqlStateMachineRandomTest {
 
         private void push() throws SQLException {
             int t = rnd.nextInt(TOPICS.size());
+            TopicConf conf = TOPICS.get(t);
             String ident = pick(IDENTS);
-            int kind = rnd.nextInt(10);
-            boolean coalesce = kind >= 6 && kind <= 8;
-            String dedup = kind == 9 ? pick(DEDUPS) : null;
+            int kind = rnd.nextInt(12);
+            Insertion insertion;
+            String dedup = null;
+            if (kind == 9) {
+                insertion = Insertion.APPEND;
+                dedup = pick(DEDUPS);
+            } else if (kind >= 6 && kind <= 8) {
+                insertion = Insertion.COALESCE;
+            } else if (kind == 10 && conf.replaceable()) {
+                insertion = Insertion.REPLACE;
+            } else if (kind == 11 && conf.replaceable()) {
+                insertion = Insertion.SUPERSEDE;
+            } else {
+                insertion = Insertion.APPEND;
+            }
+            Insertion pushInsertion = insertion;
+            String pushDedup = dedup;
+            boolean coalesce = pushInsertion == Insertion.COALESCE;
             int priority = rnd.nextInt(4) == 0 ? 1 : 0;
             long delay = switch (rnd.nextInt(5)) {
                 case 3 -> MINUTE;
@@ -457,24 +481,24 @@ class SqlStateMachineRandomTest {
                 case 1 -> 10 * MINUTE;
                 default -> null;
             };
-            String mode = coalesce ? "coalesce" : (dedup != null ? "dedup:" + dedup : "append");
+            String mode = pushDedup != null ? "dedup:" + pushDedup : pushInsertion.name().toLowerCase(java.util.Locale.ROOT);
             note("push %s %s %s prio=%d delay=%d ttl=%s".formatted(
-                TOPICS.get(t).name(), ident, mode, priority, delay, ttl));
+                conf.name(), ident, mode, priority, delay, ttl));
 
             Instant virtualNow = baseInstant.plusMillis(now);
             Instant runAtInstant = delay > 0 ? virtualNow.plusMillis(delay) : null;
             Instant expiresAtInstant = ttl != null ? virtualNow.plusMillis(ttl) : null;
 
             long id = op(c -> protocol.pushBatch(c, topicIds[t], List.of(new PostgresProtocol.EncodedPush(
-                ident, "bin", new byte[] { 0 }, "{}", "{}", coalesce, (short) priority,
-                dedup, runAtInstant, expiresAtInstant, null, null
+                ident, "bin", new byte[] { 0 }, "{}", "{}", pushInsertion, (short) priority,
+                pushDedup, runAtInstant, expiresAtInstant, null, null, null, null, false, null
             ))).getFirst().taskId());
 
             long runAt = now + delay;
             Long expiresAt = ttl != null ? now + ttl : null;
-            if (dedup != null) {
+            if (pushDedup != null) {
                 Row existing = queue.values().stream()
-                    .filter(r -> r.topic == t && dedup.equals(r.dedup)).findFirst().orElse(null);
+                    .filter(r -> r.topic == t && pushDedup.equals(r.dedup)).findFirst().orElse(null);
                 if (existing != null) {
                     expect("dedup returns the queued task", existing.id, id);
                     hit("push.dedup-hit");
@@ -494,6 +518,30 @@ class SqlStateMachineRandomTest {
                     hit("push.coalesce-merge");
                     return;
                 }
+            } else if (insertion == Insertion.REPLACE) {
+                List<Row> cleared = queue.values().stream()
+                    .filter(r -> r.topic == t && r.ident.equals(ident) && (r.state == 0 || r.state == 2 || r.state == 3))
+                    .toList();
+                for (Row r : cleared) {
+                    finish(r, 2);
+                }
+                List<Dead> clearedDead = dead.values().stream()
+                    .filter(d -> d.topic() == t && d.ident().equals(ident))
+                    .toList();
+                for (Dead d : clearedDead) {
+                    dead.remove(d.id());
+                    outcomes.put(d.id(), new Outcome(2, d.topic(), d.ident()));
+                    hit("push.replace-dead");
+                }
+                hit("push.replace");
+            } else if (insertion == Insertion.SUPERSEDE) {
+                List<Row> cleared = queue.values().stream()
+                    .filter(r -> r.topic == t && r.ident.equals(ident) && (r.state == 0 || r.state == 2))
+                    .toList();
+                for (Row r : cleared) {
+                    finish(r, 2);
+                }
+                hit("push.supersede");
             }
             expectNewId(id);
             Row row = new Row(id, t, ident, coalesce, dedup);
@@ -629,6 +677,40 @@ class SqlStateMachineRandomTest {
             expect("later count", expected, got);
         }
 
+        private void suspendOrResume() throws SQLException {
+            List<Row> suspended = queue.values().stream().filter(r -> r.state == 3).toList();
+            if (!suspended.isEmpty() && rnd.nextBoolean()) {
+                Row target = suspended.get(rnd.nextInt(suspended.size()));
+                note("resumeSuspended #" + target.id);
+                int got = op(c -> protocol.resumeSuspended(c, AdminTarget.ids(target.id)).affected());
+                target.state = 0;
+                target.runAt = now;
+                expect("resumeSuspended count", 1, got);
+                hit("resume-suspended");
+                return;
+            }
+            Token tok = activeToken();
+            if (tok == null) {
+                return;
+            }
+            note("suspend " + tok);
+            int got = op(c -> protocol.suspendBatch(c, tok.node(), new long[] { tok.id() },
+                new int[] { tok.claims() }, new String[] { "hold" }));
+            Row row = matching(tok);
+            int expected = 0;
+            if (row != null) {
+                if (row.cancelRequested) {
+                    finish(row, 2);
+                } else {
+                    row.state = 3;
+                    row.node = null;
+                }
+                expected = 1;
+                hit("suspend");
+            }
+            expect("suspend count", expected, got);
+        }
+
         private void filterOrCancelActive() throws SQLException {
             Token tok = activeToken();
             if (tok == null) {
@@ -677,7 +759,7 @@ class SqlStateMachineRandomTest {
             note("cancelPending t" + t + " " + ident);
             int got = op(c -> protocol.cancelPending(c, topicIds[t], ident));
             List<Row> waiting = queue.values().stream()
-                .filter(r -> r.topic == t && r.ident.equals(ident) && r.claims == 0 && r.state != 1)
+                .filter(r -> r.topic == t && r.ident.equals(ident) && r.claims == 0 && (r.state == 0 || r.state == 2))
                 .toList();
             for (Row r : waiting) {
                 finish(r, 2);
@@ -1016,10 +1098,19 @@ class SqlStateMachineRandomTest {
         }
 
         private List<Row> singularCandidates(int t, int shard, int limit) {
+            LaneBlocking lb = TOPICS.get(t).laneBlocking();
             for (Row q : ready(t).filter(q -> shard(q.ident) == shard).toList()) {
                 if (queue.values().stream().anyMatch(o -> o.topic == t && o.ident.equals(q.ident)
                     && (o.state == 1 || (o.state == 2 && o.claims > 0 && CLAIM_ORDER.compare(o, q) < 0)))) {
                     hit("claim.singular-blocked");
+                }
+                if (lb != LaneBlocking.NONE
+                    && dead.values().stream().anyMatch(d -> d.topic() == t && d.ident().equals(q.ident))) {
+                    hit("claim.lane-blocked-dead");
+                }
+                if (lb == LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED
+                    && queue.values().stream().anyMatch(s -> s.topic == t && s.ident.equals(q.ident) && s.state == 3)) {
+                    hit("claim.lane-blocked-suspended");
                 }
             }
             return ready(t)
@@ -1027,6 +1118,10 @@ class SqlStateMachineRandomTest {
                 .filter(q -> queue.values().stream().noneMatch(a -> a.topic == t && a.ident.equals(q.ident) && a.state == 1))
                 .filter(q -> queue.values().stream().noneMatch(w -> w.topic == t && w.ident.equals(q.ident)
                     && w.state == 2 && w.claims > 0 && CLAIM_ORDER.compare(w, q) < 0))
+                .filter(q -> lb == LaneBlocking.NONE
+                    || dead.values().stream().noneMatch(d -> d.topic() == t && d.ident().equals(q.ident)))
+                .filter(q -> lb != LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED
+                    || queue.values().stream().noneMatch(s -> s.topic == t && s.ident.equals(q.ident) && s.state == 3))
                 .sorted(CLAIM_ORDER)
                 .limit(limit)
                 .toList();

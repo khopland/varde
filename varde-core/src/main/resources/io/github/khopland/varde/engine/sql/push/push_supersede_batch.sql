@@ -1,0 +1,110 @@
+WITH ctx AS (
+    -- No row when the topic is gone: the statement then changes nothing and the caller resolves the name again
+    SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
+           (t.ordering = 1) AS is_singular,
+           (t.cancelled_retention_days > 0) AS record_cancelled,
+           t.id AS topic_id,
+           t.replaceable
+    FROM varde.topic t
+    WHERE t.id = ?
+),
+items AS MATERIALIZED (
+    SELECT
+        u.ord::int                                                                          AS idx,
+        nextval('varde.task_id_seq')                                                        AS id,
+        ctx.ts_now                                                                          AS created_at,
+        u.ident                                                                             AS identifier,
+        CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
+        COALESCE(u.ctype, 'bin')                                                            AS content_type,
+        u.payload                                                                           AS payload,
+        u.hdrs                                                                              AS headers,
+        u.smeta                                                                             AS system_meta,
+        u.parent_id                                                                         AS parent_id,
+        u.root_id                                                                           AS root_id,
+        COALESCE(u.prio, 0::smallint)                                                       AS priority,
+        COALESCE(
+            LEAST(
+                u.rat,
+                CASE WHEN u.delay_us IS NOT NULL
+                     THEN ctx.ts_now + (u.delay_us * interval '1 microsecond')
+                     ELSE NULL::timestamptz END
+            ),
+            ctx.ts_now
+        )                                                                                   AS run_at,
+        COALESCE(
+            u.eat,
+            CASE WHEN u.ttl_us IS NOT NULL
+                 THEN ctx.ts_now + (u.ttl_us * interval '1 microsecond')
+                 ELSE NULL::timestamptz END
+        )                                                                                   AS expires_at,
+        COALESCE(u.suspended, false)                                                        AS suspended,
+        u.suspend_reason                                                                    AS suspend_reason
+    FROM ctx,
+         unnest(?::text[], ?::text[], ?::bytea[], ?::jsonb[], ?::jsonb[], ?::int2[], ?::timestamptz[], ?::bigint[],
+                ?::timestamptz[], ?::bigint[], ?::bigint[], ?::bigint[], ?::boolean[], ?::text[])
+         WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, suspended, suspend_reason, ord)
+),
+-- A replaceable topic's tasks are in run_queue_waiting_ident_idx; on any other topic only one branch runs, and
+-- it scans the topic's waiting tasks. SUPERSEDE clears only READY (0) and SCHEDULED (2) rows, leaving
+-- SUSPENDED (3) tasks and dead letters untouched.
+waiting AS MATERIALIZED (
+    SELECT q.task_id
+    FROM varde.run_queue q
+    WHERE q.topic_id = ?
+      AND q.identifier = ANY (SELECT i.identifier FROM items i)
+      AND q.replaceable
+      AND q.state IN (0, 2)
+      AND (SELECT replaceable FROM ctx)
+    UNION ALL
+    SELECT q.task_id
+    FROM varde.run_queue q
+    WHERE q.topic_id = (SELECT topic_id FROM ctx)
+      AND q.identifier = ANY (SELECT i.identifier FROM items i)
+      AND q.state IN (0, 2)
+      AND NOT (SELECT replaceable FROM ctx)
+),
+superseded_lock AS MATERIALIZED (
+    SELECT q.task_id
+    FROM varde.run_queue q
+    WHERE q.task_id = ANY (ARRAY(SELECT w.task_id FROM waiting w))
+      AND q.state IN (0, 2)
+    ORDER BY q.task_id ASC
+    FOR UPDATE OF q
+),
+superseded AS (
+    DELETE FROM varde.run_queue q
+    WHERE q.task_id = ANY (ARRAY(SELECT sl.task_id FROM superseded_lock sl))
+      AND q.state IN (0, 2)
+    RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+),
+ins_superseded AS (
+    INSERT INTO varde.task_outcome (
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        content_type, payload, headers, system_meta, parent_id, root_id
+    )
+    SELECT s.task_id, s.created_at, (SELECT ts_now FROM ctx), s.topic_id, s.identifier, 2, s.claims, s.failures,
+           s.content_type, s.payload, s.headers, s.system_meta, s.parent_id, s.root_id
+    FROM superseded s
+    WHERE (SELECT record_cancelled FROM ctx)
+),
+ins_queue AS (
+    INSERT INTO varde.run_queue (
+        task_id, created_at, topic_id, lane_shard, identifier,
+        dedup_key, coalescable, replaceable, state, priority, run_at, expires_at,
+        content_type, payload, headers, system_meta, parent_id, root_id, suspend_reason
+    )
+    SELECT
+        i.id, i.created_at, ?, i.lane_shard, i.identifier,
+        NULL, false, (SELECT replaceable FROM ctx),
+        CASE WHEN i.suspended THEN 3::smallint WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
+        i.priority, i.run_at, i.expires_at,
+        i.content_type, i.payload, i.headers, i.system_meta, i.parent_id, i.root_id,
+        CASE WHEN i.suspended THEN i.suspend_reason ELSE NULL END
+    FROM items i
+    RETURNING task_id
+)
+SELECT i.idx, i.id
+FROM items i
+JOIN ins_queue q ON q.task_id = i.id
+ORDER BY i.idx

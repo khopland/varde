@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.varde.DeadLetterAutoRevive;
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
@@ -473,6 +474,7 @@ public class VardeProperties {
         private @Nullable Integer settingsVersion;
         private @Nullable Boolean startPaused;
         private @Nullable Boolean replaceable;
+        private @Nullable LaneBlocking laneBlocking;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
         private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
@@ -558,6 +560,14 @@ public class VardeProperties {
             this.replaceable = replaceable;
         }
 
+        public @Nullable LaneBlocking getLaneBlocking() {
+            return laneBlocking;
+        }
+
+        public void setLaneBlocking(@Nullable LaneBlocking laneBlocking) {
+            this.laneBlocking = laneBlocking;
+        }
+
         public RetryOverride getRetry() {
             return retry;
         }
@@ -630,6 +640,9 @@ public class VardeProperties {
             }
             if (replaceable != null) {
                 b.replaceable(replaceable);
+            }
+            if (laneBlocking != null) {
+                b.laneBlocking(laneBlocking);
             }
         }
     }

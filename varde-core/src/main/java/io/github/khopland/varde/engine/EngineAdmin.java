@@ -449,6 +449,8 @@ final class EngineAdmin implements VardeAdmin {
         }
         PostgresProtocol.TopicEffect discarded = engine.tx.inTransaction(dataSource,
             conn -> engine.protocol.discardDeadLetters(conn, AdminTarget.ids(taskIds), reason, discardedBy));
+        // A discarded dead letter can unblock queued SINGULAR tasks under LaneBlocking
+        engine.announceTopics(discarded.topicIds());
         return discarded.affected();
     }
 

@@ -16,7 +16,11 @@ public enum Ordering {
      *       {@link Decision#later}), tasks behind it in {@code (priority, task_id)} order for its
      *       identifier wait too; higher-priority tasks (or earlier tasks of the same priority) are
      *       not held back.</li>
-     *   <li><b>Dead letters</b> leave the line so subsequent tasks for the same identifier can run.</li>
+     *   <li><b>Dead letters and suspended tasks</b> leave the line by default ({@link LaneBlocking#NONE})
+     *       so subsequent tasks for the same identifier can run. Configure
+     *       {@link TopicOptions.Builder#laneBlocking(LaneBlocking)} to hold the identifier's lane on
+     *       dead letters (and optionally suspended tasks) until resolved or cleared by
+     *       {@link Insertion#REPLACE}.</li>
      *   <li><b>Delayed tasks</b> that have never run do not block: a task pushed with a delay waits for
      *       its {@code runAt}, and other tasks for its identifier may run before it.</li>
      *   <li><b>Concurrent pushes.</b> Push takes no locks, so push order is {@code task_id} order, which

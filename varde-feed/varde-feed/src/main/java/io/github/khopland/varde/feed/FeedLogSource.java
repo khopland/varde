@@ -82,23 +82,34 @@ final class FeedLogSource<E> implements ReverseCursorSource<FeedEvent<E>, Long>,
 
     @Override
     public Page<FeedEvent<E>, Long> readBackward(String partition, Long cursor, int max) {
+        return readBackward(partition, cursor, null, max);
+    }
+
+    @Override
+    public Page<FeedEvent<E>, Long> readBackward(String partition, Long cursor, @org.jspecify.annotations.Nullable Long stopAfter, int max) {
         if (max < 1) {
             throw new IllegalArgumentException("max must be >= 1, not " + max);
         }
+        if (stopAfter != null && cursor <= stopAfter) {
+            return Page.empty(stopAfter);
+        }
         logs.number(publication.name(), 0);
-        FeedLogStore.Window window = logs.store().beforeOrEqual(publication.name(), cursor, max + 1);
-        if (cursor <= window.trimmed()) {
-            return Page.empty(window.trimmed());
+        FeedLogStore.Window window = stopAfter == null
+            ? logs.store().beforeOrEqual(publication.name(), cursor, max + 1)
+            : logs.store().beforeOrEqualAfter(publication.name(), cursor, stopAfter, max + 1);
+        long floor = stopAfter == null ? window.trimmed() : Math.max(window.trimmed(), stopAfter);
+        if (cursor <= floor) {
+            return Page.empty(floor);
         }
         List<FeedLogStore.Row> rows = window.rows();
         if (rows.isEmpty()) {
-            return Page.empty(cursor);
+            return Page.empty(stopAfter != null ? floor : cursor);
         }
         boolean more = rows.size() > max;
         List<FeedEvent<E>> events = logs.decode(publication, more ? rows.subList(0, max) : rows);
         long oldest = events.getLast().position();
-        long next = Math.max(window.trimmed(), oldest - 1);
-        return Page.of(events, next, more && next > window.trimmed());
+        long next = Math.max(floor, oldest - 1);
+        return Page.of(events, next, more && next > floor);
     }
 
     @Override

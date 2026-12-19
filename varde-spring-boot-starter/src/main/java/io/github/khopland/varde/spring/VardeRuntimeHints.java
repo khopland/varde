@@ -5,6 +5,7 @@ import java.sql.Statement;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TopicHealthPolicy;
@@ -74,6 +75,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             TopicHealthPolicy.class,
             Retention.class,
             Ordering.class,
+            LaneBlocking.class,
             Insertion.class,
             VardeAdmin.TopicInfo.class,
             VardeAdmin.TopicStats.class,

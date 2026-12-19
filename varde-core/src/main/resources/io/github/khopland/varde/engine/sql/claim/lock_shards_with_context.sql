@@ -5,6 +5,7 @@ WITH ts AS (
 ctx AS (
     SELECT
         t.ordering,
+        t.lane_blocking,
         (t.paused_at IS NULL AND EXISTS (
             SELECT 1 FROM varde.node n
             WHERE n.id = ?
@@ -58,5 +59,6 @@ SELECT
     c.can_claim,
     ts.tx_now,
     COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,
-    COALESCE((SELECT max(us.off) FROM upd_shards us), -1) AS last_off
+    COALESCE((SELECT max(us.off) FROM upd_shards us), -1) AS last_off,
+    c.lane_blocking
 FROM ctx c, ts

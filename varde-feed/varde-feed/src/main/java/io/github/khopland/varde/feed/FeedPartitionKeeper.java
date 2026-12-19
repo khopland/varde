@@ -178,7 +178,8 @@ final class FeedPartitionKeeper {
             if (existing.isEmpty()) {
                 String initial = FeedCursors.encodeInitial(feed, partition);
                 String forward = feed.direction() == FeedDirection.BACKWARD_THEN_FORWARD ? initial : null;
-                store.ensurePartition(feed.name(), partition, initial, forward, now);
+                String upper = feed.direction() == FeedDirection.BACKWARD ? initial : null;
+                store.ensurePartition(feed.name(), partition, initial, forward, null, upper, now);
             }
         }
         FeedStore.PartitionRow row = store.findPartition(feed.name(), partition).orElse(null);

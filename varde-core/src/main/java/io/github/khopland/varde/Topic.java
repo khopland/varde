@@ -88,7 +88,8 @@ public final class Topic<T> {
     }
 
     /**
-     * Enqueues a task with {@link Insertion#REPLACE}, superseding any waiting tasks for the same
+     * Enqueues a task with {@link Insertion#REPLACE}, cancelling any existing non-active tasks
+     * ({@code READY}, {@code SCHEDULED}, {@code SUSPENDED}, and {@code dead_letter}) for the same
      * identifier.
      *
      * @return the {@link PushResult} for a direct push, or {@code null} when staged onto the active
@@ -96,6 +97,23 @@ public final class Topic<T> {
      */
     public @Nullable PushResult replace(String identifier, @Nullable T payload) {
         return dispatch(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).replace().build());
+    }
+
+    /** Enqueues a payload-less task with {@link Insertion#SUPERSEDE}. */
+    public @Nullable PushResult supersede(String identifier) {
+        return supersede(identifier, null);
+    }
+
+    /**
+     * Enqueues a task with {@link Insertion#SUPERSEDE}, cancelling any waiting ({@code READY} or
+     * {@code SCHEDULED}) tasks for the same identifier while leaving {@code SUSPENDED} and
+     * {@code dead_letter} tasks untouched.
+     *
+     * @return the {@link PushResult} for a direct push, or {@code null} when staged onto the active
+     *         {@link TopicScope} task
+     */
+    public @Nullable PushResult supersede(String identifier, @Nullable T payload) {
+        return dispatch(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).supersede().build());
     }
 
     /** Enqueues a payload-less task with {@link Insertion#COALESCE}. */
@@ -122,6 +140,11 @@ public final class Topic<T> {
     /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#REPLACE}. */
     public @Nullable List<PushResult> replaceKeys(Collection<String> identifiers) {
         return dispatchAll(toKeyDrafts(name, payloadType, identifiers, Insertion.REPLACE));
+    }
+
+    /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#SUPERSEDE}. */
+    public @Nullable List<PushResult> supersedeKeys(Collection<String> identifiers) {
+        return dispatchAll(toKeyDrafts(name, payloadType, identifiers, Insertion.SUPERSEDE));
     }
 
     /**
@@ -162,6 +185,26 @@ public final class Topic<T> {
     /** Enqueues a collection of payloads using {@code identifierExtractor} with {@link Insertion#REPLACE}. */
     public @Nullable List<PushResult> replaceAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
         return dispatchAll(toDrafts(items, identifierExtractor, Insertion.REPLACE));
+    }
+
+    /**
+     * Enqueues a batch of tasks with {@link Insertion#SUPERSEDE}.
+     *
+     * @return results in input order for a direct push, or {@code null} when staged onto the active
+     *         {@link TopicScope} task
+     */
+    public @Nullable List<PushResult> supersedeAll(Collection<Entry<T>> entries) {
+        return dispatchAll(toDrafts(entries, Insertion.SUPERSEDE));
+    }
+
+    /** Enqueues a map of {@code identifier -> payload} entries with {@link Insertion#SUPERSEDE}. */
+    public @Nullable List<PushResult> supersedeAll(Map<String, T> payloadsByIdentifier) {
+        return dispatchAll(toDrafts(payloadsByIdentifier, Insertion.SUPERSEDE));
+    }
+
+    /** Enqueues a collection of payloads using {@code identifierExtractor} with {@link Insertion#SUPERSEDE}. */
+    public @Nullable List<PushResult> supersedeAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
+        return dispatchAll(toDrafts(items, identifierExtractor, Insertion.SUPERSEDE));
     }
 
     /** Starts a fluent draft builder for a payload-less task on this topic. */
@@ -417,6 +460,10 @@ public final class Topic<T> {
             return topic.dispatch(delegate.replace().build());
         }
 
+        public @Nullable PushResult supersede() {
+            return topic.dispatch(delegate.supersede().build());
+        }
+
         public @Nullable PushResult coalesce() {
             return topic.dispatch(delegate.coalesce().build());
         }
@@ -454,6 +501,14 @@ public final class Topic<T> {
             return pusher.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).replace().build());
         }
 
+        public PushResult supersede(String identifier) {
+            return supersede(identifier, null);
+        }
+
+        public PushResult supersede(String identifier, @Nullable T payload) {
+            return pusher.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).supersede().build());
+        }
+
         public PushResult coalesce(String identifier) {
             return coalesce(identifier, null);
         }
@@ -468,6 +523,10 @@ public final class Topic<T> {
 
         public List<PushResult> replaceKeys(Collection<String> identifiers) {
             return pusher.pushAll(toKeyDrafts(name, payloadType, identifiers, Insertion.REPLACE));
+        }
+
+        public List<PushResult> supersedeKeys(Collection<String> identifiers) {
+            return pusher.pushAll(toKeyDrafts(name, payloadType, identifiers, Insertion.SUPERSEDE));
         }
 
         public List<PushResult> pushAll(Collection<Entry<T>> entries) {
@@ -492,6 +551,18 @@ public final class Topic<T> {
 
         public List<PushResult> replaceAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
             return pusher.pushAll(toDrafts(name, payloadType, items, identifierExtractor, Insertion.REPLACE));
+        }
+
+        public List<PushResult> supersedeAll(Collection<Entry<T>> entries) {
+            return pusher.pushAll(toDrafts(name, payloadType, entries, Insertion.SUPERSEDE));
+        }
+
+        public List<PushResult> supersedeAll(Map<String, T> payloadsByIdentifier) {
+            return pusher.pushAll(toDrafts(name, payloadType, payloadsByIdentifier, Insertion.SUPERSEDE));
+        }
+
+        public List<PushResult> supersedeAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
+            return pusher.pushAll(toDrafts(name, payloadType, items, identifierExtractor, Insertion.SUPERSEDE));
         }
 
         public ConnectionDraftBuilder<T> draft(String identifier) {
@@ -584,6 +655,10 @@ public final class Topic<T> {
             return pusher.push(delegate.replace().build());
         }
 
+        public PushResult supersede() {
+            return pusher.push(delegate.supersede().build());
+        }
+
         public PushResult coalesce() {
             return pusher.push(delegate.coalesce().build());
         }
@@ -621,6 +696,14 @@ public final class Topic<T> {
             task.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).replace().build());
         }
 
+        public void supersede(String identifier) {
+            supersede(identifier, null);
+        }
+
+        public void supersede(String identifier, @Nullable T payload) {
+            task.push(TaskDraft.builderInternal(name, payloadType, identifier).payload(payload).supersede().build());
+        }
+
         public void coalesce(String identifier) {
             coalesce(identifier, null);
         }
@@ -638,6 +721,13 @@ public final class Topic<T> {
 
         public void replaceKeys(Collection<String> identifiers) {
             List<TaskDraft<T>> drafts = toKeyDrafts(name, payloadType, identifiers, Insertion.REPLACE);
+            if (!drafts.isEmpty()) {
+                task.pushAll(drafts);
+            }
+        }
+
+        public void supersedeKeys(Collection<String> identifiers) {
+            List<TaskDraft<T>> drafts = toKeyDrafts(name, payloadType, identifiers, Insertion.SUPERSEDE);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
@@ -680,6 +770,27 @@ public final class Topic<T> {
 
         public void replaceAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
             List<TaskDraft<T>> drafts = toDrafts(name, payloadType, items, identifierExtractor, Insertion.REPLACE);
+            if (!drafts.isEmpty()) {
+                task.pushAll(drafts);
+            }
+        }
+
+        public void supersedeAll(Collection<Entry<T>> entries) {
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, entries, Insertion.SUPERSEDE);
+            if (!drafts.isEmpty()) {
+                task.pushAll(drafts);
+            }
+        }
+
+        public void supersedeAll(Map<String, T> payloadsByIdentifier) {
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, payloadsByIdentifier, Insertion.SUPERSEDE);
+            if (!drafts.isEmpty()) {
+                task.pushAll(drafts);
+            }
+        }
+
+        public void supersedeAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
+            List<TaskDraft<T>> drafts = toDrafts(name, payloadType, items, identifierExtractor, Insertion.SUPERSEDE);
             if (!drafts.isEmpty()) {
                 task.pushAll(drafts);
             }
@@ -774,6 +885,10 @@ public final class Topic<T> {
 
         public void replace() {
             task.push(delegate.replace().build());
+        }
+
+        public void supersede() {
+            task.push(delegate.supersede().build());
         }
 
         public void coalesce() {

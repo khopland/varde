@@ -198,6 +198,20 @@ final class FeedLogStore {
         return window(log, position, limit, "<=", "DESC");
     }
 
+    /** Up to {@code limit} events in {@code (afterExclusive, atOrBeforeInclusive]}, newest first. */
+    Window beforeOrEqualAfter(String log, long atOrBeforeInclusive, long afterExclusive, int limit) {
+        String sql = "SELECT l.trimmed_position, l.last_position, l.created_at, e.* FROM varde.feed_log l LEFT JOIN LATERAL ("
+            + "SELECT " + EVENT_COLUMNS + " FROM varde.feed_log_event WHERE log_name = l.log_name"
+            + " AND log_position <= ? AND log_position > ? ORDER BY log_position DESC LIMIT ?) e ON true WHERE l.log_name = ?"
+            + " ORDER BY e.log_position DESC";
+        return query("read published feed " + log, sql, ps -> {
+            ps.setLong(1, atOrBeforeInclusive);
+            ps.setLong(2, afterExclusive);
+            ps.setInt(3, limit);
+            ps.setString(4, log);
+        }, rs -> readWindow(log, rs));
+    }
+
     private Window window(String log, long position, int limit, String comparison, String order) {
         // One statement, so a concurrent delete can't fall between reading the events and the log.
         String sql = "SELECT l.trimmed_position, l.last_position, l.created_at, e.* FROM varde.feed_log l LEFT JOIN LATERAL ("
@@ -208,27 +222,29 @@ final class FeedLogStore {
             ps.setLong(1, position);
             ps.setInt(2, limit);
             ps.setString(3, log);
-        }, rs -> {
-            long trimmed = 0;
-            long last = 0;
-            @Nullable Instant created = null;
-            List<Row> rows = new ArrayList<>();
-            while (rs.next()) {
-                trimmed = rs.getLong("trimmed_position");
-                last = rs.getLong("last_position");
-                created = rs.getTimestamp("created_at").toInstant();
-                long at = rs.getLong("log_position");
-                if (!rs.wasNull()) {
-                    rows.add(new Row(at, rs.getObject("event_id", UUID.class), rs.getString("event_key"),
-                        rs.getString("content_type"), rs.getBytes("payload"),
-                        rs.getTimestamp("appended_at").toInstant(), rs.getTimestamp("published_at").toInstant()));
-                }
+        }, rs -> readWindow(log, rs));
+    }
+
+    private static Window readWindow(String log, ResultSet rs) throws SQLException {
+        long trimmed = 0;
+        long last = 0;
+        @Nullable Instant created = null;
+        List<Row> rows = new ArrayList<>();
+        while (rs.next()) {
+            trimmed = rs.getLong("trimmed_position");
+            last = rs.getLong("last_position");
+            created = rs.getTimestamp("created_at").toInstant();
+            long at = rs.getLong("log_position");
+            if (!rs.wasNull()) {
+                rows.add(new Row(at, rs.getObject("event_id", UUID.class), rs.getString("event_key"),
+                    rs.getString("content_type"), rs.getBytes("payload"),
+                    rs.getTimestamp("appended_at").toInstant(), rs.getTimestamp("published_at").toInstant()));
             }
-            if (created == null) {
-                throw new VardeException("Published feed " + log + " has no row in feed_log");
-            }
-            return new Window(trimmed, last, created, rows);
-        });
+        }
+        if (created == null) {
+            throw new VardeException("Published feed " + log + " has no row in feed_log");
+        }
+        return new Window(trimmed, last, created, rows);
     }
 
     Bounds bounds(String log) {

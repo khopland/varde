@@ -27,13 +27,16 @@ import org.jspecify.annotations.Nullable;
  *       notify, so topics fed that way should set {@code listeningPollInterval} to their {@code pollInterval}.</li>
  *   <li>{@code retention}: how long finished tasks (outcome and payload, for replay) are kept, per outcome,
  *       and optionally how long dead letters are kept. See {@link Retention}.</li>
- *   <li>{@code replaceable}: whether pushes use {@link Insertion#REPLACE} or the topic's waiting tasks are cancelled
- *       by key ({@link Varde#cancelPending(String, String)}). A replaceable topic indexes its waiting tasks by key, which costs
- *       each push an index entry; on any other topic those two operations scan the topic's waiting tasks.
- *       Stored in {@code varde.topic}.</li>
+ *   <li>{@code replaceable}: whether pushes use {@link Insertion#REPLACE} or {@link Insertion#SUPERSEDE} or the
+ *       topic's waiting tasks are cancelled by key ({@link Varde#cancelPending(String, String)}). A replaceable topic
+ *       indexes its non-active tasks by key, which costs each push an index entry; on any other topic those operations
+ *       scan the topic's tasks. Stored in {@code varde.topic}.</li>
+ *   <li>{@code laneBlocking}: head-of-line blocking policy for {@link Ordering#SINGULAR} topics when a task for an
+ *       identifier is dead-lettered (and optionally suspended). Must be {@link LaneBlocking#NONE} for
+ *       {@link Ordering#FIFO} topics. Stored in {@code varde.topic}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
- *       Bump this whenever changing persisted settings (ordering, replaceable, retry policy, retention, or
- *       dead-letter auto-revive) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
+ *       Bump this whenever changing persisted settings (ordering, laneBlocking, replaceable, retry policy, retention,
+ *       or dead-letter auto-revive) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
  *   <li>{@code deadLetterAutoRevive}: optional policy for automatically reviving dead-lettered tasks after a delay,
  *       with an optional maximum number of automatic revivals. {@code null} disables automatic revival. Stored in
  *       {@code varde.topic}.</li>
@@ -58,8 +61,30 @@ public record TopicOptions(
     @Nullable Boolean startPaused,
     boolean replaceable,
     @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
-    @Nullable TopicHealthPolicy healthPolicy
+    @Nullable TopicHealthPolicy healthPolicy,
+    LaneBlocking laneBlocking
 ) {
+
+    public TopicOptions(
+        Ordering ordering,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval,
+        @Nullable Boolean synchronousCommit,
+        @Nullable Boolean startPaused,
+        boolean replaceable,
+        @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
+        @Nullable TopicHealthPolicy healthPolicy
+    ) {
+        this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused,
+            replaceable, deadLetterAutoRevive, healthPolicy, LaneBlocking.NONE);
+    }
 
     public TopicOptions(
         Ordering ordering,
@@ -78,7 +103,7 @@ public record TopicOptions(
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
             settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused,
-            replaceable, deadLetterAutoRevive, null);
+            replaceable, deadLetterAutoRevive, null, LaneBlocking.NONE);
     }
 
     public TopicOptions(
@@ -96,7 +121,8 @@ public record TopicOptions(
         boolean replaceable
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, null, null);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused,
+            replaceable, null, null, LaneBlocking.NONE);
     }
 
     public TopicOptions(
@@ -113,7 +139,8 @@ public record TopicOptions(
         @Nullable Boolean startPaused
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused, false, null, null);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, startPaused,
+            false, null, null, LaneBlocking.NONE);
     }
 
     public TopicOptions(
@@ -129,7 +156,8 @@ public record TopicOptions(
         @Nullable Boolean synchronousCommit
     ) {
         this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention,
-            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null, false, null, null);
+            settingsVersion, batchDeadline, listeningPollInterval, synchronousCommit, null,
+            false, null, null, LaneBlocking.NONE);
     }
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -142,6 +170,11 @@ public record TopicOptions(
         Objects.requireNonNull(retention, "retention");
         Objects.requireNonNull(batchDeadline, "batchDeadline");
         Objects.requireNonNull(listeningPollInterval, "listeningPollInterval");
+        Objects.requireNonNull(laneBlocking, "laneBlocking");
+        if (laneBlocking != LaneBlocking.NONE && ordering != Ordering.SINGULAR) {
+            throw new IllegalArgumentException(
+                "laneBlocking=" + laneBlocking + " requires Ordering.SINGULAR (got " + ordering + ")");
+        }
         if (concurrency < 1) {
             throw new IllegalArgumentException("concurrency must be >= 1");
         }
@@ -191,7 +224,8 @@ public record TopicOptions(
             .startPaused(startPaused)
             .replaceable(replaceable)
             .deadLetterAutoRevive(deadLetterAutoRevive)
-            .healthPolicy(healthPolicy);
+            .healthPolicy(healthPolicy)
+            .laneBlocking(laneBlocking);
     }
 
     public static final class Builder {
@@ -209,6 +243,7 @@ public record TopicOptions(
         private boolean replaceable;
         private @Nullable DeadLetterAutoRevive deadLetterAutoRevive;
         private @Nullable TopicHealthPolicy healthPolicy;
+        private LaneBlocking laneBlocking = LaneBlocking.NONE;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -288,12 +323,23 @@ public record TopicOptions(
         }
 
         /**
-         * Declares that this topic uses {@link Insertion#REPLACE} or {@link Varde#cancelPending(String, String)} (default
-         * {@code false}). Its waiting tasks are then indexed by key, so both find them without scanning, at the cost
-         * of an index entry per push. A stored setting: bump {@link #settingsVersion} when changing it.
+         * Declares that this topic uses {@link Insertion#REPLACE}, {@link Insertion#SUPERSEDE}, or
+         * {@link Varde#cancelPending(String, String)} (default {@code false}). Its non-active tasks are then
+         * indexed by key, so those operations find them without scanning, at the cost of an index entry per push.
+         * A stored setting: bump {@link #settingsVersion} when changing it.
          */
         public Builder replaceable(boolean replaceable) {
             this.replaceable = replaceable;
+            return this;
+        }
+
+        /**
+         * Configures head-of-line blocking for {@link Ordering#SINGULAR} topics (default
+         * {@link LaneBlocking#NONE}). Must remain {@link LaneBlocking#NONE} when ordering is
+         * {@link Ordering#FIFO}. A stored setting: bump {@link #settingsVersion} when changing it.
+         */
+        public Builder laneBlocking(LaneBlocking laneBlocking) {
+            this.laneBlocking = Objects.requireNonNull(laneBlocking, "laneBlocking");
             return this;
         }
 
@@ -330,7 +376,8 @@ public record TopicOptions(
                 startPaused,
                 replaceable,
                 deadLetterAutoRevive,
-                healthPolicy
+                healthPolicy,
+                laneBlocking
             );
         }
     }

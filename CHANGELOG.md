@@ -18,11 +18,18 @@ schema; the release's section says what changed and what to do about it.
   lastDuration * backoffFactor)`, plus exponential backoff on errors up to `maxRefreshInterval`) instead of querying
   Postgres synchronously on the Micrometer scrape thread. Implementers using it without Spring should close it on
   shutdown (`AutoCloseable`).
-- **Breaking:** `REPLACE` pushes need the topic declared with `TopicOptions.builder().replaceable(true)` (Spring:
-  `varde.topics.<name>.replaceable=true`). On a topic this node owns without it, a `REPLACE` push fails with
-  `IllegalArgumentException`. A replaceable topic indexes its waiting tasks by key; other topics skip that index, so
-  plain pushes write one index entry and about 80 bytes of WAL less per task. `cancelPending` works on every topic and
-  scans the topic's waiting tasks on one that isn't replaceable.
+- **Breaking:** `REPLACE` pushes (`Insertion.REPLACE` / `varde.replace(...)`) now clear `READY`, `SCHEDULED`,
+  `SUSPENDED`, and `dead_letter` tasks for the same identifier (recording cleared dead letters as `CANCELLED` with
+  `last_error` preserved), and need the topic declared with `TopicOptions.builder().replaceable(true)` (Spring:
+  `varde.topics.<name>.replaceable=true`). Use `Insertion.SUPERSEDE` (`varde.supersede(...)`) when only `READY` and
+  `SCHEDULED` tasks should be cleared. On a topic this node owns without `replaceable(true)`, `REPLACE` and `SUPERSEDE`
+  pushes fail with `IllegalArgumentException`. A replaceable topic indexes its waiting (`READY`, `SCHEDULED`,
+  `SUSPENDED`) tasks by key; other topics skip that index, so plain pushes write one index entry and about 80 bytes of
+  WAL less per task. `cancelPending` works on every topic and scans the topic's waiting tasks on one that isn't
+  replaceable.
+- **Breaking:** `varde-feed`: `FeedDirection.BACKWARD` now reads continuously, scanning newest-to-oldest from the new
+  feed head down to the previous high-water mark on every poll (using a 3-point cursor `lower`/`current`/`upper`). Use
+  `FeedDirection.BACKWARD_ONCE` for a single backward pass that marks the partition complete.
 - **Breaking:** topics and feeds are now defined by handler classes instead of `*Ref` constants. Implement
   `TopicHandler<T>`, `KeyTopicHandler`, `BatchTopicHandler<T>`, `PipelineHandler<T>` or `FeedHandler<E>` and pass the
   class wherever a ref went: `varde.push(OrdersHandler.class, id, payload)`, `feeds.of(ReleasesFeed.class)`. Payload
@@ -104,7 +111,13 @@ schema; the release's section says what changed and what to do about it.
     same-origin redirect rule for rotating tokens.
   - Composable source transforms (`CursorSource.map(...)` and `AckSource.map(...)`, preserving source capabilities) and
     batch-aware `FeedHandler.filterPage(List<E>)`.
-  - In-memory run-scoped deduplication (`DedupScope.RUN`), cleared when a pass finishes without touching Postgres.
+  - Crash-safe run-scoped deduplication (`DedupScope.RUN`), persisted per backward pass in `varde.feed_run_dedup` inside
+    each page commit transaction and cleared when the pass completes or resets, so restarts mid-scan do not re-emit
+    older entries for keys already processed in that pass.
+  - Continuous backward feed reading (`FeedDirection.BACKWARD`) and one-shot backward reading
+    (`FeedDirection.BACKWARD_ONCE`), backed by a 3-point reverse cursor (`lower`/`current`/`upper`) and
+    `ReverseCursorSource.fetchBackwardBetween(upper, lower, limit)` so each poll scans newest-to-oldest down to the
+    previous high-water mark.
   - Per-entry savepoint poison handling on `CursorSource` feeds (`PoisonPolicy.DEAD_LETTER`, `skipFailing`, and
     `FeedHandler.onDeadLetter`).
   - Per-feed health and stop policies (`FeedHealthOnError.DOWN` / `DEGRADED` / `IGNORE`, `healthGracePeriod`,
@@ -116,6 +129,12 @@ schema; the release's section says what changed and what to do about it.
   - Full feed admin parity in `VardeFeedAdminController` (start/cancel replay, skip failing, feed-wide time seek) and
     `varde-ui` (`VardeUiServer.Builder.feeds(VardeFeeds)` plus per-partition pause/resume, poll now, peek, seek, replay,
     skip failing, dedup clear, reset, and complete in the dashboard).
+- `varde-core`, `varde-spring-boot-starter`: head-of-line blocking for `SINGULAR` topics via `LaneBlocking` (`NONE`,
+  `ON_DEAD_LETTER`, `ON_DEAD_LETTER_AND_SUSPENDED`), configurable through `TopicOptions.Builder.laneBlocking(...)` and
+  `varde.defaults.lane-blocking` / `varde.topics.<name>.lane-blocking` (stored in `varde.topic` and versioned by
+  `settingsVersion`). Paired with `Insertion.REPLACE` clearing `READY`/`SCHEDULED`/`SUSPENDED` and `dead_letter` tasks
+  to unblock a key, and `Insertion.SUPERSEDE` (`Varde.supersede(...)`, `TopicClient.supersede(...)`) clearing only
+  `READY` and `SCHEDULED` tasks.
 - `varde-core`, `varde-spring-boot-starter`: optional per-topic SLA health checks via `TopicHealthPolicy`
   (`maxFailureRate`, `maxIdleTime`, `failureWindow`, `minSamples`) on `TopicOptions` and `varde.defaults.health.*` /
   `varde.topics.<name>.health.*`. Breaches mark `VardeHealth` as `DEGRADED`, populate `VardeHealth.topicIssues()`, and

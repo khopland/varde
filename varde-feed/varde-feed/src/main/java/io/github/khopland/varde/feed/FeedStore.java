@@ -152,7 +152,7 @@ final class FeedStore {
     }
 
     PartitionRow ensurePartition(String feed, String partition, @Nullable String initialCursor, Instant now) {
-        return ensurePartition(feed, partition, initialCursor, null, now);
+        return ensurePartition(feed, partition, initialCursor, null, null, null, now);
     }
 
     PartitionRow ensurePartition(
@@ -160,6 +160,8 @@ final class FeedStore {
         String partition,
         @Nullable String initialCursor,
         @Nullable String forwardCursor,
+        @Nullable String lowerCursor,
+        @Nullable String upperCursor,
         Instant now
     ) {
         try (Connection conn = dataSource.getConnection()) {
@@ -168,15 +170,18 @@ final class FeedStore {
             try {
                 try (PreparedStatement ins = conn.prepareStatement("""
                     INSERT INTO varde.feed_partition
-                        (feed_name, partition_name, cursor_value, forward_cursor_value, version, paused, updated_at)
-                    VALUES (?, ?, ?, ?, 0, false, ?)
+                        (feed_name, partition_name, cursor_value, forward_cursor_value,
+                         lower_cursor_value, upper_cursor_value, version, paused, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 0, false, ?)
                     ON CONFLICT (feed_name, partition_name) DO NOTHING
                     """)) {
                     ins.setString(1, feed);
                     ins.setString(2, partition);
                     ins.setString(3, initialCursor);
                     ins.setString(4, forwardCursor);
-                    ins.setTimestamp(5, Timestamp.from(now));
+                    ins.setString(5, lowerCursor);
+                    ins.setString(6, upperCursor);
+                    ins.setTimestamp(7, Timestamp.from(now));
                     ins.executeUpdate();
                 }
                 PartitionRow row = readPartition(conn, feed, partition)
@@ -211,7 +216,8 @@ final class FeedStore {
                         p.items_ingested, p.items_rejected, p.failures, p.failing_since, p.last_error,
                         p.last_polled_at, p.last_moved_at,
                         p.paused_at, p.paused_reason, p.paused_by,
-                        p.completed, p.completed_at, p.initial_scan_done, p.forward_cursor_value
+                        p.completed, p.completed_at, p.initial_scan_done, p.forward_cursor_value,
+                        p.lower_cursor_value, p.upper_cursor_value
                  FROM varde.feed_partition p
                  LEFT JOIN varde.feed f ON f.feed_name = p.feed_name
                  WHERE p.feed_name = ?
@@ -246,7 +252,7 @@ final class FeedStore {
         Instant now
     ) throws SQLException {
         return advancePartition(conn, feed, partition, expectedVersion, nextCursor,
-            itemsAdded, itemsRejected, healthy, false, false, now);
+            null, null, itemsAdded, itemsRejected, healthy, false, false, now);
     }
 
     boolean advancePartition(
@@ -255,6 +261,8 @@ final class FeedStore {
         String partition,
         long expectedVersion,
         @Nullable String nextCursor,
+        @Nullable String lowerCursor,
+        @Nullable String upperCursor,
         int itemsAdded,
         int itemsRejected,
         boolean healthy,
@@ -265,6 +273,8 @@ final class FeedStore {
         try (PreparedStatement ps = conn.prepareStatement(schema.render("""
             UPDATE varde.feed_partition
             SET cursor_value = ?,
+                lower_cursor_value = ?,
+                upper_cursor_value = ?,
                 version = version + 1,
                 items_ingested = items_ingested + ?,
                 items_rejected = items_rejected + ?,
@@ -282,24 +292,84 @@ final class FeedStore {
             """))) {
             Timestamp ts = Timestamp.from(now);
             ps.setString(1, nextCursor);
-            ps.setInt(2, itemsAdded);
-            ps.setInt(3, itemsRejected);
-            ps.setBoolean(4, healthy);
-            ps.setBoolean(5, healthy);
+            ps.setString(2, lowerCursor);
+            ps.setString(3, upperCursor);
+            ps.setInt(4, itemsAdded);
+            ps.setInt(5, itemsRejected);
             ps.setBoolean(6, healthy);
-            ps.setBoolean(7, markCompleted);
-            ps.setBoolean(8, markCompleted);
-            ps.setTimestamp(9, ts);
-            ps.setBoolean(10, markInitialScanDone);
+            ps.setBoolean(7, healthy);
+            ps.setBoolean(8, healthy);
+            ps.setBoolean(9, markCompleted);
+            ps.setBoolean(10, markCompleted);
             ps.setTimestamp(11, ts);
-            ps.setInt(12, itemsAdded);
+            ps.setBoolean(12, markInitialScanDone);
             ps.setTimestamp(13, ts);
-            ps.setTimestamp(14, ts);
-            ps.setString(15, feed);
-            ps.setString(16, partition);
-            ps.setLong(17, expectedVersion);
-            ps.setString(18, feed);
+            ps.setInt(14, itemsAdded);
+            ps.setTimestamp(15, ts);
+            ps.setTimestamp(16, ts);
+            ps.setString(17, feed);
+            ps.setString(18, partition);
+            ps.setLong(19, expectedVersion);
+            ps.setString(20, feed);
             return ps.executeUpdate() == 1;
+        }
+    }
+
+    /**
+     * Claims unseen keys for a multi-page {@link DedupScope#RUN} pass inside {@code conn}'s open
+     * transaction and returns the subset newly inserted.
+     */
+    Set<String> claimRunUnseenKeys(
+        Connection conn,
+        String feed,
+        String partition,
+        List<String> keys
+    ) throws SQLException {
+        if (keys.isEmpty()) {
+            return Set.of();
+        }
+        Array sqlArray = conn.createArrayOf("text", keys.toArray(new String[0]));
+        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
+            INSERT INTO varde.feed_run_seen_key (feed_name, partition_name, dedup_key)
+            SELECT ?, ?, k
+            FROM unnest(?::text[]) AS k
+            ON CONFLICT (feed_name, partition_name, dedup_key) DO NOTHING
+            RETURNING dedup_key
+            """))) {
+            ps.setString(1, feed);
+            ps.setString(2, partition);
+            ps.setArray(3, sqlArray);
+            Set<String> claimed = new HashSet<>(keys.size());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    claimed.add(rs.getString(1));
+                }
+            }
+            return claimed;
+        } finally {
+            sqlArray.free();
+        }
+    }
+
+    /** Deletes persisted {@link DedupScope#RUN} keys for {@code feed} (or one {@code partition} if non-null). */
+    int clearRunSeenKeys(String feed, @Nullable String partition) {
+        try (Connection conn = dataSource.getConnection()) {
+            return clearRunSeenKeys(conn, feed, partition);
+        } catch (SQLException e) {
+            throw new VardeException("Failed to clear run deduplication keys for " + feed, e);
+        }
+    }
+
+    int clearRunSeenKeys(Connection conn, String feed, @Nullable String partition) throws SQLException {
+        String sql = partition == null
+            ? "DELETE FROM varde.feed_run_seen_key WHERE feed_name = ?"
+            : "DELETE FROM varde.feed_run_seen_key WHERE feed_name = ? AND partition_name = ?";
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(sql))) {
+            ps.setString(1, feed);
+            if (partition != null) {
+                ps.setString(2, partition);
+            }
+            return ps.executeUpdate();
         }
     }
 
@@ -668,6 +738,8 @@ final class FeedStore {
         String partition,
         String cursor,
         @Nullable String forwardCursor,
+        @Nullable String lowerCursor,
+        @Nullable String upperCursor,
         boolean initialScanDone,
         boolean clearDedupKeys,
         String action,
@@ -677,7 +749,8 @@ final class FeedStore {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                upsertSeek(conn, feed, partition, cursor, forwardCursor, initialScanDone, now);
+                upsertSeek(conn, feed, partition, cursor, forwardCursor, lowerCursor, upperCursor, initialScanDone, now);
+                clearRunSeenKeys(conn, feed, partition);
                 if (clearDedupKeys) {
                     clearSeenKeys(conn, feed, partition);
                 }
@@ -707,8 +780,10 @@ final class FeedStore {
             conn.setAutoCommit(false);
             try {
                 for (PartitionSeek s : seeks) {
-                    upsertSeek(conn, feed, s.partition(), s.cursor(), s.forwardCursor(), s.initialScanDone(), now);
+                    upsertSeek(conn, feed, s.partition(), s.cursor(), s.forwardCursor(),
+                        s.lowerCursor(), s.upperCursor(), s.initialScanDone(), now);
                 }
+                clearRunSeenKeys(conn, feed, null);
                 if (clearDedupKeys) {
                     clearSeenKeys(conn, feed, null);
                 }
@@ -910,17 +985,22 @@ final class FeedStore {
         String partition,
         String cursor,
         @Nullable String forwardCursor,
+        @Nullable String lowerCursor,
+        @Nullable String upperCursor,
         boolean initialScanDone,
         Instant now
     ) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
             INSERT INTO varde.feed_partition
                 (feed_name, partition_name, cursor_value, forward_cursor_value,
+                 lower_cursor_value, upper_cursor_value,
                  completed, completed_at, initial_scan_done, version, paused, updated_at)
-            VALUES (?, ?, ?, ?, false, NULL, ?, 1, false, ?)
+            VALUES (?, ?, ?, ?, ?, ?, false, NULL, ?, 1, false, ?)
             ON CONFLICT (feed_name, partition_name) DO UPDATE
             SET cursor_value = EXCLUDED.cursor_value,
                 forward_cursor_value = EXCLUDED.forward_cursor_value,
+                lower_cursor_value = EXCLUDED.lower_cursor_value,
+                upper_cursor_value = EXCLUDED.upper_cursor_value,
                 completed = false,
                 completed_at = NULL,
                 initial_scan_done = EXCLUDED.initial_scan_done,
@@ -931,8 +1011,10 @@ final class FeedStore {
             ps.setString(2, partition);
             ps.setString(3, cursor);
             ps.setString(4, forwardCursor);
-            ps.setBoolean(5, initialScanDone);
-            ps.setTimestamp(6, Timestamp.from(now));
+            ps.setString(5, lowerCursor);
+            ps.setString(6, upperCursor);
+            ps.setBoolean(7, initialScanDone);
+            ps.setTimestamp(8, Timestamp.from(now));
             ps.executeUpdate();
         }
     }
@@ -987,7 +1069,8 @@ final class FeedStore {
                    p.items_ingested, p.items_rejected, p.failures, p.failing_since, p.last_error,
                    p.last_polled_at, p.last_moved_at,
                    p.paused_at, p.paused_reason, p.paused_by,
-                   p.completed, p.completed_at, p.initial_scan_done, p.forward_cursor_value
+                   p.completed, p.completed_at, p.initial_scan_done, p.forward_cursor_value,
+                   p.lower_cursor_value, p.upper_cursor_value
             FROM varde.feed_partition p
             LEFT JOIN varde.feed f ON f.feed_name = p.feed_name
             WHERE p.feed_name = ? AND p.partition_name = ?
@@ -1027,7 +1110,9 @@ final class FeedStore {
             rs.getBoolean("completed"),
             completedAt != null ? completedAt.toInstant() : null,
             rs.getBoolean("initial_scan_done"),
-            rs.getString("forward_cursor_value")
+            rs.getString("forward_cursor_value"),
+            rs.getString("lower_cursor_value"),
+            rs.getString("upper_cursor_value")
         );
     }
 
@@ -1084,8 +1169,14 @@ final class FeedStore {
     }
 
     /** Where to move a partition's cursor, as {@link #seekPartition} has it. */
-    record PartitionSeek(String partition, String cursor, @Nullable String forwardCursor, boolean initialScanDone) {
-    }
+    record PartitionSeek(
+        String partition,
+        String cursor,
+        @Nullable String forwardCursor,
+        @Nullable String lowerCursor,
+        @Nullable String upperCursor,
+        boolean initialScanDone
+    ) {}
 
     record FeedRow(
         String feed,
@@ -1116,7 +1207,9 @@ final class FeedStore {
         boolean completed,
         @Nullable Instant completedAt,
         boolean initialScanDone,
-        @Nullable String forwardCursor
+        @Nullable String forwardCursor,
+        @Nullable String lowerCursor,
+        @Nullable String upperCursor
     ) {
         /** Paused by its own flag or its feed's: not polled. */
         boolean paused() {

@@ -19,6 +19,7 @@ import io.github.khopland.varde.TaskHandler;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 /**
  * The handler of a workflow's driver topic: one task execution is one activation of the run named by the task's
@@ -69,69 +70,107 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
                 "Driver task identifier '" + task.identifier() + "' is not a run id", e));
         }
         FlowStore store = rt.flowStore();
+        FlowObserver observer = rt.observer();
+        long startedNanos = System.nanoTime();
         FlowStore.ActivatedRun activated = store.activateWithJournal(runId, def.name(), rt.now());
         if (activated == null) {
+            observer.onActivationCompleted(def.name(), runId, 0L, FlowObserver.ActivationOutcome.SKIPPED,
+                System.nanoTime() - startedNanos);
             return Decision.success();
         }
         FlowStore.Activation activation = activated.activation();
         Outcome outcome = new Outcome(rt, task, runId, activation.activation(), activation.generation());
         Map<String, Map<Integer, FlowStore.Event>> journal = activated.journal();
-        if (activation.compensating()) {
-            return runCompensationActivation(rt, task, runId, activation, journal, outcome);
-        }
-        if (activation.cancelRequested()) {
-            if (journal.isEmpty()) {
-                return outcome.cancelled();
-            }
-            return runCancelWithPotentialCompensation(rt, task, runId, activation, journal, outcome);
-        }
-        FlowContext flow = new FlowContext(def, rt, hooks, task, runId, activation, journal);
 
-        I input;
+        String prevFlow = MDC.get("varde.flow");
+        String prevRunId = MDC.get("varde.runId");
+        MDC.put("varde.flow", def.name());
+        MDC.put("varde.runId", runId.toString());
+        FlowObserver.Scope scope = observer.openActivationScope(def.name(), runId, activation.activation());
         try {
-            input = decodeInput(rt, activation);
-        } catch (CheckpointException e) {
-            return outcome.stuck(e);
-        }
-
-        O output;
-        Throwable thrown = null;
-        try {
-            output = FlowScope.callInFlow(flow, () -> def.workflow().run(flow, input));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw e;
-        } catch (Exception | ActivationExit e) {
-            output = null;
-            thrown = e;
-        }
-        Throwable abort = flow.abort();
-        if (abort != null) {
-            if (thrown != null && !abort.equals(thrown)) {
-                abort.addSuppressed(thrown);
+            if (activation.compensating()) {
+                return runCompensationActivation(rt, task, runId, activation, journal, outcome);
             }
-            thrown = abort;
-        }
+            if (activation.cancelRequested()) {
+                if (journal.isEmpty()) {
+                    return outcome.cancelled();
+                }
+                return runCancelWithPotentialCompensation(rt, task, runId, activation, journal, outcome);
+            }
+            FlowContext flow = new FlowContext(def, rt, hooks, task, runId, activation, journal);
 
-        CheckpointValues.Stored stored = null;
-        if (thrown == null) {
+            I input;
             try {
-                flow.verifyFullyReplayed();
-                stored = rt.values().encode("output of workflow '" + def.name() + "'", output,
-                    CheckpointValues.Declared.exact(def.outputType().type()), rt.engineCodecs());
+                input = decodeInput(rt, activation);
             } catch (CheckpointException e) {
+                return outcome.stuck(e);
+            }
+
+            O output;
+            Throwable thrown = null;
+            try {
+                output = FlowScope.callInFlow(flow, () -> def.workflow().run(flow, input));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (Exception | ActivationExit e) {
+                output = null;
                 thrown = e;
             }
-        }
+            Throwable abort = flow.abort();
+            if (abort != null) {
+                if (thrown != null && !abort.equals(thrown)) {
+                    abort.addSuppressed(thrown);
+                }
+                thrown = abort;
+            }
 
-        return switch (thrown) {
-            case null -> outcome.completed(stored);
-            case ActivationExit exit -> outcome.exited(exit, flow);
-            case FenceLostException lost -> outcome.fenceLost(lost);
-            case CheckpointException code -> outcome.stuck(code);
-            case Exception failure -> outcome.failed(failure, flow);
-            default -> throw new IllegalStateException("Unexpected activation failure", thrown);
-        };
+            CheckpointValues.Stored stored = null;
+            if (thrown == null) {
+                try {
+                    flow.verifyFullyReplayed();
+                    stored = rt.values().encode("output of workflow '" + def.name() + "'", output,
+                        CheckpointValues.Declared.exact(def.outputType().type()), rt.engineCodecs());
+                } catch (CheckpointException e) {
+                    thrown = e;
+                }
+            }
+
+            return switch (thrown) {
+                case null -> outcome.completed(stored);
+                case ActivationExit exit -> outcome.exited(exit, flow);
+                case FenceLostException lost -> outcome.fenceLost(lost);
+                case CheckpointException code -> outcome.stuck(code);
+                case Exception failure -> outcome.failed(failure, flow);
+                default -> throw new IllegalStateException("Unexpected activation failure", thrown);
+            };
+        } catch (Throwable t) {
+            scope.onError(t);
+            throw t;
+        } finally {
+            try {
+                FlowObserver.ActivationOutcome observed = outcome.observedOutcome();
+                if (observed != null) {
+                    observer.onActivationCompleted(def.name(), runId, activation.activation(), observed,
+                        System.nanoTime() - startedNanos);
+                }
+            } finally {
+                try {
+                    scope.close();
+                } finally {
+                    restoreMdc("varde.flow", prevFlow);
+                    restoreMdc("varde.runId", prevRunId);
+                }
+            }
+        }
+    }
+
+    private static void restoreMdc(String key, @Nullable String previous) {
+        if (previous == null) {
+            MDC.remove(key);
+        } else {
+            MDC.put(key, previous);
+        }
     }
 
     private Decision runCancelWithPotentialCompensation(FlowRuntime rt, Task<String> task, UUID runId,
@@ -240,6 +279,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         private final UUID runId;
         private final long activation;
         private final int generation;
+        private FlowObserver.@Nullable ActivationOutcome observed;
 
         Outcome(FlowRuntime rt, Task<String> task, UUID runId, long activation, int generation) {
             this.rt = rt;
@@ -249,15 +289,22 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             this.generation = generation;
         }
 
+        FlowObserver.@Nullable ActivationOutcome observedOutcome() {
+            return observed;
+        }
+
         Decision completed(CheckpointValues.@Nullable Stored output) {
+            observed = FlowObserver.ActivationOutcome.COMPLETED;
             return finish(RunStatus.COMPLETED, output, null);
         }
 
         Decision cancelled() {
+            observed = FlowObserver.ActivationOutcome.CANCELLED;
             return finish(RunStatus.CANCELLED, null, null);
         }
 
         Decision finishFailed(FlowError error) {
+            observed = FlowObserver.ActivationOutcome.FAILED;
             return finish(RunStatus.FAILED, null, error);
         }
 
@@ -318,6 +365,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
         Decision exited(ActivationExit exit, FlowContext flow) throws Exception {
             if (exit.isCrash()) {
                 // A simulated crash: run the activation again, as a lease expiry would.
+                observed = FlowObserver.ActivationOutcome.RETRIED;
                 return Decision.retryUncounted(Duration.ZERO, new IllegalStateException(exit.getMessage()));
             }
             if (rt.flowStore().isCancelRequested(runId)) {
@@ -337,6 +385,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
                         logSuperseded();
                     }
                 });
+                observed = FlowObserver.ActivationOutcome.CONTINUED_AS_NEW;
                 return Decision.success();
             }
             Instant now = rt.now();
@@ -345,11 +394,13 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             if (wakeAfter != null) {
                 task.push(def.wakeUp(runId).delay(wakeAfter).build());
             }
+            observed = FlowObserver.ActivationOutcome.PARKED;
             return Decision.success();
         }
 
         Decision fenceLost(FenceLostException e) {
             log.info("{}", e.getMessage());
+            observed = FlowObserver.ActivationOutcome.FENCE_LOST;
             return Decision.success();
         }
 
@@ -358,6 +409,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
             if (!rt.flowStore().stuck(runId, activation, errorOf(e), rt.now())) {
                 return superseded();
             }
+            observed = FlowObserver.ActivationOutcome.STUCK;
             return Decision.deadLetter(e);
         }
 
@@ -380,6 +432,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
                     failures, error);
                 return end(flow, false, error);
             }
+            observed = FlowObserver.ActivationOutcome.RETRIED;
             return Decision.retryUncounted(backoff(policy, Math.max(1, failures)), e);
         }
 
@@ -400,8 +453,10 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
                 if (!rt.flowStore().compensationFailed(runId, activation, error, now)) {
                     return superseded();
                 }
+                observed = FlowObserver.ActivationOutcome.COMPENSATION_FAILED;
                 return Decision.deadLetter(e);
             }
+            observed = FlowObserver.ActivationOutcome.RETRIED;
             return Decision.retryUncounted(backoff(policy, Math.max(1, failures)), e);
         }
 
@@ -418,6 +473,7 @@ final class WorkflowDriver<I, O> implements TaskHandler<String> {
 
         private Decision superseded() {
             logSuperseded();
+            observed = FlowObserver.ActivationOutcome.FENCE_LOST;
             return Decision.success();
         }
 

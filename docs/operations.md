@@ -146,7 +146,10 @@ queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, 
 gauges) and `VardeFlowMetrics` (`varde.flow.runs`) work the same way; close them on shutdown too.
 
 For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
-to `VardeFeeds.Builder.observer(...)`.
+to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerFlowObserver(registry)` and
+`new ObservationFlowObserver(observationRegistry)` to `VardeFlows.Builder.observer(...)`. For recurring schedules, pass
+`new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For resilience extensions, bind
+`new VardeResilienceMetrics(circuitBreakers, rateLimits, limiters)` to `registry`.
 
 | Meter | Watch it for |
 |---|---|
@@ -160,9 +163,13 @@ to `VardeFeeds.Builder.observer(...)`.
 | `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
 | `varde.feed.poll.duration`, `varde.feed.polls`, `varde.feed.entries.*` | Feed poll latency, outcomes (`processed`, `empty`, `failed`, `skipped`, `stopped`), and raw/accepted/ingested/rejected entry counts |
 | `varde.flow.runs.attention` | Workflow runs that are stuck |
+| `varde.flow.activations`, `varde.flow.activation.duration`, `varde.flow.steps`, `varde.flow.step.duration` | Workflow activation and step latency, counts, and outcomes |
+| `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
+| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*` | Circuit breaker states/transitions, rate-limit deferrals, and limiter utilization |
 
-`ObservationVardeObserver` carries a trace from the push to the handler, and `ObservationFeedObserver` creates a
-`varde.feed.poll` observation per poll.
+`ObservationVardeObserver` carries a trace from the push to the handler, `ObservationFeedObserver` creates a
+`varde.feed.poll` observation per poll, and `ObservationFlowObserver` creates `varde.flow.activation` and
+`varde.flow.step` observations for workflow activations and live steps.
 
 ## Looking with SQL
 

@@ -9,6 +9,8 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- `varde-recurring`: `VardeScheduler.pause(name)`, `resume(name)`, and `delete(name)` now return `boolean` indicating
+  whether a schedule was modified (source-compatible; callers compiled against the old `void` signatures must recompile).
 - **Breaking:** `varde-feed`: the operator actions moved from `VardeFeeds` to `FeedAdmin`, from `feeds.admin()`, as
   they are on `varde.admin()` and `flows.admin()`. Replace `feeds.pause(name)`, `feeds.seek(...)`,
   `feeds.status(name)` and the rest with `feeds.admin().pause(name)` and so on; `feeds.of(Feed.class)` still returns a
@@ -146,6 +148,23 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde-flow`, `varde-micrometer`, `varde-spring-boot-starter`: `FlowObserver` SPI (`VardeFlows.Builder.observer(...)`),
+  automatic SLF4J MDC (`varde.flow`, `varde.runId`) during workflow activations, `MicrometerFlowObserver`
+  (`varde.flow.activations`, `varde.flow.activation.duration`, `varde.flow.steps`, `varde.flow.step.duration`), and
+  `ObservationFlowObserver` (`varde.flow.activation` and `varde.flow.step` Micrometer Observations), auto-configured by
+  `VardeObservabilityAutoConfiguration`.
+- `varde-flow`: `VardeFlows.TxClient` parity with `VardeFlows` — added `startOrSignal(...)`,
+  `signal(workflow, businessKey, ...)`, and `cancel(workflow, businessKey, ...)` overloads for caller-managed JDBC
+  transactions.
+- `varde-recurring`, `varde-micrometer`, `varde-spring-boot-starter`: `VardeScheduler.list()`, `find(name)`,
+  `triggerNow(name)` (returns `ScheduleInfo`), `SchedulerObserver` SPI, and `MicrometerSchedulerObserver`
+  (`varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures`), auto-configured by
+  `VardeObservabilityAutoConfiguration`.
+- `varde-resilience`, `varde-micrometer`, `varde-spring-boot-starter`: `CircuitBreaker` manual controls (`reset`,
+  `forceOpen`, `forceClose`), `states()`, and `StateChangeListener` (`Builder.onStateChange`,
+  `addStateChangeListener`); `RateLimit.deferredCount()` / `gatedTopics()`; `PrioritizingTaskLimiter.waitingTopicCount()`
+  / `deferredCount()`; and `VardeResilienceMetrics` (`varde.resilience.circuit_breaker.*`,
+  `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`), auto-bound by `VardeMetricsAutoConfiguration`.
 - `varde-core`, `varde-spring-boot-starter`: transactional retention purge callbacks via `RetentionPurgeCallback`
   (`Varde.Builder.retentionPurgeCallback(...)` globally or per topic, or Spring `RetentionPurgeCallback` beans).
   Callbacks run on the exact JDBC connection and transaction that deletes expired `varde.task_outcome` or

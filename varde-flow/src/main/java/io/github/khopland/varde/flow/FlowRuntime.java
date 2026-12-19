@@ -19,7 +19,8 @@ record FlowRuntime(
     TransactionBinding transactionBinding,
     @Nullable Varde varde,
     RunWatcher watcher,
-    Function<String, @Nullable WorkflowDefinition<?, ?>> definitionLookup
+    Function<String, @Nullable WorkflowDefinition<?, ?>> definitionLookup,
+    FlowObserver observer
 ) {
 
     Instant now() {

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
@@ -24,6 +25,8 @@ import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Stops claiming from a topic while the system its handler calls is failing, then lets one task
@@ -63,6 +66,14 @@ public final class CircuitBreaker implements TopicExtension {
     /** The state of one topic's circuit. */
     public enum State { CLOSED, OPEN, HALF_OPEN }
 
+    /** Called after a topic's circuit transitions from one {@link State} to another. */
+    @FunctionalInterface
+    public interface StateChangeListener {
+        void onStateChange(String breakerName, String topic, State from, State to);
+    }
+
+    private static final Logger log = LoggerFactory.getLogger(CircuitBreaker.class);
+
     /** While a probe runs in half-open state, other workers check back this often. */
     static final Duration PROBE_RECHECK = Duration.ofMillis(200);
 
@@ -72,6 +83,7 @@ public final class CircuitBreaker implements TopicExtension {
     private final Duration openDuration;
     private final Predicate<Throwable> failureWhen;
     private final Map<String, Circuit> circuits = new ConcurrentHashMap<>();
+    private final CopyOnWriteArrayList<StateChangeListener> listeners = new CopyOnWriteArrayList<>();
     private volatile InstantSource clock = InstantSource.system();
     private volatile @Nullable ExtensionContext context;
 
@@ -81,6 +93,7 @@ public final class CircuitBreaker implements TopicExtension {
         this.failureThreshold = builder.failureThreshold;
         this.openDuration = builder.openDuration;
         this.failureWhen = builder.failureWhen;
+        this.listeners.addAll(builder.listeners);
     }
 
     public static Builder builder() {
@@ -96,6 +109,96 @@ public final class CircuitBreaker implements TopicExtension {
     /** The state of {@code topic}'s circuit. */
     public State state(Class<? extends TopicSpec<?>> topic) {
         return state(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+    }
+
+    /** Snapshot of every known topic's current circuit state. */
+    public Map<String, State> states() {
+        Map<String, State> out = new LinkedHashMap<>();
+        circuits.entrySet().stream()
+            .sorted(Map.Entry.comparingByKey())
+            .forEach(e -> out.put(e.getKey(), e.getValue().state()));
+        return Map.copyOf(out);
+    }
+
+    /** Registers a listener invoked whenever any topic's circuit changes state. */
+    public void addStateChangeListener(StateChangeListener listener) {
+        listeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    /**
+     * Resets {@code topic}'s circuit to {@link State#CLOSED}, clearing consecutive failures and any open
+     * timer, and wakes its workers if it was not closed. Returns {@code true} if the circuit was open,
+     * half-open, or had recorded consecutive failures.
+     */
+    public boolean reset(String topic) {
+        Objects.requireNonNull(topic, "topic");
+        Circuit circuit = circuits.get(topic);
+        return circuit != null && circuit.reset();
+    }
+
+    /** Resets {@code topic}'s circuit; see {@link #reset(String)}. */
+    public boolean reset(Class<? extends TopicSpec<?>> topic) {
+        return reset(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+    }
+
+    /**
+     * Forces {@code topic}'s circuit into {@link State#OPEN} for {@link Builder#openDuration}.
+     * Returns {@code true} if the state changed to {@code OPEN}.
+     */
+    public boolean forceOpen(String topic) {
+        return forceOpen(topic, openDuration);
+    }
+
+    /**
+     * Forces {@code topic}'s circuit into {@link State#OPEN} for {@code duration}.
+     * Returns {@code true} if the state changed to {@code OPEN}.
+     */
+    public boolean forceOpen(String topic, Duration duration) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(duration, "duration");
+        if (duration.isNegative() || duration.isZero()) {
+            throw new IllegalArgumentException("duration must be > 0");
+        }
+        return circuit(topic).forceOpen(duration);
+    }
+
+    /** Forces {@code topic}'s circuit into {@link State#OPEN} for {@link Builder#openDuration}. */
+    public boolean forceOpen(Class<? extends TopicSpec<?>> topic) {
+        return forceOpen(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), openDuration);
+    }
+
+    /** Forces {@code topic}'s circuit into {@link State#OPEN} for {@code duration}. */
+    public boolean forceOpen(Class<? extends TopicSpec<?>> topic, Duration duration) {
+        return forceOpen(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), duration);
+    }
+
+    /**
+     * Forces {@code topic}'s circuit into {@link State#CLOSED} and wakes its workers.
+     * Returns {@code true} if the state changed from {@code OPEN} or {@code HALF_OPEN} to {@code CLOSED}.
+     */
+    public boolean forceClose(String topic) {
+        Objects.requireNonNull(topic, "topic");
+        Circuit circuit = circuits.get(topic);
+        return circuit != null && circuit.forceClose();
+    }
+
+    /** Forces {@code topic}'s circuit into {@link State#CLOSED}; see {@link #forceClose(String)}. */
+    public boolean forceClose(Class<? extends TopicSpec<?>> topic) {
+        return forceClose(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+    }
+
+    private void notifyStateChange(String topic, State from, State to) {
+        if (from == to || listeners.isEmpty()) {
+            return;
+        }
+        for (StateChangeListener listener : listeners) {
+            try {
+                listener.onStateChange(name, topic, from, to);
+            } catch (RuntimeException e) {
+                log.warn("CircuitBreaker '{}' state-change listener failed for topic '{}' ({} -> {}): {}",
+                    name, topic, from, to, e.getMessage());
+            }
+        }
     }
 
     @Override
@@ -223,24 +326,86 @@ public final class CircuitBreaker implements TopicExtension {
             return state;
         }
 
-        synchronized ClaimGate.ClaimPermit beforeClaim(int maxTasks) {
-            Instant now = clock.instant();
-            if (state == State.OPEN) {
-                Instant until = Objects.requireNonNull(openUntil);
-                if (now.isBefore(until)) {
-                    return ClaimGate.ClaimPermit.defer(Duration.between(now, until));
+        ClaimGate.ClaimPermit beforeClaim(int maxTasks) {
+            ClaimGate.ClaimPermit permit;
+            boolean transitionedToHalfOpen = false;
+            synchronized (this) {
+                Instant now = clock.instant();
+                if (state == State.OPEN) {
+                    Instant until = Objects.requireNonNull(openUntil);
+                    if (now.isBefore(until)) {
+                        return ClaimGate.ClaimPermit.defer(Duration.between(now, until));
+                    }
+                    state = State.HALF_OPEN;
+                    probeClaimed = false;
+                    transitionedToHalfOpen = true;
                 }
-                state = State.HALF_OPEN;
+                if (state == State.HALF_OPEN) {
+                    if (probeClaimed) {
+                        permit = ClaimGate.ClaimPermit.defer(PROBE_RECHECK);
+                    } else {
+                        probeClaimed = true;
+                        permit = ClaimGate.ClaimPermit.allow(1);
+                    }
+                } else {
+                    permit = ClaimGate.ClaimPermit.allow(maxTasks);
+                }
+            }
+            if (transitionedToHalfOpen) {
+                notifyStateChange(topic, State.OPEN, State.HALF_OPEN);
+            }
+            return permit;
+        }
+
+        boolean reset() {
+            State prev;
+            boolean hadFailures;
+            synchronized (this) {
+                prev = state;
+                hadFailures = consecutiveFailures > 0;
+                state = State.CLOSED;
+                consecutiveFailures = 0;
+                openUntil = null;
                 probeClaimed = false;
             }
-            if (state == State.HALF_OPEN) {
-                if (probeClaimed) {
-                    return ClaimGate.ClaimPermit.defer(PROBE_RECHECK);
-                }
-                probeClaimed = true;
-                return ClaimGate.ClaimPermit.allow(1);
+            if (prev != State.CLOSED) {
+                notifyStateChange(topic, prev, State.CLOSED);
+                wake();
+                return true;
             }
-            return ClaimGate.ClaimPermit.allow(maxTasks);
+            return hadFailures;
+        }
+
+        boolean forceOpen(Duration duration) {
+            State prev;
+            synchronized (this) {
+                prev = state;
+                state = State.OPEN;
+                openUntil = clock.instant().plus(duration);
+                probeClaimed = false;
+            }
+            if (prev != State.OPEN) {
+                notifyStateChange(topic, prev, State.OPEN);
+                return true;
+            }
+            return false;
+        }
+
+        boolean forceClose() {
+            State prev;
+            synchronized (this) {
+                prev = state;
+                state = State.CLOSED;
+                consecutiveFailures = 0;
+                openUntil = null;
+                probeClaimed = false;
+            }
+            if (prev != State.CLOSED) {
+                notifyStateChange(topic, prev, State.CLOSED);
+                wake();
+                return true;
+            }
+            return false;
         }
 
         synchronized void afterClaim(int claimed) {
@@ -271,13 +436,17 @@ public final class CircuitBreaker implements TopicExtension {
 
         /** Counts one batch as a unit: workers are woken only if the circuit is closed after the last outcome. */
         void recordAll(List<Outcome> outcomes) {
-            boolean closed;
+            State prev;
+            State next;
             synchronized (this) {
-                boolean wasClosed = state == State.CLOSED;
+                prev = state;
                 outcomes.forEach(this::apply);
-                closed = !wasClosed && state == State.CLOSED;
+                next = state;
             }
-            if (closed) {
+            if (prev != next) {
+                notifyStateChange(topic, prev, next);
+            }
+            if (prev != State.CLOSED && next == State.CLOSED) {
                 wake();
             }
         }
@@ -335,6 +504,7 @@ public final class CircuitBreaker implements TopicExtension {
         private int failureThreshold = 5;
         private Duration openDuration = Duration.ofSeconds(30);
         private Predicate<Throwable> failureWhen = _ -> true;
+        private final List<StateChangeListener> listeners = new ArrayList<>();
 
         private Builder() {}
 
@@ -391,6 +561,12 @@ public final class CircuitBreaker implements TopicExtension {
          */
         public Builder failureWhen(Predicate<Throwable> failureWhen) {
             this.failureWhen = Objects.requireNonNull(failureWhen, "failureWhen");
+            return this;
+        }
+
+        /** Registers a listener invoked whenever any topic's circuit changes state. */
+        public Builder onStateChange(StateChangeListener listener) {
+            listeners.add(Objects.requireNonNull(listener, "listener"));
             return this;
         }
 

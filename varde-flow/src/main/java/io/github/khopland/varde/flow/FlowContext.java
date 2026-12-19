@@ -348,22 +348,32 @@ final class FlowContext implements Flow, StepRunner {
             FlowStore.Event recorded = journal.recorded(position, EventKind.STEP, name);
             if (recorded != null) {
                 if (recorded.status() != 0) {
+                    rt.observer().onStepCompleted(def.name(), runId, name, FlowObserver.StepOutcome.FAILED, 0L);
                     FlowError err = recorded.error() != null
                         ? recorded.error()
                         : new FlowError(RuntimeException.class.getName(), "Step failed", "");
                     throw new StepFailedException(name, err);
                 }
+                rt.observer().onStepCompleted(def.name(), runId, name, FlowObserver.StepOutcome.REPLAYED, 0L);
                 return journal.replay(recorded, declared, isVoid);
             }
             String key = journal.idempotencyKey(position);
             long started = System.nanoTime();
             Object value;
+            FlowObserver observer = rt.observer();
+            FlowObserver.Scope stepScope = observer.openStepScope(def.name(), runId, name);
             try {
                 value = attemptStep(key, options, body);
             } catch (InterruptedException e) {
+                stepScope.onError(e);
+                observer.onStepCompleted(def.name(), runId, name, FlowObserver.StepOutcome.FAILED,
+                    System.nanoTime() - started);
                 Thread.currentThread().interrupt();
                 throw e;
             } catch (Exception e) {
+                stepScope.onError(e);
+                observer.onStepCompleted(def.name(), runId, name, FlowObserver.StepOutcome.FAILED,
+                    System.nanoTime() - started);
                 if (!options.catchable()) {
                     throw e;
                 }
@@ -371,10 +381,14 @@ final class FlowContext implements Flow, StepRunner {
                 journal.record(List.of(new NewEntry(position, EventKind.STEP, name, (short) 1,
                     CheckpointValues.voidResult(), err, elapsedMs(started))), null);
                 throw new StepFailedException(name, err, e);
+            } finally {
+                stepScope.close();
             }
             // Outside the retries: the step is done, so a result that cannot be recorded must not run it again.
             CheckpointValues.Stored stored = isVoid ? CheckpointValues.voidResult() : journal.encode(name, value, declared);
             journal.record(position, EventKind.STEP, name, stored, elapsedMs(started), null);
+            observer.onStepCompleted(def.name(), runId, name, FlowObserver.StepOutcome.SUCCEEDED,
+                System.nanoTime() - started);
             return value;
         } finally {
             exit();

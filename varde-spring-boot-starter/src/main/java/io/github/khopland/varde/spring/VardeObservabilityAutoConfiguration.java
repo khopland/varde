@@ -1,10 +1,15 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.feed.FeedObserver;
+import io.github.khopland.varde.flow.FlowObserver;
 import io.github.khopland.varde.micrometer.MicrometerFeedObserver;
+import io.github.khopland.varde.micrometer.MicrometerFlowObserver;
+import io.github.khopland.varde.micrometer.MicrometerSchedulerObserver;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.github.khopland.varde.micrometer.ObservationFeedObserver;
+import io.github.khopland.varde.micrometer.ObservationFlowObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
+import io.github.khopland.varde.recurring.SchedulerObserver;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -23,7 +28,12 @@ import org.springframework.context.annotation.Bean;
  * ahead of the auto-configurations whose beans they need.
  */
 @AutoConfiguration(
-    before = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class},
+    before = {
+        VardeAutoConfiguration.class,
+        VardeFeedAutoConfiguration.class,
+        VardeFlowAutoConfiguration.class,
+        VardeRecurringAutoConfiguration.class
+    },
     afterName = {
         "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
         "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
@@ -77,6 +87,42 @@ public class VardeObservabilityAutoConfiguration {
         @ConditionalOnMissingBean(ObservationFeedObserver.class)
         ObservationFeedObserver vardeObservationFeedObserver(ObservationRegistry observationRegistry) {
             return new ObservationFeedObserver(observationRegistry);
+        }
+    }
+
+    /** Workflow activation and step metrics from {@link MicrometerFlowObserver}. */
+    @ConditionalOnClass({MeterRegistry.class, FlowObserver.class, MicrometerFlowObserver.class})
+    @ConditionalOnProperty(prefix = "varde.flow", name = "enabled", havingValue = "true", matchIfMissing = true)
+    static class FlowMetrics {
+        @Bean
+        @ConditionalOnBean(MeterRegistry.class)
+        @ConditionalOnMissingBean(MicrometerFlowObserver.class)
+        MicrometerFlowObserver vardeMicrometerFlowObserver(MeterRegistry meterRegistry) {
+            return new MicrometerFlowObserver(meterRegistry);
+        }
+    }
+
+    /** Workflow activation and step observations from {@link ObservationFlowObserver}. */
+    @ConditionalOnClass({ObservationRegistry.class, FlowObserver.class, ObservationFlowObserver.class})
+    @ConditionalOnProperty(prefix = "varde.flow", name = "enabled", havingValue = "true", matchIfMissing = true)
+    static class FlowObservations {
+        @Bean
+        @ConditionalOnBean(ObservationRegistry.class)
+        @ConditionalOnMissingBean(ObservationFlowObserver.class)
+        ObservationFlowObserver vardeObservationFlowObserver(ObservationRegistry observationRegistry) {
+            return new ObservationFlowObserver(observationRegistry);
+        }
+    }
+
+    /** Recurring schedule fire metrics from {@link MicrometerSchedulerObserver}. */
+    @ConditionalOnClass({MeterRegistry.class, SchedulerObserver.class, MicrometerSchedulerObserver.class})
+    @ConditionalOnProperty(prefix = "varde.recurring", name = "enabled", havingValue = "true", matchIfMissing = true)
+    static class RecurringMetrics {
+        @Bean
+        @ConditionalOnBean(MeterRegistry.class)
+        @ConditionalOnMissingBean(MicrometerSchedulerObserver.class)
+        MicrometerSchedulerObserver vardeMicrometerSchedulerObserver(MeterRegistry meterRegistry) {
+            return new MicrometerSchedulerObserver(meterRegistry);
         }
     }
 }

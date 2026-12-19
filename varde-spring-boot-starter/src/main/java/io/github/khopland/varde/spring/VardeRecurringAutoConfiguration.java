@@ -9,6 +9,7 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.recurring.RecurringSchedule;
+import io.github.khopland.varde.recurring.SchedulerObserver;
 import io.github.khopland.varde.recurring.VardeScheduler;
 
 import org.springframework.beans.factory.BeanFactory;
@@ -42,7 +43,8 @@ public class VardeRecurringAutoConfiguration {
         Varde varde,
         VardeProperties properties,
         VardeRecurringProperties recurring,
-        ObjectProvider<PayloadCodecs> codecProviders
+        ObjectProvider<PayloadCodecs> codecProviders,
+        ObjectProvider<SchedulerObserver> observers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         List<PayloadCodecs> all = codecProviders.orderedStream().toList();
@@ -52,7 +54,8 @@ public class VardeRecurringAutoConfiguration {
             PayloadCodecs.chain(all),
             // Share the engine's (possibly simulated) DB clock so test clock moves also fire schedules
             varde instanceof VardeEngine engine ? engine::clockOffset : () -> Duration.ZERO,
-            recurring.resolveMigrateSchema(properties.isMigrateSchema())
+            recurring.resolveMigrateSchema(properties.isMigrateSchema()),
+            SchedulerObserver.composite(observers.orderedStream().toList())
         );
     }
 

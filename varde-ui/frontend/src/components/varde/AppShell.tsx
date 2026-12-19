@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { api, getAuthToken, IS_FIXTURES_MODE } from '@/api/client';
 import { useAppContext } from '@/lib/app-context';
+import { useCapabilities } from '@/lib/use-capabilities';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -50,11 +51,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [authOpen, setAuthOpen] = React.useState(false);
   const [tokenInput, setTokenInput] = React.useState('');
 
-  const { data: capabilities } = useQuery({
-    queryKey: ['capabilities'],
-    queryFn: api.capabilities,
-    staleTime: 60_000,
-  });
+  const { data: capabilities } = useCapabilities();
 
   const { data: overview, isFetching } = useQuery({
     queryKey: ['overview'],

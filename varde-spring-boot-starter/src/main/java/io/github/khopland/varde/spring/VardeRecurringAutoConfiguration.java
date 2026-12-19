@@ -62,43 +62,16 @@ public class VardeRecurringAutoConfiguration {
         VardeProperties properties,
         ObjectProvider<RecurringSchedule<?>> schedules
     ) {
-        return new SmartLifecycle() {
-            private volatile boolean running = false;
-
-            @Override
-            public boolean isAutoStartup() {
-                return properties.isAutoStart();
+        return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 90, () -> {
+            scheduler.start();
+            List<String> registered = new ArrayList<>();
+            schedules.orderedStream().forEach(s -> {
+                scheduler.register(s);
+                registered.add(s.name());
+            });
+            if (properties.getRecurring().isPruneUnregistered()) {
+                scheduler.pruneExcept(registered);
             }
-
-            @Override
-            public void start() {
-                scheduler.start();
-                List<String> registered = new ArrayList<>();
-                schedules.orderedStream().forEach(s -> {
-                    scheduler.register(s);
-                    registered.add(s.name());
-                });
-                if (properties.getRecurring().isPruneUnregistered()) {
-                    scheduler.pruneExcept(registered);
-                }
-                running = true;
-            }
-
-            @Override
-            public void stop() {
-                running = false;
-                scheduler.close();
-            }
-
-            @Override
-            public boolean isRunning() {
-                return running;
-            }
-
-            @Override
-            public int getPhase() {
-                return Integer.MAX_VALUE - 90;
-            }
-        };
+        }, scheduler::close);
     }
 }

@@ -1,8 +1,5 @@
 package io.github.khopland.varde.resilience;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -10,6 +7,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.extension.ClaimGate;
 
 import org.jspecify.annotations.Nullable;
@@ -40,34 +38,24 @@ final class DatabaseRateLimitBuckets {
         int maxTasks,
         long clockOffsetMicros
     ) throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            if (!prevAuto) {
-                conn.setAutoCommit(true);
+        return ExtensionJdbc.inAutoCommit(dataSource, conn -> {
+            TakeResult result = executeTake(conn, bucketKey, capacity, tokensPerSec, maxTasks, clockOffsetMicros);
+            if (result == null) {
+                seed(conn, bucketKey, capacity, clockOffsetMicros);
+                result = executeTake(conn, bucketKey, capacity, tokensPerSec, maxTasks, clockOffsetMicros);
             }
-            try {
-                TakeResult result = executeTake(conn, bucketKey, capacity, tokensPerSec, maxTasks, clockOffsetMicros);
-                if (result == null) {
-                    seed(conn, bucketKey, capacity, clockOffsetMicros);
-                    result = executeTake(conn, bucketKey, capacity, tokensPerSec, maxTasks, clockOffsetMicros);
-                }
-                if (result == null) {
-                    return ClaimGate.ClaimPermit.defer(Duration.ofMillis(10));
-                }
-                if (result.granted() > 0) {
-                    return ClaimGate.ClaimPermit.allow(result.granted());
-                }
-                double missing = Math.max(0.0, 1.0 - result.avail());
-                long nanos = missing == 0.0
-                    ? MIN_DEFER_NANOS
-                    : (long) Math.ceil((missing / tokensPerSec) * 1_000_000_000.0);
-                return ClaimGate.ClaimPermit.defer(Duration.ofNanos(Math.max(MIN_DEFER_NANOS, nanos)));
-            } finally {
-                if (!prevAuto) {
-                    conn.setAutoCommit(false);
-                }
+            if (result == null) {
+                return ClaimGate.ClaimPermit.defer(Duration.ofMillis(10));
             }
-        }
+            if (result.granted() > 0) {
+                return ClaimGate.ClaimPermit.allow(result.granted());
+            }
+            double missing = Math.max(0.0, 1.0 - result.avail());
+            long nanos = missing == 0.0
+                ? MIN_DEFER_NANOS
+                : (long) Math.ceil((missing / tokensPerSec) * 1_000_000_000.0);
+            return ClaimGate.ClaimPermit.defer(Duration.ofNanos(Math.max(MIN_DEFER_NANOS, nanos)));
+        });
     }
 
     static void refund(
@@ -78,24 +66,16 @@ final class DatabaseRateLimitBuckets {
         int unused,
         long clockOffsetMicros
     ) throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            if (!prevAuto) {
-                conn.setAutoCommit(true);
-            }
+        ExtensionJdbc.inAutoCommit(dataSource, conn -> {
             try (PreparedStatement ps = conn.prepareStatement(SQL_REFUND)) {
                 ps.setString(1, bucketKey);
                 ps.setDouble(2, capacity);
                 ps.setDouble(3, tokensPerSec);
                 ps.setInt(4, unused);
                 ps.setLong(5, clockOffsetMicros);
-                ps.executeUpdate();
-            } finally {
-                if (!prevAuto) {
-                    conn.setAutoCommit(false);
-                }
+                return ps.executeUpdate();
             }
-        }
+        });
     }
 
     static int peek(
@@ -105,11 +85,7 @@ final class DatabaseRateLimitBuckets {
         double tokensPerSec,
         long clockOffsetMicros
     ) throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            if (!prevAuto) {
-                conn.setAutoCommit(true);
-            }
+        return ExtensionJdbc.inAutoCommit(dataSource, conn -> {
             try (PreparedStatement ps = conn.prepareStatement(SQL_PEEK)) {
                 ps.setDouble(1, capacity);
                 ps.setLong(2, clockOffsetMicros);
@@ -121,12 +97,8 @@ final class DatabaseRateLimitBuckets {
                     }
                     return (int) Math.floor(capacity);
                 }
-            } finally {
-                if (!prevAuto) {
-                    conn.setAutoCommit(false);
-                }
             }
-        }
+        });
     }
 
     static long toMicros(Duration duration) {
@@ -173,14 +145,6 @@ final class DatabaseRateLimitBuckets {
     private record TakeResult(int granted, double avail) {}
 
     private static String load(String name) {
-        String path = "sql/" + name + ".sql";
-        try (InputStream in = DatabaseRateLimitBuckets.class.getResourceAsStream(path)) {
-            if (in == null) {
-                throw new IllegalStateException("Missing SQL resource: " + path);
-            }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to load SQL resource: " + path, e);
-        }
+        return ExtensionJdbc.loadSqlResource(DatabaseRateLimitBuckets.class, "sql/" + name + ".sql");
     }
 }

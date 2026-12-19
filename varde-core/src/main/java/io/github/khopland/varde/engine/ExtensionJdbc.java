@@ -1,0 +1,152 @@
+package io.github.khopland.varde.engine;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.Map;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.VardeException;
+
+/**
+ * JDBC helpers for Varde's own extension modules ({@code varde-feed}, {@code varde-flow}, {@code varde-recurring},
+ * {@code varde-resilience}). Internal: not part of the public API.
+ *
+ * <p>A transaction commits when its work returns and rolls back on any throwable, which is rethrown as it is; a
+ * failure to roll back or to restore auto-commit is added to it as suppressed, or ignored, and never replaces it.
+ * Methods that take a {@link DataSource} wrap an {@link SQLException} in a {@link VardeException} with the given
+ * message.
+ */
+public final class ExtensionJdbc {
+
+    private ExtensionJdbc() {}
+
+    /** Work on a connection that returns a result. */
+    @FunctionalInterface
+    public interface SqlWork<R> {
+        R run(Connection conn) throws SQLException;
+    }
+
+    /** Work on a connection that returns nothing. */
+    @FunctionalInterface
+    public interface SqlAction {
+        void run(Connection conn) throws SQLException;
+    }
+
+    /** Runs {@code work} in one transaction on a connection of its own. */
+    public static <R> R inTransaction(DataSource dataSource, String failure, SqlWork<R> work) {
+        try (Connection conn = dataSource.getConnection()) {
+            return inTransaction(conn, work);
+        } catch (SQLException e) {
+            throw new VardeException(failure, e);
+        }
+    }
+
+    /** Runs {@code action} in one transaction on a connection of its own. */
+    public static void inTransactionVoid(DataSource dataSource, String failure, SqlAction action) {
+        try (Connection conn = dataSource.getConnection()) {
+            inTransaction(conn, c -> {
+                action.run(c);
+                return Boolean.TRUE;
+            });
+        } catch (SQLException e) {
+            throw new VardeException(failure, e);
+        }
+    }
+
+    /**
+     * Runs {@code work} in one transaction on {@code conn}, then gives the connection back the auto-commit mode it
+     * had.
+     */
+    public static <R> R inTransaction(Connection conn, SqlWork<R> work) throws SQLException {
+        boolean autoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+        try {
+            R result = work.run(conn);
+            conn.commit();
+            return result;
+        } catch (Throwable t) {
+            rollbackQuietly(conn, t);
+            throw t;
+        } finally {
+            restoreAutoCommit(conn, autoCommit);
+        }
+    }
+
+    /** Runs {@code work} with auto-commit on, so each statement commits on its own. */
+    public static <R> R inAutoCommit(DataSource dataSource, String failure, SqlWork<R> work) {
+        try {
+            return inAutoCommit(dataSource, work);
+        } catch (SQLException e) {
+            throw new VardeException(failure, e);
+        }
+    }
+
+    /** Runs {@code work} with auto-commit on, so each statement commits on its own, and lets SQL failures through. */
+    public static <R> R inAutoCommit(DataSource dataSource, SqlWork<R> work) throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            if (!autoCommit) {
+                conn.setAutoCommit(true);
+            }
+            try {
+                return work.run(conn);
+            } finally {
+                if (!autoCommit) {
+                    restoreAutoCommit(conn, false);
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs a module's schema script in one transaction that first takes advisory lock {@code (1003, lockKey)}, so
+     * nodes starting together migrate one at a time.
+     */
+    public static void migrateSchema(DataSource dataSource, int lockKey, String sql, String failure) {
+        inTransactionVoid(dataSource, failure, conn -> {
+            try (Statement st = conn.createStatement()) {
+                st.execute("SELECT pg_advisory_xact_lock(1003, " + lockKey + ")");
+                st.execute(sql);
+            }
+        });
+    }
+
+    /** Reads a UTF-8 resource on {@code owner}'s class path, such as a schema script. */
+    public static String loadSqlResource(Class<?> owner, String resource) {
+        try (InputStream in = owner.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new VardeException("Missing SQL resource: " + resource);
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new VardeException("Failed to read SQL resource: " + resource, e);
+        }
+    }
+
+    /** Encodes flat headers as the JSON object the {@code headers} columns hold ({@code {}} when empty). */
+    public static String headersJson(Map<String, String> headers) {
+        return HeadersJson.encode(headers);
+    }
+
+    /** Rolls back after {@code primary} ended a transaction; a failure to roll back is added to it as suppressed. */
+    public static void rollbackQuietly(Connection conn, Throwable primary) {
+        try {
+            conn.rollback();
+        } catch (SQLException suppressed) {
+            primary.addSuppressed(suppressed);
+        }
+    }
+
+    /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */
+    public static void restoreAutoCommit(Connection conn, boolean autoCommit) {
+        try {
+            conn.setAutoCommit(autoCommit);
+        } catch (SQLException ignored) {
+            // the pool discards a broken connection
+        }
+    }
+}

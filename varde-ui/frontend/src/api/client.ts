@@ -177,6 +177,55 @@ async function mapWithConcurrency<T, R>(
   return out;
 }
 
+interface RawFlowRun {
+  id: string;
+  workflowName: string;
+  businessKey?: string | null;
+  workflowVersion: number;
+  generation?: number;
+  failedActivations?: number;
+  cancelRequested?: boolean;
+  status: string;
+  errorJson: unknown;
+  parentRunId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+function adaptFlowRun(
+  r: RawFlowRun,
+  inputJson: string | null = null,
+  outputJson: string | null = null,
+): FlowRunSummary {
+  return {
+    runId: r.id,
+    flowName: r.workflowName,
+    flowVersion: r.workflowVersion,
+    businessKey: r.businessKey ?? null,
+    generation: r.generation ?? 0,
+    failedActivations: r.failedActivations ?? 0,
+    cancelRequested: Boolean(r.cancelRequested),
+    state: r.status,
+    inputJson,
+    outputJson,
+    error: r.errorJson ? JSON.stringify(r.errorJson) : null,
+    wakeAt: null,
+    waitingSignal: null,
+    parentRunId: r.parentRunId,
+    rootRunId: r.parentRunId ?? r.id,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    completedAt: r.finishedAt,
+  };
+}
+
+/** The path of a feed action, or of that action on one partition when `partition` is given. */
+function feedPath(name: string, action: string, partition?: string): string {
+  const feed = `/api/feeds/${encodeURIComponent(name)}`;
+  return partition ? `${feed}/partitions/${encodeURIComponent(partition)}/${action}` : `${feed}/${action}`;
+}
+
 interface RawTaskSummary {
   taskId: number;
   topic: string;
@@ -488,14 +537,9 @@ export const api = {
         priority: number | null;
         runAt: string | null;
         lockedBy: string | null;
-        checkpoints: Array<{ seq: number; name: string; valueType: string | null; createdAt: string }>;
       } | null;
     }>(`/api/tasks/${id}`);
     const base = adaptTaskSummary(raw.summary);
-    const checkpoints: Record<string, string> = {};
-    for (const c of raw.payload?.checkpoints ?? []) {
-      checkpoints[`#${c.seq} ${c.name}`] = JSON.stringify({ valueType: c.valueType, createdAt: c.createdAt });
-    }
     return {
       ...base,
       priority: raw.payload?.priority ?? base.priority,
@@ -503,7 +547,6 @@ export const api = {
       lockedBy: raw.payload?.lockedBy ?? base.lockedBy,
       payload: raw.payload?.payloadText ?? null,
       headers: raw.payload?.headers != null ? JSON.stringify(raw.payload.headers) : null,
-      checkpoints,
     };
   },
 
@@ -706,23 +749,7 @@ export const api = {
     limit?: number;
   }): Promise<FlowRunSummary[]> => {
     if (IS_FIXTURES_MODE) return fixtures.getFixtureFlowRuns(params);
-    const raw = await request<
-      Array<{
-        id: string;
-        workflowName: string;
-        businessKey?: string | null;
-        workflowVersion: number;
-        generation?: number;
-        failedActivations?: number;
-        cancelRequested?: boolean;
-        status: string;
-        errorJson: unknown;
-        parentRunId: string | null;
-        createdAt: string;
-        updatedAt: string;
-        finishedAt: string | null;
-      }>
-    >(
+    const raw = await request<RawFlowRun[]>(
       `/api/flows${qs({
         workflow: params.flowName,
         status: params.state,
@@ -730,26 +757,7 @@ export const api = {
         limit: params.limit ?? 50,
       })}`,
     );
-    return raw.map((r) => ({
-      runId: r.id,
-      flowName: r.workflowName,
-      flowVersion: r.workflowVersion,
-      businessKey: r.businessKey ?? null,
-      generation: r.generation ?? 0,
-      failedActivations: r.failedActivations ?? 0,
-      cancelRequested: Boolean(r.cancelRequested),
-      state: r.status,
-      inputJson: null,
-      outputJson: null,
-      error: r.errorJson ? JSON.stringify(r.errorJson) : null,
-      wakeAt: null,
-      waitingSignal: null,
-      parentRunId: r.parentRunId,
-      rootRunId: r.parentRunId ?? r.id,
-      createdAt: r.createdAt,
-      updatedAt: r.updatedAt,
-      completedAt: r.finishedAt,
-    }));
+    return raw.map((r) => adaptFlowRun(r));
   },
 
   flowDetail: async (runId: string): Promise<FlowRunDetail> => {
@@ -759,21 +767,7 @@ export const api = {
       return detail;
     }
     const raw = await request<{
-      run: {
-        id: string;
-        workflowName: string;
-        businessKey?: string | null;
-        workflowVersion: number;
-        generation?: number;
-        failedActivations?: number;
-        cancelRequested?: boolean;
-        status: string;
-        errorJson: unknown;
-        parentRunId: string | null;
-        createdAt: string;
-        updatedAt: string;
-        finishedAt: string | null;
-      };
+      run: RawFlowRun;
       inputText: string | null;
       outputText: string | null;
       events: Array<{
@@ -799,47 +793,14 @@ export const api = {
         consumedAt: string | null;
         consumedSeq?: number | null;
       }>;
-      children: Array<{
-        id: string;
-        workflowName: string;
-        businessKey?: string | null;
-        workflowVersion: number;
-        generation?: number;
-        failedActivations?: number;
-        cancelRequested?: boolean;
-        status: string;
-        errorJson: unknown;
-        parentRunId: string | null;
-        createdAt: string;
-        updatedAt: string;
-        finishedAt: string | null;
-      }>;
+      children: RawFlowRun[];
     }>(`/api/flows/${encodeURIComponent(runId)}`);
     const stateMap: Record<string, string> = {};
     for (const s of raw.state) {
       stateMap[s.stateKey] = s.payloadText ?? '';
     }
     return {
-      run: {
-        runId: raw.run.id,
-        flowName: raw.run.workflowName,
-        flowVersion: raw.run.workflowVersion,
-        businessKey: raw.run.businessKey ?? null,
-        generation: raw.run.generation ?? 0,
-        failedActivations: raw.run.failedActivations ?? 0,
-        cancelRequested: Boolean(raw.run.cancelRequested),
-        state: raw.run.status,
-        inputJson: raw.inputText,
-        outputJson: raw.outputText,
-        error: raw.run.errorJson ? JSON.stringify(raw.run.errorJson) : null,
-        wakeAt: null,
-        waitingSignal: null,
-        parentRunId: raw.run.parentRunId,
-        rootRunId: raw.run.parentRunId ?? raw.run.id,
-        createdAt: raw.run.createdAt,
-        updatedAt: raw.run.updatedAt,
-        completedAt: raw.run.finishedAt,
-      },
+      run: adaptFlowRun(raw.run, raw.inputText, raw.outputText),
       events: raw.events.map((e) => ({
         generation: e.generation,
         branchPath: e.branchPath,
@@ -865,26 +826,7 @@ export const api = {
         consumedAt: s.consumedAt,
         consumedSeq: s.consumedSeq ?? null,
       })),
-      children: raw.children.map((c) => ({
-        runId: c.id,
-        flowName: c.workflowName,
-        flowVersion: c.workflowVersion,
-        businessKey: c.businessKey ?? null,
-        generation: c.generation ?? 0,
-        failedActivations: c.failedActivations ?? 0,
-        cancelRequested: Boolean(c.cancelRequested),
-        state: c.status,
-        inputJson: null,
-        outputJson: null,
-        error: c.errorJson ? JSON.stringify(c.errorJson) : null,
-        wakeAt: null,
-        waitingSignal: null,
-        parentRunId: c.parentRunId,
-        rootRunId: raw.run.id,
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt,
-        completedAt: c.finishedAt,
-      })),
+      children: raw.children.map((c) => adaptFlowRun(c)),
     };
   },
 
@@ -1004,7 +946,7 @@ export const api = {
       fixtures.mutateFixtureFeedPause(name, true);
       return { ok: true };
     }
-    await request(`/api/feeds/${encodeURIComponent(name)}/pause`, 'POST');
+    await request(feedPath(name, 'pause'), 'POST');
     return { ok: true };
   },
 
@@ -1013,7 +955,7 @@ export const api = {
       fixtures.mutateFixtureFeedPause(name, false);
       return { ok: true };
     }
-    await request(`/api/feeds/${encodeURIComponent(name)}/resume`, 'POST');
+    await request(feedPath(name, 'resume'), 'POST');
     return { ok: true };
   },
 
@@ -1023,7 +965,7 @@ export const api = {
       return { ok: true };
     }
     await request(
-      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/pause`,
+      feedPath(name, 'pause', partition),
       'POST',
     );
     return { ok: true };
@@ -1035,7 +977,7 @@ export const api = {
       return { ok: true };
     }
     await request(
-      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/resume`,
+      feedPath(name, 'resume', partition),
       'POST',
     );
     return { ok: true };
@@ -1043,41 +985,33 @@ export const api = {
 
   pollFeedNow: async (name: string, partition?: string): Promise<{ triggered: boolean }> => {
     if (IS_FIXTURES_MODE) return { triggered: true };
-    const path = partition
-      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/poll-now`
-      : `/api/feeds/${encodeURIComponent(name)}/poll-now`;
+    const path = feedPath(name, 'poll-now', partition);
     return request<{ triggered: boolean }>(path, 'POST');
   },
 
   resetFeed: async (name: string, partition?: string): Promise<{ reset: boolean }> => {
     if (IS_FIXTURES_MODE) return { reset: true };
-    const path = partition
-      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/reset`
-      : `/api/feeds/${encodeURIComponent(name)}/reset`;
+    const path = feedPath(name, 'reset', partition);
     return request<{ reset: boolean }>(path, 'POST');
   },
 
   completeFeed: async (name: string, partition?: string): Promise<{ completed: boolean }> => {
     if (IS_FIXTURES_MODE) return { completed: true };
-    const path = partition
-      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/complete`
-      : `/api/feeds/${encodeURIComponent(name)}/complete`;
+    const path = feedPath(name, 'complete', partition);
     return request<{ completed: boolean }>(path, 'POST');
   },
 
   skipFailingFeed: async (name: string, count = 1): Promise<{ skipped: number }> => {
     if (IS_FIXTURES_MODE) return { skipped: count };
     return request<{ skipped: number }>(
-      `/api/feeds/${encodeURIComponent(name)}/skip-failing${qs({ count })}`,
+      `${feedPath(name, 'skip-failing')}${qs({ count })}`,
       'POST',
     );
   },
 
   clearFeedDedup: async (name: string, partition?: string): Promise<{ cleared: number }> => {
     if (IS_FIXTURES_MODE) return { cleared: 0 };
-    const path = partition
-      ? `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/dedup/clear`
-      : `/api/feeds/${encodeURIComponent(name)}/dedup/clear`;
+    const path = feedPath(name, 'dedup/clear', partition);
     return request<{ cleared: number }>(path, 'POST');
   },
 
@@ -1091,7 +1025,7 @@ export const api = {
       return { sought: true };
     }
     return request<{ sought: boolean }>(
-      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/seek${qs({
+      `${feedPath(name, 'seek', partition)}${qs({
         cursor: target.cursor?.trim() || undefined,
         time: target.time?.trim() || undefined,
         position: target.position,
@@ -1108,7 +1042,7 @@ export const api = {
       return { replayId: fixtures.mutateFixtureFeedReplayStart(name, params) };
     }
     return request<{ replayId: string }>(
-      `/api/feeds/${encodeURIComponent(name)}/replays${qs({
+      `${feedPath(name, 'replays')}${qs({
         partition: params.partition,
         fromCursor: params.fromCursor?.trim() || undefined,
         toCursor: params.toCursor?.trim() || undefined,
@@ -1124,7 +1058,7 @@ export const api = {
       return { cancelled: fixtures.mutateFixtureFeedReplayCancel(name, replayId) };
     }
     return request<{ cancelled: boolean }>(
-      `/api/feeds/${encodeURIComponent(name)}/replays/${encodeURIComponent(replayId)}/cancel`,
+      feedPath(name, `replays/${encodeURIComponent(replayId)}/cancel`),
       'POST',
     );
   },
@@ -1138,7 +1072,7 @@ export const api = {
       return fixtures.getFixtureFeedPeek(name, partition, params);
     }
     return request<FeedPeekPage>(
-      `/api/feeds/${encodeURIComponent(name)}/partitions/${encodeURIComponent(partition)}/peek${qs({
+      `${feedPath(name, 'peek', partition)}${qs({
         from: params.cursor ? undefined : params.from ?? 'current',
         cursor: params.cursor?.trim() || undefined,
         backward: params.backward ? 'true' : undefined,

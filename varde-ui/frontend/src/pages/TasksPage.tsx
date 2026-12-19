@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { api, QUEUE_STATES, resolveBulkTarget } from '@/api/client';
 import type { BulkAction, TaskState } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
+import { useCapabilities } from '@/lib/use-capabilities';
 import { taskActions } from '@/lib/task-actions';
 import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
@@ -55,10 +56,7 @@ export function TasksPage() {
     setCursorStack([]);
   }, [search.topic, search.state, search.dedupKey]);
 
-  const { data: capabilities } = useQuery({
-    queryKey: ['capabilities'],
-    queryFn: api.capabilities,
-  });
+  const { data: capabilities } = useCapabilities();
 
   const { data: overview } = useQuery({
     queryKey: ['overview'],

@@ -15,6 +15,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { api } from '@/api/client';
+import { useCapabilities } from '@/lib/use-capabilities';
 import { useAppContext } from '@/lib/app-context';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
@@ -29,10 +30,7 @@ export function CommandPalette() {
     enabled: commandOpen,
   });
 
-  const { data: capabilities } = useQuery({
-    queryKey: ['capabilities'],
-    queryFn: api.capabilities,
-  });
+  const { data: capabilities } = useCapabilities();
 
   const numericId = /^\d+$/.test(search.trim()) ? Number(search.trim()) : null;
 

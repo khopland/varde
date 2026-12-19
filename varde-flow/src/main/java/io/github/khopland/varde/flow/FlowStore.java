@@ -1,13 +1,9 @@
 package io.github.khopland.varde.flow;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
@@ -21,7 +17,7 @@ import java.util.UUID;
 
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.QueryTimeouts;
 import io.github.khopland.varde.engine.SqlSchema;
 
@@ -515,47 +511,14 @@ final class FlowStore {
 
     /** Creates the flow tables (idempotent), serialized across nodes by an advisory lock. */
     void migrate() {
-        String sql = schema.render(loadSchemaResource());
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try (Statement st = conn.createStatement()) {
-                st.execute(schema.render("SELECT pg_advisory_xact_lock(1003, 30)"));
-                st.execute(sql);
-                conn.commit();
-            } catch (SQLException | RuntimeException e) {
-                try {
-                    conn.rollback();
-                } catch (SQLException suppressed) {
-                    e.addSuppressed(suppressed);
-                }
-                throw e;
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to migrate varde flow tables", e);
-        }
+        ExtensionJdbc.migrateSchema(dataSource, 30,
+            schema.render(ExtensionJdbc.loadSqlResource(FlowStore.class, SCHEMA_RESOURCE)),
+            "Failed to migrate varde flow tables");
     }
 
     /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */
     static void restoreAutoCommit(Connection conn, boolean autoCommit) {
-        try {
-            conn.setAutoCommit(autoCommit);
-        } catch (SQLException ignored) {
-            // the pool discards a broken connection
-        }
-    }
-
-    private static String loadSchemaResource() {
-        try (InputStream in = FlowStore.class.getResourceAsStream(SCHEMA_RESOURCE)) {
-            if (in == null) {
-                throw new VardeException("Missing flow schema resource: " + SCHEMA_RESOURCE);
-            }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new VardeException("Failed to read flow schema resource: " + SCHEMA_RESOURCE, e);
-        }
+        ExtensionJdbc.restoreAutoCommit(conn, autoCommit);
     }
 
     DataSource dataSource() {

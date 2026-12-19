@@ -12,9 +12,11 @@ tables, indexes, constraints, a sequence and a view, with no functions.
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay |
 | `task_attempt_error` | The latest 20 errors of each task |
 | `topic`, `topic_rate_limit` | Stored topic settings and live rate limits |
+| `rate_limit_bucket` | Token buckets of rate limits shared across nodes (`varde-resilience`) |
 | `node` | One row per worker node, with its lease |
 | `singular_shard` | Leases on the 64 shards of each `SINGULAR` topic |
 | `maintenance_lock` | Which node runs periodic maintenance |
+| `schema_version` | Which schema migrations have run |
 
 ## Engine
 

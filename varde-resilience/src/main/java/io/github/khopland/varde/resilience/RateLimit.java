@@ -134,7 +134,7 @@ public final class RateLimit implements TopicExtension {
             public ClaimPermit beforeClaim(int maxTasks) {
                 syncOverridesIfDue();
                 ClaimPermit permit = acrossNodes
-                    ? takeFromDatabase(key, maxTasks)
+                    ? takeFromDatabase(key, topic, maxTasks)
                     : bucket(key).take(topic, maxTasks);
                 return untilNextOverrideSync(permit);
             }
@@ -277,11 +277,11 @@ public final class RateLimit implements TopicExtension {
         return out;
     }
 
-    private ClaimGate.ClaimPermit takeFromDatabase(String key, int maxTasks) {
+    private ClaimGate.ClaimPermit takeFromDatabase(String key, String topic, int maxTasks) {
         DataSource ds = dataSource;
         ExtensionContext ctx = context;
         if (ds == null || ctx == null) {
-            return bucket(key).take(key, maxTasks);
+            return bucket(key).take(topic, maxTasks);
         }
         dbKeys.add(key);
         Settings eff = effectiveSettings(key);
@@ -436,7 +436,7 @@ public final class RateLimit implements TopicExtension {
         return effectiveSettings(key).burst();
     }
 
-    private Bucket bucket(String key) {
+    Bucket bucket(String key) {
         return buckets.computeIfAbsent(key, k -> new Bucket(k, clock.instant()));
     }
 
@@ -492,7 +492,7 @@ public final class RateLimit implements TopicExtension {
         return per;
     }
 
-    private final class Bucket {
+    final class Bucket {
         private final String key;
         private double tokens;
         private Instant refilledAt;
@@ -534,6 +534,11 @@ public final class RateLimit implements TopicExtension {
             Set<String> wake = Set.copyOf(waiting);
             waiting.clear();
             return wake;
+        }
+
+        /** The topics deferred since the last refund, which a refund wakes. */
+        synchronized Set<String> waiting() {
+            return Set.copyOf(waiting);
         }
 
         synchronized int available() {

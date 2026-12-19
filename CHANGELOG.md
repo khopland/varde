@@ -84,6 +84,8 @@ schema; the release's section says what changed and what to do about it.
   may inject `Varde` and the services that push to it. `varde.defaults.*`, `varde.feed.defaults.*`,
   `varde.feed.feeds.<name>.*`, `varde.flow.defaults.*` and `varde.flow.workflows.<name>.*` configure options, applied
   after the handler's own `configure(...)` (the defaults before it).
+- `varde-ui`: the result of a workflow action on the Flows page shows as a toast rather than a banner. The task
+  drawer no longer has an empty Checkpoints tab.
 
 ### Added
 
@@ -260,6 +262,16 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- `varde-micrometer`: `VardeFeedMetrics` and `VardeFlowMetrics` no longer query Postgres on the Micrometer scrape
+  thread. Like `VardeQueueMetrics`, they refresh on a daemon thread with adaptive backoff (the flow counts with a 5 s
+  query timeout), and are now `AutoCloseable`: close them on shutdown when you use them without Spring. A
+  `refreshInterval` under one second is raised to one second; call `refresh()` to read the latest state at once.
+- `varde-feed`, `varde-recurring`: a failure to restore a connection's auto-commit no longer hides the exception
+  that ended the transaction.
+- `varde-resilience`: an `acrossNodes()` rate limit used before start or after close now records the deferred topic
+  rather than the shared bucket's key in its local fallback bucket.
+- `varde-junit`: `VardeTester.drain` wakes the workers of every engine it tests, not only the first, while waiting
+  for claimable work.
 - `varde-bench`: the per-sample `completedPerSec` in `series.jsonl` was always 0 once succeeded outcomes stopped being
   recorded, because it counted `task_outcome` inserts. It now counts the workers' executions.
 - `varde-spring-boot-starter`: the dashboard got no `VardeFlows`, so its workflow actions were missing. The starter now

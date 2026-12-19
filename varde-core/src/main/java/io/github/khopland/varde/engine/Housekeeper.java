@@ -326,16 +326,7 @@ final class Housekeeper {
      * Deletes outcomes older than their topic and outcome retention. Returns the number of outcomes deleted.
      */
     public int purgeExpiredOutcomesOnce() {
-        int total = 0;
-        int batch;
-        do {
-            batch = engine.tx.inTransaction(
-                engine.dataSource,
-                conn -> engine.protocol.purgeExpiredOutcomes(conn, VardeEngine.PURGE_BATCH, engine::purgeCallbacksFor)
-            );
-            total += batch;
-        } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
-        return total;
+        return inBatches(conn -> engine.protocol.purgeExpiredOutcomes(conn, VardeEngine.PURGE_BATCH, engine::purgeCallbacksFor));
     }
 
     /**
@@ -343,16 +334,7 @@ final class Housekeeper {
      * Returns the number of dead letters deleted.
      */
     public int purgeExpiredDeadLettersOnce() {
-        int total = 0;
-        int batch;
-        do {
-            batch = engine.tx.inTransaction(
-                engine.dataSource,
-                conn -> engine.protocol.purgeExpiredDeadLetters(conn, VardeEngine.PURGE_BATCH, engine::purgeCallbacksFor)
-            );
-            total += batch;
-        } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
-        return total;
+        return inBatches(conn -> engine.protocol.purgeExpiredDeadLetters(conn, VardeEngine.PURGE_BATCH, engine::purgeCallbacksFor));
     }
 
     /**
@@ -360,23 +342,25 @@ final class Housekeeper {
      * retention ago and that no claimed task references. Returns the number of node rows deleted.
      */
     public int pruneStoppedNodesOnce() {
-        int total = 0;
-        int batch;
-        do {
-            batch = engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.pruneStoppedNodes(conn, engine.nodeRetention, VardeEngine.PURGE_BATCH));
-            total += batch;
-        } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
-        return total;
+        return inBatches(conn -> engine.protocol.pruneStoppedNodes(conn, engine.nodeRetention, VardeEngine.PURGE_BATCH));
     }
 
     /** Deletes attempt-error rows of finished tasks older than their topic's retention. Returns the rows deleted. */
     public int pruneAttemptErrorsOnce() {
+        return inBatches(conn -> engine.protocol.pruneAttemptErrors(conn, VardeEngine.PURGE_BATCH));
+    }
+
+    /**
+     * Runs {@code batch} in its own transaction until it deletes fewer than {@link VardeEngine#PURGE_BATCH} rows or
+     * the engine stops. Returns the rows deleted.
+     */
+    private int inBatches(EngineTx.SqlWork<Integer> batch) {
         int total = 0;
-        int batch;
+        int deleted;
         do {
-            batch = engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.pruneAttemptErrors(conn, VardeEngine.PURGE_BATCH));
-            total += batch;
-        } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
+            deleted = engine.tx.inTransaction(engine.dataSource, batch);
+            total += deleted;
+        } while (deleted >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
         return total;
     }
 

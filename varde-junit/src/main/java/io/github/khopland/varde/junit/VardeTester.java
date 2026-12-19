@@ -233,7 +233,7 @@ public final class VardeTester {
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("Timed out draining " + topicName + ": " + stats);
                 }
-                primary.testHooks().wakeAllWorkers();
+                wakeAll();
                 sleepQuietly(10);
                 continue;
             }

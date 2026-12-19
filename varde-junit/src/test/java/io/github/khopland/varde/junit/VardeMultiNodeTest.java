@@ -29,6 +29,55 @@ class VardeMultiNodeTest {
     @VardeName("cluster-singular")
     interface ClusterSingularTopic extends TopicHandler<String> {}
 
+    @VardeName("cluster-drain")
+    interface ClusterDrainTopic extends TopicHandler<String> {}
+
+    @Test
+    void drainWakesTheWorkersOfEveryEngineNotOnlyTheFirst() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+             HikariDataSource producerPool = db.newPool(4);
+             HikariDataSource workerPool = db.newPool(4)) {
+            AtomicInteger processed = new AtomicInteger();
+            // The first engine only produces; the second runs the handler, never polls on its own and hears no NOTIFY.
+            Varde producer = Varde.builder(producerPool)
+                .nodeName("drain-producer")
+                .migrateSchema(false)
+                .listenNotifications(false)
+                .producerTopic(ClusterDrainTopic.class)
+                .build();
+            Varde worker = Varde.builder(workerPool)
+                .nodeName("drain-worker")
+                .migrateSchema(false)
+                .listenNotifications(false)
+                .handler(new ClusterDrainTopic() {
+                    @Override
+                    public void configure(TopicOptions.Builder o) {
+                        o.pollInterval(Duration.ofHours(1));
+                    }
+
+                    @Override
+                    public Decision handle(Task<String> task) {
+                        processed.incrementAndGet();
+                        return Decision.success();
+                    }
+                })
+                .build();
+            producer.start();
+            worker.start();
+            try {
+                VardeTester tester = VardeTester.of(producer, worker);
+                producer.push(TaskDraft.of(ClusterDrainTopic.class, "k", "payload"));
+
+                tester.drain("cluster-drain", Duration.ofSeconds(20));
+
+                assertThat(processed.get()).isEqualTo(1);
+            } finally {
+                worker.close();
+                producer.close();
+            }
+        }
+    }
+
     @Test
     void threeNodesProcessShardedSingularTopicWithoutPerKeyOverlap() throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();

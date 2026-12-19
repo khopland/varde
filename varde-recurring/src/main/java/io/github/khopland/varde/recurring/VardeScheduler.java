@@ -1,8 +1,5 @@
 package io.github.khopland.varde.recurring;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -35,6 +32,7 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.PostgresProtocol;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -100,25 +98,8 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     public static void migrate(DataSource dataSource) {
-        String sql = loadResource();
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try (Statement st = conn.createStatement()) {
-                st.execute("SELECT pg_advisory_xact_lock(1003, 10)");
-                st.execute(sql);
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to migrate varde.schedule table", e);
-        }
+        ExtensionJdbc.migrateSchema(dataSource, 10, ExtensionJdbc.loadSqlResource(VardeScheduler.class, SCHEMA_RESOURCE),
+            "Failed to migrate varde.schedule table");
     }
 
     public void start() {
@@ -142,70 +123,56 @@ public final class VardeScheduler implements AutoCloseable {
         Objects.requireNonNull(schedule, "schedule");
         PayloadCodec<T> codec = resolveCodec(schedule.payloadType());
         byte[] payloadBytes = schedule.payload() != null ? codec.encode(schedule.payload()) : null;
-        String headersJson = encodeHeadersJson(schedule.headers());
+        String headersJson = ExtensionJdbc.headersJson(schedule.headers());
 
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                Instant now = protocol.dbNow(conn);
-                Instant nextFire = computeNextFire(schedule.cron(), schedule.interval(), schedule.zone(), now, null);
-                try (PreparedStatement ps = conn.prepareStatement("""
-                    INSERT INTO varde.schedule (
-                        name, topic_name, identifier, cron_expr, interval_ms, zone_id,
-                        content_type, payload, headers, paused, next_fire_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, false, ?, ?)
-                    ON CONFLICT (name) DO UPDATE SET
-                        topic_name   = EXCLUDED.topic_name,
-                        identifier   = EXCLUDED.identifier,
-                        cron_expr    = EXCLUDED.cron_expr,
-                        interval_ms  = EXCLUDED.interval_ms,
-                        zone_id      = EXCLUDED.zone_id,
-                        content_type = EXCLUDED.content_type,
-                        payload      = EXCLUDED.payload,
-                        headers      = EXCLUDED.headers,
-                        next_fire_at = CASE
-                            WHEN varde.schedule.cron_expr IS NOT DISTINCT FROM EXCLUDED.cron_expr
-                             AND varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
-                             AND varde.schedule.zone_id = EXCLUDED.zone_id
-                            THEN LEAST(varde.schedule.next_fire_at, EXCLUDED.next_fire_at)
-                            ELSE EXCLUDED.next_fire_at
-                        END,
-                        phase_at     = CASE
-                            WHEN varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
-                            THEN varde.schedule.phase_at
-                        END,
-                        updated_at   = EXCLUDED.updated_at
-                    """)) {
-                    ps.setString(1, schedule.name());
-                    ps.setString(2, schedule.topicName());
-                    ps.setString(3, schedule.identifier());
-                    ps.setString(4, schedule.cron() != null ? schedule.cron().expression() : null);
-                    if (schedule.interval() != null) {
-                        ps.setLong(5, schedule.interval().toMillis());
-                    } else {
-                        ps.setNull(5, java.sql.Types.BIGINT);
-                    }
-                    ps.setString(6, schedule.zone().getId());
-                    ps.setString(7, codec.contentType());
-                    ps.setBytes(8, payloadBytes);
-                    ps.setString(9, headersJson);
-                    ps.setTimestamp(10, Timestamp.from(nextFire));
-                    ps.setTimestamp(11, Timestamp.from(now));
-                    ps.executeUpdate();
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to register schedule " + schedule.name(), conn -> {
+            Instant now = protocol.dbNow(conn);
+            Instant nextFire = computeNextFire(schedule.cron(), schedule.interval(), schedule.zone(), now, null);
+            try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO varde.schedule (
+                    name, topic_name, identifier, cron_expr, interval_ms, zone_id,
+                    content_type, payload, headers, paused, next_fire_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, false, ?, ?)
+                ON CONFLICT (name) DO UPDATE SET
+                    topic_name   = EXCLUDED.topic_name,
+                    identifier   = EXCLUDED.identifier,
+                    cron_expr    = EXCLUDED.cron_expr,
+                    interval_ms  = EXCLUDED.interval_ms,
+                    zone_id      = EXCLUDED.zone_id,
+                    content_type = EXCLUDED.content_type,
+                    payload      = EXCLUDED.payload,
+                    headers      = EXCLUDED.headers,
+                    next_fire_at = CASE
+                        WHEN varde.schedule.cron_expr IS NOT DISTINCT FROM EXCLUDED.cron_expr
+                         AND varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
+                         AND varde.schedule.zone_id = EXCLUDED.zone_id
+                        THEN LEAST(varde.schedule.next_fire_at, EXCLUDED.next_fire_at)
+                        ELSE EXCLUDED.next_fire_at
+                    END,
+                    phase_at     = CASE
+                        WHEN varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
+                        THEN varde.schedule.phase_at
+                    END,
+                    updated_at   = EXCLUDED.updated_at
+                """)) {
+                ps.setString(1, schedule.name());
+                ps.setString(2, schedule.topicName());
+                ps.setString(3, schedule.identifier());
+                ps.setString(4, schedule.cron() != null ? schedule.cron().expression() : null);
+                if (schedule.interval() != null) {
+                    ps.setLong(5, schedule.interval().toMillis());
+                } else {
+                    ps.setNull(5, java.sql.Types.BIGINT);
                 }
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
+                ps.setString(6, schedule.zone().getId());
+                ps.setString(7, codec.contentType());
+                ps.setBytes(8, payloadBytes);
+                ps.setString(9, headersJson);
+                ps.setTimestamp(10, Timestamp.from(nextFire));
+                ps.setTimestamp(11, Timestamp.from(now));
+                ps.executeUpdate();
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to register schedule " + schedule.name(), e);
-        }
+        });
         wake();
     }
 
@@ -253,23 +220,9 @@ public final class VardeScheduler implements AutoCloseable {
      * next regular time, and a fixed rate stays on the grid it had. Does nothing to a schedule that is not paused.
      */
     public void resume(String name) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                resume(conn, name);
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to resume schedule " + name, e);
-        }
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to resume schedule " + name, conn -> {
+            resume(conn, name);
+        });
         wake();
     }
 
@@ -347,131 +300,118 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     private Pass fireDueLocked() {
-        int due = 0;
-        int fired = 0;
         Set<String> firedTopics = new LinkedHashSet<>();
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                Instant now = protocol.dbNow(conn);
-                // Ids of topics whose row fired in this pass: a rolled-back row may have created its topic, and an
-                // id kept between passes could belong to a topic that was deleted since.
-                Map<String, Integer> topicIds = new HashMap<>();
-                try (PreparedStatement sel = conn.prepareStatement("""
-                    SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
-                           content_type, payload, headers::text, next_fire_at, phase_at, updated_at
-                    FROM varde.schedule
-                    WHERE NOT paused AND next_fire_at <= ?
-                    ORDER BY next_fire_at ASC
-                    LIMIT ?
-                    FOR UPDATE SKIP LOCKED
-                    """);
-                     PreparedStatement firedUpd = conn.prepareStatement("""
-                    UPDATE varde.schedule
-                       SET last_fired_at = ?, next_fire_at = ?, phase_at = NULL, updated_at = ?
-                     WHERE name = ?
-                    """);
-                     PreparedStatement realignUpd = conn.prepareStatement(
-                         "UPDATE varde.schedule SET next_fire_at = ?, updated_at = ? WHERE name = ?");
-                     PreparedStatement backoffUpd = conn.prepareStatement("""
-                    UPDATE varde.schedule
-                       SET phase_at = COALESCE(phase_at, NULLIF(next_fire_at, ?)), next_fire_at = ?, updated_at = ?
-                     WHERE name = ?
-                    """)) {
-                    sel.setTimestamp(1, Timestamp.from(now));
-                    sel.setInt(2, FIRE_LIMIT);
-                    try (ResultSet rs = sel.executeQuery()) {
-                        while (rs.next()) {
-                            due++;
-                            String name = rs.getString(1);
-                            Savepoint sp = conn.setSavepoint();
-                            try {
-                                String topicName = rs.getString(2);
-                                String cronExpr = rs.getString(4);
-                                Duration interval = intervalOrNull(rs, 5);
-                                String zone = rs.getString(6);
-                                Instant dueAt = rs.getTimestamp(10).toInstant();
-                                Timestamp phase = rs.getTimestamp(11);
-                                if (dueAt.equals(REALIGN)) {
-                                    Instant resumedAt = rs.getTimestamp(12).toInstant();
-                                    dueAt = computeNextFire(cronExpr, interval, zone, resumedAt, null);
-                                    if (dueAt.isAfter(now)) {
-                                        realignUpd.setTimestamp(1, Timestamp.from(dueAt));
-                                        realignUpd.setTimestamp(2, Timestamp.from(now));
-                                        realignUpd.setString(3, name);
-                                        realignUpd.executeUpdate();
-                                        conn.releaseSavepoint(sp);
-                                        continue;
-                                    }
+        Pass pass = ExtensionJdbc.inTransaction(dataSource, "Failed to fire due recurring schedules", conn -> {
+            int due = 0;
+            int fired = 0;
+            Instant now = protocol.dbNow(conn);
+            // Ids of topics whose row fired in this pass: a rolled-back row may have created its topic, and an
+            // id kept between passes could belong to a topic that was deleted since.
+            Map<String, Integer> topicIds = new HashMap<>();
+            try (PreparedStatement sel = conn.prepareStatement("""
+                SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
+                       content_type, payload, headers::text, next_fire_at, phase_at, updated_at
+                FROM varde.schedule
+                WHERE NOT paused AND next_fire_at <= ?
+                ORDER BY next_fire_at ASC
+                LIMIT ?
+                FOR UPDATE SKIP LOCKED
+                """);
+                 PreparedStatement firedUpd = conn.prepareStatement("""
+                UPDATE varde.schedule
+                   SET last_fired_at = ?, next_fire_at = ?, phase_at = NULL, updated_at = ?
+                 WHERE name = ?
+                """);
+                 PreparedStatement realignUpd = conn.prepareStatement(
+                     "UPDATE varde.schedule SET next_fire_at = ?, updated_at = ? WHERE name = ?");
+                 PreparedStatement backoffUpd = conn.prepareStatement("""
+                UPDATE varde.schedule
+                   SET phase_at = COALESCE(phase_at, NULLIF(next_fire_at, ?)), next_fire_at = ?, updated_at = ?
+                 WHERE name = ?
+                """)) {
+                sel.setTimestamp(1, Timestamp.from(now));
+                sel.setInt(2, FIRE_LIMIT);
+                try (ResultSet rs = sel.executeQuery()) {
+                    while (rs.next()) {
+                        due++;
+                        String name = rs.getString(1);
+                        Savepoint sp = conn.setSavepoint();
+                        try {
+                            String topicName = rs.getString(2);
+                            String cronExpr = rs.getString(4);
+                            Duration interval = intervalOrNull(rs, 5);
+                            String zone = rs.getString(6);
+                            Instant dueAt = rs.getTimestamp(10).toInstant();
+                            Timestamp phase = rs.getTimestamp(11);
+                            if (dueAt.equals(REALIGN)) {
+                                Instant resumedAt = rs.getTimestamp(12).toInstant();
+                                dueAt = computeNextFire(cronExpr, interval, zone, resumedAt, null);
+                                if (dueAt.isAfter(now)) {
+                                    realignUpd.setTimestamp(1, Timestamp.from(dueAt));
+                                    realignUpd.setTimestamp(2, Timestamp.from(now));
+                                    realignUpd.setString(3, name);
+                                    realignUpd.executeUpdate();
+                                    conn.releaseSavepoint(sp);
+                                    continue;
                                 }
-                                Instant nextFire = computeNextFire(cronExpr, interval, zone, now,
-                                    phase != null ? phase.toInstant() : dueAt);
-
-                                // Enqueue pre-encoded bytes atomically via coalescing push
-                                Integer knownId = topicIds.get(topicName);
-                                int topicId = knownId != null ? knownId : protocol.getOrCreateTopic(conn, topicName);
-                                String headersJson = rs.getString(9);
-                                protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
-                                    rs.getString(3),
-                                    rs.getString(7),
-                                    rs.getBytes(8),
-                                    headersJson != null ? headersJson : "{}",
-                                    "{}",
-                                    true,
-                                    (short) 0,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null
-                                )));
-
-                                firedUpd.setTimestamp(1, Timestamp.from(now));
-                                firedUpd.setTimestamp(2, Timestamp.from(nextFire));
-                                firedUpd.setTimestamp(3, Timestamp.from(now));
-                                firedUpd.setString(4, name);
-                                firedUpd.executeUpdate();
-                                conn.releaseSavepoint(sp);
-                                topicIds.put(topicName, topicId);
-                                firedTopics.add(topicName);
-                                fired++;
-                            } catch (Throwable rowErr) {
-                                if (rowErr instanceof VirtualMachineError && !(rowErr instanceof StackOverflowError)) {
-                                    throw rowErr;
-                                }
-                                log.warn("Failed to fire schedule '{}' (backing off {}s): {}",
-                                    name, ERROR_BACKOFF.toSeconds(), rowErr.getMessage());
-                                conn.rollback(sp);
-                                conn.releaseSavepoint(sp);
-                                // The retry time is not on the schedule's grid, so remember the slot it was due in
-                                backoffUpd.setTimestamp(1, Timestamp.from(REALIGN));
-                                backoffUpd.setTimestamp(2, Timestamp.from(now.plus(ERROR_BACKOFF)));
-                                backoffUpd.setTimestamp(3, Timestamp.from(now));
-                                backoffUpd.setString(4, name);
-                                backoffUpd.executeUpdate();
                             }
+                            Instant nextFire = computeNextFire(cronExpr, interval, zone, now,
+                                phase != null ? phase.toInstant() : dueAt);
+
+                            // Enqueue pre-encoded bytes atomically via coalescing push
+                            Integer knownId = topicIds.get(topicName);
+                            int topicId = knownId != null ? knownId : protocol.getOrCreateTopic(conn, topicName);
+                            String headersJson = rs.getString(9);
+                            protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                                rs.getString(3),
+                                rs.getString(7),
+                                rs.getBytes(8),
+                                headersJson != null ? headersJson : "{}",
+                                "{}",
+                                true,
+                                (short) 0,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null
+                            )));
+
+                            firedUpd.setTimestamp(1, Timestamp.from(now));
+                            firedUpd.setTimestamp(2, Timestamp.from(nextFire));
+                            firedUpd.setTimestamp(3, Timestamp.from(now));
+                            firedUpd.setString(4, name);
+                            firedUpd.executeUpdate();
+                            conn.releaseSavepoint(sp);
+                            topicIds.put(topicName, topicId);
+                            firedTopics.add(topicName);
+                            fired++;
+                        } catch (Throwable rowErr) {
+                            if (rowErr instanceof VirtualMachineError && !(rowErr instanceof StackOverflowError)) {
+                                throw rowErr;
+                            }
+                            log.warn("Failed to fire schedule '{}' (backing off {}s): {}",
+                                name, ERROR_BACKOFF.toSeconds(), rowErr.getMessage());
+                            conn.rollback(sp);
+                            conn.releaseSavepoint(sp);
+                            // The retry time is not on the schedule's grid, so remember the slot it was due in
+                            backoffUpd.setTimestamp(1, Timestamp.from(REALIGN));
+                            backoffUpd.setTimestamp(2, Timestamp.from(now.plus(ERROR_BACKOFF)));
+                            backoffUpd.setTimestamp(3, Timestamp.from(now));
+                            backoffUpd.setString(4, name);
+                            backoffUpd.executeUpdate();
                         }
                     }
                 }
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw t;
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to fire due recurring schedules", e);
-        }
+            return new Pass(due, fired);
+        });
         if (!firedTopics.isEmpty() && varde instanceof VardeEngine engine) {
             for (String topic : firedTopics) {
                 engine.announceReady(topic);
             }
         }
-        return new Pass(due, fired);
+        return pass;
     }
 
     /**
@@ -480,40 +420,28 @@ public final class VardeScheduler implements AutoCloseable {
      * Used to reset recurring state between tests after the simulated clock has moved.
      */
     public int resetScheduleState() {
-        int updated = 0;
+        int updated;
         fireLock.lock();
         try {
-            try (Connection conn = dataSource.getConnection()) {
-                boolean prevAuto = conn.getAutoCommit();
-                conn.setAutoCommit(false);
-                try {
-                    Instant now = protocol.dbNow(conn);
-                    try (PreparedStatement sel = conn.prepareStatement(
-                             "SELECT name, cron_expr, interval_ms, zone_id FROM varde.schedule FOR UPDATE");
-                         PreparedStatement upd = conn.prepareStatement(
-                             "UPDATE varde.schedule SET last_fired_at = NULL, next_fire_at = ?, phase_at = NULL, updated_at = ? WHERE name = ?");
-                         ResultSet rs = sel.executeQuery()) {
-                        while (rs.next()) {
-                            Instant nextFire =
-                                computeNextFire(rs.getString(2), intervalOrNull(rs, 3), rs.getString(4), now, null);
-                            upd.setTimestamp(1, Timestamp.from(nextFire));
-                            upd.setTimestamp(2, Timestamp.from(now));
-                            upd.setString(3, rs.getString(1));
-                            updated += upd.executeUpdate();
-                        }
-                    }
-                    conn.commit();
-                } catch (Throwable t) {
-                    rollbackQuietly(conn, t);
-                    throw t;
-                } finally {
-                    if (!conn.isClosed()) {
-                        conn.setAutoCommit(prevAuto);
+            updated = ExtensionJdbc.inTransaction(dataSource, "Failed to reset recurring schedule state", conn -> {
+                int count = 0;
+                Instant now = protocol.dbNow(conn);
+                try (PreparedStatement sel = conn.prepareStatement(
+                         "SELECT name, cron_expr, interval_ms, zone_id FROM varde.schedule FOR UPDATE");
+                     PreparedStatement upd = conn.prepareStatement(
+                         "UPDATE varde.schedule SET last_fired_at = NULL, next_fire_at = ?, phase_at = NULL, updated_at = ? WHERE name = ?");
+                     ResultSet rs = sel.executeQuery()) {
+                    while (rs.next()) {
+                        Instant nextFire =
+                            computeNextFire(rs.getString(2), intervalOrNull(rs, 3), rs.getString(4), now, null);
+                        upd.setTimestamp(1, Timestamp.from(nextFire));
+                        upd.setTimestamp(2, Timestamp.from(now));
+                        upd.setString(3, rs.getString(1));
+                        count += upd.executeUpdate();
                     }
                 }
-            } catch (SQLException e) {
-                throw new VardeException("Failed to reset recurring schedule state", e);
-            }
+                return count;
+            });
         } finally {
             fireLock.unlock();
         }
@@ -669,61 +597,6 @@ public final class VardeScheduler implements AutoCloseable {
         throw new IllegalStateException("Schedule has neither cron nor interval");
     }
 
-    private static String encodeHeadersJson(Map<String, String> headers) {
-        if (headers.isEmpty()) {
-            return "{}";
-        }
-        StringBuilder sb = new StringBuilder(64);
-        sb.append('{');
-        boolean first = true;
-        for (Map.Entry<String, String> entry : headers.entrySet()) {
-            if (!first) {
-                sb.append(',');
-            }
-            first = false;
-            appendJsonString(sb, entry.getKey());
-            sb.append(':');
-            appendJsonString(sb, entry.getValue());
-        }
-        sb.append('}');
-        return sb.toString();
-    }
-
-    private static void appendJsonString(StringBuilder sb, String s) {
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '\0' -> throw new IllegalArgumentException("Header keys and values must not contain NUL characters");
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        sb.append('"');
-    }
-
-    private static void rollbackQuietly(Connection conn, Throwable primary) {
-        try {
-            if (!conn.isClosed()) {
-                conn.rollback();
-            }
-        } catch (SQLException suppressed) {
-            primary.addSuppressed(suppressed);
-        }
-    }
-
     @SuppressWarnings("unchecked")
     private <T> PayloadCodec<T> resolveCodec(TypeRef<T> typeRef) {
         PayloadCodec<?> codec = codecs.codecFor(typeRef);
@@ -731,16 +604,5 @@ public final class VardeScheduler implements AutoCloseable {
             throw new VardeException("No PayloadCodec registered for " + typeRef);
         }
         return (PayloadCodec<T>) codec;
-    }
-
-    private static String loadResource() {
-        try (InputStream in = VardeScheduler.class.getResourceAsStream(SCHEMA_RESOURCE)) {
-            if (in == null) {
-                throw new VardeException("Missing SQL resource: " + SCHEMA_RESOURCE);
-            }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new VardeException("Failed to read recurring SQL resource", e);
-        }
     }
 }

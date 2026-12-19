@@ -193,7 +193,7 @@ public final class Feed<E> {
         return options.dedupScope();
     }
 
-    public FeedHealthOnError healthOnError() {
+    public FeedHealthAction healthOnError() {
         return options.healthOnError();
     }
 
@@ -215,7 +215,7 @@ public final class Feed<E> {
         return options.startPaused();
     }
 
-    public FeedHealthOnPause healthOnPause() {
+    public FeedHealthAction healthOnPause() {
         return options.healthOnPause();
     }
 

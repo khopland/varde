@@ -9,8 +9,7 @@ import io.github.khopland.varde.feed.DedupScope;
 import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedHealthOnError;
-import io.github.khopland.varde.feed.FeedHealthOnPause;
+import io.github.khopland.varde.feed.FeedHealthAction;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -93,7 +92,7 @@ class VardeFeedAutoConfigurationTest {
                 assertThat(ctx).hasSingleBean(ObservationFeedObserver.class);
                 FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
                 assertThat(opts.dedupScope()).isEqualTo(DedupScope.RUN);
-                assertThat(opts.healthOnError()).isEqualTo(FeedHealthOnError.IGNORE);
+                assertThat(opts.healthOnError()).isEqualTo(FeedHealthAction.IGNORE);
                 assertThat(opts.healthGracePeriod()).isEqualTo(Duration.ofMinutes(3));
                 assertThat(opts.maxConsecutiveFailures()).isEqualTo(5);
                 assertThat(opts.retryPolicy()).isNotNull();
@@ -110,7 +109,7 @@ class VardeFeedAutoConfigurationTest {
             "varde.feed.defaults.pause-grace-period=5m"
         ).run(ctx -> {
             FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
-            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthOnPause.DEGRADED);
+            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthAction.DEGRADED);
             assertThat(opts.pauseGracePeriod()).isEqualTo(Duration.ofMinutes(5));
         });
         runner.withPropertyValues(
@@ -119,7 +118,7 @@ class VardeFeedAutoConfigurationTest {
             "varde.feed.feeds.sample.pause-grace-period=30s"
         ).run(ctx -> {
             FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
-            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthOnPause.DOWN);
+            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthAction.DOWN);
             assertThat(opts.pauseGracePeriod()).isEqualTo(Duration.ofSeconds(30));
         });
     }

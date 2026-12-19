@@ -91,6 +91,24 @@ schema; the release's section says what changed and what to do about it.
   know are still paused and resumed in SQL.
 - `Topic.TaskPusher` methods (`topic.from(task)`) return `@Nullable Void` instead of `void`. Source code compiles
   unchanged; code compiled against the old signatures must be recompiled.
+- **Breaking:** removed the telescoping convenience constructors of `TopicOptions`, `VardeHealth`, `FeedOptions` and the
+  `VardeAdmin` records `TopicQueueSnapshot`, `TaskSummary`, `TopicInfo`, `QueuedTask`, `CompletedTask` and
+  `TopicStats`. Build `TopicOptions` and `FeedOptions` with their builders, and pass every component to the records:
+  `new TopicStats(ready, active, scheduled, deadLetter, 0)` where the 4-argument form was used.
+- **Breaking:** the `VardeAdmin` methods that threw `UnsupportedOperationException` or ignored some of their arguments by
+  default (`withQueryTimeout`, the topic-scoped `reviveDeadLetters`, `discardDeadLetters`, `runNow` and `cancel`, the
+  audited `discardDeadLetters` and `pause`, `suspend`, `resumeSuspended`, `pushRaw`, `setRateLimit`, `clearRateLimit`,
+  `rateLimits`, `query(scope, selector, descending)` and `resolveTaskId`) are abstract. Only code that implements
+  `VardeAdmin` itself is affected.
+- **Breaking:** `varde-feed`: `FeedHealthOnError` and `FeedHealthOnPause` are one enum, `FeedHealthAction`, with the same
+  values (`DOWN`, `DEGRADED`, `IGNORE`). `FeedOptions.healthOnError` and `healthOnPause` take it; the Spring properties
+  keep their names and values.
+- **Breaking:** `varde-resilience`: `PrioritizingTaskLimiter.Builder` selects topics like `RateLimit` and
+  `CircuitBreaker`: `topics(Class...)`, `topicNames(String...)` (was `topics(String...)`) and `appliesTo(BiPredicate)`
+  (was `matching`). In all three builders `topics` and `topicNames` reject an empty list and blank names.
+- **Breaking:** `varde-feed`: a `ReverseCursorSource` implements `readBackward(partition, cursor, stopAfter, max)`; the
+  3-argument `readBackward` is a default that calls it with no `stopAfter`. A source that implemented only the 3-argument
+  method must implement the 4-argument one, which now has no fallback for `Bounded` sources.
 
 ### Added
 

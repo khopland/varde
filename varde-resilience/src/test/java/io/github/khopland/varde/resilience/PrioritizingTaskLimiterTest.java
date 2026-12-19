@@ -249,7 +249,7 @@ class PrioritizingTaskLimiterTest {
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> PrioritizingTaskLimiter.builder(4).name("  "))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> PrioritizingTaskLimiter.builder(4).topics(new String[0]))
+        assertThatThrownBy(() -> PrioritizingTaskLimiter.builder(4).topicNames())
             .isInstanceOf(IllegalArgumentException.class);
     }
 

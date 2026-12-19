@@ -110,7 +110,7 @@ class ManualProcessingTest {
         Thread.sleep(300);
         ext.tester().awaitIdle();
         assertThat(handled).isEmpty();
-        assertThat(admin().stats(UpTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+        assertThat(admin().stats(UpTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
     }
 
     @Test
@@ -121,7 +121,7 @@ class ManualProcessingTest {
 
         Thread.sleep(300);
         assertThat(handled).containsExactly("up:a");
-        assertThat(admin().stats(DownTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+        assertThat(admin().stats(DownTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
 
         ext.tester().drain(DownTopic.class);
         assertThat(handled).containsExactly("up:a", "down:a");

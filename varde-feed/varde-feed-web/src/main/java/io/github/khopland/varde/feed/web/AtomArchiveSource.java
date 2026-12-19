@@ -213,10 +213,6 @@ public final class AtomArchiveSource implements ReverseCursorSource<FeedItem, Ar
         return Page.of(page, ArchiveCursor.at(nextDoc.self(), page.getLast().id()), more);
     }
 
-    @Override
-    public Page<FeedItem, ArchiveCursor> readBackward(String partition, ArchiveCursor cursor, int max) throws Exception {
-        return readBackward(partition, cursor, null, max);
-    }
 
     @Override
     public Page<FeedItem, ArchiveCursor> readBackward(

@@ -80,10 +80,6 @@ final class FeedLogSource<E> implements ReverseCursorSource<FeedEvent<E>, Long>,
         return Page.of(events, events.getLast().position(), more);
     }
 
-    @Override
-    public Page<FeedEvent<E>, Long> readBackward(String partition, Long cursor, int max) {
-        return readBackward(partition, cursor, null, max);
-    }
 
     @Override
     public Page<FeedEvent<E>, Long> readBackward(String partition, Long cursor, @org.jspecify.annotations.Nullable Long stopAfter, int max) {

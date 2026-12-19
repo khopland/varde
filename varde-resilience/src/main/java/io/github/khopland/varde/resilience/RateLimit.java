@@ -617,20 +617,17 @@ public final class RateLimit implements TopicExtension {
         /** Only these topics are limited (default: every topic this node processes). */
         @SafeVarargs
         public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
-            Set<String> names = new HashSet<>();
-            for (Class<? extends TopicSpec<?>> topic : topics) {
-                names.add(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+            Objects.requireNonNull(topics, "topics");
+            String[] names = new String[topics.length];
+            for (int i = 0; i < topics.length; i++) {
+                names[i] = SpecResolver.topicName(Objects.requireNonNull(topics[i], "topic"));
             }
-            return appliesTo((topic, options) -> names.contains(topic));
+            return topicNames(names);
         }
 
         /** Only these topic names are limited (default: every topic this node processes). */
         public Builder topicNames(String... topicNames) {
-            Set<String> names = new HashSet<>();
-            for (String topic : topicNames) {
-                names.add(Objects.requireNonNull(topic, "topic"));
-            }
-            return appliesTo((topic, options) -> names.contains(topic));
+            return appliesTo(TopicSelection.ofNames(topicNames));
         }
 
         /** Only topics matching this predicate are limited. */

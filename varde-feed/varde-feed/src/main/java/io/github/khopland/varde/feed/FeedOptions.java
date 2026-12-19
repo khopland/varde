@@ -28,11 +28,11 @@ public record FeedOptions(
     @Nullable Boolean startPaused,
     Duration dedupRetention,
     DedupScope dedupScope,
-    FeedHealthOnError healthOnError,
+    FeedHealthAction healthOnError,
     Duration healthGracePeriod,
     int maxConsecutiveFailures,
     @Nullable RetryPolicy retryPolicy,
-    FeedHealthOnPause healthOnPause,
+    FeedHealthAction healthOnPause,
     Duration pauseGracePeriod
 ) {
 
@@ -40,58 +40,12 @@ public record FeedOptions(
     public static final Duration DEFAULT_POLL_INTERVAL = Duration.ofSeconds(5);
     public static final int DEFAULT_CONCURRENCY = 4;
     public static final Duration DEFAULT_DEDUP_RETENTION = Duration.ofDays(90);
-    public static final FeedHealthOnPause DEFAULT_HEALTH_ON_PAUSE = FeedHealthOnPause.IGNORE;
+    public static final FeedHealthAction DEFAULT_HEALTH_ON_PAUSE = FeedHealthAction.IGNORE;
     public static final Duration DEFAULT_PAUSE_GRACE_PERIOD = Duration.ZERO;
 
-    private static final FeedOptions DEFAULTS = new FeedOptions(DEFAULT_PAGE_SIZE, DEFAULT_POLL_INTERVAL, DEFAULT_CONCURRENCY);
-
-    /** Options with the default {@link PoisonPolicy#HALT} and inherited {@code startPaused}. */
-    public FeedOptions(int pageSize, Duration pollInterval, int concurrency) {
-        this(pageSize, pollInterval, concurrency, PoisonPolicy.HALT, null);
-    }
-
-    /** Options with inherited {@code startPaused}. */
-    public FeedOptions(int pageSize, Duration pollInterval, int concurrency, PoisonPolicy poisonPolicy) {
-        this(pageSize, pollInterval, concurrency, poisonPolicy, null);
-    }
-
-    /** Options with the default {@code dedupRetention}. */
-    public FeedOptions(int pageSize, Duration pollInterval, int concurrency, PoisonPolicy poisonPolicy, @Nullable Boolean startPaused) {
-        this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, DEFAULT_DEDUP_RETENTION);
-    }
-
-    /** Options with default dedup scope, health policies, and retry policy. */
-    public FeedOptions(
-        int pageSize,
-        Duration pollInterval,
-        int concurrency,
-        PoisonPolicy poisonPolicy,
-        @Nullable Boolean startPaused,
-        Duration dedupRetention
-    ) {
-        this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention,
-            DedupScope.PERSISTENT, FeedHealthOnError.DOWN, Duration.ZERO, 0, null,
-            DEFAULT_HEALTH_ON_PAUSE, DEFAULT_PAUSE_GRACE_PERIOD);
-    }
-
-    /** Options with default {@code healthOnPause} and {@code pauseGracePeriod}. */
-    public FeedOptions(
-        int pageSize,
-        Duration pollInterval,
-        int concurrency,
-        PoisonPolicy poisonPolicy,
-        @Nullable Boolean startPaused,
-        Duration dedupRetention,
-        DedupScope dedupScope,
-        FeedHealthOnError healthOnError,
-        Duration healthGracePeriod,
-        int maxConsecutiveFailures,
-        @Nullable RetryPolicy retryPolicy
-    ) {
-        this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention,
-            dedupScope, healthOnError, healthGracePeriod, maxConsecutiveFailures, retryPolicy,
-            DEFAULT_HEALTH_ON_PAUSE, DEFAULT_PAUSE_GRACE_PERIOD);
-    }
+    private static final FeedOptions DEFAULTS = new FeedOptions(DEFAULT_PAGE_SIZE, DEFAULT_POLL_INTERVAL,
+        DEFAULT_CONCURRENCY, PoisonPolicy.HALT, null, DEFAULT_DEDUP_RETENTION, DedupScope.PERSISTENT,
+        FeedHealthAction.DOWN, Duration.ZERO, 0, null, DEFAULT_HEALTH_ON_PAUSE, DEFAULT_PAUSE_GRACE_PERIOD);
 
     public FeedOptions {
         if (pageSize < 1) {
@@ -178,7 +132,7 @@ public record FeedOptions(
         return toBuilder().dedupScope(dedupScope).build();
     }
 
-    public FeedOptions withHealthOnError(FeedHealthOnError healthOnError) {
+    public FeedOptions withHealthOnError(FeedHealthAction healthOnError) {
         return toBuilder().healthOnError(healthOnError).build();
     }
 
@@ -194,7 +148,7 @@ public record FeedOptions(
         return toBuilder().retryPolicy(retryPolicy).build();
     }
 
-    public FeedOptions withHealthOnPause(FeedHealthOnPause healthOnPause) {
+    public FeedOptions withHealthOnPause(FeedHealthAction healthOnPause) {
         return toBuilder().healthOnPause(healthOnPause).build();
     }
 
@@ -210,11 +164,11 @@ public record FeedOptions(
         private @Nullable Boolean startPaused;
         private Duration dedupRetention = DEFAULT_DEDUP_RETENTION;
         private DedupScope dedupScope = DedupScope.PERSISTENT;
-        private FeedHealthOnError healthOnError = FeedHealthOnError.DOWN;
+        private FeedHealthAction healthOnError = FeedHealthAction.DOWN;
         private Duration healthGracePeriod = Duration.ZERO;
         private int maxConsecutiveFailures = 0;
         private @Nullable RetryPolicy retryPolicy;
-        private FeedHealthOnPause healthOnPause = DEFAULT_HEALTH_ON_PAUSE;
+        private FeedHealthAction healthOnPause = DEFAULT_HEALTH_ON_PAUSE;
         private Duration pauseGracePeriod = DEFAULT_PAUSE_GRACE_PERIOD;
 
         private Builder() {}
@@ -259,8 +213,8 @@ public record FeedOptions(
             return this;
         }
 
-        /** How failing partitions of this feed affect aggregate health indicators ({@link FeedHealthOnError#DOWN} by default). */
-        public Builder healthOnError(FeedHealthOnError healthOnError) {
+        /** How failing partitions of this feed affect aggregate health indicators ({@link FeedHealthAction#DOWN} by default). */
+        public Builder healthOnError(FeedHealthAction healthOnError) {
             this.healthOnError = healthOnError;
             return this;
         }
@@ -284,7 +238,7 @@ public record FeedOptions(
         }
 
         /** How a paused feed or non-completed paused partition affects Actuator health reporting. */
-        public Builder healthOnPause(FeedHealthOnPause healthOnPause) {
+        public Builder healthOnPause(FeedHealthAction healthOnPause) {
             this.healthOnPause = Objects.requireNonNull(healthOnPause, "healthOnPause");
             return this;
         }

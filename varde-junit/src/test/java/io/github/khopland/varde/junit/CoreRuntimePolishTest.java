@@ -316,7 +316,7 @@ class CoreRuntimePolishTest {
         ext.varde().push(TaskDraft.of(AbortedPushTopic.class, "a1", "x"));
         ext.awaitIdle(AbortedPushTopic.class, Duration.ofSeconds(5));
 
-        assertThat(ext.varde().admin().stats(Hop3Topic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+        assertThat(ext.varde().admin().stats(Hop3Topic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
         assertThat(ext.varde().admin().recentOutcomes(Hop3Topic.class, 10)).isEmpty();
     }
 

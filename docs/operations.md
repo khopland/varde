@@ -116,10 +116,10 @@ global ceiling across all topics combined, set `Varde.Builder.maxTotalQueueSize(
 `varde.health.max-total-queue-size`), which reports `IssueKind.TOTAL_QUEUE_SIZE` under topic `"*"`.
 
 With `varde-feed`, a `vardeFeed` indicator reports failing and paused feeds. Each feed configures how failures affect
-health via `healthOnError` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or `IGNORE`) and
-`healthGracePeriod` to tolerate transient errors before changing status. To also surface paused feeds or non-completed
-paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or `DOWN`) and
-`pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
+health via `healthOnError`, a `FeedHealthAction` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or
+`IGNORE`) and `healthGracePeriod` to tolerate transient errors before changing status. To also surface paused feeds or
+non-completed paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or
+`DOWN`) and `pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
 
 With `varde-flow`, a `vardeFlow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
 `COMPENSATION_FAILED`, since those wait for an operator, and lists up to ten of them.

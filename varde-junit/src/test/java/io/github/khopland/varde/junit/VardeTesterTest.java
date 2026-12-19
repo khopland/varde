@@ -197,7 +197,7 @@ class VardeTesterTest {
 
         for (Class<? extends TopicHandler<String>> topic : List.of(
             RetryDelayTopic.class, AlwaysDeadTopic.class, Step1Topic.class, Step2Topic.class)) {
-            assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(admin.recentOutcomes(topic, 10)).isEmpty();
         }
         assertThat(admin.topics()).noneMatch(VardeAdmin.TopicInfo::paused);
@@ -227,7 +227,7 @@ class VardeTesterTest {
         VardeAdmin.TopicStats stats = ext.tester().drain(RetryDelayTopic.class, Duration.ofSeconds(10));
         Duration wallElapsed = Duration.ofNanos(System.nanoTime() - t0);
 
-        assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+        assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
         assertThat(retryDelayCalls.get()).isEqualTo(3);
         // 1h delay + 30s backoff + 60s backoff simulated well under real-time
         assertThat(wallElapsed).isLessThan(Duration.ofSeconds(10));

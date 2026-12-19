@@ -354,16 +354,6 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
         });
     }
 
-    /**
-     * Reads up to {@code max} records strictly before {@code cursor} (exclusive), returning them
-     * newest-first. Because {@link #latest} returns the partition's end offset (exclusive), a
-     * {@code BACKWARD_THEN_FORWARD} pass scans every record before the starting end offset and
-     * then resumes forward reading from that exact offset without gaps or duplicates.
-     */
-    @Override
-    public Page<ConsumerRecord<K, V>, Long> readBackward(String partition, Long cursor, int max) throws Exception {
-        return readBackward(partition, cursor, null, max);
-    }
 
     @Override
     public Page<ConsumerRecord<K, V>, Long> readBackward(

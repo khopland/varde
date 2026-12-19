@@ -122,10 +122,6 @@ public final class MemoryFeed<E> implements ReverseCursorSource<E, Long>, Lag<Lo
         return Page.of(new ArrayList<>(list.subList(from, to)), (long) to, to < list.size());
     }
 
-    @Override
-    public Page<E, Long> readBackward(String partition, Long cursor, int max) {
-        return readBackward(partition, cursor, null, max);
-    }
 
     @Override
     public Page<E, Long> readBackward(String partition, Long cursor, @org.jspecify.annotations.Nullable Long stopAfter, int max) {

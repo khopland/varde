@@ -67,7 +67,7 @@ class VardeTestExternalDataSourceTest {
     @Test
     void drainsDelayedWorkWithTheMovableClock() {
         varde.push(TaskDraft.builder(JobsHandler.class, "j-1").payload("hello").delay(Duration.ofDays(1)).build());
-        assertThat(tester.drain(JobsHandler.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+        assertThat(tester.drain(JobsHandler.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
         assertThat(HANDLED).contains("hello");
     }
 

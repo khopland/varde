@@ -31,33 +31,6 @@ public record VardeHealth(
         topicIssues = List.copyOf(topicIssues);
     }
 
-    public VardeHealth(
-        Status status,
-        long nodeId,
-        boolean running,
-        boolean fenced,
-        boolean lastHeartbeatOk,
-        @Nullable Instant lastHeartbeatAt,
-        List<String> topicConfigDrifts,
-        Map<String, Map<String, String>> extensionDiagnostics
-    ) {
-        this(status, nodeId, running, fenced, lastHeartbeatOk, lastHeartbeatAt,
-            topicConfigDrifts, extensionDiagnostics, List.of());
-    }
-
-    public VardeHealth(
-        Status status,
-        long nodeId,
-        boolean running,
-        boolean fenced,
-        boolean lastHeartbeatOk,
-        @Nullable Instant lastHeartbeatAt,
-        List<String> topicConfigDrifts
-    ) {
-        this(status, nodeId, running, fenced, lastHeartbeatOk, lastHeartbeatAt,
-            topicConfigDrifts, Map.of(), List.of());
-    }
-
     private static Map<String, Map<String, String>> copyDiagnostics(Map<String, Map<String, String>> input) {
         if (input.isEmpty()) {
             return Map.of();

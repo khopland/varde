@@ -7,8 +7,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.feed.DedupScope;
 import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedHealthOnError;
-import io.github.khopland.varde.feed.FeedHealthOnPause;
+import io.github.khopland.varde.feed.FeedHealthAction;
 import io.github.khopland.varde.feed.FeedObserver;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedPublication;
@@ -102,7 +101,7 @@ public class VardeFeedAutoConfiguration {
             b.dedupScope(DedupScope.valueOf(override.getDedupScope().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
         }
         if (override.getHealthOnError() != null && !override.getHealthOnError().isBlank()) {
-            b.healthOnError(FeedHealthOnError.valueOf(override.getHealthOnError().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+            b.healthOnError(FeedHealthAction.valueOf(override.getHealthOnError().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
         }
         if (override.getHealthGracePeriod() != null) {
             b.healthGracePeriod(override.getHealthGracePeriod());
@@ -115,7 +114,7 @@ public class VardeFeedAutoConfiguration {
             b.retryPolicy(override.getRetry().applyTo(existing != null ? existing : DEFAULT_FEED_RETRY));
         }
         if (override.getHealthOnPause() != null && !override.getHealthOnPause().isBlank()) {
-            b.healthOnPause(FeedHealthOnPause.valueOf(
+            b.healthOnPause(FeedHealthAction.valueOf(
                 override.getHealthOnPause().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
         }
         if (override.getPauseGracePeriod() != null) {

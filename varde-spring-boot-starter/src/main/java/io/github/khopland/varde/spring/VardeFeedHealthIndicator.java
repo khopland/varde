@@ -9,8 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.feed.Feed;
-import io.github.khopland.varde.feed.FeedHealthOnError;
-import io.github.khopland.varde.feed.FeedHealthOnPause;
+import io.github.khopland.varde.feed.FeedHealthAction;
 import io.github.khopland.varde.feed.FeedStatus;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
@@ -23,9 +22,9 @@ import org.springframework.boot.health.contributor.Health;
  * Spring Boot Actuator {@link AbstractHealthIndicator} reporting {@link VardeFeeds} status,
  * per-feed partition counts, paused feeds/partitions, and max lag.
  *
- * <p>Respects each feed's {@link FeedHealthOnError} ({@code DOWN}, {@code DEGRADED}, or
+ * <p>Respects each feed's {@link FeedHealthAction} ({@code DOWN}, {@code DEGRADED}, or
  * {@code IGNORE}) with {@link io.github.khopland.varde.feed.FeedOptions#healthGracePeriod()
- * healthGracePeriod}, and {@link FeedHealthOnPause} with
+ * healthGracePeriod}, and {@link FeedHealthAction} with
  * {@linkplain Feed#pauseGracePeriod() pauseGracePeriod} for whole-feed pauses and non-completed
  * paused partitions. Failing and paused partitions are always included in the health details
  * regardless of severity or grace period so operators can inspect them.
@@ -74,9 +73,9 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
             if (maxLag >= 0) {
                 info.put("maxLag", maxLag);
             }
-            FeedHealthOnError errorPolicy = feed.healthOnError();
+            FeedHealthAction errorPolicy = feed.healthOnError();
             Duration errorGrace = feed.healthGracePeriod();
-            if (errorPolicy != FeedHealthOnError.DOWN) {
+            if (errorPolicy != FeedHealthAction.DOWN) {
                 info.put("healthOnError", errorPolicy.name());
             }
             if (feedStatus.paused()) {
@@ -95,7 +94,7 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
             Map<String, Object> failing = new LinkedHashMap<>();
             Map<String, Object> pausedPartitions = new LinkedHashMap<>();
             boolean feedPastErrorGrace = false;
-            FeedHealthOnPause pausePolicy = feed.healthOnPause();
+            FeedHealthAction pausePolicy = feed.healthOnPause();
             Duration pauseGrace = feed.pauseGracePeriod();
             boolean pauseTriggered = feedStatus.paused() && isPastGrace(feedStatus.pausedAt(), now, pauseGrace);
 
@@ -132,9 +131,9 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
             if (!failing.isEmpty()) {
                 info.put("failing", failing);
                 if (feedPastErrorGrace) {
-                    if (errorPolicy == FeedHealthOnError.DOWN) {
+                    if (errorPolicy == FeedHealthAction.DOWN) {
                         anyDown = true;
-                    } else if (errorPolicy == FeedHealthOnError.DEGRADED) {
+                    } else if (errorPolicy == FeedHealthAction.DEGRADED) {
                         anyDegraded = true;
                     }
                 }
@@ -142,9 +141,9 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
             if (!pausedPartitions.isEmpty()) {
                 info.put("pausedPartitions", pausedPartitions);
             }
-            if (pauseTriggered && pausePolicy != FeedHealthOnPause.IGNORE) {
+            if (pauseTriggered && pausePolicy != FeedHealthAction.IGNORE) {
                 info.put("pauseHealth", pausePolicy.name());
-                if (pausePolicy == FeedHealthOnPause.DOWN) {
+                if (pausePolicy == FeedHealthAction.DOWN) {
                     anyDown = true;
                 } else {
                     anyDegraded = true;

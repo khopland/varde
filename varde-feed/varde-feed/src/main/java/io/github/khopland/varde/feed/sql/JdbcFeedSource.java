@@ -149,10 +149,6 @@ public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, 
         }
     }
 
-    @Override
-    public Page<JdbcRow<E>, Long> readBackward(String partition, Long cursor, int max) throws SQLException {
-        return readBackward(partition, cursor, null, max);
-    }
 
     @Override
     public Page<JdbcRow<E>, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) throws SQLException {

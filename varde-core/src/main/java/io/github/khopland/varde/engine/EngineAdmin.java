@@ -46,7 +46,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public TopicStats stats(String topic) {
-        return forTopicRead(topic, new TopicStats(0, 0, 0, 0), (conn, tid) -> queries().topicStats(conn, tid));
+        return forTopicRead(topic, new TopicStats(0, 0, 0, 0, 0), (conn, tid) -> queries().topicStats(conn, tid));
     }
 
     @Override

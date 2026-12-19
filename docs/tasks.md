@@ -233,5 +233,8 @@ starve interactive ones on the same pod. Higher integer priorities take freed pe
 permits)` caps lower-priority topics to `maxPermits - permits` combined so high-priority tasks start immediately even
 when a backfill is running. `health().extensionDiagnostics()` shows current permit usage and waiters.
 
+Each of the three applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
+`.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
+
 To write your own, implement `TopicExtension` (claim gates and interceptors) and test it with `ExtensionHarness` from
 `varde-junit`.

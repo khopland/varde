@@ -33,6 +33,7 @@ import io.github.khopland.varde.feed.sql.JdbcFeedSource;
 import io.github.khopland.varde.feed.sql.JdbcRow;
 import io.github.khopland.varde.junit.VardeExtension;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -359,16 +360,17 @@ final class FeedSeekReplayAndDedupTest {
         }
 
         @Override
-        public Page<String, Long> readBackward(String partition, Long cursor, int max) {
+        public Page<String, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) {
             if (failBackwardAfter-- <= 0) {
                 throw new IllegalStateException("the scan stops here");
             }
-            long start = Math.max(0, cursor - max);
+            long floor = stopAfter == null ? 0 : stopAfter;
+            long start = Math.max(floor, cursor - max);
             List<String> entries = new ArrayList<>();
             for (long i = cursor; i > start; i--) {
                 entries.add(Long.toString(i));
             }
-            return Page.of(entries, start, start > 0);
+            return Page.of(entries, start, start > floor);
         }
 
         @Override

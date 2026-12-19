@@ -141,10 +141,6 @@ public final class PublishedFeedSource<E> implements
         return Page.of(response.events(), response.events().getLast().position(), response.more());
     }
 
-    @Override
-    public Page<PublishedEntry<E>, Long> readBackward(String partition, Long cursor, int max) throws Exception {
-        return readBackward(partition, cursor, null, max);
-    }
 
     @Override
     public Page<PublishedEntry<E>, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) throws Exception {

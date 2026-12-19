@@ -161,7 +161,7 @@ class TopicExtensionTest {
             assertThat(ctx.dataSource()).isSameAs(db.dataSource());
             assertThat(ctx.nodeId()).isPositive();
             assertThat(ctx.workerTopics()).containsOnlyKeys(SpecResolver.topicName(ExtLifeWorkTopic.class));
-            assertThat(ctx.admin().stats(ExtLifeWorkTopic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(ctx.admin().stats(ExtLifeWorkTopic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
 
             varde.push(TaskDraft.of(ExtLifeWorkTopic.class, "k1", "v1"));
             assertThat(handlerEntered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -312,7 +312,7 @@ class TopicExtensionTest {
             h.tester().awaitIdle(Duration.ofSeconds(5));
             Duration wallElapsed = Duration.ofNanos(System.nanoTime() - t0);
 
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(handled).hasSize(5);
             assertThat(ungatedHandled).containsExactly("u-1");
             assertThat(wallElapsed).isLessThan(Duration.ofSeconds(10));
@@ -389,7 +389,7 @@ class TopicExtensionTest {
             downstreamDown.set(false);
             VardeAdmin.TopicStats finalStats = h.tester().drain(ExtCbPaymentsTopic.class, Duration.ofSeconds(10));
 
-            assertThat(finalStats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(finalStats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.CLOSED);
             assertThat(cb.halfOpenProbeCount()).isGreaterThanOrEqualTo(1);
             assertThat(cb.maxHalfOpenClaimLimit()).isEqualTo(1);
@@ -478,7 +478,7 @@ class TopicExtensionTest {
             ));
 
             VardeAdmin.TopicStats stats = h.tester().drain(ExtGateComposeTopic.class, Duration.ofSeconds(10));
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(handled).containsExactlyInAnyOrder("a", "b");
 
             // Gate 1 narrowed 10 -> 3 before Gate 2 was ever called

@@ -21,6 +21,12 @@ import type {
 } from './types';
 import { ApiError, getAuthToken, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './shared';
 
+/** The server outcomes (`VardeAdmin.Outcome`) each finished dashboard state stands for. */
+const OUTCOMES_BY_STATE = {
+  DONE: ['SUCCEEDED', 'FILTERED'],
+  CANCELED: ['CANCELLED', 'EXPIRED', 'DISCARDED'],
+} as const;
+
 /** The dashboard's API over HTTP, adapting the server's JSON to the shapes the pages use. */
 async function request<T>(path: string, method: 'GET' | 'POST' = 'GET'): Promise<T> {
   const headers: Record<string, string> = {
@@ -343,19 +349,27 @@ export const httpClient = {
           });
         }
       } else if (params.state === 'DONE' || params.state === 'CANCELED') {
-        const outs = await request<
-          Array<{
-            taskId: number;
-            identifier: string;
-            outcome: string;
-            failures: number;
-            completedAt: string;
-            lastError: string | null;
-          }>
-        >(`/api/topics/${enc}/outcomes${qs({ limit: perTopicLimit })}`);
+        // Filter on the server: a page of the latest outcomes can be all of another kind
+        const pages = await Promise.all(
+          OUTCOMES_BY_STATE[params.state].map((outcome) =>
+            request<
+              Array<{
+                taskId: number;
+                identifier: string;
+                outcome: string;
+                failures: number;
+                completedAt: string;
+                lastError: string | null;
+              }>
+            >(`/api/topics/${enc}/outcomes${qs({ outcome, limit: perTopicLimit })}`),
+          ),
+        );
+        const outs = pages
+          .flat()
+          .sort((a, b) => b.completedAt.localeCompare(a.completedAt) || b.taskId - a.taskId)
+          .slice(0, perTopicLimit);
         for (const o of outs) {
           const mapped = mapBackendState(o.outcome);
-          if (params.state && mapped !== params.state) continue;
           rows.push({
             id: o.taskId,
             topic: topicName,

@@ -90,6 +90,52 @@ describe('suspended tasks', () => {
   });
 });
 
+describe('finished tasks', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asks the server for the outcomes of the chosen state instead of filtering a page of all outcomes', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        const outcome = new URL(url, 'http://dashboard').searchParams.get('outcome');
+        const rows: Record<string, unknown[]> = {
+          CANCELLED: [
+            { taskId: 3, identifier: 'c', outcome: 'CANCELLED', failures: 0, completedAt: '2026-01-01T00:00:03Z', lastError: null },
+          ],
+          EXPIRED: [
+            { taskId: 1, identifier: 'e', outcome: 'EXPIRED', failures: 0, completedAt: '2026-01-01T00:00:01Z', lastError: null },
+          ],
+          DISCARDED: [],
+        };
+        return new Response(JSON.stringify(outcome ? (rows[outcome] ?? []) : []), { status: 200 });
+      }),
+    );
+
+    const canceled = await api.tasks({ topic: 'a b', state: 'CANCELED', limit: 10 });
+
+    expect(urls.sort()).toEqual([
+      '/api/topics/a%20b/outcomes?outcome=CANCELLED&limit=10',
+      '/api/topics/a%20b/outcomes?outcome=DISCARDED&limit=10',
+      '/api/topics/a%20b/outcomes?outcome=EXPIRED&limit=10',
+    ]);
+    expect(canceled.map((t) => [t.id, t.state])).toEqual([
+      [3, 'CANCELED'],
+      [1, 'CANCELED'],
+    ]);
+
+    urls.length = 0;
+    await api.tasks({ topic: 'a', state: 'DONE', limit: 5 });
+    expect(urls.sort()).toEqual([
+      '/api/topics/a/outcomes?outcome=FILTERED&limit=5',
+      '/api/topics/a/outcomes?outcome=SUCCEEDED&limit=5',
+    ]);
+  });
+});
+
 describe('rateToPermitsPerMs', () => {
   it('preserves integer and fractional rates accurately', () => {
     expect(rateToPermitsPerMs(10)).toEqual({ permits: 10, perMs: 1000 });

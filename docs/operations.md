@@ -85,7 +85,10 @@ With the Spring starter:
     the discarded outcome and returned by `GET /varde/admin/tasks/{taskId}`.
   - `GET`, `PUT`, and `DELETE /varde/admin/rate-limits/{topic}` support HTTP `ETag`, `If-Match`, and `If-None-Match`
     headers for optimistic concurrency (`304 Not Modified` on `GET`, `412 Precondition Failed` on write mismatch). The
-    existing `expectedRevision` field continues to return `409 Conflict` when used without precondition headers.
+    existing `expectedRevision` field continues to return `409 Conflict` when used without precondition headers. An
+    `expectedRevision` of `0` creates the override only if none exists, so of two concurrent creates one gets the `409`.
+  - `POST /varde/admin/flows/runs/{runId}/reset` requires `upToSeq`; a body without it is a `400 Bad Request` rather
+    than a reset that drops the whole journal. Send `{"upToSeq": 0}` to replay from the start.
 
 ## Health
 
@@ -117,7 +120,9 @@ global ceiling across all topics combined, set `Varde.Builder.maxTotalQueueSize(
 
 With `varde-feed`, a `vardeFeed` indicator reports failing and paused feeds. Each feed configures how failures affect
 health via `healthOnError`, a `FeedHealthAction` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or
-`IGNORE`) and `healthGracePeriod` to tolerate transient errors before changing status. To also surface paused feeds or
+`IGNORE`) and `healthGracePeriod` to tolerate transient errors before changing status. `degraded` stays `true` while
+another feed is `DOWN`, and each status query is limited to 5 seconds, so a locked or slow database reports `DOWN`
+instead of hanging the health endpoint. To also surface paused feeds or
 non-completed paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or
 `DOWN`) and `pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
 
@@ -143,7 +148,9 @@ queueMetrics.bindTo(registry);
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
 `maxRefreshInterval` and resets once a refresh succeeds. `VardeFeedMetrics` (`varde.feed.lag` and the other partition
-gauges) and `VardeFlowMetrics` (`varde.flow.runs`) work the same way; close them on shutdown too.
+gauges) and `VardeFlowMetrics` (`varde.flow.runs`) work the same way; close them on shutdown too. Like the queue's
+oldest-task ages, `varde.feed.cursor.age.seconds` is measured against the database's clock when the snapshot was
+taken, not the JVM's.
 
 For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
 to `VardeFeeds.Builder.observer(...)`.

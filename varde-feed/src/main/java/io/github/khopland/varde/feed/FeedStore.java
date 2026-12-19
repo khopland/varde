@@ -40,6 +40,7 @@ final class FeedStore {
     /** Cascades to {@code feed_partition}, {@code feed_seen_key} and {@code feed_replay}. */
     private static final String DELETE_ALL_FEEDS = sql("delete_all_feeds");
     private static final String FIND_FEED = sql("find_feed");
+    private static final String DATABASE_NOW = sql("database_now");
     private static final String ENSURE_PARTITION = sql("ensure_partition");
     private static final String FIND_PARTITION = sql("find_partition");
     private static final String LIST_PARTITIONS = sql("list_partitions");
@@ -134,6 +135,20 @@ final class FeedStore {
                 st.execute(DELETE_ALL_FEEDS);
             }
         });
+    }
+
+    /** The database's current time plus {@code offset} (the engine's simulated clock offset). */
+    Instant databaseNow(Duration offset) {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(DATABASE_NOW)) {
+            ps.setLong(1, offset.toNanos() / 1_000L);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getTimestamp(1).toInstant();
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to read the database clock", e);
+        }
     }
 
     Optional<FeedRow> findFeed(String feed) {

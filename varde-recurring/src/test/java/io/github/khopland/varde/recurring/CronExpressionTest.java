@@ -1,9 +1,13 @@
 package io.github.khopland.varde.recurring;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+
+import io.github.khopland.varde.TypeRef;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -52,6 +56,39 @@ class CronExpressionTest {
         assertThat(next("0 0 28-31 2 *")).isEqualTo(Instant.parse("2027-02-28T00:00:00Z"));
         // With both day fields set either may match, so this is every Monday in February
         assertThat(next("0 0 31 2 1")).isEqualTo(Instant.parse("2027-02-01T00:00:00Z"));
+    }
+
+    @Test
+    void expressionsSelectingTheSameTimesAreEqual() {
+        CronExpression daily = CronExpression.parse("0 0 * * *");
+        assertThat(daily).isEqualTo(CronExpression.parse("  0   0 * * * "))
+            .hasSameHashCodeAs(CronExpression.parse("0 0 * * *"))
+            .hasToString("0 0 * * *");
+        assertThat(CronExpression.parse("0 0 * * 0")).isEqualTo(CronExpression.parse("0 0 * * 7"))
+            .hasSameHashCodeAs(CronExpression.parse("0 0 * * 7"));
+        assertThat(CronExpression.parse("0,30 * * * *")).isEqualTo(CronExpression.parse("*/30 * * * *"));
+
+        assertThat(daily).isNotEqualTo(CronExpression.parse("0 1 * * *"));
+        // Restricting both day fields matches either one, so it is not the same as restricting one
+        assertThat(CronExpression.parse("0 0 1 * 1")).isNotEqualTo(CronExpression.parse("0 0 1 * *"));
+        assertThat(CronExpression.parse("0 0 1-31 * 1")).isNotEqualTo(CronExpression.parse("0 0 * * 1"));
+    }
+
+    @Test
+    void recurringSchedulesWithTheSameCronAreEqual() {
+        RecurringSchedule<String> first = new RecurringSchedule<>(
+            "nightly", "reports", TypeRef.of(String.class), "nightly", "p", Map.of("a", "b"),
+            CronExpression.parse("0 3 * * *"), null, ZoneId.of("Europe/Oslo"));
+        RecurringSchedule<String> second = new RecurringSchedule<>(
+            "nightly", "reports", TypeRef.of(String.class), "nightly", "p", Map.of("a", "b"),
+            CronExpression.parse("0 3 * * *"), null, ZoneId.of("Europe/Oslo"));
+        assertThat(first).isEqualTo(second).hasSameHashCodeAs(second);
+        assertThat(first.toString()).contains("cron=0 3 * * *");
+
+        RecurringSchedule<String> other = new RecurringSchedule<>(
+            "nightly", "reports", TypeRef.of(String.class), "nightly", "p", Map.of("a", "b"),
+            CronExpression.parse("0 4 * * *"), null, ZoneId.of("Europe/Oslo"));
+        assertThat(first).isNotEqualTo(other);
     }
 
     private static Instant next(String expression) {

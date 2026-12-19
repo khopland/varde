@@ -94,6 +94,34 @@ class WorkflowChildTest {
     }
 
     @Test
+    void runToEndMovesTheClockForTimersOfChildrenTheRunWaitsOn() {
+        childBody.set((flow, input) -> {
+            flow.sleep(Duration.ofHours(1));
+            return "slept:" + input;
+        });
+        parentBody.set((flow, input) -> "parent(" + flow.awaitChild(flow.startChild(ChildWorkflow.class, input)) + ")");
+
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "child-timer-1", "x");
+        assertThat(tester.drive(parent)).isEqualTo(RunStatus.WAITING);
+        assertThat(tester.runToEnd(parent)).isEqualTo(new RunOutcome.Completed<>("parent(slept:x)"));
+    }
+
+    @Test
+    void runToEndMovesTheClockForTimersOfGrandchildren() {
+        childBody.set((flow, input) -> {
+            if (input.startsWith("inner")) {
+                flow.sleep(Duration.ofMinutes(30));
+                return "slept:" + input;
+            }
+            return "outer(" + flow.awaitChild(flow.startChild(ChildWorkflow.class, "inner-" + input)) + ")";
+        });
+        parentBody.set((flow, input) -> flow.awaitChild(flow.startChild(ChildWorkflow.class, input)));
+
+        RunHandle<String> parent = flows.start(ParentWorkflow.class, "grandchild-timer-1", "y");
+        assertThat(tester.runToEnd(parent)).isEqualTo(new RunOutcome.Completed<>("outer(slept:inner-y)"));
+    }
+
+    @Test
     void awaitChildThrowsOnFailureAndAwaitChildOutcomeReturnsFailed() throws Exception {
         childBody.set((flow, input) -> {
             throw new IllegalStateException("boom:" + input);

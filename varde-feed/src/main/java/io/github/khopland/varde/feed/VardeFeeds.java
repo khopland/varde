@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Ordering;
@@ -91,6 +92,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     private volatile @Nullable DataSource wrappedDataSource;
     private volatile @Nullable FeedStore store;
     private volatile InstantSource clock = InstantSource.system();
+    private volatile Supplier<Duration> clockOffset = () -> Duration.ZERO;
 
     private VardeFeeds(Builder builder) {
         this.defaultFeedOptions = builder.defaultFeedOptions;
@@ -573,6 +575,11 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         return clock;
     }
 
+    /** The engine's simulated clock offset, added to the database's time (zero in production). */
+    Duration clockOffset() {
+        return clockOffset.get();
+    }
+
     FeedPartitionKeeper keeper() {
         return keeper;
     }
@@ -608,6 +615,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
             varde = context.varde();
             wrappedDataSource = context.dataSource();
             clock = context.clock();
+            clockOffset = context::clockOffset;
             logs.attach(context.codecs(), context.transactionBinding(), clock);
             if (autoStart) {
                 VardeFeeds.this.start();

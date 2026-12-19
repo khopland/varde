@@ -114,6 +114,7 @@ class HotStatementPlanTest {
                 "run_queue_shard_ready_idx"),
             pinned("complete: finish active", TaskCompleter.SQL_FINISH_ACTIVE),
             pinned("complete: finish active lean", TaskCompleter.SQL_FINISH_ACTIVE_LEAN),
+            pinned("complete: finish active with detail", TaskCompleter.SQL_FINISH_ACTIVE_DETAIL),
             pinned("complete: filter", TaskCompleter.SQL_FILTER),
             pinned("fail: lock and load policy", TaskFailer.SQL_FAIL_LOCK_AND_LOAD_POLICY),
             plain("fail: apply retries", TaskFailer.SQL_FAIL_APPLY_RETRIES),

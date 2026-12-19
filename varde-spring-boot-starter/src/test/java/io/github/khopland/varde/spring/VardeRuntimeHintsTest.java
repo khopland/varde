@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import java.io.IOException;
+import java.lang.reflect.Modifier;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -121,6 +122,45 @@ class VardeRuntimeHintsTest {
             io.github.khopland.varde.flow.RunStatus.class.getName(),
             VardeFlowAdminController.RunsPage.class.getName(),
             VardeFlowAdminController.ResetRequest.class.getName());
+    }
+
+    /** Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count. */
+    @Test
+    void registersEveryJsonRecordOfTheAdminControllersAndTheDashboard() throws ClassNotFoundException {
+        RuntimeHints hints = registerHints();
+        List<Class<?>> owners = List.of(
+            VardeAdminController.class,
+            VardeFeedAdminController.class,
+            VardeFlowAdminController.class,
+            Class.forName("io.github.khopland.varde.ui.UiJson"),
+            Class.forName("io.github.khopland.varde.ui.UiQueries"),
+            Class.forName("io.github.khopland.varde.ui.FlowsUiHandler"));
+
+        List<String> records = new ArrayList<>();
+        for (Class<?> owner : owners) {
+            for (Class<?> nested : owner.getDeclaredClasses()) {
+                if (nested.isRecord() && !Modifier.isPrivate(nested.getModifiers())) {
+                    records.add(nested.getName());
+                }
+            }
+        }
+        assertThat(records).contains(
+            VardeAdminController.DiscardDeadLettersRequest.class.getName(),
+            VardeFeedAdminController.SeekTimeRequest.class.getName(),
+            VardeFeedAdminController.ReplayRequest.class.getName(),
+            "io.github.khopland.varde.ui.UiJson$TopicRow",
+            "io.github.khopland.varde.ui.UiQueries$Capabilities",
+            "io.github.khopland.varde.ui.FlowsUiHandler$RunDto");
+        for (String name : records) {
+            assertThat(RuntimeHintsPredicates.reflection()
+                .onType(TypeReference.of(name))
+                .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))
+                .as("reflection hint for %s", name)
+                .accepts(hints);
+        }
+        for (String name : VardeRuntimeHints.UI_DTO_TYPES) {
+            Class.forName(name, false, getClass().getClassLoader());
+        }
     }
 
     private RuntimeHints registerHints() {

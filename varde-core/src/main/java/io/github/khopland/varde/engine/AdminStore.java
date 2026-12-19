@@ -329,6 +329,26 @@ final class AdminStore {
         }
     }
 
+    private static final String SQL_UPSERT_RATE_LIMIT = """
+        INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at, updated_by, revision)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT (topic_name) DO UPDATE
+           SET permits = EXCLUDED.permits,
+               per_ms = EXCLUDED.per_ms,
+               burst = EXCLUDED.burst,
+               updated_at = EXCLUDED.updated_at,
+               updated_by = EXCLUDED.updated_by,
+               revision = varde.topic_rate_limit.revision + 1
+        RETURNING topic_name, permits, per_ms, burst, updated_at, updated_by, revision
+        """;
+
+    private static final String SQL_CREATE_RATE_LIMIT = """
+        INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at, updated_by, revision)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT (topic_name) DO NOTHING
+        RETURNING topic_name, permits, per_ms, burst, updated_at, updated_by, revision
+        """;
+
     VardeAdmin.RateLimitOverride setRateLimit(
         Connection conn,
         String topic,
@@ -366,18 +386,10 @@ final class AdminStore {
             }
         }
         Instant now = clock.txNow(conn);
-        String sql = """
-            INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at, updated_by, revision)
-            VALUES (?, ?, ?, ?, ?, ?, 1)
-            ON CONFLICT (topic_name) DO UPDATE
-               SET permits = EXCLUDED.permits,
-                   per_ms = EXCLUDED.per_ms,
-                   burst = EXCLUDED.burst,
-                   updated_at = EXCLUDED.updated_at,
-                   updated_by = EXCLUDED.updated_by,
-                   revision = varde.topic_rate_limit.revision + 1
-            RETURNING topic_name, permits, per_ms, burst, updated_at, updated_by, revision
-            """;
+        // Expecting no override: the FOR UPDATE above locks nothing when no row exists, so a concurrent create
+        // must lose on the unique key here instead of overwriting the winner.
+        boolean createOnly = expectedRevision != null && expectedRevision == 0L;
+        String sql = createOnly ? SQL_CREATE_RATE_LIMIT : SQL_UPSERT_RATE_LIMIT;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, topic);
             ps.setInt(2, permits);
@@ -390,7 +402,10 @@ final class AdminStore {
                 ps.setNull(6, Types.VARCHAR);
             }
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
+                if (!rs.next()) {
+                    throw new VardeAdmin.RateLimitConflictException(
+                        "Rate limit for topic '" + topic + "' was created concurrently, expected none");
+                }
                 return new VardeAdmin.RateLimitOverride(
                     rs.getString(1),
                     rs.getInt(2),

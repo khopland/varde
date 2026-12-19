@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -174,6 +175,36 @@ public final class FeedAdmin {
         Objects.requireNonNull(cursorText, "cursorText");
         FeedCursors.validateCursorText(feed, cursorText);
         seekTo(feed, partition, cursorText, false, "SEEK");
+    }
+
+    /**
+     * Moves the partition's cursor as an operator request names it: to {@code cursorText} if given, else
+     * to {@code time}, else to {@code position} ({@code beginning} or {@code latest}). Blank text counts as
+     * absent. This is what the starter's admin endpoints and the dashboard call.
+     *
+     * @throws IllegalArgumentException if none is given, or the position is unknown
+     */
+    public void seek(
+        String feedName,
+        String partition,
+        @Nullable String cursorText,
+        @Nullable Instant time,
+        @Nullable String position
+    ) {
+        if (cursorText != null && !cursorText.isBlank()) {
+            seek(feedName, partition, cursorText);
+        } else if (time != null) {
+            seekToTime(feedName, partition, time);
+        } else if (position != null && !position.isBlank()) {
+            switch (position.trim().toLowerCase(Locale.ROOT)) {
+                case "beginning" -> resetToBeginning(feedName, partition);
+                case "latest" -> resetToLatest(feedName, partition);
+                default -> throw new IllegalArgumentException(
+                    "position must be 'beginning' or 'latest', not '" + position + "'");
+            }
+        } else {
+            throw new IllegalArgumentException("One of cursor, time, or position is required");
+        }
     }
 
     public void resetToBeginning(String feedName, String partition) {
@@ -445,6 +476,36 @@ public final class FeedAdmin {
         return FeedCursors.peekBackward(feed, partition, cursorText, max);
     }
 
+    /**
+     * Peeks as an operator request names it: from {@code cursorText} if given (backward if asked), else
+     * from {@code from}, one of {@code current} (the default), {@code beginning} or {@code latest}. Blank
+     * text counts as absent.
+     *
+     * @throws IllegalArgumentException if {@code from} is unknown
+     */
+    public PeekPage<?> peek(
+        String feedName,
+        String partition,
+        @Nullable String from,
+        @Nullable String cursorText,
+        int max,
+        boolean backward
+    ) {
+        if (cursorText != null && !cursorText.isBlank()) {
+            return backward
+                ? peekBackward(feedName, partition, cursorText, max)
+                : peekAt(feedName, partition, cursorText, max);
+        }
+        String mode = (from != null && !from.isBlank()) ? from.trim().toLowerCase(Locale.ROOT) : "current";
+        return switch (mode) {
+            case "beginning" -> peekBeginning(feedName, partition, max);
+            case "latest" -> peekLatest(feedName, partition, max);
+            case "current" -> peekCurrent(feedName, partition, max);
+            default -> throw new IllegalArgumentException(
+                "from must be 'current', 'beginning', or 'latest', not '" + from + "'");
+        };
+    }
+
     // -------------------------------------------------------------------------
     // Replays
     // -------------------------------------------------------------------------
@@ -491,6 +552,33 @@ public final class FeedAdmin {
         String from = FeedCursors.encodeAtTime(feed, partition, fromTime);
         String to = FeedCursors.encodeAtTime(feed, partition, toTime);
         return replay(feedName, partition, from, to);
+    }
+
+    /**
+     * Starts a replay as an operator request names it: between two cursors if both are given, else between
+     * two times. Blank text counts as absent.
+     *
+     * @return the replay's id
+     * @throws IllegalArgumentException if the partition is missing, or neither pair is complete
+     */
+    public String replay(
+        String feedName,
+        @Nullable String partition,
+        @Nullable String fromCursor,
+        @Nullable String toCursor,
+        @Nullable Instant fromTime,
+        @Nullable Instant toTime
+    ) {
+        if (partition == null || partition.isBlank()) {
+            throw new IllegalArgumentException("partition is required");
+        }
+        if (fromCursor != null && !fromCursor.isBlank() && toCursor != null && !toCursor.isBlank()) {
+            return replay(feedName, partition, fromCursor, toCursor);
+        }
+        if (fromTime != null && toTime != null) {
+            return replay(feedName, partition, fromTime, toTime);
+        }
+        throw new IllegalArgumentException("Either (fromCursor, toCursor) or (fromTime, toTime) must be provided");
     }
 
     public boolean cancelReplay(String feedName, String replayId) {

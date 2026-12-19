@@ -131,9 +131,8 @@ class UiServerLimitsTest {
         try (VardeUiServer ui = server().build()) {
             ui.start();
             try (UiClient client = new UiClient(ui)) {
-                assertThat(client.post("/api/outcomes/1/replay?completedAt=yesterday").statusCode()).isEqualTo(400);
-                assertThat(client.post("/api/outcomes/1/replay").statusCode()).isEqualTo(400);
-                assertThat(client.post("/api/outcomes/1/replay?completedAt=2026-01-01T00:00:00Z").statusCode()).isEqualTo(404);
+                assertThat(client.get("/api/topics/a/outcomes?from=yesterday").statusCode()).isEqualTo(400);
+                assertThat(client.get("/api/topics/a/outcomes?beforeAt=yesterday").statusCode()).isEqualTo(400);
                 assertThat(client.get("/api/topics/a/outcomes?from=0001-01-01T00:00:00Z").statusCode()).isEqualTo(200);
             }
         }

@@ -2,7 +2,6 @@ package io.github.khopland.varde.spring;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -169,20 +168,7 @@ public class VardeFeedAdminController {
         if (body == null) {
             throw new IllegalArgumentException("seek request body is required");
         }
-        if (body.cursor() != null) {
-            admin.seek(feed, partition, body.cursor());
-        } else if (body.time() != null) {
-            admin.seekToTime(feed, partition, body.time());
-        } else if (body.position() != null) {
-            switch (body.position().toLowerCase(Locale.ROOT)) {
-                case "beginning" -> admin.resetToBeginning(feed, partition);
-                case "latest" -> admin.resetToLatest(feed, partition);
-                default -> throw new IllegalArgumentException(
-                    "position must be 'beginning' or 'latest', not '" + body.position() + "'");
-            }
-        } else {
-            throw new IllegalArgumentException("One of cursor, time, or position is required");
-        }
+        admin.seek(feed, partition, body.cursor(), body.time(), body.position());
         return Map.of("sought", true);
     }
 
@@ -204,18 +190,11 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @RequestBody ReplayRequest body
     ) {
-        if (body == null || body.partition() == null || body.partition().isBlank()) {
+        if (body == null) {
             throw new IllegalArgumentException("partition is required");
         }
-        String id;
-        if (body.fromCursor() != null && body.toCursor() != null) {
-            id = admin.replay(feed, body.partition(), body.fromCursor(), body.toCursor());
-        } else if (body.fromTime() != null && body.toTime() != null) {
-            id = admin.replay(feed, body.partition(), body.fromTime(), body.toTime());
-        } else {
-            throw new IllegalArgumentException(
-                "Either (fromCursor, toCursor) or (fromTime, toTime) must be provided");
-        }
+        String id = admin.replay(
+            feed, body.partition(), body.fromCursor(), body.toCursor(), body.fromTime(), body.toTime());
         return Map.of("replayId", id);
     }
 
@@ -257,18 +236,7 @@ public class VardeFeedAdminController {
         @RequestParam(defaultValue = "20") int limit,
         @RequestParam(defaultValue = "false") boolean backward
     ) {
-        if (cursor != null) {
-            return backward
-                ? admin.peekBackward(feed, partition, cursor, limit)
-                : admin.peekAt(feed, partition, cursor, limit);
-        }
-        return switch (from.toLowerCase(Locale.ROOT)) {
-            case "beginning" -> admin.peekBeginning(feed, partition, limit);
-            case "latest" -> admin.peekLatest(feed, partition, limit);
-            case "current" -> admin.peekCurrent(feed, partition, limit);
-            default -> throw new IllegalArgumentException(
-                "from must be 'current', 'beginning', or 'latest', not '" + from + "'");
-        };
+        return admin.peek(feed, partition, from, cursor, limit, backward);
     }
 
     @ExceptionHandler({IllegalArgumentException.class, UnsupportedOperationException.class})

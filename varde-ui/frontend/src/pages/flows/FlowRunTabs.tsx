@@ -3,7 +3,6 @@ import { ExternalLink, GitBranch, Undo2 } from 'lucide-react';
 import type { FlowEvent, FlowRunDetail } from '@/api/types';
 import { formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DagCanvas } from '@/components/varde/DagCanvas';
@@ -177,28 +176,6 @@ export function FlowRunTabs({
                               <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
                                 attempt {ev.attempt}
                               </Badge>
-                            )}
-                            {ev.taskId != null && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-5 px-1.5 font-mono text-[10px]"
-                                onClick={() => setSelectedTaskId(ev.taskId!)}
-                              >
-                                Task #{ev.taskId}
-                                <ExternalLink className="h-2.5 w-2.5" />
-                              </Button>
-                            )}
-                            {ev.childRunId && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-5 px-1.5 font-mono text-[10px]"
-                                onClick={() => setSelectedRunId(ev.childRunId!)}
-                              >
-                                Child {ev.childRunId}
-                                <ExternalLink className="h-2.5 w-2.5" />
-                              </Button>
                             )}
                           </div>
                           {ev.payloadJson && <JsonCodeBlock value={ev.payloadJson} maxHeight="max-h-28" />}

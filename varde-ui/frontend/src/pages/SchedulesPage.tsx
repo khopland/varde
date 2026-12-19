@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Pause, Play } from 'lucide-react';
+import { Pause, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { StatusBadge } from '@/components/varde/StatusBadge';
 
 export function SchedulesPage() {
-  const { refreshMs, setSelectedTaskId } = useAppContext();
+  const { refreshMs } = useAppContext();
   const queryClient = useQueryClient();
 
   const { data: capabilities } = useCapabilities();
@@ -57,20 +57,19 @@ export function SchedulesPage() {
                 <TableHead>Status</TableHead>
                 <TableHead>Next run</TableHead>
                 <TableHead>Last run</TableHead>
-                <TableHead>Last task</TableHead>
                 <TableHead className="text-right">Control</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                     Loading schedules...
                   </TableCell>
                 </TableRow>
               ) : schedules.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                     No recurring schedules configured.
                   </TableCell>
                 </TableRow>
@@ -94,21 +93,6 @@ export function SchedulesPage() {
                       title={formatTimestamp(s.lastRunAt)}
                     >
                       {formatRelativeTime(s.lastRunAt)}
-                    </TableCell>
-                    <TableCell>
-                      {s.lastTaskId != null ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-1.5 font-mono text-[11px]"
-                          onClick={() => setSelectedTaskId(s.lastTaskId!)}
-                        >
-                          #{s.lastTaskId}
-                          <ExternalLink className="h-3 w-3" />
-                        </Button>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button

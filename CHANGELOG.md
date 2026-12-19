@@ -18,6 +18,16 @@ schema; the release's section says what changed and what to do about it.
   `VardeExtension` closes its tester after each test.
 - `varde-micrometer`: `VardeFeedMetrics` reads partition status with the same 5-second query timeout as the queue and
   workflow metrics. The dashboard's feed actions use its admin query timeout too.
+- `varde-feed`: `FeedAdmin` takes peek, seek and replay requests as an operator gives them
+  (`peek(feed, partition, from, cursor, max, backward)`, `seek(feed, partition, cursor, time, position)`,
+  `replay(feed, partition, fromCursor, toCursor, fromTime, toTime)`). The starter's feed admin endpoints and the
+  dashboard both use them, so they check requests the same way: blank values count as absent in both.
+- `varde-ui`: the dashboard server no longer serves six endpoints the dashboard never called:
+  `GET /api/topics/{topic}/outcome-counts`, `POST /api/outcomes/{id}/replay`, `POST /api/tasks/{id}/reschedule`,
+  `POST /api/tasks/{id}/reprioritize`, `POST /api/topics/{topic}/tasks/run-now` and
+  `POST /api/topics/{topic}/outcomes/replay`. `VardeAdmin` still has these actions, and the starter's admin endpoints
+  still offer run-now and reschedule by topic. The dashboard drops the columns it always showed as empty or zero: done
+  and oldest-ready counts, node capacity and a schedule's last task.
 
 - **Breaking:** `varde-resilience`: `RateLimit.Builder.acrossNodes()` now uses a shared Postgres token bucket in
   `varde.rate_limit_bucket` instead of dividing the rate evenly (`1/N`) across every live node in `varde.node`.

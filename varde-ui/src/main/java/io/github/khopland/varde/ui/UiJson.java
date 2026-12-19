@@ -1,9 +1,7 @@
 package io.github.khopland.varde.ui;
 
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -149,13 +147,6 @@ final class UiJson {
                 o.taskId(), o.identifier(), o.outcome().name(), o.failures(), o.completedAt(), o.lastError()
             ))
             .toList());
-    }
-
-    static String outcomeCounts(VardeAdmin.OutcomeCounts counts) {
-        Map<String, Long> result = new LinkedHashMap<>();
-        result.put("total", counts.total());
-        counts.counts().forEach((outcome, n) -> result.put(outcome.name(), n));
-        return write(result);
     }
 
     static String nodes(List<VardeAdmin.NodeInfo> list) {

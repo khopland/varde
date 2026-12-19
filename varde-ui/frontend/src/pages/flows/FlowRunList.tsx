@@ -1,6 +1,5 @@
 import type { FlowRunSummary } from '@/api/types';
 import { formatRelativeTime } from '@/lib/utils';
-import { Radio } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBadge } from '@/components/varde/StatusBadge';
@@ -58,12 +57,6 @@ export function FlowRunList({
                     {r.businessKey && (
                       <div className="truncate font-mono text-[10px] text-muted-foreground/70">{r.runId}</div>
                     )}
-                    {r.waitingSignal && (
-                      <div className="mt-1.5 flex items-center gap-1 font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                        <Radio className="h-3 w-3" />
-                        awaiting signal: {r.waitingSignal}
-                      </div>
-                    )}
                     {r.cancelRequested && !TERMINAL_STATES.has(r.state.toUpperCase()) && (
                       <div className="mt-1 font-mono text-[10px] text-amber-600 dark:text-amber-400">
                         cancellation requested
@@ -73,8 +66,6 @@ export function FlowRunList({
                       <span>started {formatRelativeTime(r.createdAt)}</span>
                       {(r.failedActivations ?? 0) > 0 ? (
                         <span className="text-red-500">{r.failedActivations} failed</span>
-                      ) : r.wakeAt ? (
-                        <span>wake {formatRelativeTime(r.wakeAt)}</span>
                       ) : null}
                     </div>
                   </button>

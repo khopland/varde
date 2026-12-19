@@ -1,8 +1,6 @@
 package io.github.khopland.varde.ui;
 
 import java.io.IOException;
-import java.time.Instant;
-import java.util.Locale;
 import java.util.Objects;
 
 import io.github.khopland.varde.feed.PeekPage;
@@ -78,21 +76,7 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
         boolean backward = "true".equalsIgnoreCase(UiHttp.parseQueryParam(query, "backward"));
 
         try {
-            PeekPage<?> page;
-            if (cursor != null && !cursor.isBlank()) {
-                page = backward
-                    ? admin().peekBackward(feed, partition, cursor, limit)
-                    : admin().peekAt(feed, partition, cursor, limit);
-            } else {
-                String mode = (from == null || from.isBlank()) ? "current" : from.trim().toLowerCase(Locale.ROOT);
-                page = switch (mode) {
-                    case "beginning" -> admin().peekBeginning(feed, partition, limit);
-                    case "latest" -> admin().peekLatest(feed, partition, limit);
-                    case "current" -> admin().peekCurrent(feed, partition, limit);
-                    default -> throw new IllegalArgumentException(
-                        "from must be 'current', 'beginning', or 'latest', not '" + from + "'");
-                };
-            }
+            PeekPage<?> page = admin().peek(feed, partition, from, cursor, limit, backward);
             UiHttp.sendJson(ex, 200, serializePeekPage(page));
             return true;
         } catch (UnsupportedOperationException e) {
@@ -144,23 +128,13 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
                 return true;
             }
             if ("replays".equals(tail)) {
-                String partition = UiHttp.parseQueryParam(query, "partition");
-                if (partition == null || partition.isBlank()) {
-                    throw new IllegalArgumentException("partition is required");
-                }
-                String fromCursor = UiHttp.parseQueryParam(query, "fromCursor");
-                String toCursor = UiHttp.parseQueryParam(query, "toCursor");
-                Instant fromTime = UiHttp.parseQueryInstant(query, "fromTime");
-                Instant toTime = UiHttp.parseQueryInstant(query, "toTime");
-                String replayId;
-                if (fromCursor != null && !fromCursor.isBlank() && toCursor != null && !toCursor.isBlank()) {
-                    replayId = admin().replay(feed, partition, fromCursor, toCursor);
-                } else if (fromTime != null && toTime != null) {
-                    replayId = admin().replay(feed, partition, fromTime, toTime);
-                } else {
-                    throw new IllegalArgumentException(
-                        "Either (fromCursor, toCursor) or (fromTime, toTime) must be provided");
-                }
+                String replayId = admin().replay(
+                    feed,
+                    UiHttp.parseQueryParam(query, "partition"),
+                    UiHttp.parseQueryParam(query, "fromCursor"),
+                    UiHttp.parseQueryParam(query, "toCursor"),
+                    UiHttp.parseQueryInstant(query, "fromTime"),
+                    UiHttp.parseQueryInstant(query, "toTime"));
                 UiHttp.sendJson(ex, 200, "{\"replayId\":" + UiJson.quote(replayId) + "}");
                 return true;
             }
@@ -219,23 +193,12 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
     }
 
     private void handleSeek(HttpExchange ex, String feed, String partition, @Nullable String query) throws IOException {
-        String cursor = UiHttp.parseQueryParam(query, "cursor");
-        Instant time = UiHttp.parseQueryInstant(query, "time");
-        String position = UiHttp.parseQueryParam(query, "position");
-        if (cursor != null && !cursor.isBlank()) {
-            admin().seek(feed, partition, cursor);
-        } else if (time != null) {
-            admin().seekToTime(feed, partition, time);
-        } else if (position != null && !position.isBlank()) {
-            switch (position.trim().toLowerCase(Locale.ROOT)) {
-                case "beginning" -> admin().resetToBeginning(feed, partition);
-                case "latest" -> admin().resetToLatest(feed, partition);
-                default -> throw new IllegalArgumentException(
-                    "position must be 'beginning' or 'latest', not '" + position + "'");
-            }
-        } else {
-            throw new IllegalArgumentException("One of cursor, time, or position is required");
-        }
+        admin().seek(
+            feed,
+            partition,
+            UiHttp.parseQueryParam(query, "cursor"),
+            UiHttp.parseQueryInstant(query, "time"),
+            UiHttp.parseQueryParam(query, "position"));
         UiHttp.sendJson(ex, 200, "{\"sought\":true}");
     }
 

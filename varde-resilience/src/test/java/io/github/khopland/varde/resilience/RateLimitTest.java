@@ -767,7 +767,9 @@ class RateLimitTest {
                 await(() -> handled.get() > handledBefore
                         || (deferred() > deferredBefore && inFlight.get() == 0 && limit.available(topicName) == 0),
                     "the task runs or the rate limit defers it");
-                if (handled.get() == handledBefore && ext.varde().admin().stats(topicName).active() == 0) {
+                // Ask whether the new task still waits, not whether none is active: the previous task, already
+                // handled, stays active until the worker's next claim completes it, and a deferred claim may not
+                if (handled.get() == handledBefore && ext.varde().admin().stats(topicName).ready() == 1) {
                     expectedHandled = handledBefore + 1;
                     return topicName;
                 }

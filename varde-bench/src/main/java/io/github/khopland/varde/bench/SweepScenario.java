@@ -95,7 +95,7 @@ final class SweepScenario {
             List<Integer> out = new ArrayList<>();
             for (String part : arg.substring(arg.indexOf('=') + 1).split(",", -1)) {
                 if (!part.isBlank()) {
-                    out.add(Math.toIntExact(VardeBenchmark.parseCount(part)));
+                    out.add(Math.toIntExact(BenchArgs.parseCount(part)));
                 }
             }
             return out;
@@ -131,7 +131,7 @@ final class SweepScenario {
 
     static Result run(VardeBenchmark.Config cfg, Options opt) throws Exception {
         List<String> notes = Collections.synchronizedList(new ArrayList<>());
-        try (VardeBenchmark.BenchDb db = VardeBenchmark.openDb(cfg)) {
+        try (BenchDb db = BenchDb.open(cfg)) {
             Varde migrator = Varde.builder(db.dataSource()).nodeName("bench-sweep-migrate").processingEnabled(false).build();
             migrator.start();
             migrator.close();
@@ -174,7 +174,7 @@ final class SweepScenario {
     }
 
     private static Cell cell(
-        VardeBenchmark.BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int keys, int active
+        BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int keys, int active
     ) throws Exception {
         String topic = "sweep-k" + keys + "-a" + active;
         CountDownLatch release = new CountDownLatch(1);
@@ -251,7 +251,7 @@ final class SweepScenario {
         }
     }
 
-    private static void vacuumAnalyze(VardeBenchmark.BenchDb db) throws SQLException {
+    private static void vacuumAnalyze(BenchDb db) throws SQLException {
         try (Connection c = db.raw().getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(true);
             st.execute("VACUUM (ANALYZE) varde.run_queue");
@@ -259,7 +259,7 @@ final class SweepScenario {
     }
 
     private static Varde node(
-        VardeBenchmark.BenchDb db, String name, String topic, TopicOptions options,
+        BenchDb db, String name, String topic, TopicOptions options,
         io.github.khopland.varde.TaskHandler<byte[]> handler, int concurrency
     ) {
         return Varde.builder(db.dataSource())

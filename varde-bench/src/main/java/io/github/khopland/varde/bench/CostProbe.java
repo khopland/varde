@@ -30,7 +30,7 @@ final class CostProbe {
     static final Pattern CLAIM = Pattern.compile("picked AS|locked_shards|active_idents|shard_candidates");
 
     private final DataSource ds;
-    private final VardeBenchmark.BenchDb db;
+    private final BenchDb db;
     private final boolean walinspect;
     private final boolean statements;
 
@@ -112,7 +112,7 @@ final class CostProbe {
 
     record StatementCost(String query, long calls, long rows, long sharedBuffers, boolean claim) {}
 
-    CostProbe(VardeBenchmark.BenchDb db, List<String> notes) {
+    CostProbe(BenchDb db, List<String> notes) {
         this.db = db;
         this.ds = db.raw();
         this.walinspect = tryExecute("/*bench*/ CREATE EXTENSION IF NOT EXISTS pg_walinspect", notes,

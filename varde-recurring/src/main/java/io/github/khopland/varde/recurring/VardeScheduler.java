@@ -11,12 +11,14 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -72,6 +74,7 @@ public final class VardeScheduler implements AutoCloseable {
     private final PostgresProtocol protocol;
     private final Supplier<Duration> clockOffset;
     private final boolean migrateSchema;
+    private final SchedulerObserver observer;
 
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -88,6 +91,17 @@ public final class VardeScheduler implements AutoCloseable {
         Supplier<Duration> clockOffsetSupplier,
         boolean migrateSchema
     ) {
+        this(dataSource, varde, codecs, clockOffsetSupplier, migrateSchema, SchedulerObserver.NOOP);
+    }
+
+    public VardeScheduler(
+        DataSource dataSource,
+        Varde varde,
+        PayloadCodecs codecs,
+        Supplier<Duration> clockOffsetSupplier,
+        boolean migrateSchema,
+        SchedulerObserver observer
+    ) {
         this.varde = Objects.requireNonNull(varde, "varde");
         // Same schema as the engine: schedules live next to its tables
         this.dataSource = SqlSchema.of(varde.schema()).wrap(Objects.requireNonNull(dataSource, "dataSource"));
@@ -95,6 +109,7 @@ public final class VardeScheduler implements AutoCloseable {
         this.clockOffset = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
         this.protocol = PostgresProtocol.create(clockOffsetSupplier);
         this.migrateSchema = migrateSchema;
+        this.observer = Objects.requireNonNull(observer, "observer");
     }
 
     public static void migrate(DataSource dataSource) {
@@ -201,14 +216,139 @@ public final class VardeScheduler implements AutoCloseable {
         }
     }
 
-    public void pause(String name) {
+    /** Returns every schedule in {@code varde.schedule}, ordered by name. */
+    public List<ScheduleInfo> list() {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
+                        paused, next_fire_at, last_fired_at, updated_at
+                   FROM varde.schedule
+                  ORDER BY name ASC
+                 """);
+             ResultSet rs = ps.executeQuery()) {
+            List<ScheduleInfo> out = new ArrayList<>();
+            while (rs.next()) {
+                out.add(readScheduleInfo(rs));
+            }
+            return List.copyOf(out);
+        } catch (SQLException e) {
+            throw new VardeException("Failed to list schedules", e);
+        }
+    }
+
+    /** Returns the schedule named {@code name}, or empty if none exists. */
+    public Optional<ScheduleInfo> find(String name) {
+        Objects.requireNonNull(name, "name");
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("""
+                 SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
+                        paused, next_fire_at, last_fired_at, updated_at
+                   FROM varde.schedule
+                  WHERE name = ?
+                 """)) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(readScheduleInfo(rs)) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new VardeException("Failed to find schedule " + name, e);
+        }
+    }
+
+    private static ScheduleInfo readScheduleInfo(ResultSet rs) throws SQLException {
+        Timestamp lastFired = rs.getTimestamp(9);
+        return new ScheduleInfo(
+            rs.getString(1),
+            rs.getString(2),
+            rs.getString(3),
+            rs.getString(4),
+            intervalOrNull(rs, 5),
+            ZoneId.of(rs.getString(6)),
+            rs.getBoolean(7),
+            rs.getTimestamp(8).toInstant(),
+            lastFired != null ? lastFired.toInstant() : null,
+            rs.getTimestamp(10).toInstant()
+        );
+    }
+
+    /**
+     * Immediately fires {@code name} once, pushing its task without changing its regular
+     * {@code next_fire_at} schedule (works even if paused). Returns {@code true} if the schedule
+     * existed and fired, or {@code false} if no schedule with that name exists.
+     */
+    public boolean triggerNow(String name) {
+        Objects.requireNonNull(name, "name");
+        long started = System.nanoTime();
+        String[] topicHolder = new String[1];
+        try {
+            boolean fired = ExtensionJdbc.inTransaction(dataSource, "Failed to trigger schedule " + name, conn -> {
+                Instant now = protocol.dbNow(conn);
+                try (PreparedStatement sel = conn.prepareStatement("""
+                    SELECT topic_name, identifier, content_type, payload, headers::text
+                      FROM varde.schedule
+                     WHERE name = ?
+                       FOR UPDATE
+                    """)) {
+                    sel.setString(1, name);
+                    try (ResultSet rs = sel.executeQuery()) {
+                        if (!rs.next()) {
+                            return false;
+                        }
+                        String topicName = rs.getString(1);
+                        topicHolder[0] = topicName;
+                        int topicId = protocol.getOrCreateTopic(conn, topicName);
+                        String headersJson = rs.getString(5);
+                        protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
+                            rs.getString(2),
+                            rs.getString(3),
+                            rs.getBytes(4),
+                            headersJson != null ? headersJson : "{}",
+                            "{}",
+                            true,
+                            (short) 0,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null
+                        )));
+                    }
+                }
+                try (PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE varde.schedule SET last_fired_at = ?, updated_at = ? WHERE name = ?")) {
+                    upd.setTimestamp(1, Timestamp.from(now));
+                    upd.setTimestamp(2, Timestamp.from(now));
+                    upd.setString(3, name);
+                    upd.executeUpdate();
+                }
+                return true;
+            });
+            if (fired) {
+                String topicName = topicHolder[0];
+                if (topicName != null && varde instanceof VardeEngine engine) {
+                    engine.announceReady(topicName);
+                }
+                observer.onFired(name, topicName != null ? topicName : "", true, System.nanoTime() - started);
+            }
+            return fired;
+        } catch (RuntimeException e) {
+            observer.onFireFailed(name, topicHolder[0] != null ? topicHolder[0] : "", e, System.nanoTime() - started);
+            throw e;
+        }
+    }
+
+    /**
+     * Pauses {@code name}. Returns {@code true} if the schedule existed and was not already paused.
+     */
+    public boolean pause(String name) {
+        Objects.requireNonNull(name, "name");
         try (Connection conn = dataSource.getConnection()) {
             Instant now = protocol.dbNow(conn);
             try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE varde.schedule SET paused = true, updated_at = ? WHERE name = ?")) {
+                "UPDATE varde.schedule SET paused = true, updated_at = ? WHERE name = ? AND NOT paused")) {
                 ps.setTimestamp(1, Timestamp.from(now));
                 ps.setString(2, name);
-                ps.executeUpdate();
+                return ps.executeUpdate() > 0;
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to pause schedule " + name, e);
@@ -217,16 +357,20 @@ public final class VardeScheduler implements AutoCloseable {
 
     /**
      * Resumes a paused schedule from now on. Times that passed while it was paused are skipped: it fires next at its
-     * next regular time, and a fixed rate stays on the grid it had. Does nothing to a schedule that is not paused.
+     * next regular time, and a fixed rate stays on the grid it had. Returns {@code true} if the schedule was paused
+     * and is now resumed, or {@code false} if it did not exist or was not paused.
      */
-    public void resume(String name) {
-        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to resume schedule " + name, conn -> {
-            resume(conn, name);
-        });
-        wake();
+    public boolean resume(String name) {
+        Objects.requireNonNull(name, "name");
+        boolean resumed = ExtensionJdbc.inTransaction(dataSource, "Failed to resume schedule " + name, conn ->
+            resume(conn, name));
+        if (resumed) {
+            wake();
+        }
+        return resumed;
     }
 
-    private void resume(Connection conn, String name) throws SQLException {
+    private boolean resume(Connection conn, String name) throws SQLException {
         Instant now = protocol.dbNow(conn);
         Instant nextFire;
         boolean realigned = false;
@@ -239,7 +383,7 @@ public final class VardeScheduler implements AutoCloseable {
             sel.setString(1, name);
             try (ResultSet rs = sel.executeQuery()) {
                 if (!rs.next()) {
-                    return;
+                    return false;
                 }
                 nextFire = rs.getTimestamp(4).toInstant();
                 if (!nextFire.isAfter(now)) {
@@ -264,15 +408,17 @@ public final class VardeScheduler implements AutoCloseable {
             upd.setBoolean(2, realigned);
             upd.setTimestamp(3, Timestamp.from(now));
             upd.setString(4, name);
-            upd.executeUpdate();
+            return upd.executeUpdate() > 0;
         }
     }
 
-    public void delete(String name) {
+    /** Deletes {@code name}. Returns {@code true} if a schedule with that name existed. */
+    public boolean delete(String name) {
+        Objects.requireNonNull(name, "name");
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.schedule WHERE name = ?")) {
             ps.setString(1, name);
-            ps.executeUpdate();
+            return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new VardeException("Failed to delete schedule " + name, e);
         }
@@ -299,8 +445,13 @@ public final class VardeScheduler implements AutoCloseable {
         }
     }
 
+    private record FiredEvent(String scheduleName, String topicName, long durationNanos) {}
+    private record FailedEvent(String scheduleName, String topicName, Throwable error, long durationNanos) {}
+
     private Pass fireDueLocked() {
         Set<String> firedTopics = new LinkedHashSet<>();
+        List<FiredEvent> firedEvents = new ArrayList<>();
+        List<FailedEvent> failedEvents = new ArrayList<>();
         Pass pass = ExtensionJdbc.inTransaction(dataSource, "Failed to fire due recurring schedules", conn -> {
             int due = 0;
             int fired = 0;
@@ -335,9 +486,10 @@ public final class VardeScheduler implements AutoCloseable {
                     while (rs.next()) {
                         due++;
                         String name = rs.getString(1);
+                        String topicName = rs.getString(2);
+                        long rowStarted = System.nanoTime();
                         Savepoint sp = conn.setSavepoint();
                         try {
-                            String topicName = rs.getString(2);
                             String cronExpr = rs.getString(4);
                             Duration interval = intervalOrNull(rs, 5);
                             String zone = rs.getString(6);
@@ -385,6 +537,7 @@ public final class VardeScheduler implements AutoCloseable {
                             conn.releaseSavepoint(sp);
                             topicIds.put(topicName, topicId);
                             firedTopics.add(topicName);
+                            firedEvents.add(new FiredEvent(name, topicName, System.nanoTime() - rowStarted));
                             fired++;
                         } catch (Throwable rowErr) {
                             if (rowErr instanceof VirtualMachineError && !(rowErr instanceof StackOverflowError)) {
@@ -400,6 +553,8 @@ public final class VardeScheduler implements AutoCloseable {
                             backoffUpd.setTimestamp(3, Timestamp.from(now));
                             backoffUpd.setString(4, name);
                             backoffUpd.executeUpdate();
+                            failedEvents.add(new FailedEvent(name, topicName != null ? topicName : "", rowErr,
+                                System.nanoTime() - rowStarted));
                         }
                     }
                 }
@@ -410,6 +565,12 @@ public final class VardeScheduler implements AutoCloseable {
             for (String topic : firedTopics) {
                 engine.announceReady(topic);
             }
+        }
+        for (FiredEvent ev : firedEvents) {
+            observer.onFired(ev.scheduleName(), ev.topicName(), false, ev.durationNanos());
+        }
+        for (FailedEvent ev : failedEvents) {
+            observer.onFireFailed(ev.scheduleName(), ev.topicName(), ev.error(), ev.durationNanos());
         }
         return pass;
     }

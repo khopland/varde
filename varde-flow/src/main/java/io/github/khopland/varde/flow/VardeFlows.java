@@ -70,6 +70,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
     private final Duration runPruneInterval;
     private final WorkflowOptions defaultWorkflowOptions;
     private final Map<String, List<Consumer<WorkflowOptions.Builder>>> workflowOverrides;
+    private final FlowObserver observer;
 
     private final ReentrantLock workflowLock = new ReentrantLock();
     private final Map<String, WorkflowDefinition<?, ?>> workflows = new ConcurrentHashMap<>();
@@ -90,6 +91,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             ovCopy.put(e.getKey(), List.copyOf(e.getValue()));
         }
         this.workflowOverrides = Map.copyOf(ovCopy);
+        this.observer = FlowObserver.composite(builder.observers);
         for (WorkflowHandler<?, ?> handler : builder.handlers) {
             register(handler);
         }
@@ -310,6 +312,31 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         }
 
         @Override
+        public <I, O, S> RunHandle<O> startOrSignal(
+            Class<? extends WorkflowSpec<I, O>> workflow,
+            String businessKey,
+            @Nullable I input,
+            StartOptions options,
+            Class<S> signalType,
+            @Nullable S payload,
+            @Nullable String dedupKey
+        ) {
+            WorkflowDescriptor<I, O> desc = WorkflowDescriptor.resolve(workflow);
+            Objects.requireNonNull(businessKey, "businessKey");
+            Objects.requireNonNull(options, "options");
+            Objects.requireNonNull(signalType, "signalType");
+            WorkflowDefinition<I, O> def = definition(desc);
+            FlowRuntime rt = requireRuntime();
+            try {
+                RunHandle<O> handle = startOn(rt, connection, pusher, def, businessKey, input, options);
+                signalOn(rt, connection, pusher, handle.id(), signalType, payload, dedupKey);
+                return handle;
+            } catch (SQLException e) {
+                throw new VardeException("Failed to start-or-signal workflow '" + desc.name() + "'", e);
+            }
+        }
+
+        @Override
         public <S> SignalDelivery signal(UUID runId, Class<S> signalType, @Nullable S payload,
                                          @Nullable String dedupKey) {
             Objects.requireNonNull(runId, "runId");
@@ -323,12 +350,50 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         }
 
         @Override
+        public <S> SignalDelivery signal(
+            Class<? extends WorkflowSpec<?, ?>> workflow,
+            String businessKey,
+            Class<S> signalType,
+            @Nullable S payload,
+            @Nullable String dedupKey
+        ) {
+            WorkflowDescriptor<?, ?> desc = WorkflowDescriptor.resolveRaw(workflow);
+            Objects.requireNonNull(businessKey, "businessKey");
+            Objects.requireNonNull(signalType, "signalType");
+            definition(desc);
+            FlowRuntime rt = requireRuntime();
+            try {
+                UUID runId = rt.flowStore().findOpenRun(connection, desc.name(), businessKey);
+                return runId == null
+                    ? SignalDelivery.RUN_NOT_OPEN
+                    : signalOn(rt, connection, pusher, runId, signalType, payload, dedupKey);
+            } catch (SQLException e) {
+                throw new VardeException(
+                    "Failed to send signal '" + SpecResolver.resolveName(signalType) + "' to workflow '" + desc.name() + "'", e);
+            }
+        }
+
+        @Override
         public boolean cancel(UUID runId, @Nullable String reason) {
             Objects.requireNonNull(runId, "runId");
             try {
                 return cancelOn(requireRuntime(), connection, pusher, runId, reason);
             } catch (SQLException e) {
                 throw new VardeException("Failed to cancel run " + runId, e);
+            }
+        }
+
+        @Override
+        public boolean cancel(Class<? extends WorkflowSpec<?, ?>> workflow, String businessKey, @Nullable String reason) {
+            WorkflowDescriptor<?, ?> desc = WorkflowDescriptor.resolveRaw(workflow);
+            Objects.requireNonNull(businessKey, "businessKey");
+            definition(desc);
+            FlowRuntime rt = requireRuntime();
+            try {
+                UUID runId = rt.flowStore().findOpenRun(connection, desc.name(), businessKey);
+                return runId != null && cancelOn(rt, connection, pusher, runId, reason);
+            } catch (SQLException e) {
+                throw new VardeException("Failed to cancel workflow '" + desc.name() + "' for key '" + businessKey + "'", e);
             }
         }
 
@@ -784,6 +849,38 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         );
 
         @SuppressWarnings("unchecked")
+        default <I, O> RunHandle<O> startOrSignal(
+            Class<? extends WorkflowSpec<I, O>> workflow,
+            String businessKey,
+            @Nullable I input,
+            Object signalPayload
+        ) {
+            Objects.requireNonNull(signalPayload, "signalPayload");
+            return startOrSignal(workflow, businessKey, input, StartOptions.defaults(),
+                (Class<Object>) signalPayload.getClass(), signalPayload, null);
+        }
+
+        default <I, O, S> RunHandle<O> startOrSignal(
+            Class<? extends WorkflowSpec<I, O>> workflow,
+            String businessKey,
+            @Nullable I input,
+            Class<S> signalType,
+            @Nullable S payload
+        ) {
+            return startOrSignal(workflow, businessKey, input, StartOptions.defaults(), signalType, payload, null);
+        }
+
+        <I, O, S> RunHandle<O> startOrSignal(
+            Class<? extends WorkflowSpec<I, O>> workflow,
+            String businessKey,
+            @Nullable I input,
+            StartOptions options,
+            Class<S> signalType,
+            @Nullable S payload,
+            @Nullable String dedupKey
+        );
+
+        @SuppressWarnings("unchecked")
         default SignalDelivery signal(UUID runId, Object payload) {
             Objects.requireNonNull(payload, "payload");
             return signal(runId, (Class<Object>) payload.getClass(), payload, null);
@@ -795,10 +892,43 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
 
         <S> SignalDelivery signal(UUID runId, Class<S> signalType, @Nullable S payload, @Nullable String dedupKey);
 
+        @SuppressWarnings("unchecked")
+        default SignalDelivery signal(
+            Class<? extends WorkflowSpec<?, ?>> workflow,
+            String businessKey,
+            Object payload
+        ) {
+            Objects.requireNonNull(payload, "payload");
+            return signal(workflow, businessKey, (Class<Object>) payload.getClass(), payload, null);
+        }
+
+        default <S> SignalDelivery signal(
+            Class<? extends WorkflowSpec<?, ?>> workflow,
+            String businessKey,
+            Class<S> signalType,
+            @Nullable S payload
+        ) {
+            return signal(workflow, businessKey, signalType, payload, null);
+        }
+
+        <S> SignalDelivery signal(
+            Class<? extends WorkflowSpec<?, ?>> workflow,
+            String businessKey,
+            Class<S> signalType,
+            @Nullable S payload,
+            @Nullable String dedupKey
+        );
+
         boolean cancel(UUID runId, @Nullable String reason);
 
         default boolean cancel(UUID runId) {
             return cancel(runId, null);
+        }
+
+        boolean cancel(Class<? extends WorkflowSpec<?, ?>> workflow, String businessKey, @Nullable String reason);
+
+        default boolean cancel(Class<? extends WorkflowSpec<?, ?>> workflow, String businessKey) {
+            return cancel(workflow, businessKey, null);
         }
 
         void afterCommit();
@@ -936,7 +1066,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             Varde varde = context.varde();
             FlowRuntime started = new FlowRuntime(flowStore, values,
                 context.codecs(), context.clock(), context.transactionBinding(),
-                varde, new RunWatcher(context.dataSource(), doneChannel), workflows::get);
+                varde, new RunWatcher(context.dataSource(), doneChannel), workflows::get, observer);
             runtime = started;
             if (context.nodeId() != 0 && !runPruneInterval.isZero()) {
                 pruner = Thread.ofVirtual().name("varde-flow-prune").start(() -> pruneLoop(started));
@@ -956,6 +1086,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         private final List<WorkflowHandler<?, ?>> handlers = new ArrayList<>();
         private WorkflowOptions defaultWorkflowOptions = WorkflowOptions.defaults();
         private final Map<String, List<Consumer<WorkflowOptions.Builder>>> workflowOverrides = new LinkedHashMap<>();
+        private final List<FlowObserver> observers = new ArrayList<>();
 
         private Builder() {}
 
@@ -1030,6 +1161,15 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 throw new IllegalArgumentException("runPruneInterval must not be negative");
             }
             this.runPruneInterval = interval;
+            return this;
+        }
+
+        /**
+         * Registers a {@link FlowObserver} for workflow activations and steps. May be called multiple
+         * times; observers are composed in registration order.
+         */
+        public Builder observer(FlowObserver observer) {
+            observers.add(Objects.requireNonNull(observer, "observer"));
             return this;
         }
 

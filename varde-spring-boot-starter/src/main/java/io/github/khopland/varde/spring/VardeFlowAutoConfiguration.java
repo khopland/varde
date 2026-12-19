@@ -4,6 +4,7 @@ import java.util.Locale;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.flow.FlowObserver;
 import io.github.khopland.varde.flow.KeyUniqueness;
 import io.github.khopland.varde.flow.VardeFlows;
 import io.github.khopland.varde.flow.WorkflowHandler;
@@ -37,10 +38,12 @@ public class VardeFlowAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public VardeFlows vardeFlows(VardeProperties properties, VardeFlowProperties cfg,
+                                 ObjectProvider<FlowObserver> observers,
                                  ObjectProvider<Consumer<VardeFlows.Builder>> customizers) {
         VardeFlows.Builder builder = VardeFlows.builder()
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
             .runPruneInterval(cfg.getRunPruneInterval());
+        observers.orderedStream().forEach(builder::observer);
         builder.defaultWorkflowOptions(opts -> applyOverride(cfg.getDefaults(), opts));
         cfg.getWorkflows().forEach((name, override) ->
             builder.overrideWorkflowOptions(name, opts -> applyOverride(override, opts)));

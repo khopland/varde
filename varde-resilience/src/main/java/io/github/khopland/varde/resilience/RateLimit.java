@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
 import javax.sql.DataSource;
@@ -74,6 +75,7 @@ public final class RateLimit implements TopicExtension {
     private final LocalBuckets localBuckets = new LocalBuckets();
     private final RateLimitStore store;
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
+    private final LongAdder deferredCount = new LongAdder();
     private volatile Settings settings;
     private volatile Map<String, Settings> dbOverrides = Map.of();
     /** Malformed override rows already logged, so each is reported once and not at every sync. */
@@ -134,7 +136,11 @@ public final class RateLimit implements TopicExtension {
             @Override
             public ClaimPermit beforeClaim(int maxTasks) {
                 syncOverridesIfDue();
-                return untilNextOverrideSync(store.take(key, topic, maxTasks));
+                ClaimPermit permit = untilNextOverrideSync(store.take(key, topic, maxTasks));
+                if (permit instanceof ClaimPermit.Defer) {
+                    deferredCount.increment();
+                }
+                return permit;
             }
 
             @Override
@@ -185,6 +191,21 @@ public final class RateLimit implements TopicExtension {
     /** True when this rate limit shares its token buckets across nodes in Postgres. */
     public boolean isAcrossNodes() {
         return acrossNodes;
+    }
+
+    /** True when all matching topics share a single token bucket. */
+    public boolean isShared() {
+        return shared;
+    }
+
+    /** Total number of times a claim was deferred by this rate limit on this node. */
+    public long deferredCount() {
+        return deferredCount.sum();
+    }
+
+    /** Snapshot of topics currently gated by this rate limit on this node. */
+    public Set<String> gatedTopics() {
+        return Set.copyOf(gatedTopics);
     }
 
     private void apply(Settings next) {

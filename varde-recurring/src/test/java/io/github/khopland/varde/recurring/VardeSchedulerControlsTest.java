@@ -1,0 +1,111 @@
+package io.github.khopland.varde.recurring;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.junit.VardeExtension;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class VardeSchedulerControlsTest {
+
+    @VardeName("ctrl-ticks")
+    interface CtrlTicksTopic extends TopicSpec<String> {}
+
+    private final List<String> received = new CopyOnWriteArrayList<>();
+
+    private final class CtrlTicksHandler implements CtrlTicksTopic, TopicHandler<String> {
+        @Override
+        public Decision handle(Task<String> task) {
+            received.add(task.payload());
+            return Decision.success();
+        }
+    }
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create()
+        .manualProcessing()
+        .configure(b -> b.handler(new CtrlTicksHandler()));
+
+    private final List<String> observerEvents = new CopyOnWriteArrayList<>();
+    private VardeScheduler scheduler;
+
+    @BeforeEach
+    void setUp() {
+        VardeScheduler.migrate(ext.dataSource());
+        SchedulerObserver observer = new SchedulerObserver() {
+            @Override
+            public void onFired(String scheduleName, String topicName, boolean manual, long durationNanos) {
+                observerEvents.add("fired:" + scheduleName + ":" + topicName + ":" + manual);
+            }
+
+            @Override
+            public void onFireFailed(String scheduleName, String topicName, Throwable error, long durationNanos) {
+                observerEvents.add("failed:" + scheduleName + ":" + topicName);
+            }
+        };
+        scheduler = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(),
+            ext::clockOffset, false, observer);
+    }
+
+    @Test
+    void listFindTriggerNowPauseResumeDeleteAndObserver() {
+        assertThat(scheduler.list()).isEmpty();
+        assertThat(scheduler.find("missing")).isEmpty();
+        assertThat(scheduler.triggerNow("missing")).isFalse();
+        assertThat(scheduler.pause("missing")).isFalse();
+        assertThat(scheduler.resume("missing")).isFalse();
+        assertThat(scheduler.delete("missing")).isFalse();
+
+        scheduler.register(RecurringSchedule.fixedRate("alpha", CtrlTicksTopic.class, "k-a", "A", Duration.ofHours(1)));
+        scheduler.register(RecurringSchedule.fixedRate("beta", CtrlTicksTopic.class, "k-b", "B", Duration.ofMinutes(30)));
+
+        List<ScheduleInfo> listed = scheduler.list();
+        assertThat(listed).extracting(ScheduleInfo::name).containsExactly("alpha", "beta");
+
+        ScheduleInfo alpha = scheduler.find("alpha").orElseThrow();
+        assertThat(alpha.topicName()).isEqualTo("ctrl-ticks");
+        assertThat(alpha.paused()).isFalse();
+        assertThat(alpha.lastFiredAt()).isNull();
+        Instant originalNextFire = alpha.nextFireAt();
+
+        // Pause / resume boolean returns
+        assertThat(scheduler.pause("alpha")).isTrue();
+        assertThat(scheduler.pause("alpha")).isFalse(); // already paused
+        assertThat(scheduler.find("alpha").orElseThrow().paused()).isTrue();
+
+        // Manual trigger works even while paused without shifting nextFireAt
+        assertThat(scheduler.triggerNow("alpha")).isTrue();
+        ScheduleInfo afterTrigger = scheduler.find("alpha").orElseThrow();
+        assertThat(afterTrigger.lastFiredAt()).isNotNull();
+        assertThat(afterTrigger.nextFireAt()).isEqualTo(originalNextFire);
+        assertThat(observerEvents).containsExactly("fired:alpha:ctrl-ticks:true");
+
+        ext.tester().drain(CtrlTicksTopic.class);
+        assertThat(received).containsExactly("A");
+
+        assertThat(scheduler.resume("alpha")).isTrue();
+        assertThat(scheduler.resume("alpha")).isFalse(); // already resumed
+
+        // Scheduled fire triggers observer with manual=false
+        ext.advanceClock(Duration.ofMinutes(30));
+        assertThat(scheduler.fireDueOnce()).isEqualTo(1);
+        assertThat(observerEvents).containsExactly("fired:alpha:ctrl-ticks:true", "fired:beta:ctrl-ticks:false");
+
+        assertThat(scheduler.delete("alpha")).isTrue();
+        assertThat(scheduler.delete("alpha")).isFalse();
+        assertThat(scheduler.list()).extracting(ScheduleInfo::name).containsExactly("beta");
+    }
+}

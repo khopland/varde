@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
 
@@ -65,6 +66,7 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
     private final Map<String, Waiter> waiting = new HashMap<>();
     private int inUse;
     private long nextWaiterSeq;
+    private final LongAdder deferredCount = new LongAdder();
 
     private volatile InstantSource clock = InstantSource.system();
     private volatile @Nullable ExtensionContext context;
@@ -209,6 +211,22 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
         }
     }
 
+    /** Number of topics currently waiting for permits on this node. */
+    public int waitingTopicCount() {
+        lock.lock();
+        try {
+            pruneExpiredLocked(clock.instant());
+            return waiting.size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Total number of times a claim was deferred by this limiter on this node. */
+    public long deferredCount() {
+        return deferredCount.sum();
+    }
+
     /** Permits currently held by {@code topic}. */
     public int inUsePermits(String topic) {
         Objects.requireNonNull(topic, "topic");
@@ -253,6 +271,7 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
             Waiter existing = waiting.get(topic);
             long seq = existing != null ? existing.seq : ++nextWaiterSeq;
             waiting.put(topic, new Waiter(topic, topicPriority, cappedDemand, seq, now.plus(waiterTtl)));
+            deferredCount.increment();
             return ClaimGate.ClaimPermit.defer(deferDelay);
         } finally {
             lock.unlock();

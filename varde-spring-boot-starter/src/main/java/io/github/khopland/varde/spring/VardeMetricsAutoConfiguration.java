@@ -6,7 +6,12 @@ import io.github.khopland.varde.flow.VardeFlows;
 import io.github.khopland.varde.micrometer.VardeFeedMetrics;
 import io.github.khopland.varde.micrometer.VardeFlowMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
+import io.github.khopland.varde.micrometer.VardeResilienceMetrics;
+import io.github.khopland.varde.resilience.CircuitBreaker;
+import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
+import io.github.khopland.varde.resilience.RateLimit;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -73,6 +78,26 @@ public class VardeMetricsAutoConfiguration {
         @ConditionalOnMissingBean(VardeFlowMetrics.class)
         VardeFlowMetrics vardeFlowMetrics(VardeFlows flows, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
             VardeFlowMetrics metrics = new VardeFlowMetrics(flows, properties.getQueueRefreshInterval());
+            metrics.bindTo(meterRegistry);
+            return metrics;
+        }
+    }
+
+    @ConditionalOnClass({CircuitBreaker.class, VardeResilienceMetrics.class})
+    static class Resilience {
+        @Bean
+        @ConditionalOnMissingBean(VardeResilienceMetrics.class)
+        VardeResilienceMetrics vardeResilienceMetrics(
+            ObjectProvider<CircuitBreaker> circuitBreakers,
+            ObjectProvider<RateLimit> rateLimits,
+            ObjectProvider<PrioritizingTaskLimiter> limiters,
+            MeterRegistry meterRegistry
+        ) {
+            VardeResilienceMetrics metrics = new VardeResilienceMetrics(
+                circuitBreakers.orderedStream().toList(),
+                rateLimits.orderedStream().toList(),
+                limiters.orderedStream().toList()
+            );
             metrics.bindTo(meterRegistry);
             return metrics;
         }

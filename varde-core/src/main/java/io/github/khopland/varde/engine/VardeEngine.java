@@ -184,86 +184,53 @@ public final class VardeEngine implements Varde {
     @Nullable WakeUpBus wakeUpBus;
     @Nullable Thread housekeeperThread;
 
-    public VardeEngine(
-        DataSource dataSource,
-        DataSource heartbeatDataSource,
-        String nodeName,
-        boolean migrateSchema,
-        boolean defaultSynchronousCommit,
-        DataSource maintenanceDataSource,
-        Duration reindexInterval,
-        double reindexBloatThreshold,
-        boolean listenNotifications,
-        boolean processingEnabled,
-        List<String> includeTopicGlobs,
-        List<String> excludeTopicGlobs,
-        Consumer<TopicOptions.Builder> defaultTopicOptions,
-        Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides,
-        Duration heartbeatInterval,
-        Duration nodeLease,
-        Duration nodeRetention,
-        Duration shutdownDrainTimeout,
-        int maxDbInFlight,
-        int maxPayloadBytes,
-        @Nullable Long maxTotalQueueSize,
-        TransactionBinding transactionBinding,
-        Supplier<Duration> clockOffsetSupplier,
-        VardeObserver observer,
-        List<RetentionPurgeCallback> globalPurgeCallbacks,
-        Map<String, List<RetentionPurgeCallback>> topicPurgeCallbacks,
-        List<TopicExtension> extensions,
-        List<BatchContextRegistration<?>> batchContexts,
-        PayloadCodecs codecs,
-        Retention defaultRetention,
-        boolean startNewTopicsPaused,
-        SqlSchema schema
-    ) {
-        this.schema = schema;
-        this.defaultRetention = Objects.requireNonNull(defaultRetention, "defaultRetention");
-        this.startNewTopicsPaused = startNewTopicsPaused;
+    public VardeEngine(EngineConfig config) {
+        this.schema = config.schema();
+        this.defaultRetention = Objects.requireNonNull(config.defaultRetention(), "defaultRetention");
+        this.startNewTopicsPaused = config.startNewTopicsPaused();
         this.testHooks = new EngineTestHooks(this);
         this.healthReporter = new EngineHealth(this);
         this.lifecycle = new EngineLifecycle(this);
         this.housekeeper = new Housekeeper(this);
         this.pushes = new PushPath(this);
         this.tx = new EngineTx(this);
-        this.rawDataSource = dataSource;
-        this.dataSource = SchemaJdbc.wrap(dataSource, schema);
-        this.heartbeatDataSource = SchemaJdbc.wrap(heartbeatDataSource, schema);
-        this.nodeName = nodeName;
-        this.migrateSchema = migrateSchema;
-        this.defaultSynchronousCommit = defaultSynchronousCommit;
-        this.maintenanceDataSource = SchemaJdbc.wrap(maintenanceDataSource, schema);
-        this.reindexInterval = reindexInterval;
-        this.reindexBloatThreshold = reindexBloatThreshold;
-        this.listenNotifications = listenNotifications;
-        this.processingEnabled = processingEnabled;
-        this.includeTopicGlobs = List.copyOf(includeTopicGlobs);
-        this.excludeTopicGlobs = List.copyOf(excludeTopicGlobs);
-        this.defaultTopicOptions = Objects.requireNonNull(defaultTopicOptions, "defaultTopicOptions");
+        this.rawDataSource = config.dataSource();
+        this.dataSource = SchemaJdbc.wrap(config.dataSource(), config.schema());
+        this.heartbeatDataSource = SchemaJdbc.wrap(config.heartbeatDataSource(), config.schema());
+        this.nodeName = config.nodeName();
+        this.migrateSchema = config.migrateSchema();
+        this.defaultSynchronousCommit = config.defaultSynchronousCommit();
+        this.maintenanceDataSource = SchemaJdbc.wrap(config.maintenanceDataSource(), config.schema());
+        this.reindexInterval = config.reindexInterval();
+        this.reindexBloatThreshold = config.reindexBloatThreshold();
+        this.listenNotifications = config.listenNotifications();
+        this.processingEnabled = config.processingEnabled();
+        this.includeTopicGlobs = List.copyOf(config.includeTopicGlobs());
+        this.excludeTopicGlobs = List.copyOf(config.excludeTopicGlobs());
+        this.defaultTopicOptions = Objects.requireNonNull(config.defaultTopicOptions(), "defaultTopicOptions");
         Map<String, List<UnaryOperator<TopicOptions>>> overridesCopy = new LinkedHashMap<>();
-        topicOverrides.forEach((k, v) -> overridesCopy.put(k, List.copyOf(v)));
+        config.topicOverrides().forEach((k, v) -> overridesCopy.put(k, List.copyOf(v)));
         this.topicOverrides = Collections.unmodifiableMap(overridesCopy);
-        this.heartbeatInterval = heartbeatInterval;
-        this.nodeLease = nodeLease;
-        this.nodeRetention = nodeRetention;
-        this.shutdownDrainTimeout = shutdownDrainTimeout;
-        this.maxDbInFlight = maxDbInFlight;
-        this.maxPayloadBytes = maxPayloadBytes;
-        this.maxTotalQueueSize = maxTotalQueueSize;
-        this.dbInFlight = new Semaphore(maxDbInFlight);
-        this.transactionBinding = transactionBinding;
-        this.clockOffsetSupplier = clockOffsetSupplier;
-        this.observer = observer;
-        this.globalPurgeCallbacks = List.copyOf(globalPurgeCallbacks);
+        this.heartbeatInterval = config.heartbeatInterval();
+        this.nodeLease = config.nodeLease();
+        this.nodeRetention = config.nodeRetention();
+        this.shutdownDrainTimeout = config.shutdownDrainTimeout();
+        this.maxDbInFlight = config.maxDbInFlight();
+        this.maxPayloadBytes = config.maxPayloadBytes();
+        this.maxTotalQueueSize = config.maxTotalQueueSize();
+        this.dbInFlight = new Semaphore(config.maxDbInFlight());
+        this.transactionBinding = config.transactionBinding();
+        this.clockOffsetSupplier = config.clockOffsetSupplier();
+        this.observer = config.observer();
+        this.globalPurgeCallbacks = List.copyOf(config.globalPurgeCallbacks());
         Map<String, List<RetentionPurgeCallback>> purgeCallbacksCopy = new LinkedHashMap<>();
-        topicPurgeCallbacks.forEach((k, v) -> purgeCallbacksCopy.put(k, List.copyOf(v)));
+        config.topicPurgeCallbacks().forEach((k, v) -> purgeCallbacksCopy.put(k, List.copyOf(v)));
         this.topicPurgeCallbacks = Collections.unmodifiableMap(purgeCallbacksCopy);
-        this.eventsEnabled = !isNoop(observer);
-        this.extensions = extensions;
-        this.batchContexts = batchContexts;
-        this.codecs = codecs;
-        this.protocol = new PostgresProtocol(clockOffsetSupplier, startNewTopicsPaused);
+        this.eventsEnabled = !isNoop(config.observer());
+        this.extensions = config.extensions();
+        this.batchContexts = config.batchContexts();
+        this.codecs = config.codecs();
+        this.protocol = new PostgresProtocol(config.clockOffsetSupplier(), config.startNewTopicsPaused());
     }
 
     // -----------------------------------------------------------------------

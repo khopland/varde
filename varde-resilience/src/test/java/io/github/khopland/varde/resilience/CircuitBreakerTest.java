@@ -340,7 +340,7 @@ class CircuitBreakerTest {
             down.set(false);
             VardeAdmin.TopicStats done = ext.tester().drain(PaymentsTopic.class, Duration.ofSeconds(20));
 
-            assertThat(done).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(done).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(cb.state(PaymentsTopic.class)).isEqualTo(State.CLOSED);
             assertThat(paid).hasSize(5);
         }

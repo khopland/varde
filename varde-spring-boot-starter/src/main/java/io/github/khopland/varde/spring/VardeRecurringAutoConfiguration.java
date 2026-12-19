@@ -30,7 +30,7 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnClass(VardeScheduler.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @ConditionalOnProperty(prefix = "varde.recurring", name = "enabled", havingValue = "true", matchIfMissing = true)
-@EnableConfigurationProperties(VardeProperties.class)
+@EnableConfigurationProperties({VardeProperties.class, VardeRecurringProperties.class})
 public class VardeRecurringAutoConfiguration {
 
     @Bean
@@ -41,6 +41,7 @@ public class VardeRecurringAutoConfiguration {
         ObjectProvider<DataSource> defaultDataSource,
         Varde varde,
         VardeProperties properties,
+        VardeRecurringProperties recurring,
         ObjectProvider<PayloadCodecs> codecProviders
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
@@ -51,7 +52,7 @@ public class VardeRecurringAutoConfiguration {
             PayloadCodecs.chain(all),
             // Share the engine's (possibly simulated) DB clock so test clock moves also fire schedules
             varde instanceof VardeEngine engine ? engine::clockOffset : () -> Duration.ZERO,
-            properties.getRecurring().resolveMigrateSchema(properties.isMigrateSchema())
+            recurring.resolveMigrateSchema(properties.isMigrateSchema())
         );
     }
 
@@ -60,6 +61,7 @@ public class VardeRecurringAutoConfiguration {
     public SmartLifecycle vardeSchedulerLifecycle(
         VardeScheduler scheduler,
         VardeProperties properties,
+        VardeRecurringProperties recurring,
         ObjectProvider<RecurringSchedule<?>> schedules
     ) {
         return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 90, () -> {
@@ -69,7 +71,7 @@ public class VardeRecurringAutoConfiguration {
                 scheduler.register(s);
                 registered.add(s.name());
             });
-            if (properties.getRecurring().isPruneUnregistered()) {
+            if (recurring.isPruneUnregistered()) {
                 scheduler.pruneExcept(registered);
             }
         }, scheduler::close);

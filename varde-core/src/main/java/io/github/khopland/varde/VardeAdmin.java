@@ -33,9 +33,7 @@ public interface VardeAdmin {
      * query, or keep the database busy with it, such as a dashboard. Without this there is no limit but
      * the database's.
      */
-    default VardeAdmin withQueryTimeout(Duration timeout) {
-        throw new UnsupportedOperationException("This VardeAdmin has no query timeouts");
-    }
+    VardeAdmin withQueryTimeout(Duration timeout);
 
     default TopicStats stats(Class<? extends TopicSpec<?>> topic) {
         return stats(SpecResolver.topicName(topic));
@@ -69,9 +67,7 @@ public interface VardeAdmin {
      * Moves dead letters belonging to {@code topic} back to the ready queue; task ids belonging to
      * other topics are ignored.
      */
-    default int reviveDeadLetters(String topic, long... taskIds) {
-        throw new UnsupportedOperationException("Topic-scoped reviveDeadLetters is not supported by this VardeAdmin implementation");
-    }
+    int reviveDeadLetters(String topic, long... taskIds);
 
     /**
      * Revives up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
@@ -100,25 +96,19 @@ public interface VardeAdmin {
      * Discards dead letters with optional operator audit metadata ({@code reason} and {@code discardedBy}),
      * recorded on the resulting {@link CompletedTask} and {@link TaskSummary} while preserving {@code lastError}.
      */
-    default int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds) {
-        return discardDeadLetters(taskIds);
-    }
+    int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds);
 
     /**
      * Discards dead letters belonging to {@code topic}; task ids belonging to other topics are ignored.
      */
-    default int discardDeadLetters(String topic, long... taskIds) {
-        throw new UnsupportedOperationException("Topic-scoped discardDeadLetters is not supported by this VardeAdmin implementation");
-    }
+    int discardDeadLetters(String topic, long... taskIds);
 
     /**
      * Discards dead letters belonging to {@code topic} with optional operator audit metadata.
      */
-    default int discardDeadLetters(
+    int discardDeadLetters(
         String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
-    ) {
-        return discardDeadLetters(topic, taskIds);
-    }
+    );
 
     /**
      * Discards up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
@@ -131,9 +121,7 @@ public interface VardeAdmin {
      * Discards up to {@link Selector#limit()} dead letters matching {@code selector} with optional operator
      * audit metadata.
      */
-    default int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy) {
-        return discardDeadLetters(selector);
-    }
+    int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy);
 
     /** Promotes scheduled or retrying tasks immediately to ready state and wakes workers on every node. */
     int runNow(long... taskIds);
@@ -142,9 +130,7 @@ public interface VardeAdmin {
      * Promotes scheduled or retrying tasks belonging to {@code topic} immediately to ready state;
      * task ids belonging to other topics are ignored.
      */
-    default int runNow(String topic, long... taskIds) {
-        throw new UnsupportedOperationException("Topic-scoped runNow is not supported by this VardeAdmin implementation");
-    }
+    int runNow(String topic, long... taskIds);
 
     /**
      * Promotes up to {@link Selector#limit()} scheduled tasks matching {@code selector}, exactly like
@@ -161,9 +147,7 @@ public interface VardeAdmin {
     /**
      * Cancels tasks belonging to {@code topic}; task ids belonging to other topics are ignored.
      */
-    default int cancel(String topic, long... taskIds) {
-        throw new UnsupportedOperationException("Topic-scoped cancel is not supported by this VardeAdmin implementation");
-    }
+    int cancel(String topic, long... taskIds);
 
     /**
      * Cancels up to {@link Selector#limit()} tasks matching {@code selector}, exactly like {@link #cancel(long...)}.
@@ -225,9 +209,7 @@ public interface VardeAdmin {
         return pause(SpecResolver.topicName(topic), reason, pausedBy);
     }
 
-    default boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy) {
-        return pause(topic);
-    }
+    boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy);
 
     /** Resumes claiming for a paused topic cluster-wide and wakes workers; returns false if not paused. */
     default boolean resume(Class<? extends TopicSpec<?>> topic) {
@@ -243,40 +225,28 @@ public interface VardeAdmin {
         return suspend((String) null, taskIds);
     }
 
-    default int suspend(@Nullable String reason, long... taskIds) {
-        throw new UnsupportedOperationException("suspend is not supported by this VardeAdmin implementation");
-    }
+    int suspend(@Nullable String reason, long... taskIds);
 
     /**
      * Suspends ready or scheduled tasks belonging to {@code topic}; task ids belonging to other
      * topics are ignored.
      */
-    default int suspend(String topic, @Nullable String reason, long... taskIds) {
-        throw new UnsupportedOperationException("Topic-scoped suspend is not supported by this VardeAdmin implementation");
-    }
+    int suspend(String topic, @Nullable String reason, long... taskIds);
 
     /** Suspends up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}. */
-    default int suspend(Selector selector, @Nullable String reason) {
-        throw new UnsupportedOperationException("suspend is not supported by this VardeAdmin implementation");
-    }
+    int suspend(Selector selector, @Nullable String reason);
 
     /** Moves suspended tasks back to ready state and wakes workers on every node. */
-    default int resumeSuspended(long... taskIds) {
-        throw new UnsupportedOperationException("resumeSuspended is not supported by this VardeAdmin implementation");
-    }
+    int resumeSuspended(long... taskIds);
 
     /**
      * Moves suspended tasks belonging to {@code topic} back to ready state; task ids belonging to
      * other topics are ignored.
      */
-    default int resumeSuspended(String topic, long... taskIds) {
-        throw new UnsupportedOperationException("Topic-scoped resumeSuspended is not supported by this VardeAdmin implementation");
-    }
+    int resumeSuspended(String topic, long... taskIds);
 
     /** Releases up to {@link Selector#limit()} suspended tasks matching {@code selector} back to ready. */
-    default int resumeSuspended(Selector selector) {
-        throw new UnsupportedOperationException("resumeSuspended is not supported by this VardeAdmin implementation");
-    }
+    int resumeSuspended(Selector selector);
 
     /** Lists one page of a topic's suspended tasks in ascending task-id order. */
     default List<QueuedTask> suspendedTasks(Class<? extends TopicSpec<?>> topic, long afterTaskId, int limit) {
@@ -296,9 +266,7 @@ public interface VardeAdmin {
         return ids.getFirst();
     }
 
-    default List<Long> pushRaw(String topic, List<ManualTask> tasks) {
-        throw new UnsupportedOperationException("pushRaw is not supported by this VardeAdmin implementation");
-    }
+    List<Long> pushRaw(String topic, List<ManualTask> tasks);
 
     /**
      * Permanently deletes a retired or renamed topic: its {@code varde.topic} row, its dead letters, and its
@@ -514,16 +482,14 @@ public interface VardeAdmin {
         return setRateLimit(SpecResolver.topicName(topic), permits, per, burst, updatedBy, expectedRevision);
     }
 
-    default RateLimitOverride setRateLimit(
+    RateLimitOverride setRateLimit(
         String topic,
         int permits,
         Duration per,
         int burst,
         @Nullable String updatedBy,
         @Nullable Long expectedRevision
-    ) {
-        throw new UnsupportedOperationException("setRateLimit is not supported by this VardeAdmin implementation");
-    }
+    );
 
     /** Clears the live rate-limit override for {@code topic}, reverting nodes to their code-configured default. */
     default boolean clearRateLimit(Class<? extends TopicSpec<?>> topic) {
@@ -538,14 +504,10 @@ public interface VardeAdmin {
         return clearRateLimit(SpecResolver.topicName(topic), expectedRevision);
     }
 
-    default boolean clearRateLimit(String topic, @Nullable Long expectedRevision) {
-        return false;
-    }
+    boolean clearRateLimit(String topic, @Nullable Long expectedRevision);
 
     /** Lists all persisted cluster-wide rate-limit overrides, ordered by topic name. */
-    default List<RateLimitOverride> rateLimits() {
-        return List.of();
-    }
+    List<RateLimitOverride> rateLimits();
 
     /** Returns the persisted live rate-limit override for {@code topic}, or empty if none is set. */
     default Optional<RateLimitOverride> rateLimit(Class<? extends TopicSpec<?>> topic) {
@@ -579,12 +541,7 @@ public interface VardeAdmin {
      * Keyset-paged query over tasks matching {@code selector} in {@code scope}, ordered by ascending
      * ({@code descending == false}) or descending ({@code descending == true}) task id.
      */
-    default List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending) {
-        if (!descending) {
-            return preview(scope, selector);
-        }
-        throw new UnsupportedOperationException("descending query is not supported by this VardeAdmin implementation");
-    }
+    List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending);
 
     /**
      * Resolves a timestamp to the nearest task id across queued, dead-lettered, and finished tasks.
@@ -592,9 +549,7 @@ public interface VardeAdmin {
      * @param preceding when {@code true}, returns the highest task id created at or before {@code timestamp};
      *                  when {@code false}, returns the lowest task id created at or after {@code timestamp}
      */
-    default Optional<Long> resolveTaskId(Instant timestamp, boolean preceding) {
-        throw new UnsupportedOperationException("resolveTaskId is not supported by this VardeAdmin implementation");
-    }
+    Optional<Long> resolveTaskId(Instant timestamp, boolean preceding);
 
     /**
      * Returns the lineage tree (root and all descendants, ordered by ascending task id) containing {@code taskId},
@@ -679,11 +634,7 @@ public interface VardeAdmin {
         }
     }
 
-    record TopicStats(long ready, long active, long scheduled, long deadLetter, long suspended) {
-        public TopicStats(long ready, long active, long scheduled, long deadLetter) {
-            this(ready, active, scheduled, deadLetter, 0L);
-        }
-    }
+    record TopicStats(long ready, long active, long scheduled, long deadLetter, long suspended) {}
 
     /** Result of {@link #deleteTopic(String)}: the deleted topic and how many rows went with it. */
     record DeletedTopic(String topic, long deadLetters, long outcomes) {}
@@ -943,21 +894,7 @@ public interface VardeAdmin {
         @Nullable Instant oldestFailingAt,
         Instant takenAt,
         long suspended
-    ) {
-        public TopicQueueSnapshot(
-            String topic,
-            long ready,
-            long active,
-            long scheduled,
-            long deadLetter,
-            long failing,
-            @Nullable Instant oldestReadyAt,
-            @Nullable Instant oldestFailingAt,
-            Instant takenAt
-        ) {
-            this(topic, ready, active, scheduled, deadLetter, failing, oldestReadyAt, oldestFailingAt, takenAt, 0L);
-        }
-    }
+    ) {}
 
     /** Unified task inspection view across queue, dead letters, and completed outcomes. */
     record TaskSummary(
@@ -976,41 +913,6 @@ public interface VardeAdmin {
         @Nullable String discardReason,
         @Nullable String discardedBy
     ) {
-        public TaskSummary(
-            long taskId,
-            String topic,
-            String identifier,
-            String state,
-            int claims,
-            int failures,
-            @Nullable Long parentId,
-            @Nullable Long rootId,
-            Instant createdAt,
-            @Nullable Instant completedAt,
-            @Nullable String lastError,
-            Map<String, String> headers
-        ) {
-            this(taskId, topic, identifier, state, claims, failures, parentId, rootId, createdAt, completedAt,
-                lastError, headers, null, null);
-        }
-
-        public TaskSummary(
-            long taskId,
-            String topic,
-            String identifier,
-            String state,
-            int claims,
-            int failures,
-            @Nullable Long parentId,
-            @Nullable Long rootId,
-            Instant createdAt,
-            @Nullable Instant completedAt,
-            @Nullable String lastError
-        ) {
-            this(taskId, topic, identifier, state, claims, failures, parentId, rootId, createdAt, completedAt,
-                lastError, Map.of(), null, null);
-        }
-
         public TaskSummary {
             headers = headers == null || headers.isEmpty()
                 ? Map.of()
@@ -1035,43 +937,6 @@ public interface VardeAdmin {
         @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
         LaneBlocking laneBlocking
     ) {
-        public TopicInfo(
-            String name,
-            Ordering ordering,
-            Retention retention,
-            @Nullable Instant pausedAt,
-            boolean processingLocally,
-            @Nullable String pausedReason,
-            @Nullable String pausedBy,
-            @Nullable DeadLetterAutoRevive deadLetterAutoRevive
-        ) {
-            this(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy,
-                deadLetterAutoRevive, LaneBlocking.NONE);
-        }
-
-        public TopicInfo(
-            String name,
-            Ordering ordering,
-            Retention retention,
-            @Nullable Instant pausedAt,
-            boolean processingLocally,
-            @Nullable String pausedReason,
-            @Nullable String pausedBy
-        ) {
-            this(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy,
-                null, LaneBlocking.NONE);
-        }
-
-        public TopicInfo(
-            String name,
-            Ordering ordering,
-            Retention retention,
-            @Nullable Instant pausedAt,
-            boolean processingLocally
-        ) {
-            this(name, ordering, retention, pausedAt, processingLocally, null, null, null);
-        }
-
         public boolean paused() {
             return pausedAt != null;
         }
@@ -1144,25 +1009,7 @@ public interface VardeAdmin {
         @Nullable String nodeName,
         @Nullable Instant cancelRequestedAt,
         @Nullable String suspendReason
-    ) {
-        public QueuedTask(
-            long taskId,
-            String topic,
-            String identifier,
-            QueueState state,
-            int priority,
-            int claims,
-            int failures,
-            Instant createdAt,
-            Instant runAt,
-            @Nullable Instant expiresAt,
-            @Nullable String nodeName,
-            @Nullable Instant cancelRequestedAt
-        ) {
-            this(taskId, topic, identifier, state, priority, claims, failures, createdAt, runAt, expiresAt,
-                nodeName, cancelRequestedAt, null);
-        }
-    }
+    ) {}
 
     @SuppressWarnings("ArrayRecordComponent")
     record DeadLetterTask(
@@ -1192,20 +1039,6 @@ public interface VardeAdmin {
         @Nullable String discardReason,
         @Nullable String discardedBy
     ) {
-        public CompletedTask(
-            long taskId,
-            String topic,
-            String identifier,
-            Outcome outcome,
-            int claims,
-            int failures,
-            Instant createdAt,
-            Instant completedAt,
-            @Nullable String lastError
-        ) {
-            this(taskId, topic, identifier, outcome, claims, failures, createdAt, completedAt, lastError, null, null);
-        }
-
         /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter reason. */
         public @Nullable String detail() {
             return lastError;

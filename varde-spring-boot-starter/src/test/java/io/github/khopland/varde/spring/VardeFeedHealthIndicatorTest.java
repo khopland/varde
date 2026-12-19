@@ -11,8 +11,7 @@ import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedHealthOnError;
-import io.github.khopland.varde.feed.FeedHealthOnPause;
+import io.github.khopland.varde.feed.FeedHealthAction;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -85,7 +84,7 @@ class VardeFeedHealthIndicatorTest {
 
         @Override
         public void configure(FeedOptions.Builder options) {
-            options.healthOnError(FeedHealthOnError.DEGRADED)
+            options.healthOnError(FeedHealthAction.DEGRADED)
                 .healthGracePeriod(Duration.ofMinutes(5));
         }
 
@@ -110,7 +109,7 @@ class VardeFeedHealthIndicatorTest {
 
         @Override
         public void configure(FeedOptions.Builder options) {
-            options.healthOnError(FeedHealthOnError.IGNORE);
+            options.healthOnError(FeedHealthAction.IGNORE);
         }
 
         @Override
@@ -123,7 +122,7 @@ class VardeFeedHealthIndicatorTest {
     private static final class DegradedOnPauseFeed implements FeedHandler<String> {
         @Override
         public void configure(FeedOptions.Builder options) {
-            options.healthOnPause(FeedHealthOnPause.DEGRADED)
+            options.healthOnPause(FeedHealthAction.DEGRADED)
                 .pauseGracePeriod(Duration.ofMinutes(5));
         }
 
@@ -142,7 +141,7 @@ class VardeFeedHealthIndicatorTest {
     private static final class DownOnPauseFeed implements FeedHandler<String> {
         @Override
         public void configure(FeedOptions.Builder options) {
-            options.healthOnPause(FeedHealthOnPause.DOWN);
+            options.healthOnPause(FeedHealthAction.DOWN);
         }
 
         @Override

@@ -50,7 +50,7 @@ class VardeFlowAutoConfigurationTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("greet");
 
-            VardeProperties.Flow props = ctx.getBean(VardeProperties.class).getFlow();
+            VardeFlowProperties props = ctx.getBean(VardeFlowProperties.class);
             assertThat(props.isEnabled()).isTrue();
             assertThat(props.resolveMigrateSchema(true)).isTrue();
             assertThat(props.getRunPruneInterval()).isEqualTo(Duration.ofHours(1));
@@ -74,7 +74,7 @@ class VardeFlowAutoConfigurationTest {
         ).run(ctx -> {
             assertThat(ctx).hasNotFailed();
             VardeProperties properties = ctx.getBean(VardeProperties.class);
-            VardeProperties.Flow flow = properties.getFlow();
+            VardeFlowProperties flow = ctx.getBean(VardeFlowProperties.class);
             assertThat(flow.getMigrateSchema()).isNull();
             assertThat(flow.resolveMigrateSchema(properties.isMigrateSchema())).isFalse();
             assertThat(flow.getRunPruneInterval()).isEqualTo(Duration.ofMinutes(15));
@@ -86,7 +86,7 @@ class VardeFlowAutoConfigurationTest {
         ).run(ctx -> {
             assertThat(ctx).hasNotFailed();
             VardeProperties properties = ctx.getBean(VardeProperties.class);
-            assertThat(properties.getFlow().resolveMigrateSchema(properties.isMigrateSchema())).isTrue();
+            assertThat(ctx.getBean(VardeFlowProperties.class).resolveMigrateSchema(properties.isMigrateSchema())).isTrue();
         });
     }
 

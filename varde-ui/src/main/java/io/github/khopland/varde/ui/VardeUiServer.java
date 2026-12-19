@@ -3,14 +3,9 @@ package io.github.khopland.varde.ui;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -69,7 +64,6 @@ public final class VardeUiServer implements AutoCloseable {
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
     private static final Duration DEFAULT_COUNTS_WINDOW = Duration.ofHours(24);
-    private static final int UI_QUERY_TIMEOUT_SECONDS = 5;
     /** The most of the outcome history one request scans, back from where it starts reading. */
     private static final Duration MAX_OUTCOMES_WINDOW = Duration.ofDays(31);
     private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
@@ -535,7 +529,7 @@ public final class VardeUiServer implements AutoCloseable {
         if (deadLetterTopic != null) {
             String topic = UiHttp.decodePathSegment(deadLetterTopic);
             int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.deadLetterRows(listDeadLetterSummaries(topic, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.deadLetterRows(UiQueries.listDeadLetterSummaries(dataSource, topic, limit)));
             return true;
         }
         String outcomeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcomes");
@@ -785,9 +779,16 @@ public final class VardeUiServer implements AutoCloseable {
             if (!feed.isEmpty() && feed.indexOf('/') < 0
                 && (partition == null || (!partition.isEmpty() && partition.indexOf('/') < 0))) {
                 String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
-                boolean ok = UiQueries.setFeedPaused(dataSource, varde, UiHttp.decodePathSegment(feed),
-                    partition == null ? null : UiHttp.decodePathSegment(partition), pause,
-                    reason == null || reason.isBlank() ? null : reason.strip());
+                String feedName = UiHttp.decodePathSegment(feed);
+                String partitionName = partition == null ? null : UiHttp.decodePathSegment(partition);
+                String why = reason == null || reason.isBlank() ? null : reason.strip();
+                boolean ok;
+                if (feedsEndpoint != null && feedsEndpoint.manages(feedName)) {
+                    feedsEndpoint.setPaused(feedName, partitionName, pause, why, UiQueries.PAUSED_BY);
+                    ok = true;
+                } else {
+                    ok = UiQueries.setFeedPaused(dataSource, varde, feedName, partitionName, pause, why);
+                }
                 UiHttp.sendJson(ex, 200, "{\"" + (pause ? "paused" : "resumed") + "\":" + ok + "}");
                 return true;
             }
@@ -875,7 +876,7 @@ public final class VardeUiServer implements AutoCloseable {
             CompletableFuture<List<UiJson.TopicRow>> created = new CompletableFuture<>();
             if (topicsInFlight.compareAndSet(null, created)) {
                 try {
-                    List<UiJson.TopicRow> rows = listTopicSummaries();
+                    List<UiJson.TopicRow> rows = UiQueries.listTopicSummaries(dataSource);
                     created.complete(rows);
                     return rows;
                 } catch (Throwable t) {
@@ -885,93 +886,6 @@ public final class VardeUiServer implements AutoCloseable {
                     topicsInFlight.compareAndSet(created, null);
                 }
             }
-        }
-    }
-
-    /** Metadata-only dead-letter query for the UI (skips detoasting/transferring bytea payloads and jsonb headers). */
-    private List<UiJson.DeadLetterRow> listDeadLetterSummaries(String topic, int limit) {
-        String sql = """
-            SELECT d.task_id, d.identifier, d.failures, d.dead_at, d.last_error
-            FROM varde.dead_letter d
-            JOIN varde.topic t ON t.id = d.topic_id
-            WHERE t.name = ?
-            ORDER BY d.dead_at DESC
-            LIMIT ?
-            """;
-        List<UiJson.DeadLetterRow> rows = new ArrayList<>();
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(UI_QUERY_TIMEOUT_SECONDS);
-            ps.setString(1, topic);
-            ps.setInt(2, limit);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(new UiJson.DeadLetterRow(
-                        rs.getLong(1),
-                        rs.getString(2),
-                        rs.getInt(3),
-                        rs.getTimestamp(4).toInstant(),
-                        rs.getString(5)
-                    ));
-                }
-            }
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list dead letters", e);
-        }
-    }
-
-    /** Single aggregate SQL query on one connection — zero N+1 or nested pool checkouts. */
-    private List<UiJson.TopicRow> listTopicSummaries() {
-        List<UiJson.TopicRow> rows = new ArrayList<>();
-        String sql = """
-            SELECT t.name,
-                   t.ordering,
-                   COALESCE(rq.ready, 0) AS ready,
-                   COALESCE(rq.active, 0) AS active,
-                   COALESCE(rq.scheduled, 0) AS scheduled,
-                   COALESCE(rq.suspended, 0) AS suspended,
-                   COALESCE(dl.dead_letter, 0) AS dead_letter,
-                   t.paused_at IS NOT NULL AS paused
-            FROM varde.topic t
-            LEFT JOIN (
-                SELECT topic_id,
-                       count(*) FILTER (WHERE state = 0) AS ready,
-                       count(*) FILTER (WHERE state = 1) AS active,
-                       count(*) FILTER (WHERE state = 2) AS scheduled,
-                       count(*) FILTER (WHERE state = 3) AS suspended
-                FROM varde.run_queue
-                GROUP BY topic_id
-            ) rq ON rq.topic_id = t.id
-            LEFT JOIN (
-                SELECT topic_id, count(*) AS dead_letter
-                FROM varde.dead_letter
-                GROUP BY topic_id
-            ) dl ON dl.topic_id = t.id
-            ORDER BY t.name ASC
-            """;
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(UI_QUERY_TIMEOUT_SECONDS);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String name = rs.getString(1);
-                    String ordering = rs.getShort(2) == 1 ? "SINGULAR" : "FIFO";
-                    rows.add(new UiJson.TopicRow(
-                        name,
-                        ordering,
-                        rs.getLong(3),
-                        rs.getLong(4),
-                        rs.getLong(5),
-                        rs.getLong(6),
-                        rs.getLong(7),
-                        rs.getBoolean(8)
-                    ));
-                }
-            }
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list topics", e);
         }
     }
 

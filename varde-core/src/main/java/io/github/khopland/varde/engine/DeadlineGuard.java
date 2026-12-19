@@ -10,7 +10,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Interrupts a batch's handles when its deadline passes, with a timer of its own. Only batches with a deadline of
- * at most {@link #DIRECT_TIMER_MAX_NANOS} get one; see {@link TopicWorker#armDeadline}.
+ * at most {@link #DIRECT_TIMER_MAX_NANOS} get one; see {@link BatchExecutor#armDeadline}.
  */
 final class DeadlineGuard implements AutoCloseable {
     /** Longest deadline that is timed exactly; a longer one may be noticed up to one sweep interval late. */

@@ -7,12 +7,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
 
@@ -490,35 +488,25 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
             return this;
         }
 
-        /** Restricts the pool to the named topics (default: all topics on this node). */
-        public Builder topics(String... topicNames) {
-            Objects.requireNonNull(topicNames, "topicNames");
-            Set<String> set = new HashSet<>();
-            for (String t : topicNames) {
-                set.add(Objects.requireNonNull(t, "topicName"));
-            }
-            if (set.isEmpty()) {
-                throw new IllegalArgumentException("topics must not be empty");
-            }
-            Set<String> allowed = Set.copyOf(set);
-            this.appliesTo = (topic, _) -> allowed.contains(topic);
-            return this;
-        }
-
-        /** Restricts the pool to the given topic specs or handlers (default: all topics on this node). */
+        /** Only the topics of these specs or handlers share the pool (default: every topic this node processes). */
         @SafeVarargs
-        public final Builder topics(Class<? extends TopicSpec<?>>... specs) {
-            Objects.requireNonNull(specs, "specs");
-            String[] names = new String[specs.length];
-            for (int i = 0; i < specs.length; i++) {
-                names[i] = SpecResolver.topicName(Objects.requireNonNull(specs[i], "spec"));
+        public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
+            Objects.requireNonNull(topics, "topics");
+            String[] names = new String[topics.length];
+            for (int i = 0; i < topics.length; i++) {
+                names[i] = SpecResolver.topicName(Objects.requireNonNull(topics[i], "topic"));
             }
-            return topics(names);
+            return topicNames(names);
         }
 
-        /** Restricts the pool to topics matching {@code predicate} (default: all topics on this node). */
-        public Builder matching(BiPredicate<String, TopicOptions> predicate) {
-            this.appliesTo = Objects.requireNonNull(predicate, "predicate");
+        /** Only these topic names share the pool (default: every topic this node processes). */
+        public Builder topicNames(String... topicNames) {
+            return appliesTo(TopicSelection.ofNames(topicNames));
+        }
+
+        /** Only topics matching this predicate share the pool. */
+        public Builder appliesTo(BiPredicate<String, TopicOptions> appliesTo) {
+            this.appliesTo = Objects.requireNonNull(appliesTo, "appliesTo");
             return this;
         }
 

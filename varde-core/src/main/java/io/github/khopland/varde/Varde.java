@@ -14,6 +14,7 @@ import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.engine.SqlSchema;
+import io.github.khopland.varde.engine.EngineConfig;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -691,7 +692,7 @@ public interface Varde extends AutoCloseable {
 
             List<PayloadCodecs> allCodecs = new ArrayList<>(codecResolvers);
             allCodecs.add(PayloadCodecs.builtIn());
-            VardeEngine engine = new VardeEngine(
+            VardeEngine engine = new VardeEngine(new EngineConfig(
                 dataSource,
                 heartbeatDataSource != null ? heartbeatDataSource : dataSource,
                 nodeName,
@@ -724,7 +725,7 @@ public interface Varde extends AutoCloseable {
                 defaultRetention,
                 startNewTopicsPaused,
                 schema
-            );
+            ));
             for (TopicSpec<?> h : handlers) {
                 engine.register(h);
             }

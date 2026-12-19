@@ -31,7 +31,7 @@ import org.springframework.context.annotation.Configuration;
 @ConditionalOnClass(VardeUiServer.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @ConditionalOnProperty(prefix = "varde.ui", name = "enabled", havingValue = "true")
-@EnableConfigurationProperties(VardeProperties.class)
+@EnableConfigurationProperties({VardeProperties.class, VardeUiProperties.class})
 public class VardeUiAutoConfiguration {
 
     @Bean
@@ -42,10 +42,10 @@ public class VardeUiAutoConfiguration {
         @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
         ObjectProvider<DataSource> defaultDataSource,
         VardeProperties properties,
+        VardeUiProperties ui,
         ObjectProvider<UiBuilderCustomizer> customizers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
-        VardeProperties.Ui ui = properties.getUi();
         VardeUiServer.Builder builder = VardeUiServer.builder(varde, dataSource)
             .host(ui.getHost())
             .port(ui.getPort())

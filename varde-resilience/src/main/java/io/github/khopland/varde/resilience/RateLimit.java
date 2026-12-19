@@ -7,6 +7,7 @@ import java.time.InstantSource;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -70,8 +71,8 @@ public final class RateLimit implements TopicExtension {
     private final boolean shared;
     private final boolean acrossNodes;
     private final @Nullable Duration syncOverridesEvery;
-    private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
-    private final Set<String> dbKeys = ConcurrentHashMap.newKeySet();
+    private final LocalBuckets localBuckets = new LocalBuckets();
+    private final RateLimitStore store;
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
     private volatile Settings settings;
     private volatile Map<String, Settings> dbOverrides = Map.of();
@@ -90,6 +91,7 @@ public final class RateLimit implements TopicExtension {
         this.shared = builder.shared;
         this.acrossNodes = builder.acrossNodes;
         this.syncOverridesEvery = builder.syncOverridesEvery;
+        this.store = acrossNodes ? new DatabaseBuckets() : localBuckets;
     }
 
     /** Allows {@code permits} tasks per {@code per}, for example {@code builder(100, Duration.ofSeconds(1))}. */
@@ -115,8 +117,7 @@ public final class RateLimit implements TopicExtension {
         this.nextOverrideSync = Instant.MIN;
         this.dbOverrides = Map.of();
         // Buckets made before start used the system clock; start them full on the engine clock
-        buckets.clear();
-        dbKeys.clear();
+        store.reset();
     }
 
     @Override
@@ -133,21 +134,13 @@ public final class RateLimit implements TopicExtension {
             @Override
             public ClaimPermit beforeClaim(int maxTasks) {
                 syncOverridesIfDue();
-                ClaimPermit permit = acrossNodes
-                    ? takeFromDatabase(key, topic, maxTasks)
-                    : bucket(key).take(topic, maxTasks);
-                return untilNextOverrideSync(permit);
+                return untilNextOverrideSync(store.take(key, topic, maxTasks));
             }
 
             @Override
             public void afterClaim(int allowed, int claimed) {
                 if (claimed < allowed) {
-                    int unused = allowed - claimed;
-                    if (acrossNodes) {
-                        refundToDatabase(key, topic, unused, claimed == 0);
-                    } else {
-                        wake(bucket(key).refund(topic, unused, claimed == 0));
-                    }
+                    store.refund(key, topic, allowed - claimed, claimed == 0);
                 }
             }
         };
@@ -197,9 +190,7 @@ public final class RateLimit implements TopicExtension {
     private void apply(Settings next) {
         synchronized (this) {
             // Credit the time up to now at the old rate before switching
-            for (Bucket bucket : buckets.values()) {
-                bucket.available();
-            }
+            store.creditElapsed();
             settings = next;
         }
         log.info("Rate limit '{}' changed to {}", name, next.describe());
@@ -218,12 +209,7 @@ public final class RateLimit implements TopicExtension {
     /** Whole tokens available now in {@code topic}'s bucket (or the shared bucket). */
     public int available(String topic) {
         String key = shared ? SHARED : Objects.requireNonNull(topic, "topic");
-        if (acrossNodes) {
-            return peekDatabase(key);
-        }
-        // A bucket exists once a worker has claimed through it; until then it would be full
-        Bucket bucket = buckets.get(key);
-        return bucket != null ? bucket.available() : (int) Math.floor(capacity(key));
+        return store.available(key);
     }
 
     /** Returns true if a persisted DB override is currently active for {@code topic} (or this shared limit's name). */
@@ -247,98 +233,15 @@ public final class RateLimit implements TopicExtension {
         if (syncOverridesEvery != null) {
             out.put("dbOverrides", dbOverrides.isEmpty() ? "none" : dbOverrides.size() + " active");
         }
-        if (acrossNodes) {
-            dbKeys.stream()
-                .sorted()
-                .forEach(key -> {
-                    int cap = (int) Math.floor(capacity(key));
-                    String label = key.isEmpty() ? "shared" : key;
-                    Settings override = dbOverrides.get(key.isEmpty() ? name : key);
-                    int avail = peekDatabase(key);
-                    String value = override == null
-                        ? String.format(Locale.ROOT, "%d/%d tokens", avail, cap)
-                        : String.format(Locale.ROOT, "%d/%d tokens (override: %s)", avail, cap, override.describe());
-                    out.put(label, value);
-                });
-        } else {
-            buckets.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(e -> {
-                    int cap = (int) Math.floor(capacity(e.getKey()));
-                    String label = e.getKey().isEmpty() ? "shared" : e.getKey();
-                    Settings override = dbOverrides.get(e.getKey().isEmpty() ? name : e.getKey());
-                    String value = override == null
-                        ? String.format(Locale.ROOT, "%d/%d tokens", e.getValue().available(), cap)
-                        : String.format(Locale.ROOT, "%d/%d tokens (override: %s)",
-                            e.getValue().available(), cap, override.describe());
-                    out.put(label, value);
-                });
+        for (String key : store.keys()) {
+            int cap = (int) Math.floor(capacity(key));
+            int avail = store.available(key);
+            Settings override = dbOverrides.get(key.isEmpty() ? name : key);
+            out.put(key.isEmpty() ? "shared" : key, override == null
+                ? String.format(Locale.ROOT, "%d/%d tokens", avail, cap)
+                : String.format(Locale.ROOT, "%d/%d tokens (override: %s)", avail, cap, override.describe()));
         }
         return out;
-    }
-
-    private ClaimGate.ClaimPermit takeFromDatabase(String key, String topic, int maxTasks) {
-        DataSource ds = dataSource;
-        ExtensionContext ctx = context;
-        if (ds == null || ctx == null) {
-            return bucket(key).take(topic, maxTasks);
-        }
-        dbKeys.add(key);
-        Settings eff = effectiveSettings(key);
-        long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
-        try {
-            return DatabaseRateLimitBuckets.take(
-                ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), maxTasks, offsetUs);
-        } catch (SQLException e) {
-            log.warn("Rate limit '{}' failed to take tokens from Postgres for '{}', deferring: {}",
-                name, dbBucketKey(key), e.getMessage());
-            return ClaimGate.ClaimPermit.defer(DB_ERROR_DEFER);
-        }
-    }
-
-    private void refundToDatabase(String key, String topic, int unused, boolean claimedNothing) {
-        DataSource ds = dataSource;
-        ExtensionContext ctx = context;
-        if (ds == null || ctx == null) {
-            return;
-        }
-        Settings eff = effectiveSettings(key);
-        long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
-        try {
-            DatabaseRateLimitBuckets.refund(
-                ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), unused, offsetUs);
-        } catch (SQLException e) {
-            log.warn("Rate limit '{}' failed to refund {} unused token(s) to Postgres for '{}': {}",
-                name, unused, dbBucketKey(key), e.getMessage());
-            return;
-        }
-        if (shared) {
-            for (String gated : gatedTopics) {
-                if (!claimedNothing || !gated.equals(topic)) {
-                    ctx.announceReady(gated);
-                }
-            }
-        } else if (!claimedNothing) {
-            ctx.announceReady(topic);
-        }
-    }
-
-    private int peekDatabase(String key) {
-        DataSource ds = dataSource;
-        ExtensionContext ctx = context;
-        Settings eff = effectiveSettings(key);
-        if (ds == null || ctx == null) {
-            return eff.burst();
-        }
-        long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
-        try {
-            return DatabaseRateLimitBuckets.peek(
-                ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), offsetUs);
-        } catch (SQLException e) {
-            log.warn("Rate limit '{}' failed to read bucket '{}' from Postgres: {}",
-                name, dbBucketKey(key), e.getMessage());
-            return 0;
-        }
     }
 
     private String dbBucketKey(String key) {
@@ -386,9 +289,7 @@ public final class RateLimit implements TopicExtension {
             Map<String, Settings> next = Map.copyOf(loaded);
             if (!next.equals(dbOverrides)) {
                 synchronized (this) {
-                    for (Bucket bucket : buckets.values()) {
-                        bucket.available();
-                    }
+                    store.creditElapsed();
                     dbOverrides = next;
                 }
                 log.info("Rate limit '{}' synced {} DB override(s)", name, next.size());
@@ -437,7 +338,7 @@ public final class RateLimit implements TopicExtension {
     }
 
     Bucket bucket(String key) {
-        return buckets.computeIfAbsent(key, k -> new Bucket(k, clock.instant()));
+        return localBuckets.bucket(key);
     }
 
     /** The configured rate; {@code burst} 0 on input means "follow permits". */
@@ -490,6 +391,140 @@ public final class RateLimit implements TopicExtension {
             throw new IllegalArgumentException("per must be at most " + MAX_PER);
         }
         return per;
+    }
+
+    /** Buckets in memory on this node. */
+    private final class LocalBuckets implements RateLimitStore {
+        private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+
+        Bucket bucket(String key) {
+            return buckets.computeIfAbsent(key, k -> new Bucket(k, clock.instant()));
+        }
+
+        @Override
+        public ClaimGate.ClaimPermit take(String key, String topic, int maxTasks) {
+            return bucket(key).take(topic, maxTasks);
+        }
+
+        @Override
+        public void refund(String key, String topic, int unused, boolean claimedNothing) {
+            wake(bucket(key).refund(topic, unused, claimedNothing));
+        }
+
+        @Override
+        public int available(String key) {
+            // A bucket exists once a worker has claimed through it; until then it would be full
+            Bucket bucket = buckets.get(key);
+            return bucket != null ? bucket.available() : (int) Math.floor(capacity(key));
+        }
+
+        @Override
+        public List<String> keys() {
+            return buckets.keySet().stream().sorted().toList();
+        }
+
+        @Override
+        public void creditElapsed() {
+            for (Bucket bucket : buckets.values()) {
+                bucket.available();
+            }
+        }
+
+        @Override
+        public void reset() {
+            buckets.clear();
+        }
+    }
+
+    /**
+     * Buckets in {@code varde.rate_limit_bucket}, shared by every node. Before start, with no database yet, claims
+     * take from {@link #localBuckets}. A database error defers the claim rather than letting it through unlimited.
+     */
+    private final class DatabaseBuckets implements RateLimitStore {
+        private final Set<String> keys = ConcurrentHashMap.newKeySet();
+
+        @Override
+        public ClaimGate.ClaimPermit take(String key, String topic, int maxTasks) {
+            DataSource ds = dataSource;
+            ExtensionContext ctx = context;
+            if (ds == null || ctx == null) {
+                return localBuckets.take(key, topic, maxTasks);
+            }
+            keys.add(key);
+            Settings eff = effectiveSettings(key);
+            long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
+            try {
+                return DatabaseRateLimitBuckets.take(
+                    ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), maxTasks, offsetUs);
+            } catch (SQLException e) {
+                log.warn("Rate limit '{}' failed to take tokens from Postgres for '{}', deferring: {}",
+                    name, dbBucketKey(key), e.getMessage());
+                return ClaimGate.ClaimPermit.defer(DB_ERROR_DEFER);
+            }
+        }
+
+        @Override
+        public void refund(String key, String topic, int unused, boolean claimedNothing) {
+            DataSource ds = dataSource;
+            ExtensionContext ctx = context;
+            if (ds == null || ctx == null) {
+                return;
+            }
+            Settings eff = effectiveSettings(key);
+            long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
+            try {
+                DatabaseRateLimitBuckets.refund(
+                    ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), unused, offsetUs);
+            } catch (SQLException e) {
+                log.warn("Rate limit '{}' failed to refund {} unused token(s) to Postgres for '{}': {}",
+                    name, unused, dbBucketKey(key), e.getMessage());
+                return;
+            }
+            if (shared) {
+                for (String gated : gatedTopics) {
+                    if (!claimedNothing || !gated.equals(topic)) {
+                        ctx.announceReady(gated);
+                    }
+                }
+            } else if (!claimedNothing) {
+                ctx.announceReady(topic);
+            }
+        }
+
+        @Override
+        public int available(String key) {
+            DataSource ds = dataSource;
+            ExtensionContext ctx = context;
+            Settings eff = effectiveSettings(key);
+            if (ds == null || ctx == null) {
+                return eff.burst();
+            }
+            long offsetUs = DatabaseRateLimitBuckets.toMicros(ctx.clockOffset());
+            try {
+                return DatabaseRateLimitBuckets.peek(
+                    ds, dbBucketKey(key), eff.burst(), eff.tokensPerSec(), offsetUs);
+            } catch (SQLException e) {
+                log.warn("Rate limit '{}' failed to read bucket '{}' from Postgres: {}",
+                    name, dbBucketKey(key), e.getMessage());
+                return 0;
+            }
+        }
+
+        @Override
+        public List<String> keys() {
+            return keys.stream().sorted().toList();
+        }
+
+        @Override
+        public void creditElapsed() {
+            localBuckets.creditElapsed();
+        }
+
+        @Override
+        public void reset() {
+            localBuckets.reset();
+            keys.clear();
+        }
     }
 
     final class Bucket {
@@ -582,20 +617,17 @@ public final class RateLimit implements TopicExtension {
         /** Only these topics are limited (default: every topic this node processes). */
         @SafeVarargs
         public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
-            Set<String> names = new HashSet<>();
-            for (Class<? extends TopicSpec<?>> topic : topics) {
-                names.add(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+            Objects.requireNonNull(topics, "topics");
+            String[] names = new String[topics.length];
+            for (int i = 0; i < topics.length; i++) {
+                names[i] = SpecResolver.topicName(Objects.requireNonNull(topics[i], "topic"));
             }
-            return appliesTo((topic, options) -> names.contains(topic));
+            return topicNames(names);
         }
 
         /** Only these topic names are limited (default: every topic this node processes). */
         public Builder topicNames(String... topicNames) {
-            Set<String> names = new HashSet<>();
-            for (String topic : topicNames) {
-                names.add(Objects.requireNonNull(topic, "topic"));
-            }
-            return appliesTo((topic, options) -> names.contains(topic));
+            return appliesTo(TopicSelection.ofNames(topicNames));
         }
 
         /** Only topics matching this predicate are limited. */

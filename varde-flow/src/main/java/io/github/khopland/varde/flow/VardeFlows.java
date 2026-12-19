@@ -452,6 +452,15 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             });
     }
 
+    /** A signal's name and encoded payload. */
+    private record Signal(String name, CheckpointValues.Stored payload) {}
+
+    private static <S> Signal encodeSignal(FlowRuntime rt, Class<S> signalType, @Nullable S payload) {
+        String signalName = SpecResolver.resolveName(signalType);
+        return new Signal(signalName, rt.values().encode("signal '" + signalName + "'", payload,
+            CheckpointValues.Declared.exact(signalType), rt.engineCodecs()));
+    }
+
     private <S> SignalDelivery signalOn(
         FlowRuntime rt,
         Connection conn,
@@ -459,6 +468,18 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         UUID runId,
         Class<S> signalType,
         @Nullable S payload,
+        @Nullable String dedupKey
+    ) throws SQLException {
+        return signalOn(rt, conn, pusher::push, runId, encodeSignal(rt, signalType, payload), dedupKey);
+    }
+
+    /** Stores a signal for an open run and wakes it; {@code push} stages the wake-up in the caller's transaction. */
+    private SignalDelivery signalOn(
+        FlowRuntime rt,
+        Connection conn,
+        Consumer<TaskDraft<String>> push,
+        UUID runId,
+        Signal signal,
         @Nullable String dedupKey
     ) throws SQLException {
         FlowStore store = rt.flowStore();
@@ -471,14 +492,11 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
             throw new IllegalArgumentException("Run " + runId + " belongs to workflow '" + run.workflow()
                 + "', which is not registered with this VardeFlows");
         }
-        String signalName = SpecResolver.resolveName(signalType);
-        CheckpointValues.Stored encoded = rt.values().encode("signal '" + signalName + "'", payload,
-            CheckpointValues.Declared.exact(signalType), rt.engineCodecs());
-        if (!store.insertSignal(conn, runId, signalName, dedupKey, encoded, rt.now())) {
+        if (!store.insertSignal(conn, runId, signal.name(), dedupKey, signal.payload(), rt.now())) {
             return SignalDelivery.DUPLICATE;
         }
         if (run.status() != RunStatus.STUCK && run.status() != RunStatus.COMPENSATION_FAILED) {
-            pusher.push(def.wakeUp(runId).build());
+            push.accept(def.wakeUp(runId).build());
         }
         return SignalDelivery.DELIVERED;
     }
@@ -557,37 +575,8 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         Objects.requireNonNull(options, "options");
         FlowRuntime rt = requireRuntime();
         WorkflowDefinition<I, O> def = definition(desc);
-        KeyUniqueness uniqueness = options.keyUniqueness() != null
-            ? options.keyUniqueness()
-            : def.options().keyUniqueness();
-        CheckpointValues.Stored encoded = rt.values().encode("input of workflow '" + def.name() + "'", input,
-            CheckpointValues.Declared.exact(def.inputType().type()), rt.engineCodecs());
-        task.onCommit(conn -> {
-            FlowStore store = rt.flowStore();
-            for (int attempt = 0; attempt < 3; attempt++) {
-                Instant now = rt.now();
-                UUID existing = store.findClaimingRun(conn, def.name(), businessKey, now);
-                if (existing != null) {
-                    return;
-                }
-                UUID id = UUID.randomUUID();
-                FlowStore.NewRun run = new FlowStore.NewRun(id, def.name(), businessKey, uniquenessMode(uniqueness),
-                    uniqueness instanceof KeyUniqueness.ForDuration(Duration window) ? window.toMillis() : null,
-                    def.options().version(), encoded, now);
-                if (store.insertRun(conn, run)) {
-                    TaskDraft.Builder<String> driver = def.wakeUp(id);
-                    if (options.delay() != null) {
-                        driver.delay(options.delay());
-                    } else if (options.runAt() != null) {
-                        driver.runAt(options.runAt());
-                    }
-                    task.push(driver.build());
-                    return;
-                }
-            }
-            throw new VardeException("Could not start or find a run of workflow '" + def.name() + "' for key '"
-                + businessKey + "'");
-        });
+        CheckpointValues.Stored encoded = encodeInput(rt, def, input);
+        task.onCommit(conn -> startOn(rt, conn, task::push, def, businessKey, encoded, options));
     }
 
     <S> void stageSignalOnTask(
@@ -604,24 +593,11 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         Objects.requireNonNull(signalType, "signalType");
         FlowRuntime rt = requireRuntime();
         WorkflowDefinition<?, ?> def = definition(desc);
-        String signalName = SpecResolver.resolveName(signalType);
-        CheckpointValues.Stored encoded = rt.values().encode("signal '" + signalName + "'", payload,
-            CheckpointValues.Declared.exact(signalType), rt.engineCodecs());
+        Signal encoded = encodeSignal(rt, signalType, payload);
         task.onCommit(conn -> {
-            FlowStore store = rt.flowStore();
-            UUID runId = store.findOpenRun(conn, def.name(), businessKey);
-            if (runId == null) {
-                return;
-            }
-            FlowStore.RunState run = store.runState(conn, runId);
-            if (run == null || run.status().isTerminal()) {
-                return;
-            }
-            if (!store.insertSignal(conn, runId, signalName, dedupKey, encoded, rt.now())) {
-                return;
-            }
-            if (run.status() != RunStatus.STUCK && run.status() != RunStatus.COMPENSATION_FAILED) {
-                task.push(def.wakeUp(runId).build());
+            UUID runId = rt.flowStore().findOpenRun(conn, def.name(), businessKey);
+            if (runId != null) {
+                signalOn(rt, conn, task::push, runId, encoded, dedupKey);
             }
         });
     }
@@ -717,11 +693,31 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         @Nullable I input,
         StartOptions options
     ) throws SQLException {
+        return startOn(rt, conn, pusher::push, def, businessKey, encodeInput(rt, def, input), options);
+    }
+
+    private static <I> CheckpointValues.Stored encodeInput(FlowRuntime rt, WorkflowDefinition<I, ?> def,
+                                                          @Nullable I input) {
+        return rt.values().encode("input of workflow '" + def.name() + "'", input,
+            CheckpointValues.Declared.exact(def.inputType().type()), rt.engineCodecs());
+    }
+
+    /**
+     * Starts a run of {@code def} for {@code businessKey}, or finds the run that already claims the key. {@code push}
+     * stages the new run's driver task in the caller's transaction.
+     */
+    private <I, O> RunHandle<O> startOn(
+        FlowRuntime rt,
+        Connection conn,
+        Consumer<TaskDraft<String>> push,
+        WorkflowDefinition<I, O> def,
+        String businessKey,
+        CheckpointValues.Stored encoded,
+        StartOptions options
+    ) throws SQLException {
         KeyUniqueness uniqueness = options.keyUniqueness() != null
             ? options.keyUniqueness()
             : def.options().keyUniqueness();
-        CheckpointValues.Stored encoded = rt.values().encode("input of workflow '" + def.name() + "'", input,
-            CheckpointValues.Declared.exact(def.inputType().type()), rt.engineCodecs());
         FlowStore store = rt.flowStore();
         for (int attempt = 0; attempt < 3; attempt++) {
             Instant now = rt.now();
@@ -740,7 +736,7 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
                 } else if (options.runAt() != null) {
                     driver.runAt(options.runAt());
                 }
-                pusher.push(driver.build());
+                push.accept(driver.build());
                 return new DefaultRunHandle<>(this, def.descriptor(), id, businessKey, true);
             }
         }

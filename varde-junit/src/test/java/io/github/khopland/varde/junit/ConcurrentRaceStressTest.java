@@ -128,7 +128,7 @@ class ConcurrentRaceStressTest {
             assertThat(delayedHandled).contains(id);
         }
         assertThat(ext.varde().admin().stats(ClockDelayedTopic.class))
-            .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
     }
 
     @Test
@@ -161,7 +161,7 @@ class ConcurrentRaceStressTest {
 
         ext.awaitIdle(CancelRaceTopic.class, Duration.ofSeconds(10));
         assertThat(ext.varde().admin().stats(CancelRaceTopic.class))
-            .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
         assertThat(ext.varde().admin().deadLetters(CancelRaceTopic.class, 10)).isEmpty();
 
         List<VardeAdmin.CompletedTask> outcomes = ext.varde().admin().recentOutcomes(CancelRaceTopic.class, total + 10);

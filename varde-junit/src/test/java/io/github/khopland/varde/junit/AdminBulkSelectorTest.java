@@ -198,7 +198,7 @@ class AdminBulkSelectorTest {
         assertThat(admin().cancel(ready)).isEqualTo(4);
         assertThat(admin().cancel(ready)).isEqualTo(2);
         assertThat(admin().cancel(ready)).isZero();
-        assertThat(admin().stats(QTopic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 1, 0));
+        assertThat(admin().stats(QTopic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 1, 0, 0));
         assertThat(admin().stats(QTwinTopic.class).ready()).isEqualTo(3);
         assertThat(admin().recentOutcomes(QTopic.class, 10)).extracting(VardeAdmin.CompletedTask::outcome)
             .containsOnly(VardeAdmin.Outcome.CANCELLED).hasSize(6);

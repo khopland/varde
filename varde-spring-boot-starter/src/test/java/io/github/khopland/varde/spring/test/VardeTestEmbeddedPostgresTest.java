@@ -118,7 +118,7 @@ class VardeTestEmbeddedPostgresTest {
 
         VardeAdmin admin = varde.admin();
         for (Class<? extends TopicHandler<String>> topic : List.of(WorkHandler.class, NextHandler.class, TickHandler.class)) {
-            assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(admin.recentOutcomes(topic, 10)).isEmpty();
         }
         assertThat(admin.topics()).noneMatch(VardeAdmin.TopicInfo::paused);
@@ -153,7 +153,7 @@ class VardeTestEmbeddedPostgresTest {
         varde.push(TaskDraft.builder(WorkHandler.class, "delayed").payload("ok").delay(Duration.ofHours(2)).build());
         varde.push(TaskDraft.of(WorkHandler.class, "flaky", "retry-once"));
 
-        assertThat(tester.drain(WorkHandler.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+        assertThat(tester.drain(WorkHandler.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
 
         assertThat(WORK_CALLS.get("delayed").get()).isEqualTo(1);
         assertThat(WORK_CALLS.get("flaky").get()).isEqualTo(2);

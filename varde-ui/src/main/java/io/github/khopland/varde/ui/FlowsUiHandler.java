@@ -59,7 +59,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
             qb.limit(UiHttp.parseQueryInt(query, "limit", 50));
             qb.offset(UiHttp.parseQueryOffset(query, "offset"));
             List<FlowAdmin.RunInfo> runs = admin().runs(qb.build());
-            UiHttp.sendJson(ex, 200, encodeRuns(runs));
+            UiHttp.sendJson(ex, 200, UiJson.write(runs.stream().map(RunDto::of).toList()));
             return true;
         }
         if (path.startsWith("/api/flows/runs/")) {
@@ -76,13 +76,12 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
                     UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
                     return true;
                 }
-                StringBuilder sb = new StringBuilder("{");
-                sb.append("\"run\":").append(encodeRun(info.get()))
-                    .append(",\"journal\":").append(encodeJournal(admin.journal(runId, info.get().generation(), MAX_JOURNAL)))
-                    .append(",\"signals\":").append(encodeSignals(admin.signals(runId, MAX_RELATED)))
-                    .append(",\"children\":").append(encodeRuns(admin.children(runId, MAX_RELATED)))
-                    .append('}');
-                UiHttp.sendJson(ex, 200, sb.toString());
+                RunDetailDto detail = new RunDetailDto(
+                    RunDto.of(info.get()),
+                    admin.journal(runId, info.get().generation(), MAX_JOURNAL).stream().map(JournalDto::of).toList(),
+                    admin.signals(runId, MAX_RELATED).stream().map(SignalDto::of).toList(),
+                    admin.children(runId, MAX_RELATED).stream().map(RunDto::of).toList());
+                UiHttp.sendJson(ex, 200, UiJson.write(detail));
                 return true;
             }
         }
@@ -123,7 +122,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
         } catch (IllegalStateException e) {
             if (e.getCause() instanceof SQLException sql && UNIQUE_VIOLATION.equals(sql.getSQLState())) {
                 String message = Objects.requireNonNullElse(e.getMessage(), "business_key_in_use");
-                UiHttp.sendJson(ex, 409, "{\"error\":" + quote(message) + "}");
+                UiHttp.sendJson(ex, 409, "{\"error\":" + UiJson.quote(message) + "}");
                 return true;
             }
             throw e;
@@ -140,111 +139,67 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
         }
     }
 
-    private static String encodeRuns(List<FlowAdmin.RunInfo> runs) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < runs.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(encodeRun(runs.get(i)));
+    /** A run as the dashboard shows it. */
+    record RunDto(
+        String id,
+        String workflow,
+        String businessKey,
+        String status,
+        int generation,
+        int version,
+        int failedActivations,
+        boolean cancelRequested,
+        @Nullable String cancelReason,
+        @Nullable String parentRunId,
+        @Nullable ErrorDto error,
+        Instant createdAt,
+        Instant updatedAt,
+        @Nullable Instant finishedAt
+    ) {
+        static RunDto of(FlowAdmin.RunInfo r) {
+            UUID parent = r.parentRunId();
+            return new RunDto(r.id().toString(), r.workflowName(), r.businessKey(), r.status().name(),
+                r.generation(), r.workflowVersion(), r.failedActivations(), r.cancelRequested(), r.cancelReason(),
+                parent == null ? null : parent.toString(), ErrorDto.of(r.error()),
+                r.createdAt(), r.updatedAt(), r.finishedAt());
         }
-        return sb.append(']').toString();
     }
 
-    private static String encodeRun(FlowAdmin.RunInfo r) {
-        StringBuilder sb = new StringBuilder("{");
-        sb.append("\"id\":").append(quote(r.id().toString()))
-            .append(",\"workflow\":").append(quote(r.workflowName()))
-            .append(",\"businessKey\":").append(quote(r.businessKey()))
-            .append(",\"status\":").append(quote(r.status().name()))
-            .append(",\"generation\":").append(r.generation())
-            .append(",\"version\":").append(r.workflowVersion())
-            .append(",\"failedActivations\":").append(r.failedActivations())
-            .append(",\"cancelRequested\":").append(r.cancelRequested())
-            .append(",\"cancelReason\":").append(quoteOrNull(r.cancelReason()))
-            .append(",\"parentRunId\":").append(r.parentRunId() == null ? "null" : quote(r.parentRunId().toString()))
-            .append(",\"error\":").append(encodeError(r.error()))
-            .append(",\"createdAt\":").append(quoteInstant(r.createdAt()))
-            .append(",\"updatedAt\":").append(quoteInstant(r.updatedAt()))
-            .append(",\"finishedAt\":").append(quoteInstant(r.finishedAt()))
-            .append('}');
-        return sb.toString();
-    }
-
-    private static String encodeJournal(List<FlowAdmin.JournalEntry> entries) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < entries.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            FlowAdmin.JournalEntry e = entries.get(i);
-            sb.append("{\"branchPath\":").append(quote(e.branchPath()))
-                .append(",\"seq\":").append(e.seq())
-                .append(",\"kind\":").append(quote(e.kind().name()))
-                .append(",\"name\":").append(quote(e.name()))
-                .append(",\"status\":").append(e.status())
-                .append(",\"durationMs\":").append(e.durationMs())
-                .append(",\"error\":").append(encodeError(e.error()))
-                .append(",\"createdAt\":").append(quoteInstant(e.createdAt()))
-                .append('}');
+    record ErrorDto(String type, @Nullable String message) {
+        static @Nullable ErrorDto of(@Nullable FlowError error) {
+            return error == null ? null : new ErrorDto(error.type(), error.message());
         }
-        return sb.append(']').toString();
     }
 
-    private static String encodeSignals(List<FlowAdmin.SignalInfo> signals) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < signals.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            FlowAdmin.SignalInfo s = signals.get(i);
-            sb.append("{\"id\":").append(s.id())
-                .append(",\"name\":").append(quote(s.signalName()))
-                .append(",\"dedupKey\":").append(quoteOrNull(s.dedupKey()))
-                .append(",\"receivedAt\":").append(quoteInstant(s.receivedAt()))
-                .append(",\"consumedAt\":").append(quoteInstant(s.consumedAt()))
-                .append(",\"consumedSeq\":").append(s.consumedSeq() == null ? "null" : s.consumedSeq())
-                .append('}');
+    record JournalDto(
+        String branchPath,
+        int seq,
+        String kind,
+        String name,
+        short status,
+        @Nullable Integer durationMs,
+        @Nullable ErrorDto error,
+        Instant createdAt
+    ) {
+        static JournalDto of(FlowAdmin.JournalEntry e) {
+            return new JournalDto(e.branchPath(), e.seq(), e.kind().name(), e.name(), e.status(), e.durationMs(),
+                ErrorDto.of(e.error()), e.createdAt());
         }
-        return sb.append(']').toString();
     }
 
-    private static String encodeError(@Nullable FlowError err) {
-        if (err == null) {
-            return "null";
+    record SignalDto(
+        long id,
+        String name,
+        @Nullable String dedupKey,
+        Instant receivedAt,
+        @Nullable Instant consumedAt,
+        @Nullable Integer consumedSeq
+    ) {
+        static SignalDto of(FlowAdmin.SignalInfo s) {
+            return new SignalDto(s.id(), s.signalName(), s.dedupKey(), s.receivedAt(), s.consumedAt(),
+                s.consumedSeq());
         }
-        return "{\"type\":" + quote(err.type())
-            + ",\"message\":" + quoteOrNull(err.message())
-            + "}";
     }
 
-    private static String quoteInstant(@Nullable Instant instant) {
-        return instant == null ? "null" : quote(instant.toString());
-    }
-
-    private static String quoteOrNull(@Nullable String s) {
-        return s == null ? "null" : quote(s);
-    }
-
-    private static String quote(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 2).append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        return sb.append('"').toString();
-    }
+    record RunDetailDto(RunDto run, List<JournalDto> journal, List<SignalDto> signals, List<RunDto> children) {}
 }

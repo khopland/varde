@@ -46,9 +46,9 @@ public final class FlowAdmin {
         return new FlowAdmin(flows, timeout);
     }
 
-    private FlowStore store() {
+    private FlowAdminStore store() {
         FlowStore store = flows.runtime().flowStore();
-        return queryTimeout == null ? store : store.withQueryTimeout(queryTimeout);
+        return new FlowAdminStore(queryTimeout == null ? store : store.withQueryTimeout(queryTimeout));
     }
 
     private static int checkLimit(int limit) {
@@ -113,7 +113,7 @@ public final class FlowAdmin {
     public List<JournalEntry> journal(UUID runId) {
         Objects.requireNonNull(runId, "runId");
         try {
-            FlowStore store = store();
+            FlowAdminStore store = store();
             RunInfo info = store.readRunInfo(runId);
             if (info == null) {
                 return List.of();
@@ -215,6 +215,7 @@ public final class FlowAdmin {
         Objects.requireNonNull(runId, "runId");
         return flows.inAdminTransaction(queryTimeout, "terminate run " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
+            FlowAdminStore admin = new FlowAdminStore(store);
             FlowStore.RunState run = store.runState(conn, runId);
             if (run == null || run.status().isTerminal()) {
                 return false;
@@ -222,7 +223,7 @@ public final class FlowAdmin {
             WorkflowDefinition<?, ?> def = flows.definitionByName(run.workflow());
             Instant now = rt.now();
             Instant expiresAt = now.plus(def != null ? def.options().retention() : WorkflowOptions.DEFAULT_RETENTION);
-            FlowStore.FinishResult result = store.terminate(conn, runId, reason, now, expiresAt);
+            FlowStore.FinishResult result = admin.terminate(conn, runId, reason, now, expiresAt);
             if (!result.finished()) {
                 return false;
             }
@@ -257,6 +258,7 @@ public final class FlowAdmin {
         Objects.requireNonNull(runId, "runId");
         return flows.inAdminTransaction(queryTimeout, "revive run " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
+            FlowAdminStore admin = new FlowAdminStore(store);
             FlowStore.RunState run = store.runState(conn, runId);
             if (run == null || (run.status() != RunStatus.STUCK && run.status() != RunStatus.COMPENSATION_FAILED)) {
                 return false;
@@ -265,7 +267,7 @@ public final class FlowAdmin {
             RunStatus target = run.status() == RunStatus.COMPENSATION_FAILED
                 ? RunStatus.COMPENSATING
                 : RunStatus.RUNNING;
-            if (!store.revive(conn, runId, run.status(), target, rt.now())) {
+            if (!admin.revive(conn, runId, run.status(), target, rt.now())) {
                 return false;
             }
             pusher.push(def.wakeUp(runId).build());
@@ -286,13 +288,14 @@ public final class FlowAdmin {
         Objects.requireNonNull(runId, "runId");
         return flows.inAdminTransaction(queryTimeout, "retry run " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
-            RunInfo run = store.readRunInfo(conn, runId);
+            FlowAdminStore admin = new FlowAdminStore(store);
+            RunInfo run = admin.readRunInfo(conn, runId);
             if (run == null || !isRetryable(run.status())) {
                 return false;
             }
             WorkflowDefinition<?, ?> def = requireRegistered(run.workflowName(), runId);
             try {
-                if (!store.reopen(conn, runId, false, rt.now())) {
+                if (!admin.reopen(conn, runId, false, rt.now())) {
                     return false;
                 }
             } catch (SQLException e) {
@@ -302,7 +305,7 @@ public final class FlowAdmin {
                 }
                 throw e;
             }
-            store.clearCompensationJournal(conn, runId, run.generation());
+            admin.clearCompensationJournal(conn, runId, run.generation());
             pusher.push(def.wakeUp(runId).build());
             return true;
         });
@@ -320,13 +323,14 @@ public final class FlowAdmin {
         Objects.requireNonNull(runId, "runId");
         return flows.inAdminTransaction(queryTimeout, "rerun from start " + runId, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
+            FlowAdminStore admin = new FlowAdminStore(store);
             FlowStore.RunState run = store.runState(conn, runId);
             if (run == null || (!isRetryable(run.status()) && run.status() != RunStatus.STUCK)) {
                 return false;
             }
             WorkflowDefinition<?, ?> def = requireRegistered(run.workflow(), runId);
             try {
-                if (!store.reopen(conn, runId, true, rt.now())) {
+                if (!admin.reopen(conn, runId, true, rt.now())) {
                     return false;
                 }
             } catch (SQLException e) {
@@ -336,7 +340,7 @@ public final class FlowAdmin {
                 }
                 throw e;
             }
-            store.clearAllState(conn, runId);
+            admin.clearAllState(conn, runId);
             pusher.push(def.wakeUp(runId).build());
             return true;
         });
@@ -363,13 +367,14 @@ public final class FlowAdmin {
         }
         return flows.inAdminTransaction(queryTimeout, "reset run " + runId + " to seq " + upToSeq, (rt, conn, pusher) -> {
             FlowStore store = rt.flowStore();
-            RunInfo info = store.readRunInfo(conn, runId);
+            FlowAdminStore admin = new FlowAdminStore(store);
+            RunInfo info = admin.readRunInfo(conn, runId);
             if (info == null || (!isRetryable(info.status()) && info.status() != RunStatus.STUCK)) {
                 return false;
             }
             WorkflowDefinition<?, ?> def = requireRegistered(info.workflowName(), runId);
             try {
-                if (!store.reopen(conn, runId, false, rt.now())) {
+                if (!admin.reopen(conn, runId, false, rt.now())) {
                     return false;
                 }
             } catch (SQLException e) {
@@ -379,8 +384,8 @@ public final class FlowAdmin {
                 }
                 throw e;
             }
-            store.truncateEventsAfter(conn, runId, info.generation(), upToSeq);
-            store.unconsumeSignalsAfter(conn, runId, info.generation(), upToSeq);
+            admin.truncateEventsAfter(conn, runId, info.generation(), upToSeq);
+            admin.unconsumeSignalsAfter(conn, runId, info.generation(), upToSeq);
             pusher.push(def.wakeUp(runId).build());
             return true;
         });

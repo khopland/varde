@@ -1,0 +1,82 @@
+package io.github.khopland.varde.spring;
+
+import io.github.khopland.varde.feed.FeedObserver;
+import io.github.khopland.varde.micrometer.MicrometerFeedObserver;
+import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
+import io.github.khopland.varde.micrometer.ObservationFeedObserver;
+import io.github.khopland.varde.micrometer.ObservationVardeObserver;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.observation.ObservationRegistry;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+
+/**
+ * Registers the {@code varde-micrometer} observers, so Varde and its feeds report to Micrometer metrics and
+ * observations. Each needs its registry bean; the feed observers also need {@code varde-feed}. They are registered
+ * before Varde and its feeds are built, which pick them up.
+ *
+ * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
+ * ahead of the auto-configurations whose beans they need.
+ */
+@AutoConfiguration(
+    before = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class},
+    afterName = {
+        "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration",
+        "org.springframework.boot.micrometer.observation.autoconfigure.ObservationAutoConfiguration"
+    }
+)
+@ConditionalOnProperty(prefix = "varde", name = "enabled", havingValue = "true", matchIfMissing = true)
+public class VardeObservabilityAutoConfiguration {
+
+    /** Task metrics from {@link MicrometerVardeObserver}. */
+    @ConditionalOnClass({MeterRegistry.class, MicrometerVardeObserver.class})
+    static class Metrics {
+        @Bean
+        @ConditionalOnBean(MeterRegistry.class)
+        @ConditionalOnMissingBean(MicrometerVardeObserver.class)
+        MicrometerVardeObserver vardeMicrometerObserver(MeterRegistry meterRegistry) {
+            return new MicrometerVardeObserver(meterRegistry);
+        }
+    }
+
+    /** Task observations from {@link ObservationVardeObserver}. */
+    @ConditionalOnClass({ObservationRegistry.class, ObservationVardeObserver.class})
+    static class Observations {
+        @Bean
+        @ConditionalOnBean(ObservationRegistry.class)
+        @ConditionalOnMissingBean(ObservationVardeObserver.class)
+        ObservationVardeObserver vardeObservationObserver(ObservationRegistry observationRegistry) {
+            return new ObservationVardeObserver(observationRegistry);
+        }
+    }
+
+    /** Feed poll metrics from {@link MicrometerFeedObserver}. */
+    @ConditionalOnClass({MeterRegistry.class, FeedObserver.class, MicrometerFeedObserver.class})
+    @ConditionalOnProperty(prefix = "varde.feed", name = "enabled", havingValue = "true", matchIfMissing = true)
+    static class FeedMetrics {
+        @Bean
+        @ConditionalOnBean(MeterRegistry.class)
+        @ConditionalOnMissingBean(MicrometerFeedObserver.class)
+        MicrometerFeedObserver vardeMicrometerFeedObserver(MeterRegistry meterRegistry) {
+            return new MicrometerFeedObserver(meterRegistry);
+        }
+    }
+
+    /** Feed poll observations from {@link ObservationFeedObserver}. */
+    @ConditionalOnClass({ObservationRegistry.class, FeedObserver.class, ObservationFeedObserver.class})
+    @ConditionalOnProperty(prefix = "varde.feed", name = "enabled", havingValue = "true", matchIfMissing = true)
+    static class FeedObservations {
+        @Bean
+        @ConditionalOnBean(ObservationRegistry.class)
+        @ConditionalOnMissingBean(ObservationFeedObserver.class)
+        ObservationFeedObserver vardeObservationFeedObserver(ObservationRegistry observationRegistry) {
+            return new ObservationFeedObserver(observationRegistry);
+        }
+    }
+}

@@ -84,7 +84,7 @@ class VardeTestManualProcessingTest {
 
         // The downstream push stays queued after drain returns: no race with the second worker
         Thread.sleep(300);
-        assertThat(varde.admin().stats(SecondHandler.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0));
+        assertThat(varde.admin().stats(SecondHandler.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
         tester.assertPushed(SecondHandler.class, 1);
 
         tester.drain(SecondHandler.class);

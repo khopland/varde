@@ -35,7 +35,7 @@ final class UiQueries {
     private static final Logger log = LoggerFactory.getLogger(UiQueries.class);
     private static final int QUERY_TIMEOUT_SECONDS = 5;
     /** Who the pause of a feed is by, next to the reason the operator gave. */
-    private static final String PAUSED_BY = "dashboard";
+    static final String PAUSED_BY = "dashboard";
     /** A feed's polls are tasks of this topic, with the partition as identifier and payload. */
     private static final String FEED_TOPIC_PREFIX = "feed.";
     private static final TypeRef<String> STRING_TYPE = TypeRef.of(String.class);
@@ -496,8 +496,12 @@ final class UiQueries {
         }
     }
 
-    static List<FeedSummaryRow> listFeeds(DataSource ds) {
-        String sql = """
+    /**
+     * Each feed with totals over its partitions. {@code partitionFilter} goes into the partition aggregate and
+     * {@code tail} after the join, so a single feed's summary only reads that feed's partitions.
+     */
+    private static String feedSummarySql(String partitionFilter, String tail) {
+        return """
             SELECT f.feed_name,
                    f.paused,
                    f.skip_failing,
@@ -520,11 +524,15 @@ final class UiQueries {
                          max(last_polled_at) AS last_polled_at,
                          max(last_moved_at) AS last_moved_at
                     FROM varde.feed_partition
+                   %s
                    GROUP BY feed_name
               ) p ON p.feed_name = f.feed_name
-             ORDER BY f.feed_name ASC
-             LIMIT 500
-            """;
+             %s
+            """.formatted(partitionFilter, tail);
+    }
+
+    static List<FeedSummaryRow> listFeeds(DataSource ds) {
+        String sql = feedSummarySql("", "ORDER BY f.feed_name ASC\n LIMIT 500");
         List<FeedSummaryRow> rows = new ArrayList<>();
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -541,34 +549,7 @@ final class UiQueries {
     }
 
     static @Nullable FeedDetail loadFeedDetail(DataSource ds, String feedName) {
-        String summarySql = """
-            SELECT f.feed_name,
-                   f.paused,
-                   f.skip_failing,
-                   COALESCE(p.partition_count, 0),
-                   COALESCE(p.paused_partitions, 0),
-                   COALESCE(p.failing_partitions, 0),
-                   COALESCE(p.items_ingested, 0),
-                   COALESCE(p.items_rejected, 0),
-                   p.last_polled_at,
-                   p.last_moved_at,
-                   f.updated_at
-              FROM varde.feed f
-              LEFT JOIN (
-                  SELECT feed_name,
-                         count(*)::int AS partition_count,
-                         count(*) FILTER (WHERE paused)::int AS paused_partitions,
-                         count(*) FILTER (WHERE failures > 0)::int AS failing_partitions,
-                         COALESCE(sum(items_ingested), 0)::bigint AS items_ingested,
-                         COALESCE(sum(items_rejected), 0)::bigint AS items_rejected,
-                         max(last_polled_at) AS last_polled_at,
-                         max(last_moved_at) AS last_moved_at
-                    FROM varde.feed_partition
-                   WHERE feed_name = ?
-                   GROUP BY feed_name
-              ) p ON p.feed_name = f.feed_name
-             WHERE f.feed_name = ?
-            """;
+        String summarySql = feedSummarySql("WHERE feed_name = ?", "WHERE f.feed_name = ?");
         try (Connection conn = ds.getConnection()) {
             FeedSummaryRow summary;
             try (PreparedStatement ps = conn.prepareStatement(summarySql)) {
@@ -1003,5 +984,92 @@ final class UiQueries {
             case 2 -> "CANCELLED";
             default -> "STATUS_" + code;
         };
+    }
+
+    /** Metadata-only dead-letter query for the UI (skips detoasting/transferring bytea payloads and jsonb headers). */
+    static List<UiJson.DeadLetterRow> listDeadLetterSummaries(DataSource dataSource, String topic, int limit) {
+        String sql = """
+            SELECT d.task_id, d.identifier, d.failures, d.dead_at, d.last_error
+            FROM varde.dead_letter d
+            JOIN varde.topic t ON t.id = d.topic_id
+            WHERE t.name = ?
+            ORDER BY d.dead_at DESC
+            LIMIT ?
+            """;
+        List<UiJson.DeadLetterRow> rows = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+            ps.setString(1, topic);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(new UiJson.DeadLetterRow(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        rs.getInt(3),
+                        rs.getTimestamp(4).toInstant(),
+                        rs.getString(5)
+                    ));
+                }
+            }
+            return rows;
+        } catch (SQLException e) {
+            throw new VardeException("Failed to list dead letters", e);
+        }
+    }
+
+    /** Single aggregate SQL query on one connection — zero N+1 or nested pool checkouts. */
+    static List<UiJson.TopicRow> listTopicSummaries(DataSource dataSource) {
+        List<UiJson.TopicRow> rows = new ArrayList<>();
+        String sql = """
+            SELECT t.name,
+                   t.ordering,
+                   COALESCE(rq.ready, 0) AS ready,
+                   COALESCE(rq.active, 0) AS active,
+                   COALESCE(rq.scheduled, 0) AS scheduled,
+                   COALESCE(rq.suspended, 0) AS suspended,
+                   COALESCE(dl.dead_letter, 0) AS dead_letter,
+                   t.paused_at IS NOT NULL AS paused
+            FROM varde.topic t
+            LEFT JOIN (
+                SELECT topic_id,
+                       count(*) FILTER (WHERE state = 0) AS ready,
+                       count(*) FILTER (WHERE state = 1) AS active,
+                       count(*) FILTER (WHERE state = 2) AS scheduled,
+                       count(*) FILTER (WHERE state = 3) AS suspended
+                FROM varde.run_queue
+                GROUP BY topic_id
+            ) rq ON rq.topic_id = t.id
+            LEFT JOIN (
+                SELECT topic_id, count(*) AS dead_letter
+                FROM varde.dead_letter
+                GROUP BY topic_id
+            ) dl ON dl.topic_id = t.id
+            ORDER BY t.name ASC
+            """;
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    String ordering = rs.getShort(2) == 1 ? "SINGULAR" : "FIFO";
+                    rows.add(new UiJson.TopicRow(
+                        name,
+                        ordering,
+                        rs.getLong(3),
+                        rs.getLong(4),
+                        rs.getLong(5),
+                        rs.getLong(6),
+                        rs.getLong(7),
+                        rs.getBoolean(8)
+                    ));
+                }
+            }
+            return rows;
+        } catch (SQLException e) {
+            throw new VardeException("Failed to list topics", e);
+        }
     }
 }

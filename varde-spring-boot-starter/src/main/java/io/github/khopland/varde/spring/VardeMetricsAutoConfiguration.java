@@ -1,0 +1,80 @@
+package io.github.khopland.varde.spring;
+
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.feed.VardeFeeds;
+import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.micrometer.VardeFeedMetrics;
+import io.github.khopland.varde.micrometer.VardeFlowMetrics;
+import io.github.khopland.varde.micrometer.VardeQueueMetrics;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+
+/**
+ * Registers the gauges of {@code varde-micrometer} ({@code varde.metrics.*}): queue depths for the engine, and feed and
+ * workflow gauges when {@code varde-feed} and {@code varde-flow} are in use. They refresh in the background.
+ *
+ * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
+ * ahead of the auto-configurations whose beans they need.
+ */
+@AutoConfiguration(
+    after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class, VardeFlowAutoConfiguration.class},
+    afterName = {
+        "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration"
+    }
+)
+@ConditionalOnClass({MeterRegistry.class, VardeQueueMetrics.class})
+@ConditionalOnBean(MeterRegistry.class)
+@ConditionalOnProperty(prefix = "varde.metrics", name = "queue-gauges-enabled", havingValue = "true", matchIfMissing = true)
+@EnableConfigurationProperties(VardeMetricsProperties.class)
+public class VardeMetricsAutoConfiguration {
+
+    static class Queues {
+        @Bean
+        @ConditionalOnBean(Varde.class)
+        @ConditionalOnMissingBean(VardeQueueMetrics.class)
+        VardeQueueMetrics vardeQueueMetrics(Varde varde, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
+            VardeQueueMetrics.Builder builder = VardeQueueMetrics.builder(varde)
+                .refreshInterval(properties.getQueueRefreshInterval())
+                .queryTimeout(properties.getQueueQueryTimeout())
+                .backoffFactor(properties.getQueueBackoffFactor());
+            if (properties.getQueueMaxRefreshInterval() != null) {
+                builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
+            }
+            VardeQueueMetrics metrics = builder.build();
+            metrics.bindTo(meterRegistry);
+            return metrics;
+        }
+    }
+
+    @ConditionalOnClass({VardeFeeds.class, VardeFeedMetrics.class})
+    static class Feeds {
+        @Bean
+        @ConditionalOnBean(VardeFeeds.class)
+        @ConditionalOnMissingBean(VardeFeedMetrics.class)
+        VardeFeedMetrics vardeFeedMetrics(VardeFeeds feeds, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
+            VardeFeedMetrics metrics = new VardeFeedMetrics(feeds, properties.getQueueRefreshInterval());
+            metrics.bindTo(meterRegistry);
+            return metrics;
+        }
+    }
+
+    @ConditionalOnClass({VardeFlows.class, VardeFlowMetrics.class})
+    static class Flows {
+        @Bean
+        @ConditionalOnBean(VardeFlows.class)
+        @ConditionalOnMissingBean(VardeFlowMetrics.class)
+        VardeFlowMetrics vardeFlowMetrics(VardeFlows flows, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
+            VardeFlowMetrics metrics = new VardeFlowMetrics(flows, properties.getQueueRefreshInterval());
+            metrics.bindTo(meterRegistry);
+            return metrics;
+        }
+    }
+}

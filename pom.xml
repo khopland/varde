@@ -41,6 +41,11 @@
     <module>varde-spring-boot-starter</module>
     <module>varde-recurring</module>
     <module>varde-feed</module>
+    <module>varde-feed-web</module>
+    <module>varde-feed-kafka</module>
+    <module>varde-feed-rabbitmq</module>
+    <module>varde-feed-sqs</module>
+    <module>varde-feed-test</module>
     <module>varde-flow</module>
     <module>varde-micrometer</module>
     <module>varde-resilience</module>

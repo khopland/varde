@@ -361,7 +361,7 @@ class RateLimitTest {
 
             VardeAdmin.TopicStats stats = ext.tester().drain(RlEmailsTopic.class, Duration.ofSeconds(20));
 
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(sentAt).hasSize(6);
             List<Instant> sorted = sentAt.stream().sorted().toList();
             // a burst of 2, then 2 more every 10 s (virtual time)
@@ -570,7 +570,7 @@ class RateLimitTest {
                 ext.varde().push(TaskDraft.of(RlAcrossTopic.class, "vclock-" + i, "x"));
             }
             VardeAdmin.TopicStats stats = ext.tester().drain(RlAcrossTopic.class, Duration.ofSeconds(15));
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(ranCount).hasValue(8);
             List<Instant> sorted = ranAt.stream().sorted().toList();
             // 4 burst immediately, then 4 more over the next 10s of virtual time

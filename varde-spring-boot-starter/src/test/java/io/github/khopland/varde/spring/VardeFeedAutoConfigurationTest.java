@@ -9,8 +9,7 @@ import io.github.khopland.varde.feed.DedupScope;
 import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedHealthOnError;
-import io.github.khopland.varde.feed.FeedHealthOnPause;
+import io.github.khopland.varde.feed.FeedHealthAction;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -38,8 +37,8 @@ class VardeFeedAutoConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(
             VardeFeedAutoConfiguration.class,
-            VardeFeedHealthAutoConfiguration.class,
-            VardeFeedMetricsAutoConfiguration.class
+            VardeHealthAutoConfiguration.class,
+            VardeMetricsAutoConfiguration.class
         ))
         .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
         .withBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new)
@@ -74,8 +73,7 @@ class VardeFeedAutoConfigurationTest {
     @Test
     void bindsNewHealthStopDedupAndRetryOverridesAndWiresFeedObservers() {
         runner.withConfiguration(AutoConfigurations.of(
-                VardeFeedMicrometerAutoConfiguration.class,
-                VardeFeedObservationAutoConfiguration.class
+                VardeObservabilityAutoConfiguration.class
             ))
             .withBean(ObservationRegistry.class, ObservationRegistry::create)
             .withPropertyValues(
@@ -93,7 +91,7 @@ class VardeFeedAutoConfigurationTest {
                 assertThat(ctx).hasSingleBean(ObservationFeedObserver.class);
                 FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
                 assertThat(opts.dedupScope()).isEqualTo(DedupScope.RUN);
-                assertThat(opts.healthOnError()).isEqualTo(FeedHealthOnError.IGNORE);
+                assertThat(opts.healthOnError()).isEqualTo(FeedHealthAction.IGNORE);
                 assertThat(opts.healthGracePeriod()).isEqualTo(Duration.ofMinutes(3));
                 assertThat(opts.maxConsecutiveFailures()).isEqualTo(5);
                 assertThat(opts.retryPolicy()).isNotNull();
@@ -110,7 +108,7 @@ class VardeFeedAutoConfigurationTest {
             "varde.feed.defaults.pause-grace-period=5m"
         ).run(ctx -> {
             FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
-            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthOnPause.DEGRADED);
+            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthAction.DEGRADED);
             assertThat(opts.pauseGracePeriod()).isEqualTo(Duration.ofMinutes(5));
         });
         runner.withPropertyValues(
@@ -119,7 +117,7 @@ class VardeFeedAutoConfigurationTest {
             "varde.feed.feeds.sample.pause-grace-period=30s"
         ).run(ctx -> {
             FeedOptions opts = ctx.getBean(VardeFeeds.class).feeds().getFirst().options();
-            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthOnPause.DOWN);
+            assertThat(opts.healthOnPause()).isEqualTo(FeedHealthAction.DOWN);
             assertThat(opts.pauseGracePeriod()).isEqualTo(Duration.ofSeconds(30));
         });
     }

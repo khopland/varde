@@ -204,14 +204,14 @@ final class SlotTasks<T> {
             }
         }
         TopicWorker.dropPayloads(rows);
-        batch.deadlineGuard = worker.armDeadline(deadline, batch.handles);
+        batch.deadlineGuard = worker.executor.armDeadline(deadline, batch.handles);
         return batch;
     }
 
     private void run(Batch<T> batch, int index, ActiveTaskHandle<T> handle, BatchDeadline deadline) {
         Error fatal;
         try {
-            fatal = worker.runOne(handler, handle, index, deadline, batch.decisions, batch.durationNanos);
+            fatal = worker.executor.runOne(handler, handle, index, deadline, batch.decisions, batch.durationNanos);
         } catch (Throwable t) {
             // Thrown around the handler, not by it. The slot waits for every task, so it must still finish.
             batch.decisions[index] = Decision.retryUncounted(t);
@@ -459,7 +459,7 @@ final class SlotTasks<T> {
                 PostgresProtocol.ClaimedRow row = item.row();
                 rows.add(row);
                 handles[i] = batch.handles[item.index()];
-                decisions[i] = worker.classifyDecision(batch.decisions[item.index()]);
+                decisions[i] = worker.executor.classifyDecision(batch.decisions[item.index()]);
                 long[] batchDurations = batch.durationNanos;
                 if (durationNanos != null && batchDurations != null) {
                     durationNanos[i] = batchDurations[item.index()];
@@ -470,8 +470,8 @@ final class SlotTasks<T> {
                 }
             }
             forget(items);
-            if (!worker.claimGates.isEmpty()) {
-                worker.notifyGatesBatchFinished(n);
+            if (!worker.gates.isEmpty()) {
+                worker.gates.batchFinished(n);
             }
             // If fenced while executing, drop immediately: do not hammer an unreachable database
             if (engine.healthReporter.isFenced() || engine.closed.get()) {

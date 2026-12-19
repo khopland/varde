@@ -86,8 +86,8 @@ class SingularLeaseAndMovedRowTest {
             long before = epochSum(conn, topic);
 
             // A sibling slot has checked shards out for a claim that is on its way to the database
-            TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
-            TaskClaimer.ShardCheckout inFlight = leases.tryCheckoutShards(8);
+            SingularShardLeases leases = claimer.leases(topic, node);
+            SingularShardLeases.Checkout inFlight = leases.tryCheckoutShards(8);
             assertThat(claimer.acquireSingularShards(conn, topic, node, true, 0)).isEqualTo(ALL_SHARDS);
 
             assertThat(epochSum(conn, topic)).as("a renewal must not fence the sibling's claim").isEqualTo(before);
@@ -133,7 +133,7 @@ class SingularLeaseAndMovedRowTest {
             int topic = topic(conn, "lease-lock", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-lock");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
-            TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
+            SingularShardLeases leases = claimer.leases(topic, node);
             // A statement was lost while a renewal ran, which makes the next renewal due at once
             Short[] shards = new Short[64];
             Long[] epochs = new Long[64];
@@ -180,7 +180,7 @@ class SingularLeaseAndMovedRowTest {
     }
 
     private CompletableFuture<Void> ensureLeasesAsync(
-        Connection conn, int topic, long node, TaskClaimer.ShardLeases leases
+        Connection conn, int topic, long node, SingularShardLeases leases
     ) {
         CompletableFuture<Void> done = new CompletableFuture<>();
         Thread.ofPlatform().daemon(true).start(() -> {
@@ -200,10 +200,10 @@ class SingularLeaseAndMovedRowTest {
             int topic = topic(conn, "lease-evict", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-evict");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
-            TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
+            SingularShardLeases leases = claimer.leases(topic, node);
 
             // The client lost this statement (broken connection); the server may still execute it
-            TaskClaimer.ShardCheckout lost = leases.tryCheckoutShards(2);
+            SingularShardLeases.Checkout lost = leases.tryCheckoutShards(2);
             leases.releaseShards(lost, 0L);
             assertThat(leases.snapshotOwned()).isEqualTo(~lost.mask());
             assertThat(leases.needsRenew(0L)).as("the next claim re-acquires a dropped lease").isTrue();
@@ -224,8 +224,8 @@ class SingularLeaseAndMovedRowTest {
             int topic = topic(conn, "lease-evict-race", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-evict-race");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
-            TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
-            TaskClaimer.ShardCheckout lost = leases.tryCheckoutShards(1);
+            SingularShardLeases leases = claimer.leases(topic, node);
+            SingularShardLeases.Checkout lost = leases.tryCheckoutShards(1);
 
             CompletableFuture<Long> renewal;
             blocker.setAutoCommit(false);
@@ -255,7 +255,7 @@ class SingularLeaseAndMovedRowTest {
             int topic = topic(conn, "lease-keep", Ordering.SINGULAR, 0);
             long node = node(conn, "lease-keep");
             claimer.acquireSingularShards(conn, topic, node, true, 0);
-            TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
+            SingularShardLeases leases = claimer.leases(topic, node);
 
             exec(conn, "UPDATE varde.topic SET paused_at = now() WHERE id = " + topic);
             assertThat(claimer.claimSingularSingleStatement(conn, topic, node, 8, 0, true)).isEmpty();
@@ -393,9 +393,9 @@ class SingularLeaseAndMovedRowTest {
             try {
                 exec(mover, "UPDATE varde.run_queue SET cancel_requested_at = now() WHERE task_id = " + done.taskId());
                 // A completion searches 8 shards: check out the others so that it gets the ready task's shard
-                TaskClaimer.ShardLeases leases = claimer.leases(topic, node);
+                SingularShardLeases leases = claimer.leases(topic, node);
                 long shard = queryLong(conn, "SELECT lane_shard FROM varde.run_queue WHERE task_id = " + taskId);
-                TaskClaimer.ShardCheckout others = checkoutAllExcept(leases, shard);
+                SingularShardLeases.Checkout others = checkoutAllExcept(leases, shard);
                 try {
                     next = runUntilBlocked(worker, () -> completer.completeAndClaimSingularSingleStatement(
                         worker, node, new long[] { done.taskId() }, new int[] { done.claimToken() }, topic, 8, 0, true));
@@ -605,8 +605,8 @@ class SingularLeaseAndMovedRowTest {
         return result;
     }
 
-    private static TaskClaimer.ShardCheckout checkoutAllExcept(TaskClaimer.ShardLeases leases, long shard) {
-        TaskClaimer.ShardCheckout checkout = leases.tryCheckoutAllFree(1L << shard);
+    private static SingularShardLeases.Checkout checkoutAllExcept(SingularShardLeases leases, long shard) {
+        SingularShardLeases.Checkout checkout = leases.tryCheckoutAllFree(1L << shard);
         assertThat(checkout.mask()).isEqualTo(~(1L << shard));
         return checkout;
     }

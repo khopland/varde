@@ -239,7 +239,7 @@ final class DecisionCommitter<T> {
         @Nullable List<ActiveTaskHandle<T>> succeededHandles,
         IntFunction<CommitResult> commit
     ) {
-        TopicWorker<T>.GateGrant grant = null;
+        ClaimGateCoordinator.Grant grant = null;
         int prefetchLimit = 0;
         if (claimLimit > 0
             && engine.testLoseCommit.get() == null
@@ -247,10 +247,10 @@ final class DecisionCommitter<T> {
             && !worker.isPaused()
             && !worker.isStopping()
             && !engine.healthReporter.isFenced()) {
-            if (worker.claimGates.isEmpty()) {
+            if (worker.gates.isEmpty()) {
                 prefetchLimit = claimLimit;
             } else {
-                TopicWorker<T>.GateGrant g = worker.acquireGates(claimLimit);
+                ClaimGateCoordinator.Grant g = worker.gates.acquire(claimLimit);
                 if (g.deferDelay() == null) {
                     grant = g;
                     prefetchLimit = g.limit();

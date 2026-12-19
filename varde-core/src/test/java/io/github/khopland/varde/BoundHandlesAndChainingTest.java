@@ -171,17 +171,17 @@ class BoundHandlesAndChainingTest {
             orders.replaceAll(Map.of("o-b1", "b1-replaced"));
             orders.pushAll(List.of("ext-1", "ext-2"), s -> "id-" + s);
 
-            PushResult k1 = notifications.push("part-1");
+            PushResult k1 = notifications.push("order-1");
             assertThat(k1).isNotNull();
-            notifications.replace("part-1");
-            PushResult kc1 = notifications.coalesce("part-c");
-            PushResult kc2 = notifications.coalesce("part-c");
+            notifications.replace("order-1");
+            PushResult kc1 = notifications.coalesce("order-c");
+            PushResult kc2 = notifications.coalesce("order-c");
             assertThat(kc1).isNotNull();
             assertThat(kc2).isNotNull();
             assertThat(kc2.status()).isEqualTo(PushResult.Status.COALESCED);
-            notifications.pushKeys(List.of("part-2", "part-3"));
-            notifications.replaceKeys(List.of("part-2"));
-            notifications.draft("part-4").header("k", "v").push();
+            notifications.pushKeys(List.of("order-2", "order-3"));
+            notifications.replaceKeys(List.of("order-2"));
+            notifications.draft("order-4").header("k", "v").push();
 
             varde.admin().resume(BhOrders.class);
             varde.admin().resume(BhNotify.class);
@@ -199,7 +199,7 @@ class BoundHandlesAndChainingTest {
                 Map.entry("id-ext-2", "ext-2")
             );
             assertThat(draftHeaders.get()).containsEntry("source", "api");
-            assertThat(receivedKeys).containsExactlyInAnyOrder("part-1", "part-c", "part-2", "part-3", "part-4");
+            assertThat(receivedKeys).containsExactlyInAnyOrder("order-1", "order-c", "order-2", "order-3", "order-4");
         }
     }
 

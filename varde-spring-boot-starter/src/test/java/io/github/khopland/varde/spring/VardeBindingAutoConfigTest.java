@@ -92,12 +92,12 @@ class VardeBindingAutoConfigTest {
 
     @Test
     void autoDiscoversTopicKeyAndBatchHandlersWithoutCircularDependency() {
-        repo.submitApplication("part-100");
-        tester.drain(SkattekortHandler.class);
+        repo.submitOrder("order-100");
+        tester.drain(OrderHandler.class);
         tester.drain(AuditLogHandler.class);
 
-        assertThat(repo.processed()).contains("part-100");
-        assertThat(auditLogHandler.events()).contains("part-100:done");
+        assertThat(repo.processed()).contains("order-100");
+        assertThat(auditLogHandler.events()).contains("order-100:done");
 
         varde.push(TaskDraft.of(BatchReportHandler.class, "r1", "alpha"));
         varde.push(TaskDraft.of(BatchReportHandler.class, "r2", "beta"));
@@ -119,7 +119,7 @@ class VardeBindingAutoConfigTest {
         // The feed already polled at startup, and the per-test reset may have removed what it pushed: start over
         feeds.of(SpringItemsFeed.class).resetAndRestart();
         tester.awaitIdle();
-        tester.drain(SkattekortHandler.class);
+        tester.drain(OrderHandler.class);
         tester.drain(AuditLogHandler.class);
         assertThat(repo.processed()).contains("feed-item-1");
     }
@@ -128,11 +128,11 @@ class VardeBindingAutoConfigTest {
     void appliesDefaultsAndPerTopicFeedAndWorkflowYamlOverrides() {
         VardeEngine engine = (VardeEngine) varde;
 
-        // SkattekortHandler inherits global varde.defaults.*
-        TopicOptions skattekortOpts = engine.registeredTopicOptions("skattekort");
-        assertThat(skattekortOpts).isNotNull();
-        assertThat(skattekortOpts.concurrency()).isEqualTo(3);
-        assertThat(skattekortOpts.pollInterval()).isEqualTo(Duration.ofMillis(25));
+        // OrderHandler inherits global varde.defaults.*
+        TopicOptions orderOpts = engine.registeredTopicOptions("orders");
+        assertThat(orderOpts).isNotNull();
+        assertThat(orderOpts.concurrency()).isEqualTo(3);
+        assertThat(orderOpts.pollInterval()).isEqualTo(Duration.ofMillis(25));
 
         // AuditLogHandler overrides concurrency in code (5), then varde.topics.audit-log.* wins (1, batch-size 4)
         TopicOptions auditOpts = engine.registeredTopicOptions("audit-log");
@@ -164,12 +164,12 @@ class VardeBindingAutoConfigTest {
             this.varde = varde;
         }
 
-        void submitApplication(String partsnummer) {
-            varde.push(TaskDraft.of(SkattekortHandler.class, partsnummer));
+        void submitOrder(String orderId) {
+            varde.push(TaskDraft.of(OrderHandler.class, orderId));
         }
 
-        void markProcessed(String partsnummer) {
-            processed.add(partsnummer);
+        void markProcessed(String orderId) {
+            processed.add(orderId);
         }
 
         List<String> processed() {
@@ -178,12 +178,12 @@ class VardeBindingAutoConfigTest {
     }
 
     /** Key-only handler injecting BOTH {@link Varde} and {@link FakeRepo} with zero circular dependency. */
-    @VardeName("skattekort")
-    static final class SkattekortHandler implements KeyTopicHandler {
+    @VardeName("orders")
+    static final class OrderHandler implements KeyTopicHandler {
         private final Varde varde;
         private final FakeRepo repo;
 
-        SkattekortHandler(Varde varde, FakeRepo repo) {
+        OrderHandler(Varde varde, FakeRepo repo) {
             this.varde = varde;
             this.repo = repo;
         }
@@ -263,7 +263,7 @@ class VardeBindingAutoConfigTest {
 
         @Override
         public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(SkattekortHandler.class, entry);
+            ctx.push(OrderHandler.class, entry);
         }
     }
 
@@ -300,8 +300,8 @@ class VardeBindingAutoConfigTest {
         }
 
         @Bean
-        SkattekortHandler skattekortHandler(Varde varde, FakeRepo repo) {
-            return new SkattekortHandler(varde, repo);
+        OrderHandler orderHandler(Varde varde, FakeRepo repo) {
+            return new OrderHandler(varde, repo);
         }
 
         @Bean

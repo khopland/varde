@@ -1152,9 +1152,12 @@ final class FeedStore {
         }
     }
 
-    static void restoreAutoCommit(Connection conn, boolean prevAuto) throws SQLException {
-        if (!conn.isClosed()) {
+    /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */
+    static void restoreAutoCommit(Connection conn, boolean prevAuto) {
+        try {
             conn.setAutoCommit(prevAuto);
+        } catch (SQLException ignored) {
+            // the pool discards a broken connection
         }
     }
 

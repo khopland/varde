@@ -181,6 +181,18 @@ class RateLimitTest {
     }
 
     @Test
+    void acrossNodesWithoutADatabaseFallsBackToALocalBucketThatTracksTheTopic() {
+        // Not started (or already closed): there is no DataSource, so claims use a local bucket.
+        RateLimit limit = RateLimit.builder(2, Duration.ofHours(1)).shared().acrossNodes().build();
+        ClaimGate a = Objects.requireNonNull(limit.claimGate("a", TopicOptions.builder().build()));
+
+        assertThat(a.beforeClaim(10)).isEqualTo(ClaimPermit.allow(2));
+        assertThat(a.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+        // The deferred topic is "a", not the shared bucket's key, so a refund would wake the right topic.
+        assertThat(limit.bucket("").waiting()).containsExactly("a");
+    }
+
+    @Test
     void refundedTokensWakeTheTopicsThatWereDeferredMeanwhile() {
         RateLimit limit = RateLimit.builder(10, Duration.ofHours(1)).shared().build();
         TopicOptions options = TopicOptions.builder().build();

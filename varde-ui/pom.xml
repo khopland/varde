@@ -14,6 +14,11 @@
   <name>Varde UI</name>
   <description>Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard for Varde.</description>
 
+  <properties>
+    <varde.module.name>io.github.khopland.varde.ui</varde.module.name>
+    <skipFrontend>false</skipFrontend>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
@@ -79,7 +84,6 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.8.0</version>
         <executions>
           <execution>
             <id>frontend-npm-build</id>
@@ -102,7 +106,6 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-resources-plugin</artifactId>
-        <version>3.5.0</version>
         <executions>
           <execution>
             <id>copy-frontend-dist</id>
@@ -124,9 +127,4 @@
       </plugin>
     </plugins>
   </build>
-
-  <properties>
-    <varde.module.name>io.github.khopland.varde.ui</varde.module.name>
-    <skipFrontend>false</skipFrontend>
-  </properties>
 </project>

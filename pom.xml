@@ -190,7 +190,7 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-ui</artifactId>
-      <version>${project.version}</version>
+        <version>${project.version}</version>
       </dependency>
       <dependency>
         <groupId>org.jspecify</groupId>

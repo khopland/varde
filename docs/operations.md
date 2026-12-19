@@ -142,7 +142,8 @@ queueMetrics.bindTo(registry);
 
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
-`maxRefreshInterval` and resets once a refresh succeeds.
+`maxRefreshInterval` and resets once a refresh succeeds. `VardeFeedMetrics` (`varde.feed.lag` and the other partition
+gauges) and `VardeFlowMetrics` (`varde.flow.runs`) work the same way; close them on shutdown too.
 
 For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
 to `VardeFeeds.Builder.observer(...)`.

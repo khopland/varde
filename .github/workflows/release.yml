@@ -81,6 +81,10 @@ jobs:
           server-password: CENTRAL_TOKEN
           gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      # varde-ui runs npm ci and npm run build, which need a pinned Node rather than the runner's.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       - name: Configure Maven Central mirror
         run: |
           args="${MAVEN_ARGS:-}"

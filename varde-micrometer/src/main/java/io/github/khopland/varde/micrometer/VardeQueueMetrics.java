@@ -2,17 +2,12 @@ package io.github.khopland.varde.micrometer;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.function.ToDoubleFunction;
 import java.util.regex.Pattern;
@@ -60,7 +55,6 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
     public static final double DEFAULT_BACKOFF_FACTOR = 4.0;
     public static final Duration DEFAULT_MAX_REFRESH_INTERVAL = Duration.ofMinutes(5);
 
-    private static final long STARTUP_POLL_NANOS = Duration.ofMillis(250).toNanos();
     private static final Logger log = LoggerFactory.getLogger(VardeQueueMetrics.class);
     /** Transient index names created by PostgreSQL during {@code REINDEX INDEX CONCURRENTLY}. */
     private static final Pattern TRANSIENT_REINDEX_SUFFIX = Pattern.compile("_cc(?:new|old)\\d*$");
@@ -72,27 +66,21 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         "dead_letter", s -> (double) s.deadLetter()
     );
 
+    /** A topic or an index, each with its own set of gauges. */
+    private sealed interface Key {}
+
+    private record TopicKey(String topic) implements Key {}
+
+    private record IndexKey(String index) implements Key {}
+
+    private record Snapshot(
+        Map<String, VardeAdmin.TopicQueueSnapshot> topics,
+        Map<String, VardeAdmin.IndexStats> indexes
+    ) {}
+
     private final Varde varde;
-    private final long refreshNanos;
     private final Duration queryTimeout;
-    private final double backoffFactor;
-    private final long maxRefreshNanos;
-    private final LongSupplier nanoClock;
-
-    private final Object refreshLock = new Object();
-    private final Object lifecycleLock = new Object();
-    private final List<RegistryBinding> bindings = new CopyOnWriteArrayList<>();
-
-    private volatile Map<String, VardeAdmin.IndexStats> latestIndexes = Map.of();
-    private volatile Map<String, VardeAdmin.TopicQueueSnapshot> latest = Map.of();
-    private volatile boolean refreshedOnce;
-    private volatile long lastRefreshDurationNanos;
-    private volatile long nextDelayNanos;
-    private int consecutiveFailures;
-
-    private @Nullable ScheduledExecutorService scheduler;
-    private @Nullable ScheduledFuture<?> scheduled;
-    private volatile boolean closed;
+    private final BackgroundGaugeBinder<Key, Snapshot> binder;
 
     public VardeQueueMetrics(Varde varde, Duration refreshInterval) {
         this(
@@ -100,7 +88,8 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
             refreshInterval,
             DEFAULT_QUERY_TIMEOUT,
             DEFAULT_BACKOFF_FACTOR,
-            maxDuration(DEFAULT_MAX_REFRESH_INTERVAL, Objects.requireNonNull(refreshInterval, "refreshInterval"))
+            BackgroundGaugeBinder.maxDuration(
+                DEFAULT_MAX_REFRESH_INTERVAL, Objects.requireNonNull(refreshInterval, "refreshInterval"))
         );
     }
 
@@ -123,27 +112,19 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         LongSupplier nanoClock
     ) {
         this.varde = Objects.requireNonNull(varde, "varde");
-        Objects.requireNonNull(refreshInterval, "refreshInterval");
-        Objects.requireNonNull(queryTimeout, "queryTimeout");
-        Objects.requireNonNull(maxRefreshInterval, "maxRefreshInterval");
-        this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
-        if (refreshInterval.isZero() || refreshInterval.isNegative()) {
-            throw new IllegalArgumentException("refreshInterval must be > 0");
-        }
+        this.queryTimeout = Objects.requireNonNull(queryTimeout, "queryTimeout");
         if (queryTimeout.isNegative()) {
             throw new IllegalArgumentException("queryTimeout must be >= 0");
         }
-        if (!Double.isFinite(backoffFactor) || backoffFactor < 1.0) {
-            throw new IllegalArgumentException("backoffFactor must be finite and >= 1.0");
-        }
-        if (maxRefreshInterval.compareTo(refreshInterval) < 0) {
-            throw new IllegalArgumentException("maxRefreshInterval must be >= refreshInterval");
-        }
-        this.refreshNanos = refreshInterval.toNanos();
-        this.queryTimeout = queryTimeout;
-        this.backoffFactor = backoffFactor;
-        this.maxRefreshNanos = maxRefreshInterval.toNanos();
-        this.nextDelayNanos = this.refreshNanos;
+        this.binder = new BackgroundGaugeBinder<>(
+            "queue",
+            new QueueSource(),
+            new Snapshot(Map.of(), Map.of()),
+            refreshInterval,
+            backoffFactor,
+            maxRefreshInterval,
+            nanoClock
+        );
     }
 
     /** Creates a builder with configurable query timeout and adaptive backoff. */
@@ -153,153 +134,71 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
 
     @Override
     public void bindTo(MeterRegistry registry) {
-        Objects.requireNonNull(registry, "registry");
-        RegistryBinding binding = findOrAddBinding(registry);
-        if (binding == null) {
-            return;
-        }
-        Gauge.builder(TOPICS, this, self -> (double) self.latest.size())
-            .strongReference(true)
-            .register(registry);
-        registerKnownGauges(binding);
-        if (!refreshedOnce && varde.isRunning()) {
-            refreshNow();
-        }
-        ensureSchedulerStarted();
+        binder.bindTo(registry);
     }
 
     /** Forces an immediate refresh of the cached snapshot. */
     public void refreshNow() {
-        if (!varde.isRunning()) {
-            return;
-        }
-        synchronized (refreshLock) {
-            if (!varde.isRunning()) {
-                return;
-            }
-            long startedNanos = nanoClock.getAsLong();
-            boolean failed = false;
-            try {
-                VardeAdmin admin = adminForRefresh();
-                List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.queueSnapshots();
-                Map<String, VardeAdmin.TopicQueueSnapshot> byTopic = new HashMap<>(snapshots.size() * 2);
-                for (VardeAdmin.TopicQueueSnapshot s : snapshots) {
-                    byTopic.put(s.topic(), s);
-                }
-                latest = Map.copyOf(byTopic);
-                refreshedOnce = true;
-                refreshIndexes(admin);
-                for (RegistryBinding binding : bindings) {
-                    registerKnownGauges(binding);
-                }
-            } catch (RuntimeException e) {
-                failed = true;
-                refreshedOnce = true;
-                log.debug("Failed to refresh Varde queue gauges: {}", e.getMessage());
-            } finally {
-                long durationNanos = Math.max(0L, nanoClock.getAsLong() - startedNanos);
-                lastRefreshDurationNanos = durationNanos;
-                nextDelayNanos = computeNextDelayNanos(durationNanos, failed);
-            }
-        }
+        binder.refreshNow();
     }
 
     /** Duration of the most recent refresh attempt (zero before the first refresh). */
     public Duration lastRefreshDuration() {
-        return Duration.ofNanos(lastRefreshDurationNanos);
+        return binder.lastRefreshDuration();
     }
 
     /** Adaptive delay scheduled before the next background refresh. */
     public Duration nextRefreshDelay() {
-        return Duration.ofNanos(nextDelayNanos);
+        return binder.nextRefreshDelay();
     }
 
     @Override
     public void close() {
-        ScheduledExecutorService exec;
-        synchronized (lifecycleLock) {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            ScheduledFuture<?> current = scheduled;
-            if (current != null) {
-                current.cancel(true);
-                scheduled = null;
-            }
-            exec = scheduler;
-            scheduler = null;
-        }
-        if (exec != null) {
-            exec.shutdownNow();
-        }
+        binder.close();
     }
 
-    private @Nullable RegistryBinding findOrAddBinding(MeterRegistry registry) {
-        synchronized (lifecycleLock) {
-            for (RegistryBinding existing : bindings) {
-                if (Objects.equals(existing.registry, registry)) {
-                    return null;
-                }
-            }
-            RegistryBinding binding = new RegistryBinding(registry);
-            bindings.add(binding);
-            return binding;
-        }
-    }
+    private final class QueueSource implements BackgroundGaugeBinder.Source<Key, Snapshot> {
 
-    private void ensureSchedulerStarted() {
-        synchronized (lifecycleLock) {
-            if (closed || scheduler != null) {
-                return;
+        @Override
+        public @Nullable Snapshot load(Snapshot previous) {
+            if (!varde.isRunning()) {
+                return null;
             }
-            ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "varde-queue-metrics");
-                t.setDaemon(true);
-                return t;
-            });
-            scheduler = exec;
-            long initialDelay = refreshedOnce ? nextDelayNanos : Math.min(refreshNanos, STARTUP_POLL_NANOS);
-            scheduled = exec.schedule(this::backgroundTick, initialDelay, TimeUnit.NANOSECONDS);
+            VardeAdmin admin = adminForRefresh();
+            List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.queueSnapshots();
+            Map<String, VardeAdmin.TopicQueueSnapshot> byTopic = new HashMap<>(snapshots.size() * 2);
+            for (VardeAdmin.TopicQueueSnapshot s : snapshots) {
+                byTopic.put(s.topic(), s);
+            }
+            return new Snapshot(Map.copyOf(byTopic), loadIndexes(admin, previous.indexes()));
         }
-    }
 
-    private void backgroundTick() {
-        if (closed) {
-            return;
-        }
-        long delayNanos;
-        try {
-            if (varde.isRunning()) {
-                refreshNow();
-                delayNanos = nextDelayNanos;
-            } else {
-                delayNanos = refreshedOnce ? refreshNanos : Math.min(refreshNanos, STARTUP_POLL_NANOS);
+        @Override
+        public Collection<Key> keys(Snapshot snapshot) {
+            List<Key> keys = new ArrayList<>(snapshot.topics().size() + snapshot.indexes().size());
+            for (String topic : snapshot.topics().keySet()) {
+                keys.add(new TopicKey(topic));
             }
-        } catch (Throwable t) {
-            log.debug("Unexpected error in Varde queue metrics scheduler: {}", t.getMessage());
-            delayNanos = computeNextDelayNanos(0L, true);
-            nextDelayNanos = delayNanos;
-        }
-        synchronized (lifecycleLock) {
-            if (!closed && scheduler != null) {
-                scheduled = scheduler.schedule(this::backgroundTick, delayNanos, TimeUnit.NANOSECONDS);
+            for (String index : snapshot.indexes().keySet()) {
+                keys.add(new IndexKey(index));
             }
+            return keys;
         }
-    }
 
-    private long computeNextDelayNanos(long durationNanos, boolean failed) {
-        long adaptiveNanos = multiplyClamp(durationNanos, backoffFactor);
-        long baseNanos;
-        if (failed) {
-            int failures = ++consecutiveFailures;
-            baseNanos = shiftClamp(refreshNanos, Math.min(failures - 1, 20));
-        } else {
-            consecutiveFailures = 0;
-            baseNanos = refreshNanos;
+        @Override
+        public void registerFixedGauges(MeterRegistry registry) {
+            Gauge.builder(TOPICS, binder, b -> (double) b.latest().topics().size())
+                .strongReference(true)
+                .register(registry);
         }
-        long target = Math.max(baseNanos, adaptiveNanos);
-        return Math.min(maxRefreshNanos, Math.max(refreshNanos, target));
+
+        @Override
+        public void registerGauges(MeterRegistry registry, Key key) {
+            switch (key) {
+                case TopicKey(String topic) -> registerTopicGauges(registry, topic);
+                case IndexKey(String index) -> registerIndexGauges(registry, index);
+            }
+        }
     }
 
     private VardeAdmin adminForRefresh() {
@@ -315,7 +214,10 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         }
     }
 
-    private void refreshIndexes(VardeAdmin admin) {
+    private static Map<String, VardeAdmin.IndexStats> loadIndexes(
+        VardeAdmin admin,
+        Map<String, VardeAdmin.IndexStats> previous
+    ) {
         try {
             Map<String, VardeAdmin.IndexStats> byName = new HashMap<>();
             for (VardeAdmin.IndexStats i : admin.indexStats()) {
@@ -324,79 +226,65 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
                 }
                 byName.put(i.name(), i);
             }
-            latestIndexes = Map.copyOf(byName);
+            return Map.copyOf(byName);
         } catch (RuntimeException e) {
             log.debug("Failed to refresh Varde index gauges: {}", e.getMessage());
+            return previous;
         }
     }
 
-    private void registerKnownGauges(RegistryBinding binding) {
-        for (String topic : latest.keySet()) {
-            registerTopicGauges(binding, topic);
-        }
-        for (String index : latestIndexes.keySet()) {
-            registerIndexGauges(binding, index);
-        }
-    }
-
-    private void registerIndexGauges(RegistryBinding binding, String index) {
-        if (!binding.registeredIndexes.add(index)) {
-            return;
-        }
-        Gauge.builder(INDEX_SIZE_BYTES, this, self -> indexValue(self, index, i -> (double) i.sizeBytes()))
+    private void registerIndexGauges(MeterRegistry registry, String index) {
+        Gauge.builder(INDEX_SIZE_BYTES, binder, b -> indexValue(b, index, i -> (double) i.sizeBytes()))
             .tag("index", index)
             .baseUnit("bytes")
             .strongReference(true)
-            .register(binding.registry);
-        Gauge.builder(INDEX_BLOAT_RATIO, this, self -> indexValue(self, index, VardeAdmin.IndexStats::estimatedBloat))
+            .register(registry);
+        Gauge.builder(INDEX_BLOAT_RATIO, binder, b -> indexValue(b, index, VardeAdmin.IndexStats::estimatedBloat))
             .tag("index", index)
             .strongReference(true)
-            .register(binding.registry);
+            .register(registry);
     }
 
     private static double indexValue(
-        VardeQueueMetrics self,
+        BackgroundGaugeBinder<Key, Snapshot> binder,
         String index,
         ToDoubleFunction<VardeAdmin.IndexStats> extractor
     ) {
-        VardeAdmin.IndexStats stats = self.latestIndexes.get(index);
+        VardeAdmin.IndexStats stats = binder.latest().indexes().get(index);
         return stats != null ? extractor.applyAsDouble(stats) : 0.0;
     }
 
-    private void registerTopicGauges(RegistryBinding binding, String topic) {
-        if (!binding.registeredTopics.add(topic)) {
-            return;
-        }
+    private void registerTopicGauges(MeterRegistry registry, String topic) {
         for (Map.Entry<String, ToDoubleFunction<VardeAdmin.TopicQueueSnapshot>> state : STATES.entrySet()) {
             ToDoubleFunction<VardeAdmin.TopicQueueSnapshot> extractor = state.getValue();
-            Gauge.builder(TASKS, this, self -> value(self, topic, extractor))
+            Gauge.builder(TASKS, binder, b -> value(b, topic, extractor))
                 .tag("topic", topic)
                 .tag("state", state.getKey())
                 .strongReference(true)
-                .register(binding.registry);
+                .register(registry);
         }
-        Gauge.builder(FAILING, this, self -> value(self, topic, s -> (double) s.failing()))
+        Gauge.builder(FAILING, binder, b -> value(b, topic, s -> (double) s.failing()))
             .tag("topic", topic)
             .strongReference(true)
-            .register(binding.registry);
-        Gauge.builder(OLDEST_READY_SECONDS, this, self -> value(self, topic, s -> ageSeconds(s.oldestReadyAt(), s.takenAt())))
-            .tag("topic", topic)
-            .baseUnit("seconds")
-            .strongReference(true)
-            .register(binding.registry);
-        Gauge.builder(OLDEST_FAILING_SECONDS, this, self -> value(self, topic, s -> ageSeconds(s.oldestFailingAt(), s.takenAt())))
+            .register(registry);
+        Gauge.builder(OLDEST_READY_SECONDS, binder, b -> value(b, topic, s -> ageSeconds(s.oldestReadyAt(), s.takenAt())))
             .tag("topic", topic)
             .baseUnit("seconds")
             .strongReference(true)
-            .register(binding.registry);
+            .register(registry);
+        Gauge.builder(OLDEST_FAILING_SECONDS, binder, b -> value(b, topic, s -> ageSeconds(s.oldestFailingAt(), s.takenAt())))
+            .tag("topic", topic)
+            .baseUnit("seconds")
+            .strongReference(true)
+            .register(registry);
     }
 
     private static double value(
-        VardeQueueMetrics self,
+        BackgroundGaugeBinder<Key, Snapshot> binder,
         String topic,
         ToDoubleFunction<VardeAdmin.TopicQueueSnapshot> extractor
     ) {
-        VardeAdmin.TopicQueueSnapshot snapshot = self.latest.get(topic);
+        VardeAdmin.TopicQueueSnapshot snapshot = binder.latest().topics().get(topic);
         return snapshot != null ? extractor.applyAsDouble(snapshot) : 0.0;
     }
 
@@ -406,38 +294,6 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         }
         long millis = Duration.between(oldest, takenAt).toMillis();
         return millis <= 0 ? 0.0 : millis / 1000.0;
-    }
-
-    private static long multiplyClamp(long value, double factor) {
-        double scaled = value * factor;
-        if (!Double.isFinite(scaled) || scaled >= Long.MAX_VALUE) {
-            return Long.MAX_VALUE;
-        }
-        return Math.max(0L, (long) scaled);
-    }
-
-    private static long shiftClamp(long value, int shift) {
-        if (shift <= 0) {
-            return value;
-        }
-        if (shift >= 62 || value > (Long.MAX_VALUE >> shift)) {
-            return Long.MAX_VALUE;
-        }
-        return value << shift;
-    }
-
-    private static Duration maxDuration(Duration a, Duration b) {
-        return a.compareTo(b) >= 0 ? a : b;
-    }
-
-    private static final class RegistryBinding {
-        final MeterRegistry registry;
-        final Set<String> registeredTopics = ConcurrentHashMap.newKeySet();
-        final Set<String> registeredIndexes = ConcurrentHashMap.newKeySet();
-
-        RegistryBinding(MeterRegistry registry) {
-            this.registry = registry;
-        }
     }
 
     /** Builder for {@link VardeQueueMetrics}. */
@@ -479,7 +335,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         public VardeQueueMetrics build() {
             Duration maxInterval = maxRefreshInterval != null
                 ? maxRefreshInterval
-                : maxDuration(DEFAULT_MAX_REFRESH_INTERVAL, refreshInterval);
+                : BackgroundGaugeBinder.maxDuration(DEFAULT_MAX_REFRESH_INTERVAL, refreshInterval);
             return new VardeQueueMetrics(varde, refreshInterval, queryTimeout, backoffFactor, maxInterval);
         }
     }

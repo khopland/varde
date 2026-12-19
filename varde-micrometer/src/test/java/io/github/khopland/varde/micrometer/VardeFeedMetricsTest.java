@@ -92,17 +92,20 @@ class VardeFeedMetricsTest {
     void partitionGaugesAppearOnceFeedsStartAfterBinding() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         // Bound before the feeds run, as under Spring Boot (beans are made before Varde starts).
-        new VardeFeedMetrics(feeds, Duration.ZERO).bindTo(registry);
-        assertThat(registry.find("varde.feed.lag").gauge()).isNull();
+        try (VardeFeedMetrics metrics = new VardeFeedMetrics(feeds, Duration.ofMinutes(1))) {
+            metrics.bindTo(registry);
+            assertThat(registry.find("varde.feed.lag").gauge()).isNull();
 
-        feeds.start();
-        // A scrape reads varde.feed.count, which finds the partitions the feeds now have.
-        assertThat(registry.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
-        assertThat(registry.get("varde.feed.lag").tag("feed", "lagging").tag("partition", "0").gauge().value())
-            .isEqualTo(7.0);
-        assertThat(registry.get("varde.feed.paused").tag("feed", "lagging").gauge().value()).isZero();
-        assertThat(registry.get("varde.feed.failing").tag("feed", "lagging").gauge().value()).isZero();
-        assertThat(registry.get("varde.feed.items.rejected").tag("feed", "lagging").gauge().value()).isZero();
+            feeds.start();
+            // The background refresh finds the partitions the feeds now have; refresh() does it now.
+            metrics.refresh();
+            assertThat(registry.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
+            assertThat(registry.get("varde.feed.lag").tag("feed", "lagging").tag("partition", "0").gauge().value())
+                .isEqualTo(7.0);
+            assertThat(registry.get("varde.feed.paused").tag("feed", "lagging").gauge().value()).isZero();
+            assertThat(registry.get("varde.feed.failing").tag("feed", "lagging").gauge().value()).isZero();
+            assertThat(registry.get("varde.feed.items.rejected").tag("feed", "lagging").gauge().value()).isZero();
+        }
     }
 
     @Test

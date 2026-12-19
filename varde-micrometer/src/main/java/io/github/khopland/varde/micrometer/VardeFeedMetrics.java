@@ -2,14 +2,10 @@ package io.github.khopland.varde.micrometer;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.PartitionStatus;
@@ -19,8 +15,6 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Micrometer {@link MeterBinder} exposing cached per-partition gauges for {@link VardeFeeds}:
@@ -29,119 +23,102 @@ import org.slf4j.LoggerFactory;
  * and {@code varde.feed.cursor.age.seconds}. Alert on {@code varde.feed.failing > 0}: a halted
  * lane makes no progress until a fix is deployed or the failing delivery is skipped.
  *
- * <p>Partition gauges are registered as partitions are found: on each scrape of
- * {@code varde.feed.count} the cached snapshot is refreshed when stale, so a binder bound before
- * the feeds start (as under Spring Boot) still picks their partitions up once they run.
+ * <p>The partition snapshot is refreshed on a daemon thread with adaptive backoff, like
+ * {@link VardeQueueMetrics}, so scrapes only read memory. Partition gauges are registered as
+ * partitions are found, so a binder bound before the feeds start (as under Spring Boot) still
+ * picks their partitions up once they run. {@link #close()} stops the refresh thread.
  */
-public final class VardeFeedMetrics implements MeterBinder {
+public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
 
-    private static final Logger log = LoggerFactory.getLogger(VardeFeedMetrics.class);
+    /** Shortest interval between background refreshes; a shorter {@code refreshInterval} is raised to it. */
+    static final Duration MIN_REFRESH_INTERVAL = Duration.ofSeconds(1);
 
     private record Key(String feed, String partition) {}
 
-    private record Snapshot(boolean initialized, long fetchedNanos, Map<Key, PartitionStatus> statuses) {}
-
     private final VardeFeeds feeds;
-    private final long refreshIntervalNanos;
-    private final Object refreshLock = new Object();
-    private final AtomicReference<Snapshot> cache = new AtomicReference<>(new Snapshot(false, 0L, Map.of()));
-    private final List<MeterRegistry> registries = new CopyOnWriteArrayList<>();
-    private final Map<MeterRegistry, Set<Key>> registeredByRegistry = new ConcurrentHashMap<>();
-    private final Set<Key> knownKeys = ConcurrentHashMap.newKeySet();
+    private final BackgroundGaugeBinder<Key, Map<Key, PartitionStatus>> binder;
 
     public VardeFeedMetrics(VardeFeeds feeds) {
-        this(feeds, Duration.ofSeconds(10));
+        this(feeds, VardeQueueMetrics.DEFAULT_REFRESH_INTERVAL);
     }
 
+    /**
+     * @param refreshInterval base interval between background refreshes; values below one second are raised to it
+     */
     public VardeFeedMetrics(VardeFeeds feeds, Duration refreshInterval) {
         this.feeds = Objects.requireNonNull(feeds, "feeds");
+        Duration interval = backgroundInterval(refreshInterval);
+        this.binder = new BackgroundGaugeBinder<>(
+            "feed",
+            new FeedSource(),
+            Map.of(),
+            interval,
+            VardeQueueMetrics.DEFAULT_BACKOFF_FACTOR,
+            BackgroundGaugeBinder.maxDuration(VardeQueueMetrics.DEFAULT_MAX_REFRESH_INTERVAL, interval),
+            System::nanoTime
+        );
+    }
+
+    static Duration backgroundInterval(Duration refreshInterval) {
         Objects.requireNonNull(refreshInterval, "refreshInterval");
         if (refreshInterval.isNegative()) {
             throw new IllegalArgumentException("refreshInterval must be >= 0");
         }
-        this.refreshIntervalNanos = refreshInterval.toNanos();
+        return BackgroundGaugeBinder.maxDuration(refreshInterval, MIN_REFRESH_INTERVAL);
     }
 
     @Override
     public void bindTo(MeterRegistry registry) {
-        Objects.requireNonNull(registry, "registry");
-        synchronized (refreshLock) {
-            if (registeredByRegistry.putIfAbsent(registry, ConcurrentHashMap.newKeySet()) != null) {
-                return;
-            }
-            registries.add(registry);
-            Gauge.builder("varde.feed.count", this, m -> {
-                    m.refreshIfStale();
-                    return m.feeds.feeds().size();
-                })
-                .description("Number of registered Varde feeds")
-                .strongReference(true)
-                .register(registry);
-            for (Key key : knownKeys) {
-                registerPartitionGauges(registry, key);
-            }
-            refreshLocked();
-        }
-    }
-
-    private void refreshIfStale() {
-        if (!feeds.isRunning()) {
-            return;
-        }
-        Snapshot snap = cache.get();
-        if (snap.initialized() && (System.nanoTime() - snap.fetchedNanos()) < refreshIntervalNanos) {
-            return;
-        }
-        synchronized (refreshLock) {
-            snap = cache.get();
-            if (snap.initialized() && (System.nanoTime() - snap.fetchedNanos()) < refreshIntervalNanos) {
-                return;
-            }
-            refreshLocked();
-        }
+        binder.bindTo(registry);
     }
 
     /** Forces a snapshot refresh and registers gauges for any newly discovered partitions. */
     public void refresh() {
-        synchronized (refreshLock) {
-            refreshLocked();
-        }
+        binder.refreshNow();
     }
 
-    private void refreshLocked() {
-        if (!feeds.isRunning()) {
-            return;
-        }
-        try {
+    /** Stops the background refresh thread; gauges keep the last snapshot. */
+    @Override
+    public void close() {
+        binder.close();
+    }
+
+    private final class FeedSource implements BackgroundGaugeBinder.Source<Key, Map<Key, PartitionStatus>> {
+
+        @Override
+        public @Nullable Map<Key, PartitionStatus> load(Map<Key, PartitionStatus> previous) {
+            if (!feeds.isRunning()) {
+                return null;
+            }
             Map<Key, PartitionStatus> map = new LinkedHashMap<>();
             for (Feed<?> feed : feeds.feeds()) {
-                List<PartitionStatus> list = feeds.status(feed.name());
-                for (PartitionStatus st : list) {
-                    Key key = new Key(st.feed(), st.partition());
-                    map.put(key, st);
-                    knownKeys.add(key);
-                    registerPartitionGaugesAcrossRegistries(key);
+                for (PartitionStatus st : feeds.status(feed.name())) {
+                    map.put(new Key(st.feed(), st.partition()), st);
                 }
             }
-            cache.set(new Snapshot(true, System.nanoTime(), Map.copyOf(map)));
-        } catch (RuntimeException e) {
-            Snapshot prev = cache.get();
-            cache.set(new Snapshot(true, System.nanoTime(), prev.statuses()));
-            log.debug("Failed to refresh Varde feed gauges: {}", e.getMessage());
+            return Map.copyOf(map);
         }
-    }
 
-    private void registerPartitionGaugesAcrossRegistries(Key key) {
-        for (MeterRegistry registry : registries) {
+        @Override
+        public Collection<Key> keys(Map<Key, PartitionStatus> snapshot) {
+            return snapshot.keySet();
+        }
+
+        @Override
+        public void registerFixedGauges(MeterRegistry registry) {
+            Gauge.builder("varde.feed.count", feeds, f -> f.feeds().size())
+                .description("Number of registered Varde feeds")
+                .strongReference(true)
+                .register(registry);
+        }
+
+        @Override
+        public void registerGauges(MeterRegistry registry, Key key) {
             registerPartitionGauges(registry, key);
         }
     }
 
     private void registerPartitionGauges(MeterRegistry registry, Key key) {
-        Set<Key> regKeys = registeredByRegistry.get(registry);
-        if (regKeys == null || !regKeys.add(key)) {
-            return;
-        }
         Gauge.builder("varde.feed.lag", this, m -> {
                 PartitionStatus st = m.status(key);
                 return st != null && st.lag() != null ? st.lag().doubleValue() : Double.NaN;
@@ -217,7 +194,6 @@ public final class VardeFeedMetrics implements MeterBinder {
     }
 
     private @Nullable PartitionStatus status(Key key) {
-        refreshIfStale();
-        return cache.get().statuses().get(key);
+        return binder.latest().get(key);
     }
 }

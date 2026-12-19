@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.varde.feed.FeedAdmin;
 import io.github.khopland.varde.feed.FeedHistoryEntry;
 import io.github.khopland.varde.feed.FeedStatus;
 import io.github.khopland.varde.feed.PartitionStatus;
@@ -25,7 +26,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Spring MVC REST controller exposing {@link VardeFeeds} status, pause/resume/complete, cursor
+ * Spring MVC REST controller exposing {@link VardeFeeds#admin()}: status, pause/resume/complete, cursor
  * seek/reset, deduplication key clearing, history, replays, and read-only peeking.
  *
  * <p>Registered automatically alongside {@link VardeAdminController} when
@@ -35,25 +36,25 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("${varde.admin.path:/varde/admin}/feeds")
 public class VardeFeedAdminController {
 
-    private final VardeFeeds feeds;
+    private final FeedAdmin admin;
 
     public VardeFeedAdminController(VardeFeeds feeds) {
-        this.feeds = Objects.requireNonNull(feeds, "feeds");
+        this.admin = Objects.requireNonNull(feeds, "feeds").admin();
     }
 
     @GetMapping
     public List<FeedStatus> listFeeds() {
-        return feeds.feedStatuses();
+        return admin.feedStatuses();
     }
 
     @GetMapping("/{feed}")
     public FeedStatus feedStatus(@PathVariable String feed) {
-        return feeds.feedStatus(feed);
+        return admin.feedStatus(feed);
     }
 
     @GetMapping("/{feed}/partitions")
     public List<PartitionStatus> partitions(@PathVariable String feed) {
-        return feeds.status(feed);
+        return admin.status(feed);
     }
 
     @GetMapping("/{feed}/history")
@@ -61,7 +62,7 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return feeds.history(feed, limit);
+        return admin.history(feed, limit);
     }
 
     @GetMapping("/{feed}/replays")
@@ -69,7 +70,7 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @RequestParam(defaultValue = "false") boolean includeFinished
     ) {
-        return feeds.replays(feed, includeFinished);
+        return admin.replays(feed, includeFinished);
     }
 
     @PostMapping("/{feed}/pause")
@@ -78,9 +79,9 @@ public class VardeFeedAdminController {
         @RequestBody(required = false) @Nullable PauseRequest body
     ) {
         if (body != null) {
-            feeds.pause(feed, body.reason(), body.pausedBy());
+            admin.pause(feed, body.reason(), body.pausedBy());
         } else {
-            feeds.pause(feed);
+            admin.pause(feed);
         }
         return Map.of("paused", true);
     }
@@ -92,16 +93,16 @@ public class VardeFeedAdminController {
         @RequestBody(required = false) @Nullable PauseRequest body
     ) {
         if (body != null) {
-            feeds.pause(feed, partition, body.reason(), body.pausedBy());
+            admin.pause(feed, partition, body.reason(), body.pausedBy());
         } else {
-            feeds.pause(feed, partition);
+            admin.pause(feed, partition);
         }
         return Map.of("paused", true);
     }
 
     @PostMapping("/{feed}/resume")
     public Map<String, Boolean> resumeFeed(@PathVariable String feed) {
-        feeds.resume(feed);
+        admin.resume(feed);
         return Map.of("resumed", true);
     }
 
@@ -110,13 +111,13 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @PathVariable String partition
     ) {
-        feeds.resume(feed, partition);
+        admin.resume(feed, partition);
         return Map.of("resumed", true);
     }
 
     @PostMapping("/{feed}/complete")
     public Map<String, Boolean> completeFeed(@PathVariable String feed) {
-        feeds.complete(feed);
+        admin.complete(feed);
         return Map.of("completed", true);
     }
 
@@ -125,13 +126,13 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @PathVariable String partition
     ) {
-        feeds.complete(feed, partition);
+        admin.complete(feed, partition);
         return Map.of("completed", true);
     }
 
     @PostMapping("/{feed}/poll-now")
     public Map<String, Boolean> pollNowFeed(@PathVariable String feed) {
-        feeds.pollNow(feed);
+        admin.pollNow(feed);
         return Map.of("triggered", true);
     }
 
@@ -140,13 +141,13 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @PathVariable String partition
     ) {
-        feeds.pollNow(feed, partition);
+        admin.pollNow(feed, partition);
         return Map.of("triggered", true);
     }
 
     @PostMapping("/{feed}/reset")
     public Map<String, Boolean> resetFeed(@PathVariable String feed) {
-        feeds.resetAndRestart(feed);
+        admin.resetAndRestart(feed);
         return Map.of("reset", true);
     }
 
@@ -155,7 +156,7 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @PathVariable String partition
     ) {
-        feeds.resetAndRestart(feed, partition);
+        admin.resetAndRestart(feed, partition);
         return Map.of("reset", true);
     }
 
@@ -169,13 +170,13 @@ public class VardeFeedAdminController {
             throw new IllegalArgumentException("seek request body is required");
         }
         if (body.cursor() != null) {
-            feeds.seek(feed, partition, body.cursor());
+            admin.seek(feed, partition, body.cursor());
         } else if (body.time() != null) {
-            feeds.seekToTime(feed, partition, body.time());
+            admin.seekToTime(feed, partition, body.time());
         } else if (body.position() != null) {
             switch (body.position().toLowerCase(Locale.ROOT)) {
-                case "beginning" -> feeds.resetToBeginning(feed, partition);
-                case "latest" -> feeds.resetToLatest(feed, partition);
+                case "beginning" -> admin.resetToBeginning(feed, partition);
+                case "latest" -> admin.resetToLatest(feed, partition);
                 default -> throw new IllegalArgumentException(
                     "position must be 'beginning' or 'latest', not '" + body.position() + "'");
             }
@@ -187,7 +188,7 @@ public class VardeFeedAdminController {
 
     @PostMapping("/{feed}/dedup/clear")
     public Map<String, Integer> clearFeedDedup(@PathVariable String feed) {
-        return Map.of("cleared", feeds.clearDeduplicationKeys(feed));
+        return Map.of("cleared", admin.clearDeduplicationKeys(feed));
     }
 
     @PostMapping("/{feed}/partitions/{partition}/dedup/clear")
@@ -195,7 +196,7 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @PathVariable String partition
     ) {
-        return Map.of("cleared", feeds.clearDeduplicationKeys(feed, partition));
+        return Map.of("cleared", admin.clearDeduplicationKeys(feed, partition));
     }
 
     @PostMapping("/{feed}/replays")
@@ -208,9 +209,9 @@ public class VardeFeedAdminController {
         }
         String id;
         if (body.fromCursor() != null && body.toCursor() != null) {
-            id = feeds.replay(feed, body.partition(), body.fromCursor(), body.toCursor());
+            id = admin.replay(feed, body.partition(), body.fromCursor(), body.toCursor());
         } else if (body.fromTime() != null && body.toTime() != null) {
-            id = feeds.replay(feed, body.partition(), body.fromTime(), body.toTime());
+            id = admin.replay(feed, body.partition(), body.fromTime(), body.toTime());
         } else {
             throw new IllegalArgumentException(
                 "Either (fromCursor, toCursor) or (fromTime, toTime) must be provided");
@@ -223,7 +224,7 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @PathVariable String replayId
     ) {
-        return Map.of("cancelled", feeds.cancelReplay(feed, replayId));
+        return Map.of("cancelled", admin.cancelReplay(feed, replayId));
     }
 
     @PostMapping("/{feed}/skip-failing")
@@ -231,7 +232,7 @@ public class VardeFeedAdminController {
         @PathVariable String feed,
         @RequestParam(defaultValue = "1") int count
     ) {
-        feeds.skipFailing(feed, count);
+        admin.skipFailing(feed, count);
         return Map.of("skipped", count);
     }
 
@@ -243,7 +244,7 @@ public class VardeFeedAdminController {
         if (body == null || body.time() == null) {
             throw new IllegalArgumentException("time is required");
         }
-        feeds.seekToTime(feed, body.time());
+        admin.seekToTime(feed, body.time());
         return Map.of("sought", true);
     }
 
@@ -258,13 +259,13 @@ public class VardeFeedAdminController {
     ) {
         if (cursor != null) {
             return backward
-                ? feeds.peekBackward(feed, partition, cursor, limit)
-                : feeds.peekAt(feed, partition, cursor, limit);
+                ? admin.peekBackward(feed, partition, cursor, limit)
+                : admin.peekAt(feed, partition, cursor, limit);
         }
         return switch (from.toLowerCase(Locale.ROOT)) {
-            case "beginning" -> feeds.peekBeginning(feed, partition, limit);
-            case "latest" -> feeds.peekLatest(feed, partition, limit);
-            case "current" -> feeds.peekCurrent(feed, partition, limit);
+            case "beginning" -> admin.peekBeginning(feed, partition, limit);
+            case "latest" -> admin.peekLatest(feed, partition, limit);
+            case "current" -> admin.peekCurrent(feed, partition, limit);
             default -> throw new IllegalArgumentException(
                 "from must be 'current', 'beginning', or 'latest', not '" + from + "'");
         };

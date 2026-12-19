@@ -7,6 +7,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -19,28 +20,83 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.ExtensionJdbc;
+import io.github.khopland.varde.engine.QueryTimeouts;
 import io.github.khopland.varde.engine.SqlSchema;
 
 import org.jspecify.annotations.Nullable;
 
 /**
  * Plain-SQL Postgres persistence for {@code varde.feed}, {@code varde.feed_partition},
- * {@code varde.feed_seen_key}, {@code varde.feed_replay}, and {@code varde.feed_history}.
+ * {@code varde.feed_seen_key}, {@code varde.feed_replay}, and {@code varde.feed_history}. Each statement is a file
+ * in {@code sql/}.
  */
 final class FeedStore {
 
     private static final String SCHEMA_RESOURCE = "/io/github/khopland/varde/feed/db/V001__varde_feed.sql";
+    private static final String SQL_DIR = "/io/github/khopland/varde/feed/sql/";
+
+    private static final String ENSURE_FEED = sql("ensure_feed");
+    private static final String DELETE_ALL_HISTORY = sql("delete_all_history");
+    /** Cascades to {@code feed_partition}, {@code feed_seen_key} and {@code feed_replay}. */
+    private static final String DELETE_ALL_FEEDS = sql("delete_all_feeds");
+    private static final String FIND_FEED = sql("find_feed");
+    private static final String ENSURE_PARTITION = sql("ensure_partition");
+    private static final String FIND_PARTITION = sql("find_partition");
+    private static final String LIST_PARTITIONS = sql("list_partitions");
+    private static final String ADVANCE_PARTITION = sql("advance_partition");
+    private static final String CLAIM_RUN_UNSEEN_KEYS = sql("claim_run_unseen_keys");
+    private static final String CLEAR_RUN_SEEN_KEYS = sql("clear_run_seen_keys");
+    private static final String CLEAR_PARTITION_RUN_SEEN_KEYS = sql("clear_partition_run_seen_keys");
+    /** {@code xmax} is 0 only for a row the statement inserted. */
+    private static final String CLAIM_UNSEEN_KEYS = sql("claim_unseen_keys");
+    private static final String PRUNE_SEEN_KEYS = sql("prune_seen_keys");
+    private static final String CLEAR_SEEN_KEYS = sql("clear_seen_keys");
+    private static final String CLEAR_PARTITION_SEEN_KEYS = sql("clear_partition_seen_keys");
+    private static final String RECORD_INJECTED = sql("record_injected");
+    private static final String COMPLETE_FEED = sql("complete_feed");
+    private static final String COMPLETE_PARTITION = sql("complete_partition");
+    private static final String RECORD_FAILURE = sql("record_failure");
+    private static final String ADD_SKIP_FAILING = sql("add_skip_failing");
+    private static final String TAKE_SKIP_FAILING = sql("take_skip_failing");
+    private static final String RECORD_EMPTY_POLL = sql("record_empty_poll");
+    /** Only the feed's own flag: partitions paused on their own stay paused on resume. */
+    private static final String SET_FEED_PAUSED = sql("set_feed_paused");
+    private static final String SET_PARTITION_PAUSED = sql("set_partition_paused");
+    private static final String SEEK_PARTITION = sql("seek_partition");
+    private static final String CREATE_REPLAY = sql("create_replay");
+    private static final String FIND_REPLAY = sql("find_replay");
+    private static final String LIST_REPLAYS = sql("list_replays");
+    private static final String LIST_RUNNING_REPLAYS = sql("list_running_replays");
+    private static final String ADVANCE_REPLAY = sql("advance_replay");
+    private static final String CANCEL_REPLAY = sql("cancel_replay");
+    private static final String HISTORY = sql("history");
+    private static final String INSERT_HISTORY = sql("insert_history");
 
     private final DataSource dataSource;
     private final SqlSchema schema;
 
+    /**
+     * @param dataSource renders each statement for {@code schema} itself; statements run on a caller's connection
+     *                   are rendered here
+     */
     FeedStore(DataSource dataSource, SqlSchema schema) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.schema = Objects.requireNonNull(schema, "schema");
     }
 
+    /** Loads {@code sql/<name>.sql}, once, when the statement constants are initialized. */
+    private static String sql(String name) {
+        return ExtensionJdbc.loadSqlResource(FeedStore.class, SQL_DIR + name + ".sql");
+    }
+
+    /** This store, whose statements fail once they have run for {@code timeout}, rounded up to seconds. */
+    FeedStore withQueryTimeout(Duration timeout) {
+        return new FeedStore(QueryTimeouts.wrap(dataSource, timeout), schema);
+    }
+
     static void migrate(DataSource dataSource) {
-        ExtensionJdbc.migrateSchema(dataSource, 20, loadResource(SCHEMA_RESOURCE), "Failed to migrate varde feed tables");
+        ExtensionJdbc.migrateSchema(dataSource, 20, ExtensionJdbc.loadSqlResource(FeedStore.class, SCHEMA_RESOURCE),
+            "Failed to migrate varde feed tables");
     }
 
     /** Creates the {@code varde.feed} row of each configured feed that has none yet. */
@@ -49,11 +105,7 @@ final class FeedStore {
             return;
         }
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 INSERT INTO varde.feed (feed_name, paused, paused_at, paused_reason, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (feed_name) DO NOTHING
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(ENSURE_FEED)) {
             Timestamp ts = Timestamp.from(now);
             for (Map.Entry<String, Boolean> entry : feedStartPaused.entrySet()) {
                 boolean paused = Boolean.TRUE.equals(entry.getValue());
@@ -76,32 +128,17 @@ final class FeedStore {
      * {@link #ensureFeeds} registers them again as on a first start.
      */
     void deleteAllForTests() {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to reset feed state", conn -> {
             try (Statement st = conn.createStatement()) {
-                st.execute("DELETE FROM varde.feed_history");
-                // Cascades to feed_partition, feed_seen_key and feed_replay
-                st.execute("DELETE FROM varde.feed");
-                conn.commit();
-            } catch (SQLException | RuntimeException e) {
-                rollbackQuietly(conn, e);
-                throw e;
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+                st.execute(DELETE_ALL_HISTORY);
+                st.execute(DELETE_ALL_FEEDS);
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to reset feed state", e);
-        }
+        });
     }
 
     Optional<FeedRow> findFeed(String feed) {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 SELECT feed_name, paused, paused_at, paused_reason, paused_by
-                 FROM varde.feed
-                 WHERE feed_name = ?
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(FIND_FEED)) {
             ps.setString(1, feed);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
@@ -135,13 +172,7 @@ final class FeedStore {
         Instant now
     ) {
         return ExtensionJdbc.inTransaction(dataSource, "Failed to ensure partition " + feed + "/" + partition, conn -> {
-            try (PreparedStatement ins = conn.prepareStatement("""
-                INSERT INTO varde.feed_partition
-                    (feed_name, partition_name, cursor_value, forward_cursor_value,
-                     lower_cursor_value, upper_cursor_value, version, paused, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 0, false, ?)
-                ON CONFLICT (feed_name, partition_name) DO NOTHING
-                """)) {
+            try (PreparedStatement ins = conn.prepareStatement(ENSURE_PARTITION)) {
                 ins.setString(1, feed);
                 ins.setString(2, partition);
                 ins.setString(3, initialCursor);
@@ -151,9 +182,8 @@ final class FeedStore {
                 ins.setTimestamp(7, Timestamp.from(now));
                 ins.executeUpdate();
             }
-            PartitionRow row = readPartition(conn, feed, partition)
+            return readPartition(conn, feed, partition)
                 .orElseThrow(() -> new VardeException("Partition row disappeared: " + feed + "/" + partition));
-            return row;
         });
     }
 
@@ -167,20 +197,7 @@ final class FeedStore {
 
     List<PartitionRow> listPartitions(String feed) {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 SELECT p.feed_name, p.partition_name, p.cursor_value, p.version, p.paused,
-                        COALESCE(f.paused, false) AS feed_paused,
-                        COALESCE(f.skip_failing, 0) AS skip_failing,
-                        p.items_ingested, p.items_rejected, p.failures, p.failing_since, p.last_error,
-                        p.last_polled_at, p.last_moved_at,
-                        p.paused_at, p.paused_reason, p.paused_by,
-                        p.completed, p.completed_at, p.initial_scan_done, p.forward_cursor_value,
-                        p.lower_cursor_value, p.upper_cursor_value
-                 FROM varde.feed_partition p
-                 LEFT JOIN varde.feed f ON f.feed_name = p.feed_name
-                 WHERE p.feed_name = ?
-                 ORDER BY p.partition_name ASC
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(LIST_PARTITIONS)) {
             ps.setString(1, feed);
             try (ResultSet rs = ps.executeQuery()) {
                 List<PartitionRow> out = new ArrayList<>();
@@ -228,26 +245,7 @@ final class FeedStore {
         boolean markInitialScanDone,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            UPDATE varde.feed_partition
-            SET cursor_value = ?,
-                lower_cursor_value = ?,
-                upper_cursor_value = ?,
-                version = version + 1,
-                items_ingested = items_ingested + ?,
-                items_rejected = items_rejected + ?,
-                failures = CASE WHEN ? THEN 0 ELSE failures END,
-                failing_since = CASE WHEN ? THEN NULL ELSE failing_since END,
-                last_error = CASE WHEN ? THEN NULL ELSE last_error END,
-                completed = CASE WHEN ? THEN true ELSE completed END,
-                completed_at = CASE WHEN ? THEN ? ELSE completed_at END,
-                initial_scan_done = CASE WHEN ? THEN true ELSE initial_scan_done END,
-                last_polled_at = ?,
-                last_moved_at = CASE WHEN ? > 0 THEN ? ELSE last_moved_at END,
-                updated_at = ?
-            WHERE feed_name = ? AND partition_name = ? AND version = ? AND NOT paused AND NOT completed
-              AND NOT EXISTS (SELECT 1 FROM varde.feed f WHERE f.feed_name = ? AND f.paused)
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(ADVANCE_PARTITION))) {
             Timestamp ts = Timestamp.from(now);
             ps.setString(1, nextCursor);
             ps.setString(2, lowerCursor);
@@ -287,13 +285,7 @@ final class FeedStore {
             return Set.of();
         }
         Array sqlArray = conn.createArrayOf("text", keys.toArray(new String[0]));
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            INSERT INTO varde.feed_run_seen_key (feed_name, partition_name, dedup_key)
-            SELECT ?, ?, k
-            FROM unnest(?::text[]) AS k
-            ON CONFLICT (feed_name, partition_name, dedup_key) DO NOTHING
-            RETURNING dedup_key
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(CLAIM_RUN_UNSEEN_KEYS))) {
             ps.setString(1, feed);
             ps.setString(2, partition);
             ps.setArray(3, sqlArray);
@@ -319,16 +311,7 @@ final class FeedStore {
     }
 
     int clearRunSeenKeys(Connection conn, String feed, @Nullable String partition) throws SQLException {
-        String sql = partition == null
-            ? "DELETE FROM varde.feed_run_seen_key WHERE feed_name = ?"
-            : "DELETE FROM varde.feed_run_seen_key WHERE feed_name = ? AND partition_name = ?";
-        try (PreparedStatement ps = conn.prepareStatement(schema.render(sql))) {
-            ps.setString(1, feed);
-            if (partition != null) {
-                ps.setString(2, partition);
-            }
-            return ps.executeUpdate();
-        }
+        return deleteKeys(conn, partition == null ? CLEAR_RUN_SEEN_KEYS : CLEAR_PARTITION_RUN_SEEN_KEYS, feed, partition);
     }
 
     /**
@@ -349,16 +332,7 @@ final class FeedStore {
             return Set.of();
         }
         Array sqlArray = conn.createArrayOf("text", keys.toArray(new String[0]));
-        // xmax is 0 only for a row this statement inserted.
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            INSERT INTO varde.feed_seen_key AS seen (feed_name, partition_name, dedup_key, seen_at)
-            SELECT ?, ?, k, ?
-            FROM unnest(?::text[]) AS k
-            ON CONFLICT (feed_name, partition_name, dedup_key) DO UPDATE
-            SET seen_at = EXCLUDED.seen_at
-            WHERE seen.seen_at < ?
-            RETURNING dedup_key, (xmax = 0) AS inserted
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(CLAIM_UNSEEN_KEYS))) {
             ps.setString(1, feed);
             ps.setString(2, partition);
             ps.setTimestamp(3, Timestamp.from(now));
@@ -381,23 +355,7 @@ final class FeedStore {
     /** Deletes up to {@code limit} of the feed's deduplication keys last seen before {@code before}; returns how many. */
     int pruneSeenKeys(String feed, Instant before, int limit) {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 DELETE FROM varde.feed_seen_key
-                 WHERE (feed_name, partition_name, dedup_key) IN (
-                     SELECT old.feed_name, old.partition_name, old.dedup_key
-                     FROM varde.feed_partition p
-                     CROSS JOIN LATERAL (
-                         SELECT k.feed_name, k.partition_name, k.dedup_key
-                         FROM varde.feed_seen_key k
-                         WHERE k.feed_name = p.feed_name AND k.partition_name = p.partition_name AND k.seen_at < ?
-                         ORDER BY k.seen_at
-                         LIMIT ?
-                         FOR UPDATE SKIP LOCKED
-                     ) old
-                     WHERE p.feed_name = ?
-                     LIMIT ?
-                 )
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(PRUNE_SEEN_KEYS)) {
             ps.setTimestamp(1, Timestamp.from(before));
             ps.setInt(2, limit);
             ps.setString(3, feed);
@@ -418,9 +376,10 @@ final class FeedStore {
     }
 
     int clearSeenKeys(Connection conn, String feed, @Nullable String partition) throws SQLException {
-        String sql = partition == null
-            ? "DELETE FROM varde.feed_seen_key WHERE feed_name = ?"
-            : "DELETE FROM varde.feed_seen_key WHERE feed_name = ? AND partition_name = ?";
+        return deleteKeys(conn, partition == null ? CLEAR_SEEN_KEYS : CLEAR_PARTITION_SEEN_KEYS, feed, partition);
+    }
+
+    private int deleteKeys(Connection conn, String sql, String feed, @Nullable String partition) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(schema.render(sql))) {
             ps.setString(1, feed);
             if (partition != null) {
@@ -433,15 +392,7 @@ final class FeedStore {
     /** Records injected entries without altering the partition's cursor or version. */
     void recordInjected(Connection conn, String feed, String partition, int count, Instant now) throws SQLException {
         Timestamp ts = Timestamp.from(now);
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            INSERT INTO varde.feed_partition
-                (feed_name, partition_name, version, paused, items_ingested, last_moved_at, updated_at)
-            VALUES (?, ?, 0, false, ?, ?, ?)
-            ON CONFLICT (feed_name, partition_name) DO UPDATE
-            SET items_ingested = varde.feed_partition.items_ingested + EXCLUDED.items_ingested,
-                last_moved_at = CASE WHEN EXCLUDED.items_ingested > 0 THEN EXCLUDED.last_moved_at ELSE varde.feed_partition.last_moved_at END,
-                updated_at = EXCLUDED.updated_at
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(RECORD_INJECTED))) {
             ps.setString(1, feed);
             ps.setString(2, partition);
             ps.setInt(3, count);
@@ -449,7 +400,7 @@ final class FeedStore {
             ps.setTimestamp(5, ts);
             ps.executeUpdate();
         }
-        insertHistoryRendered(conn, feed, partition, "INJECT", Integer.toString(count), now);
+        insertHistory(conn, feed, partition, "INJECT", Integer.toString(count), now);
     }
 
     /** Marks one partition or all partitions of {@code feed} as completed. */
@@ -457,28 +408,14 @@ final class FeedStore {
         ExtensionJdbc.inTransactionVoid(dataSource, "Failed to mark completed on " + feed, conn -> {
             Timestamp ts = Timestamp.from(now);
             if (partition == null) {
-                try (PreparedStatement ps = conn.prepareStatement("""
-                    UPDATE varde.feed_partition
-                    SET completed = true, completed_at = COALESCE(completed_at, ?),
-                        version = version + 1, updated_at = ?
-                    WHERE feed_name = ?
-                    """)) {
+                try (PreparedStatement ps = conn.prepareStatement(COMPLETE_FEED)) {
                     ps.setTimestamp(1, ts);
                     ps.setTimestamp(2, ts);
                     ps.setString(3, feed);
                     ps.executeUpdate();
                 }
             } else {
-                try (PreparedStatement ps = conn.prepareStatement("""
-                    INSERT INTO varde.feed_partition
-                        (feed_name, partition_name, version, paused, completed, completed_at, updated_at)
-                    VALUES (?, ?, 1, false, true, ?, ?)
-                    ON CONFLICT (feed_name, partition_name) DO UPDATE
-                    SET completed = true,
-                        completed_at = COALESCE(varde.feed_partition.completed_at, EXCLUDED.completed_at),
-                        version = varde.feed_partition.version + 1,
-                        updated_at = EXCLUDED.updated_at
-                    """)) {
+                try (PreparedStatement ps = conn.prepareStatement(COMPLETE_PARTITION)) {
                     ps.setString(1, feed);
                     ps.setString(2, partition);
                     ps.setTimestamp(3, ts);
@@ -496,16 +433,7 @@ final class FeedStore {
      */
     int recordFailure(String feed, String partition, String error, Instant now) {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 UPDATE varde.feed_partition
-                 SET failures = failures + 1,
-                     failing_since = COALESCE(failing_since, ?),
-                     last_error = ?,
-                     last_polled_at = ?,
-                     updated_at = ?
-                 WHERE feed_name = ? AND partition_name = ?
-                 RETURNING failures
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(RECORD_FAILURE)) {
             Timestamp ts = Timestamp.from(now);
             ps.setTimestamp(1, ts);
             ps.setString(2, error);
@@ -524,13 +452,7 @@ final class FeedStore {
     /** Allows {@code count} more failing deliveries of the feed to be rejected, and records it. */
     void addSkipFailing(String feed, int count, Instant now) {
         ExtensionJdbc.inTransactionVoid(dataSource, "Failed to allow skipping failing deliveries of " + feed, conn -> {
-            try (PreparedStatement ps = conn.prepareStatement("""
-                INSERT INTO varde.feed (feed_name, skip_failing, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT (feed_name) DO UPDATE
-                SET skip_failing = varde.feed.skip_failing + EXCLUDED.skip_failing,
-                    updated_at = EXCLUDED.updated_at
-                """)) {
+            try (PreparedStatement ps = conn.prepareStatement(ADD_SKIP_FAILING)) {
                 ps.setString(1, feed);
                 ps.setInt(2, count);
                 ps.setTimestamp(3, Timestamp.from(now));
@@ -545,29 +467,20 @@ final class FeedStore {
      * {@code conn}'s open transaction, so the skip is only spent if what used it commits.
      */
     boolean takeSkipFailing(Connection conn, String feed, String partition, String detail, Instant now) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            UPDATE varde.feed
-            SET skip_failing = skip_failing - 1, updated_at = ?
-            WHERE feed_name = ? AND skip_failing > 0
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(TAKE_SKIP_FAILING))) {
             ps.setTimestamp(1, Timestamp.from(now));
             ps.setString(2, feed);
             if (ps.executeUpdate() == 0) {
                 return false;
             }
         }
-        insertHistoryRendered(conn, feed, partition, "SKIPPED_FAILING", detail, now);
+        insertHistory(conn, feed, partition, "SKIPPED_FAILING", detail, now);
         return true;
     }
 
     void recordEmptyPoll(String feed, String partition, long expectedVersion, Instant now) {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 UPDATE varde.feed_partition
-                 SET last_polled_at = ?, updated_at = ?,
-                     failures = 0, failing_since = NULL, last_error = NULL
-                 WHERE feed_name = ? AND partition_name = ? AND version = ? AND NOT paused
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(RECORD_EMPTY_POLL)) {
             Timestamp ts = Timestamp.from(now);
             ps.setTimestamp(1, ts);
             ps.setTimestamp(2, ts);
@@ -588,69 +501,36 @@ final class FeedStore {
         @Nullable String pausedBy,
         Instant now
     ) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                Timestamp ts = Timestamp.from(now);
-                Timestamp pausedAt = paused ? ts : null;
-                String storedReason = paused ? reason : null;
-                String storedBy = paused ? pausedBy : null;
-                if (partition == null) {
-                    // Only the feed's own flag: partitions paused on their own stay paused on resume.
-                    try (PreparedStatement ps = conn.prepareStatement("""
-                        INSERT INTO varde.feed (feed_name, paused, paused_at, paused_reason, paused_by, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (feed_name) DO UPDATE
-                        SET paused = EXCLUDED.paused,
-                            paused_at = EXCLUDED.paused_at,
-                            paused_reason = EXCLUDED.paused_reason,
-                            paused_by = EXCLUDED.paused_by,
-                            updated_at = EXCLUDED.updated_at
-                        """)) {
-                        ps.setString(1, feed);
-                        ps.setBoolean(2, paused);
-                        ps.setTimestamp(3, pausedAt);
-                        ps.setString(4, storedReason);
-                        ps.setString(5, storedBy);
-                        ps.setTimestamp(6, ts);
-                        ps.executeUpdate();
-                    }
-                } else {
-                    try (PreparedStatement ps = conn.prepareStatement("""
-                        INSERT INTO varde.feed_partition
-                            (feed_name, partition_name, paused, paused_at, paused_reason, paused_by, version, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-                        ON CONFLICT (feed_name, partition_name) DO UPDATE
-                        SET paused = EXCLUDED.paused,
-                            paused_at = EXCLUDED.paused_at,
-                            paused_reason = EXCLUDED.paused_reason,
-                            paused_by = EXCLUDED.paused_by,
-                            version = varde.feed_partition.version + 1,
-                            updated_at = EXCLUDED.updated_at
-                        """)) {
-                        ps.setString(1, feed);
-                        ps.setString(2, partition);
-                        ps.setBoolean(3, paused);
-                        ps.setTimestamp(4, pausedAt);
-                        ps.setString(5, storedReason);
-                        ps.setString(6, storedBy);
-                        ps.setTimestamp(7, ts);
-                        ps.executeUpdate();
-                    }
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to set paused=" + paused + " on " + feed, conn -> {
+            Timestamp ts = Timestamp.from(now);
+            Timestamp pausedAt = paused ? ts : null;
+            String storedReason = paused ? reason : null;
+            String storedBy = paused ? pausedBy : null;
+            if (partition == null) {
+                try (PreparedStatement ps = conn.prepareStatement(SET_FEED_PAUSED)) {
+                    ps.setString(1, feed);
+                    ps.setBoolean(2, paused);
+                    ps.setTimestamp(3, pausedAt);
+                    ps.setString(4, storedReason);
+                    ps.setString(5, storedBy);
+                    ps.setTimestamp(6, ts);
+                    ps.executeUpdate();
                 }
-                String detail = paused ? formatPauseDetail(reason, pausedBy) : null;
-                insertHistory(conn, feed, partition, paused ? "PAUSE" : "RESUME", detail, now);
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw wrap(t, "Failed to set paused=" + paused + " on " + feed);
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement(SET_PARTITION_PAUSED)) {
+                    ps.setString(1, feed);
+                    ps.setString(2, partition);
+                    ps.setBoolean(3, paused);
+                    ps.setTimestamp(4, pausedAt);
+                    ps.setString(5, storedReason);
+                    ps.setString(6, storedBy);
+                    ps.setTimestamp(7, ts);
+                    ps.executeUpdate();
+                }
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to set paused on " + feed, e);
-        }
+            String detail = paused ? formatPauseDetail(reason, pausedBy) : null;
+            insertHistory(conn, feed, partition, paused ? "PAUSE" : "RESUME", detail, now);
+        });
     }
 
     private static @Nullable String formatPauseDetail(@Nullable String reason, @Nullable String pausedBy) {
@@ -720,11 +600,7 @@ final class FeedStore {
         String toCursor,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            INSERT INTO varde.feed_replay
-                (id, feed_name, partition_name, from_cursor, to_cursor, current_cursor, version, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(CREATE_REPLAY))) {
             ps.setString(1, id);
             ps.setString(2, feed);
             ps.setString(3, partition);
@@ -734,17 +610,12 @@ final class FeedStore {
             ps.setTimestamp(7, Timestamp.from(now));
             ps.executeUpdate();
         }
-        insertHistoryRendered(conn, feed, partition, "REPLAY_START", id + " [" + fromCursor + " .. " + toCursor + "]", now);
+        insertHistory(conn, feed, partition, "REPLAY_START", id + " [" + fromCursor + " .. " + toCursor + "]", now);
     }
 
     Optional<ReplayRow> findReplay(String id) {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 SELECT id, feed_name, partition_name, from_cursor, to_cursor, current_cursor,
-                        version, status, items_replayed, created_at, finished_at
-                 FROM varde.feed_replay
-                 WHERE id = ?
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(FIND_REPLAY)) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(mapReplay(rs)) : Optional.empty();
@@ -755,23 +626,8 @@ final class FeedStore {
     }
 
     List<ReplayStatus> listReplays(String feed, boolean includeFinished) {
-        String sql = includeFinished
-            ? """
-                SELECT id, feed_name, partition_name, from_cursor, to_cursor, current_cursor,
-                       version, status, items_replayed, created_at, finished_at
-                FROM varde.feed_replay
-                WHERE feed_name = ?
-                ORDER BY created_at DESC
-                """
-            : """
-                SELECT id, feed_name, partition_name, from_cursor, to_cursor, current_cursor,
-                       version, status, items_replayed, created_at, finished_at
-                FROM varde.feed_replay
-                WHERE feed_name = ? AND status = 0
-                ORDER BY created_at DESC
-                """;
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+             PreparedStatement ps = conn.prepareStatement(includeFinished ? LIST_REPLAYS : LIST_RUNNING_REPLAYS)) {
             ps.setString(1, feed);
             try (ResultSet rs = ps.executeQuery()) {
                 List<ReplayStatus> out = new ArrayList<>();
@@ -804,18 +660,7 @@ final class FeedStore {
         boolean finished,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            UPDATE varde.feed_replay r
-            SET current_cursor = ?,
-                version = version + 1,
-                items_replayed = items_replayed + ?,
-                status = CASE WHEN ? THEN 1 ELSE 0 END,
-                finished_at = CASE WHEN ? THEN ? ELSE finished_at END
-            WHERE id = ? AND version = ? AND status = 0
-              AND NOT EXISTS (SELECT 1 FROM varde.feed f WHERE f.feed_name = r.feed_name AND f.paused)
-              AND NOT EXISTS (SELECT 1 FROM varde.feed_partition p
-                              WHERE p.feed_name = r.feed_name AND p.partition_name = r.partition_name AND p.paused)
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(ADVANCE_REPLAY))) {
             ps.setString(1, nextCursor);
             ps.setInt(2, itemsAdded);
             ps.setBoolean(3, finished);
@@ -830,11 +675,7 @@ final class FeedStore {
     boolean cancelReplay(String feed, String id, Instant now) {
         return ExtensionJdbc.inTransaction(dataSource, "Failed to cancel replay " + id, conn -> {
             int updated;
-            try (PreparedStatement ps = conn.prepareStatement("""
-                UPDATE varde.feed_replay
-                SET status = 2, version = version + 1, finished_at = ?
-                WHERE id = ? AND feed_name = ? AND status = 0
-                """)) {
+            try (PreparedStatement ps = conn.prepareStatement(CANCEL_REPLAY)) {
                 ps.setTimestamp(1, Timestamp.from(now));
                 ps.setString(2, id);
                 ps.setString(3, feed);
@@ -849,13 +690,7 @@ final class FeedStore {
 
     List<FeedHistoryEntry> history(String feed, int limit) {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("""
-                 SELECT id, feed_name, partition_name, action, detail, occurred_at
-                 FROM varde.feed_history
-                 WHERE feed_name = ?
-                 ORDER BY occurred_at DESC, id DESC
-                 LIMIT ?
-                 """)) {
+             PreparedStatement ps = conn.prepareStatement(HISTORY)) {
             ps.setString(1, feed);
             ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
@@ -888,23 +723,7 @@ final class FeedStore {
         boolean initialScanDone,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-            INSERT INTO varde.feed_partition
-                (feed_name, partition_name, cursor_value, forward_cursor_value,
-                 lower_cursor_value, upper_cursor_value,
-                 completed, completed_at, initial_scan_done, version, paused, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, false, NULL, ?, 1, false, ?)
-            ON CONFLICT (feed_name, partition_name) DO UPDATE
-            SET cursor_value = EXCLUDED.cursor_value,
-                forward_cursor_value = EXCLUDED.forward_cursor_value,
-                lower_cursor_value = EXCLUDED.lower_cursor_value,
-                upper_cursor_value = EXCLUDED.upper_cursor_value,
-                completed = false,
-                completed_at = NULL,
-                initial_scan_done = EXCLUDED.initial_scan_done,
-                version = varde.feed_partition.version + 1,
-                updated_at = EXCLUDED.updated_at
-            """)) {
+        try (PreparedStatement ps = conn.prepareStatement(SEEK_PARTITION)) {
             ps.setString(1, feed);
             ps.setString(2, partition);
             ps.setString(3, cursor);
@@ -917,6 +736,10 @@ final class FeedStore {
         }
     }
 
+    /**
+     * Records an action in {@code conn}'s open transaction. Rendered here, as the connection may be a caller's;
+     * rendering again on this store's own connections changes nothing.
+     */
     private void insertHistory(
         Connection conn,
         String feed,
@@ -925,31 +748,7 @@ final class FeedStore {
         @Nullable String detail,
         Instant now
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-            INSERT INTO varde.feed_history (feed_name, partition_name, action, detail, occurred_at)
-            VALUES (?, ?, ?, ?, ?)
-            """)) {
-            ps.setString(1, feed);
-            ps.setString(2, partition);
-            ps.setString(3, action);
-            ps.setString(4, detail);
-            ps.setTimestamp(5, Timestamp.from(now));
-            ps.executeUpdate();
-        }
-    }
-
-    private void insertHistoryRendered(
-        Connection conn,
-        String feed,
-        @Nullable String partition,
-        String action,
-        @Nullable String detail,
-        Instant now
-    ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(schema.render("""
-            INSERT INTO varde.feed_history (feed_name, partition_name, action, detail, occurred_at)
-            VALUES (?, ?, ?, ?, ?)
-            """))) {
+        try (PreparedStatement ps = conn.prepareStatement(schema.render(INSERT_HISTORY))) {
             ps.setString(1, feed);
             ps.setString(2, partition);
             ps.setString(3, action);
@@ -960,19 +759,7 @@ final class FeedStore {
     }
 
     private Optional<PartitionRow> readPartition(Connection conn, String feed, String partition) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-            SELECT p.feed_name, p.partition_name, p.cursor_value, p.version, p.paused,
-                   COALESCE(f.paused, false) AS feed_paused,
-                   COALESCE(f.skip_failing, 0) AS skip_failing,
-                   p.items_ingested, p.items_rejected, p.failures, p.failing_since, p.last_error,
-                   p.last_polled_at, p.last_moved_at,
-                   p.paused_at, p.paused_reason, p.paused_by,
-                   p.completed, p.completed_at, p.initial_scan_done, p.forward_cursor_value,
-                   p.lower_cursor_value, p.upper_cursor_value
-            FROM varde.feed_partition p
-            LEFT JOIN varde.feed f ON f.feed_name = p.feed_name
-            WHERE p.feed_name = ? AND p.partition_name = ?
-            """)) {
+        try (PreparedStatement ps = conn.prepareStatement(FIND_PARTITION)) {
             ps.setString(1, feed);
             ps.setString(2, partition);
             try (ResultSet rs = ps.executeQuery()) {
@@ -1031,19 +818,7 @@ final class FeedStore {
         );
     }
 
-    private static String loadResource(String resource) {
-        return ExtensionJdbc.loadSqlResource(FeedStore.class, resource);
-    }
-
-    static void rollbackQuietly(Connection conn, Throwable primary) {
-        ExtensionJdbc.rollbackQuietly(conn, primary);
-    }
-
-    /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */
-    static void restoreAutoCommit(Connection conn, boolean prevAuto) {
-        ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
-    }
-
+    /** {@code t} as it is if unchecked, or wrapped in a {@link VardeException} with {@code message}. */
     static RuntimeException wrap(Throwable t, String message) {
         if (t instanceof RuntimeException re) {
             return re;

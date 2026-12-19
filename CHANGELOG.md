@@ -9,6 +9,13 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `varde-feed`: the operator actions moved from `VardeFeeds` to `FeedAdmin`, from `feeds.admin()`, as
+  they are on `varde.admin()` and `flows.admin()`. Replace `feeds.pause(name)`, `feeds.seek(...)`,
+  `feeds.status(name)` and the rest with `feeds.admin().pause(name)` and so on; `feeds.of(Feed.class)` still returns a
+  client bound to one feed. `FeedAdmin.withQueryTimeout(Duration)` limits how long each statement may run.
+- `varde-micrometer`: `VardeFeedMetrics` reads partition status with the same 5-second query timeout as the queue and
+  workflow metrics. The dashboard's feed actions use its admin query timeout too.
+
 - **Breaking:** `varde-resilience`: `RateLimit.Builder.acrossNodes()` now uses a shared Postgres token bucket in
   `varde.rate_limit_bucket` instead of dividing the rate evenly (`1/N`) across every live node in `varde.node`.
   Active workers share burst capacity and unused tokens regardless of how many idle nodes exist in the cluster.

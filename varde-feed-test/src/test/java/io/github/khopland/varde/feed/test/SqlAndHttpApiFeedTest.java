@@ -125,7 +125,7 @@ final class SqlAndHttpApiFeedTest {
 
             assertThat(sqlSeen).containsExactly("row-1", "row-2", "row-3");
             assertThat(apiSeen).containsExactly("1:alpha", "2:beta");
-            assertThat(feeds.status("legacy-sql").getFirst().lag()).isZero();
+            assertThat(feeds.admin().status("legacy-sql").getFirst().lag()).isZero();
         }
     }
 

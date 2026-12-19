@@ -99,17 +99,10 @@ final class FeedLogStore {
     }
 
     void append(String log, UUID id, @Nullable String key, String contentType, byte[] payload, Instant now) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(true);
-            try {
-                append(conn, log, id, key, contentType, payload, now);
-            } finally {
-                FeedStore.restoreAutoCommit(conn, prevAuto);
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to append to published feed " + log, e);
-        }
+        ExtensionJdbc.inAutoCommit(dataSource, "Failed to append to published feed " + log, conn -> {
+            append(conn, log, id, key, contentType, payload, now);
+            return true;
+        });
     }
 
     /**

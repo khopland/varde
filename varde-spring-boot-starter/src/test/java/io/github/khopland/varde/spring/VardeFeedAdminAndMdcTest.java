@@ -126,7 +126,7 @@ class VardeFeedAdminAndMdcTest {
             assertThat(MDC.get("caller")).isEqualTo("req-1");
 
             orders.observedMdc.clear();
-            String replayId = feeds.replay("orders", FeedSource.SINGLE, "0", "2");
+            String replayId = feeds.admin().replay("orders", FeedSource.SINGLE, "0", "2");
             try (var _ = ext.tester().claimOnly("feed.orders")) {
                 ext.tester().awaitIdle();
             }
@@ -148,7 +148,7 @@ class VardeFeedAdminAndMdcTest {
         assertThat(controller.seekFeedTime("orders", new VardeFeedAdminController.SeekTimeRequest(
             Instant.parse("2026-04-20T00:00:00Z"))))
             .containsEntry("sought", true);
-        assertThat(feeds.status("orders").getFirst().cursor()).isEqualTo("1");
+        assertThat(feeds.admin().status("orders").getFirst().cursor()).isEqualTo("1");
 
         // Skip failing
         assertThat(controller.skipFailing("orders", 2)).containsEntry("skipped", 2);

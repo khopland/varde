@@ -130,7 +130,7 @@ class VardeFeedMetricsTest {
             .isEqualTo(2.0);
 
         // Next poll returns empty
-        feeds.pollNow("lagging");
+        feeds.admin().pollNow("lagging");
         try (var _ = ext.tester().claimOnly("feed.lagging")) {
             ext.tester().awaitIdle();
         }
@@ -140,7 +140,7 @@ class VardeFeedMetricsTest {
 
         // Next poll throws -> failed outcome + observation error
         laggingFeed.fail.set(true);
-        feeds.pollNow("lagging");
+        feeds.admin().pollNow("lagging");
         try (var _ = ext.tester().claimOnly("feed.lagging")) {
             ext.tester().awaitIdle();
         }

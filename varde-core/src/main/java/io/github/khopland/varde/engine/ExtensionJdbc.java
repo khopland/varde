@@ -30,6 +30,12 @@ public final class ExtensionJdbc {
         R run(Connection conn) throws SQLException;
     }
 
+    /** Work on a connection that may also throw a checked exception of its own, such as a feed handler's. */
+    @FunctionalInterface
+    public interface CheckedWork<R, X extends Exception> {
+        R run(Connection conn) throws X;
+    }
+
     /** Work on a connection that returns nothing. */
     @FunctionalInterface
     public interface SqlAction {
@@ -62,6 +68,15 @@ public final class ExtensionJdbc {
      * had.
      */
     public static <R> R inTransaction(Connection conn, SqlWork<R> work) throws SQLException {
+        return inTransactionChecked(conn, work::run);
+    }
+
+    /**
+     * Runs {@code work} in one transaction on {@code conn}, as {@link #inTransaction(Connection, SqlWork)} does, for
+     * work that may also throw a checked exception of its own; whatever it throws is rethrown as it is.
+     */
+    public static <R, X extends Exception> R inTransactionChecked(Connection conn, CheckedWork<R, X> work)
+        throws X, SQLException {
         boolean autoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
         try {

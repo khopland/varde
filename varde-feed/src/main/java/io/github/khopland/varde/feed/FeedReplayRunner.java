@@ -14,6 +14,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Page;
@@ -109,33 +110,20 @@ final class FeedReplayRunner {
             Varde engine = vardeSupplier.get();
             DataSource ds = dataSourceSupplier.get();
             try (Connection conn = ds.getConnection()) {
-                boolean prevAuto = conn.getAutoCommit();
-                conn.setAutoCommit(false);
                 Varde.Pusher pusher = engine.on(conn);
-                try {
+                ExtensionJdbc.inTransactionChecked(conn, c -> {
                     if (!accepted.isEmpty()) {
                         List<TaskDraft<?>> drafts = new ArrayList<>();
-                        FeedContext ctx = new FeedContext(row.partition(), conn, drafts);
+                        FeedContext ctx = new FeedContext(row.partition(), c, drafts);
                         feed.processPage(accepted, ctx);
                         for (TaskDraft<?> draft : drafts) {
                             pusher.push(tagReplayDraft(draft, replayId));
                         }
                     }
-                    advance(store, conn, row, nextText, accepted.size(), finished, clock.instant());
-                    conn.commit();
-                    pusher.afterCommit();
-                } catch (Throwable t) {
-                    try {
-                        conn.rollback();
-                    } catch (SQLException suppressed) {
-                        t.addSuppressed(suppressed);
-                    }
-                    throw t;
-                } finally {
-                    if (!conn.isClosed()) {
-                        conn.setAutoCommit(prevAuto);
-                    }
-                }
+                    advance(store, c, row, nextText, accepted.size(), finished, clock.instant());
+                    return true;
+                });
+                pusher.afterCommit();
             }
 
             if (!finished) {

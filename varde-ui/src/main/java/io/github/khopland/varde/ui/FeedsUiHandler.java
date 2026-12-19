@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 import io.github.khopland.varde.feed.PeekPage;
+import io.github.khopland.varde.feed.FeedAdmin;
 import io.github.khopland.varde.feed.VardeFeeds;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -26,6 +27,10 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
         this.feeds = Objects.requireNonNull(feeds, "feeds");
     }
 
+    private FeedAdmin admin() {
+        return feeds.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT);
+    }
+
     @Override
     public boolean manages(String feed) {
         return feeds.feeds().stream().anyMatch(f -> f.name().equals(feed));
@@ -37,14 +42,14 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
     ) {
         if (partition == null) {
             if (paused) {
-                feeds.pause(feed, reason, pausedBy);
+                admin().pause(feed, reason, pausedBy);
             } else {
-                feeds.resume(feed);
+                admin().resume(feed);
             }
         } else if (paused) {
-            feeds.pause(feed, partition, reason, pausedBy);
+            admin().pause(feed, partition, reason, pausedBy);
         } else {
-            feeds.resume(feed, partition);
+            admin().resume(feed, partition);
         }
     }
 
@@ -76,14 +81,14 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
             PeekPage<?> page;
             if (cursor != null && !cursor.isBlank()) {
                 page = backward
-                    ? feeds.peekBackward(feed, partition, cursor, limit)
-                    : feeds.peekAt(feed, partition, cursor, limit);
+                    ? admin().peekBackward(feed, partition, cursor, limit)
+                    : admin().peekAt(feed, partition, cursor, limit);
             } else {
                 String mode = (from == null || from.isBlank()) ? "current" : from.trim().toLowerCase(Locale.ROOT);
                 page = switch (mode) {
-                    case "beginning" -> feeds.peekBeginning(feed, partition, limit);
-                    case "latest" -> feeds.peekLatest(feed, partition, limit);
-                    case "current" -> feeds.peekCurrent(feed, partition, limit);
+                    case "beginning" -> admin().peekBeginning(feed, partition, limit);
+                    case "latest" -> admin().peekLatest(feed, partition, limit);
+                    case "current" -> admin().peekCurrent(feed, partition, limit);
                     default -> throw new IllegalArgumentException(
                         "from must be 'current', 'beginning', or 'latest', not '" + from + "'");
                 };
@@ -113,28 +118,28 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
         try {
             // Feed-level actions
             if ("poll-now".equals(tail)) {
-                feeds.pollNow(feed);
+                admin().pollNow(feed);
                 UiHttp.sendJson(ex, 200, "{\"triggered\":true}");
                 return true;
             }
             if ("reset".equals(tail)) {
-                feeds.resetAndRestart(feed);
+                admin().resetAndRestart(feed);
                 UiHttp.sendJson(ex, 200, "{\"reset\":true}");
                 return true;
             }
             if ("complete".equals(tail)) {
-                feeds.complete(feed);
+                admin().complete(feed);
                 UiHttp.sendJson(ex, 200, "{\"completed\":true}");
                 return true;
             }
             if ("skip-failing".equals(tail)) {
                 int count = UiHttp.parseQueryInt(query, "count", 1);
-                feeds.skipFailing(feed, count);
+                admin().skipFailing(feed, count);
                 UiHttp.sendJson(ex, 200, "{\"skipped\":" + count + "}");
                 return true;
             }
             if ("dedup/clear".equals(tail)) {
-                int cleared = feeds.clearDeduplicationKeys(feed);
+                int cleared = admin().clearDeduplicationKeys(feed);
                 UiHttp.sendJson(ex, 200, "{\"cleared\":" + cleared + "}");
                 return true;
             }
@@ -149,9 +154,9 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
                 Instant toTime = UiHttp.parseQueryInstant(query, "toTime");
                 String replayId;
                 if (fromCursor != null && !fromCursor.isBlank() && toCursor != null && !toCursor.isBlank()) {
-                    replayId = feeds.replay(feed, partition, fromCursor, toCursor);
+                    replayId = admin().replay(feed, partition, fromCursor, toCursor);
                 } else if (fromTime != null && toTime != null) {
-                    replayId = feeds.replay(feed, partition, fromTime, toTime);
+                    replayId = admin().replay(feed, partition, fromTime, toTime);
                 } else {
                     throw new IllegalArgumentException(
                         "Either (fromCursor, toCursor) or (fromTime, toTime) must be provided");
@@ -162,7 +167,7 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
             if (tail.startsWith("replays/") && tail.endsWith("/cancel")) {
                 String replayIdRaw = tail.substring("replays/".length(), tail.length() - "/cancel".length());
                 if (!replayIdRaw.isEmpty() && replayIdRaw.indexOf('/') < 0) {
-                    boolean cancelled = feeds.cancelReplay(feed, UiHttp.decodePathSegment(replayIdRaw));
+                    boolean cancelled = admin().cancelReplay(feed, UiHttp.decodePathSegment(replayIdRaw));
                     UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
                     return true;
                 }
@@ -180,22 +185,22 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
                 String action = pRest.substring(pSlash + 1);
                 return switch (action) {
                     case "poll-now" -> {
-                        feeds.pollNow(feed, partition);
+                        admin().pollNow(feed, partition);
                         UiHttp.sendJson(ex, 200, "{\"triggered\":true}");
                         yield true;
                     }
                     case "reset" -> {
-                        feeds.resetAndRestart(feed, partition);
+                        admin().resetAndRestart(feed, partition);
                         UiHttp.sendJson(ex, 200, "{\"reset\":true}");
                         yield true;
                     }
                     case "complete" -> {
-                        feeds.complete(feed, partition);
+                        admin().complete(feed, partition);
                         UiHttp.sendJson(ex, 200, "{\"completed\":true}");
                         yield true;
                     }
                     case "dedup/clear" -> {
-                        int cleared = feeds.clearDeduplicationKeys(feed, partition);
+                        int cleared = admin().clearDeduplicationKeys(feed, partition);
                         UiHttp.sendJson(ex, 200, "{\"cleared\":" + cleared + "}");
                         yield true;
                     }
@@ -218,13 +223,13 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
         Instant time = UiHttp.parseQueryInstant(query, "time");
         String position = UiHttp.parseQueryParam(query, "position");
         if (cursor != null && !cursor.isBlank()) {
-            feeds.seek(feed, partition, cursor);
+            admin().seek(feed, partition, cursor);
         } else if (time != null) {
-            feeds.seekToTime(feed, partition, time);
+            admin().seekToTime(feed, partition, time);
         } else if (position != null && !position.isBlank()) {
             switch (position.trim().toLowerCase(Locale.ROOT)) {
-                case "beginning" -> feeds.resetToBeginning(feed, partition);
-                case "latest" -> feeds.resetToLatest(feed, partition);
+                case "beginning" -> admin().resetToBeginning(feed, partition);
+                case "latest" -> admin().resetToLatest(feed, partition);
                 default -> throw new IllegalArgumentException(
                     "position must be 'beginning' or 'latest', not '" + position + "'");
             }

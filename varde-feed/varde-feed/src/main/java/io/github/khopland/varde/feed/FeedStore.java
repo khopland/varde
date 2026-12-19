@@ -1,8 +1,5 @@
 package io.github.khopland.varde.feed;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -21,6 +18,7 @@ import java.util.Set;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.SqlSchema;
 
 import org.jspecify.annotations.Nullable;
@@ -42,35 +40,7 @@ final class FeedStore {
     }
 
     static void migrate(DataSource dataSource) {
-        String sql = loadResource(SCHEMA_RESOURCE);
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try (Statement st = conn.createStatement()) {
-                st.execute("SELECT pg_advisory_xact_lock(1003, 20)");
-                st.execute(sql);
-                conn.commit();
-            } catch (Throwable t) {
-                try {
-                    conn.rollback();
-                } catch (SQLException suppressed) {
-                    t.addSuppressed(suppressed);
-                }
-                if (t instanceof RuntimeException re) {
-                    throw re;
-                }
-                if (t instanceof Error err) {
-                    throw err;
-                }
-                throw new VardeException("Failed to migrate varde feed tables", t);
-            } finally {
-                if (!conn.isClosed()) {
-                    conn.setAutoCommit(prevAuto);
-                }
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to migrate varde feed tables", e);
-        }
+        ExtensionJdbc.migrateSchema(dataSource, 20, loadResource(SCHEMA_RESOURCE), "Failed to migrate varde feed tables");
     }
 
     /** Creates the {@code varde.feed} row of each configured feed that has none yet. */
@@ -164,39 +134,27 @@ final class FeedStore {
         @Nullable String upperCursor,
         Instant now
     ) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                try (PreparedStatement ins = conn.prepareStatement("""
-                    INSERT INTO varde.feed_partition
-                        (feed_name, partition_name, cursor_value, forward_cursor_value,
-                         lower_cursor_value, upper_cursor_value, version, paused, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 0, false, ?)
-                    ON CONFLICT (feed_name, partition_name) DO NOTHING
-                    """)) {
-                    ins.setString(1, feed);
-                    ins.setString(2, partition);
-                    ins.setString(3, initialCursor);
-                    ins.setString(4, forwardCursor);
-                    ins.setString(5, lowerCursor);
-                    ins.setString(6, upperCursor);
-                    ins.setTimestamp(7, Timestamp.from(now));
-                    ins.executeUpdate();
-                }
-                PartitionRow row = readPartition(conn, feed, partition)
-                    .orElseThrow(() -> new VardeException("Partition row disappeared: " + feed + "/" + partition));
-                conn.commit();
-                return row;
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw wrap(t, "Failed to ensure partition " + feed + "/" + partition);
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+        return ExtensionJdbc.inTransaction(dataSource, "Failed to ensure partition " + feed + "/" + partition, conn -> {
+            try (PreparedStatement ins = conn.prepareStatement("""
+                INSERT INTO varde.feed_partition
+                    (feed_name, partition_name, cursor_value, forward_cursor_value,
+                     lower_cursor_value, upper_cursor_value, version, paused, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, false, ?)
+                ON CONFLICT (feed_name, partition_name) DO NOTHING
+                """)) {
+                ins.setString(1, feed);
+                ins.setString(2, partition);
+                ins.setString(3, initialCursor);
+                ins.setString(4, forwardCursor);
+                ins.setString(5, lowerCursor);
+                ins.setString(6, upperCursor);
+                ins.setTimestamp(7, Timestamp.from(now));
+                ins.executeUpdate();
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to ensure partition " + feed + "/" + partition, e);
-        }
+            PartitionRow row = readPartition(conn, feed, partition)
+                .orElseThrow(() -> new VardeException("Partition row disappeared: " + feed + "/" + partition));
+            return row;
+        });
     }
 
     Optional<PartitionRow> findPartition(String feed, String partition) {
@@ -496,52 +454,40 @@ final class FeedStore {
 
     /** Marks one partition or all partitions of {@code feed} as completed. */
     void markCompleted(String feed, @Nullable String partition, Instant now) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                Timestamp ts = Timestamp.from(now);
-                if (partition == null) {
-                    try (PreparedStatement ps = conn.prepareStatement("""
-                        UPDATE varde.feed_partition
-                        SET completed = true, completed_at = COALESCE(completed_at, ?),
-                            version = version + 1, updated_at = ?
-                        WHERE feed_name = ?
-                        """)) {
-                        ps.setTimestamp(1, ts);
-                        ps.setTimestamp(2, ts);
-                        ps.setString(3, feed);
-                        ps.executeUpdate();
-                    }
-                } else {
-                    try (PreparedStatement ps = conn.prepareStatement("""
-                        INSERT INTO varde.feed_partition
-                            (feed_name, partition_name, version, paused, completed, completed_at, updated_at)
-                        VALUES (?, ?, 1, false, true, ?, ?)
-                        ON CONFLICT (feed_name, partition_name) DO UPDATE
-                        SET completed = true,
-                            completed_at = COALESCE(varde.feed_partition.completed_at, EXCLUDED.completed_at),
-                            version = varde.feed_partition.version + 1,
-                            updated_at = EXCLUDED.updated_at
-                        """)) {
-                        ps.setString(1, feed);
-                        ps.setString(2, partition);
-                        ps.setTimestamp(3, ts);
-                        ps.setTimestamp(4, ts);
-                        ps.executeUpdate();
-                    }
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to mark completed on " + feed, conn -> {
+            Timestamp ts = Timestamp.from(now);
+            if (partition == null) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE varde.feed_partition
+                    SET completed = true, completed_at = COALESCE(completed_at, ?),
+                        version = version + 1, updated_at = ?
+                    WHERE feed_name = ?
+                    """)) {
+                    ps.setTimestamp(1, ts);
+                    ps.setTimestamp(2, ts);
+                    ps.setString(3, feed);
+                    ps.executeUpdate();
                 }
-                insertHistory(conn, feed, partition, "COMPLETE", null, now);
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw wrap(t, "Failed to mark completed on " + feed);
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                    INSERT INTO varde.feed_partition
+                        (feed_name, partition_name, version, paused, completed, completed_at, updated_at)
+                    VALUES (?, ?, 1, false, true, ?, ?)
+                    ON CONFLICT (feed_name, partition_name) DO UPDATE
+                    SET completed = true,
+                        completed_at = COALESCE(varde.feed_partition.completed_at, EXCLUDED.completed_at),
+                        version = varde.feed_partition.version + 1,
+                        updated_at = EXCLUDED.updated_at
+                    """)) {
+                    ps.setString(1, feed);
+                    ps.setString(2, partition);
+                    ps.setTimestamp(3, ts);
+                    ps.setTimestamp(4, ts);
+                    ps.executeUpdate();
+                }
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to mark completed on " + feed, e);
-        }
+            insertHistory(conn, feed, partition, "COMPLETE", null, now);
+        });
     }
 
     /**
@@ -577,33 +523,21 @@ final class FeedStore {
 
     /** Allows {@code count} more failing deliveries of the feed to be rejected, and records it. */
     void addSkipFailing(String feed, int count, Instant now) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                try (PreparedStatement ps = conn.prepareStatement("""
-                    INSERT INTO varde.feed (feed_name, skip_failing, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT (feed_name) DO UPDATE
-                    SET skip_failing = varde.feed.skip_failing + EXCLUDED.skip_failing,
-                        updated_at = EXCLUDED.updated_at
-                    """)) {
-                    ps.setString(1, feed);
-                    ps.setInt(2, count);
-                    ps.setTimestamp(3, Timestamp.from(now));
-                    ps.executeUpdate();
-                }
-                insertHistory(conn, feed, null, "SKIP_FAILING", Integer.toString(count), now);
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw wrap(t, "Failed to allow skipping failing deliveries of " + feed);
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to allow skipping failing deliveries of " + feed, conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO varde.feed (feed_name, skip_failing, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (feed_name) DO UPDATE
+                SET skip_failing = varde.feed.skip_failing + EXCLUDED.skip_failing,
+                    updated_at = EXCLUDED.updated_at
+                """)) {
+                ps.setString(1, feed);
+                ps.setInt(2, count);
+                ps.setTimestamp(3, Timestamp.from(now));
+                ps.executeUpdate();
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to allow skipping failing deliveries of " + feed, e);
-        }
+            insertHistory(conn, feed, null, "SKIP_FAILING", Integer.toString(count), now);
+        });
     }
 
     /**
@@ -745,26 +679,14 @@ final class FeedStore {
         String action,
         Instant now
     ) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                upsertSeek(conn, feed, partition, cursor, forwardCursor, lowerCursor, upperCursor, initialScanDone, now);
-                clearRunSeenKeys(conn, feed, partition);
-                if (clearDedupKeys) {
-                    clearSeenKeys(conn, feed, partition);
-                }
-                insertHistory(conn, feed, partition, action, cursor, now);
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw wrap(t, "Failed to seek " + feed + "/" + partition);
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to seek " + feed + "/" + partition, conn -> {
+            upsertSeek(conn, feed, partition, cursor, forwardCursor, lowerCursor, upperCursor, initialScanDone, now);
+            clearRunSeenKeys(conn, feed, partition);
+            if (clearDedupKeys) {
+                clearSeenKeys(conn, feed, partition);
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to seek " + feed + "/" + partition, e);
-        }
+            insertHistory(conn, feed, partition, action, cursor, now);
+        });
     }
 
     void seekAllPartitions(
@@ -775,29 +697,17 @@ final class FeedStore {
         String detail,
         Instant now
     ) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                for (PartitionSeek s : seeks) {
-                    upsertSeek(conn, feed, s.partition(), s.cursor(), s.forwardCursor(),
-                        s.lowerCursor(), s.upperCursor(), s.initialScanDone(), now);
-                }
-                clearRunSeenKeys(conn, feed, null);
-                if (clearDedupKeys) {
-                    clearSeenKeys(conn, feed, null);
-                }
-                insertHistory(conn, feed, null, action, detail, now);
-                conn.commit();
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw wrap(t, "Failed to seek all partitions of " + feed);
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to seek all partitions of " + feed, conn -> {
+            for (PartitionSeek s : seeks) {
+                upsertSeek(conn, feed, s.partition(), s.cursor(), s.forwardCursor(),
+                    s.lowerCursor(), s.upperCursor(), s.initialScanDone(), now);
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to seek all partitions of " + feed, e);
-        }
+            clearRunSeenKeys(conn, feed, null);
+            if (clearDedupKeys) {
+                clearSeenKeys(conn, feed, null);
+            }
+            insertHistory(conn, feed, null, action, detail, now);
+        });
     }
 
     /** Records a replay in {@code conn}'s open transaction, which also pushes its first poll. */
@@ -918,35 +828,23 @@ final class FeedStore {
     }
 
     boolean cancelReplay(String feed, String id, Instant now) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                int updated;
-                try (PreparedStatement ps = conn.prepareStatement("""
-                    UPDATE varde.feed_replay
-                    SET status = 2, version = version + 1, finished_at = ?
-                    WHERE id = ? AND feed_name = ? AND status = 0
-                    """)) {
-                    ps.setTimestamp(1, Timestamp.from(now));
-                    ps.setString(2, id);
-                    ps.setString(3, feed);
-                    updated = ps.executeUpdate();
-                }
-                if (updated == 1) {
-                    insertHistory(conn, feed, null, "REPLAY_CANCEL", id, now);
-                }
-                conn.commit();
-                return updated == 1;
-            } catch (Throwable t) {
-                rollbackQuietly(conn, t);
-                throw wrap(t, "Failed to cancel replay " + id);
-            } finally {
-                restoreAutoCommit(conn, prevAuto);
+        return ExtensionJdbc.inTransaction(dataSource, "Failed to cancel replay " + id, conn -> {
+            int updated;
+            try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE varde.feed_replay
+                SET status = 2, version = version + 1, finished_at = ?
+                WHERE id = ? AND feed_name = ? AND status = 0
+                """)) {
+                ps.setTimestamp(1, Timestamp.from(now));
+                ps.setString(2, id);
+                ps.setString(3, feed);
+                updated = ps.executeUpdate();
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to cancel replay " + id, e);
-        }
+            if (updated == 1) {
+                insertHistory(conn, feed, null, "REPLAY_CANCEL", id, now);
+            }
+            return updated == 1;
+        });
     }
 
     List<FeedHistoryEntry> history(String feed, int limit) {
@@ -1134,31 +1032,16 @@ final class FeedStore {
     }
 
     private static String loadResource(String resource) {
-        try (InputStream in = FeedStore.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new VardeException("Missing feed schema resource: " + resource);
-            }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new VardeException("Failed to read feed schema resource: " + resource, e);
-        }
+        return ExtensionJdbc.loadSqlResource(FeedStore.class, resource);
     }
 
     static void rollbackQuietly(Connection conn, Throwable primary) {
-        try {
-            conn.rollback();
-        } catch (SQLException suppressed) {
-            primary.addSuppressed(suppressed);
-        }
+        ExtensionJdbc.rollbackQuietly(conn, primary);
     }
 
     /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */
     static void restoreAutoCommit(Connection conn, boolean prevAuto) {
-        try {
-            conn.setAutoCommit(prevAuto);
-        } catch (SQLException ignored) {
-            // the pool discards a broken connection
-        }
+        ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
     }
 
     static RuntimeException wrap(Throwable t, String message) {

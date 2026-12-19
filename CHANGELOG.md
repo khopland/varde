@@ -264,8 +264,8 @@ schema; the release's section says what changed and what to do about it.
   thread. Like `VardeQueueMetrics`, they refresh on a daemon thread with adaptive backoff (the flow counts with a 5 s
   query timeout), and are now `AutoCloseable`: close them on shutdown when you use them without Spring. A
   `refreshInterval` under one second is raised to one second; call `refresh()` to read the latest state at once.
-- `varde-feed`: a failure to restore a connection's auto-commit no longer hides the exception that ended the
-  transaction.
+- `varde-feed`, `varde-recurring`: a failure to restore a connection's auto-commit no longer hides the exception
+  that ended the transaction.
 - `varde-resilience`: an `acrossNodes()` rate limit used before start or after close now records the deferred topic
   rather than the shared bucket's key in its local fallback bucket.
 - `varde-junit`: `VardeTester.drain` wakes the workers of every engine it tests, not only the first, while waiting

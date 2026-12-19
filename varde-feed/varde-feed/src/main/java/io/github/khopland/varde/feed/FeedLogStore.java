@@ -15,6 +15,7 @@ import java.util.UUID;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.SqlSchema;
 
 import org.jspecify.annotations.Nullable;
@@ -380,21 +381,6 @@ final class FeedLogStore {
     }
 
     private <R> R inTransaction(String what, Work<R> work) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                R result = work.run(conn);
-                conn.commit();
-                return result;
-            } catch (Throwable t) {
-                FeedStore.rollbackQuietly(conn, t);
-                throw FeedStore.wrap(t, "Failed to " + what);
-            } finally {
-                FeedStore.restoreAutoCommit(conn, prevAuto);
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to " + what, e);
-        }
+        return ExtensionJdbc.inTransaction(dataSource, "Failed to " + what, work::run);
     }
 }

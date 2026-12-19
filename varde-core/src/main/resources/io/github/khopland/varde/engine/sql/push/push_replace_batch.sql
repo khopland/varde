@@ -45,46 +45,72 @@ items AS MATERIALIZED (
          WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, suspended, suspend_reason, ord)
 ),
 -- A replaceable topic's tasks are in run_queue_waiting_ident_idx; on any other topic only one branch runs, and
--- it scans the topic's waiting tasks.
+-- it scans the topic's non-active tasks. REPLACE clears READY (0), SCHEDULED (2), SUSPENDED (3), and
+-- dead letters for the same identifier.
 waiting AS MATERIALIZED (
     SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.topic_id = ?
       AND q.identifier = ANY (SELECT i.identifier FROM items i)
       AND q.replaceable
-      AND q.state IN (0, 2)
+      AND q.state IN (0, 2, 3)
       AND (SELECT replaceable FROM ctx)
     UNION ALL
     SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.topic_id = (SELECT topic_id FROM ctx)
       AND q.identifier = ANY (SELECT i.identifier FROM items i)
-      AND q.state IN (0, 2)
+      AND q.state IN (0, 2, 3)
       AND NOT (SELECT replaceable FROM ctx)
 ),
 superseded_lock AS MATERIALIZED (
     SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.task_id = ANY (ARRAY(SELECT w.task_id FROM waiting w))
-      AND q.state IN (0, 2)
+      AND q.state IN (0, 2, 3)
     ORDER BY q.task_id ASC
     FOR UPDATE OF q
 ),
 superseded AS (
     DELETE FROM varde.run_queue q
     WHERE q.task_id = ANY (ARRAY(SELECT sl.task_id FROM superseded_lock sl))
-      AND q.state IN (0, 2)
+      AND q.state IN (0, 2, 3)
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
 ),
+dead_lock AS MATERIALIZED (
+    SELECT d.task_id
+    FROM varde.dead_letter d
+    WHERE d.topic_id = ?
+      AND d.identifier = ANY (SELECT i.identifier FROM items i)
+      AND EXISTS (SELECT 1 FROM ctx)
+    ORDER BY d.task_id ASC
+    FOR UPDATE OF d
+),
+dead_cleared AS (
+    DELETE FROM varde.dead_letter d
+    WHERE d.task_id = ANY (ARRAY(SELECT dl.task_id FROM dead_lock dl))
+    RETURNING d.task_id, d.created_at, d.topic_id, d.identifier, d.claims, d.failures,
+              d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id,
+              d.last_error
+),
 ins_superseded AS (
     INSERT INTO varde.task_outcome (
-        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
+        task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error,
         content_type, payload, headers, system_meta, parent_id, root_id
     )
-    SELECT s.task_id, s.created_at, (SELECT ts_now FROM ctx), s.topic_id, s.identifier, 2, s.claims, s.failures,
+    SELECT s.task_id, s.created_at, (SELECT ts_now FROM ctx),
+           s.topic_id, s.identifier, 2, s.claims, s.failures, s.last_error,
            s.content_type, s.payload, s.headers, s.system_meta, s.parent_id, s.root_id
-    FROM superseded s
+    FROM (
+        SELECT task_id, created_at, topic_id, identifier, claims, failures, NULL::text AS last_error,
+               content_type, payload, headers, system_meta, parent_id, root_id
+        FROM superseded
+        UNION ALL
+        SELECT task_id, created_at, topic_id, identifier, claims, failures, last_error,
+               content_type, payload, headers, system_meta, parent_id, root_id
+        FROM dead_cleared
+    ) s
     WHERE (SELECT record_cancelled FROM ctx)
 ),
 ins_queue AS (

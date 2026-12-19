@@ -171,7 +171,7 @@ final class FeedAdvancedFeaturesTest {
         feeds.resetAndRestart("back");
         feeds.resetAndRestart("btf");
 
-        // BACKWARD: reads 5,4 then 3,2 then 1, then marks completed
+        // BACKWARD_ONCE: reads 5,4 then 3,2 then 1, then marks completed
         pollFeedOnce("back");
         pollFeedOnce("back");
         pollFeedOnce("back");
@@ -533,7 +533,7 @@ final class FeedAdvancedFeaturesTest {
 
         @Override
         public FeedDirection direction() {
-            return FeedDirection.BACKWARD;
+            return FeedDirection.BACKWARD_ONCE;
         }
 
         @Override

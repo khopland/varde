@@ -5,10 +5,16 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
 
+import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
@@ -32,11 +38,29 @@ class ReplaceableTopicTest {
     @VardeName("rt-upgraded")
     interface UpgradedTopic extends TopicSpec<String> {}
 
+    @VardeName("rt-handled")
+    interface ReplaceableHandlerTopic extends TopicHandler<String> {}
+
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().configure(b -> b
+    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
         .producerTopic(ReplaceableTopic.class, o -> o.replaceable(true))
         .producerTopic(PlainTopic.class, _ -> {})
-        .producerTopic(UpgradedTopic.class, _ -> {}));
+        .producerTopic(UpgradedTopic.class, _ -> {})
+        .handler(new ReplaceableHandlerTopic() {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.replaceable(true).retryPolicy(RetryPolicy.none());
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                return switch (task.payload()) {
+                    case "boom" -> Decision.deadLetter(new IllegalStateException("boom-err:" + task.identifier()));
+                    case "park" -> Decision.suspend("parked:" + task.identifier());
+                    default -> Decision.success();
+                };
+            }
+        }));
 
     @Test
     void replaceCancelsEveryWaitingTaskOfTheKeyAndNoOther() throws Exception {
@@ -78,6 +102,70 @@ class ReplaceableTopicTest {
         assertThat(varde.cancelPending(PlainTopic.class, "k")).isEqualTo(1);
         assertThat(state(replaceable)).isEqualTo("cancelled");
         assertThat(state(plain)).isEqualTo("cancelled");
+    }
+
+    @Test
+    void replaceCancelsSuspendedAndDeadLettersPreservingLastError() {
+        Varde varde = ext.varde();
+        long deadId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "boom")).taskId();
+        long suspendedId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "park")).taskId();
+        long otherDeadId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-2", "boom")).taskId();
+        long otherSuspendedId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-2", "park")).taskId();
+        ext.tester().drain(ReplaceableHandlerTopic.class);
+
+        assertThat(state(deadId)).isEqualTo("dead_letter");
+        assertThat(state(suspendedId)).isEqualTo("suspended");
+
+        long readyId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "old-ready")).taskId();
+        long scheduledId = varde.push(TaskDraft.builder(ReplaceableHandlerTopic.class, "sku-1")
+            .payload("old-sched").delay(Duration.ofHours(1)).build()).taskId();
+
+        PushResult replaced = varde.replace(ReplaceableHandlerTopic.class, "sku-1", "fresh");
+
+        assertThat(state(readyId)).isEqualTo("cancelled");
+        assertThat(state(scheduledId)).isEqualTo("cancelled");
+        assertThat(state(suspendedId)).isEqualTo("cancelled");
+        VardeAdmin.TaskSummary deadOutcome = varde.admin().find(deadId).orElseThrow();
+        assertThat(deadOutcome.state()).isEqualTo("cancelled");
+        assertThat(deadOutcome.lastError()).contains("boom-err:sku-1");
+
+        assertThat(state(otherDeadId)).isEqualTo("dead_letter");
+        assertThat(state(otherSuspendedId)).isEqualTo("suspended");
+        assertThat(state(replaced.taskId())).isEqualTo("ready");
+
+        ext.tester().drain(ReplaceableHandlerTopic.class);
+        assertThat(state(replaced.taskId())).isEqualTo("succeeded");
+    }
+
+    @Test
+    void supersedeCancelsOnlyReadyAndScheduledLeavingSuspendedAndDeadLettersIntact() {
+        Varde varde = ext.varde();
+        long deadId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "boom")).taskId();
+        long suspendedId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "park")).taskId();
+        ext.tester().drain(ReplaceableHandlerTopic.class);
+
+        long readyId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "old-ready")).taskId();
+        long scheduledId = varde.push(TaskDraft.builder(ReplaceableHandlerTopic.class, "sku-1")
+            .payload("old-sched").delay(Duration.ofHours(1)).build()).taskId();
+
+        PushResult superseded = varde.supersede(ReplaceableHandlerTopic.class, "sku-1", "fresh");
+
+        assertThat(state(readyId)).isEqualTo("cancelled");
+        assertThat(state(scheduledId)).isEqualTo("cancelled");
+        assertThat(state(suspendedId)).isEqualTo("suspended");
+        assertThat(state(deadId)).isEqualTo("dead_letter");
+        assertThat(state(superseded.taskId())).isEqualTo("ready");
+    }
+
+    @Test
+    void supersedeOnATopicNotDeclaredReplaceableFailsBeforeWritingAnything() throws Exception {
+        long plain = ext.varde().push(TaskDraft.of(PlainTopic.class, "sku-1", "a")).taskId();
+
+        assertThatThrownBy(() -> ext.varde().supersede(PlainTopic.class, "sku-1", "b"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("replaceable(true)");
+        assertThat(state(plain)).isEqualTo("ready");
+        assertThat(flagged(plain)).isFalse();
     }
 
     @Test

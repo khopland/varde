@@ -36,7 +36,7 @@ from Spring, define a `VardeConfigurer` bean.
 | `varde.defaults.*` | unset | Defaults for every topic, applied before the handler's `configure(...)` |
 | `varde.topics.<name>.*` | unset | Overrides for one topic, applied after it |
 
-Both take `ordering`, `concurrency`, `batch-size`, `batch-deadline`, `poll-interval`, `listening-poll-interval`,
+Both take `ordering`, `lane-blocking`, `concurrency`, `batch-size`, `batch-deadline`, `poll-interval`, `listening-poll-interval`,
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
 `jitter`, `max-attempts`, `budget`, `forever`), `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
 `discarded`, `dead-letters`), `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`) and `health.*`

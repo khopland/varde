@@ -44,7 +44,7 @@ class ForwardingTaskTest {
     /** Conveniences that only call other methods of {@link Task} may be inherited; the rest must be forwarded. */
     @Test
     void everyMethodOfTaskWithStateBehindItIsForwarded() throws Exception {
-        List<String> conveniences = List.of("push", "replace", "coalesce", "sameKey", "context");
+        List<String> conveniences = List.of("push", "replace", "supersede", "coalesce", "sameKey", "context");
         for (Method method : Task.class.getMethods()) {
             if (Modifier.isStatic(method.getModifiers())
                 || (method.isDefault() && conveniences.contains(method.getName()))) {

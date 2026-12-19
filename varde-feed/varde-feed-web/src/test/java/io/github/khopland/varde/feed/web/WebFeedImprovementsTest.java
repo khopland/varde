@@ -176,6 +176,23 @@ class WebFeedImprovementsTest {
             assertThat(backwardIds).containsExactly("e5", "e4", "e3", "e2", "e1");
             assertThat(back.exhausted()).isTrue();
             assertThat(source.readBackward("0", back, 2).entries()).isEmpty();
+
+            // Lower-bounded backward read from e5 stopping strictly above e2 (crosses pages 3 -> 2 -> 1)
+            ArchiveCursor stopAtE2 = ArchiveCursor.at(uri(server, "/feed/1"), "e2");
+            ArchiveCursor boundedCur = source.latest("0");
+            List<String> boundedIds = new ArrayList<>();
+            while (true) {
+                Page<FeedItem, ArchiveCursor> page = source.readBackward("0", boundedCur, stopAtE2, 2);
+                page.entries().forEach(item -> boundedIds.add(item.id()));
+                boundedCur = page.next();
+                if (!page.more()) {
+                    break;
+                }
+            }
+            assertThat(boundedIds).containsExactly("e5", "e4", "e3");
+            assertThat(boundedCur).isEqualTo(stopAtE2);
+            // Stopping at the same cursor returns empty immediately
+            assertThat(source.readBackward("0", stopAtE2, stopAtE2, 2).entries()).isEmpty();
         } finally {
             server.stop(0);
         }
@@ -262,6 +279,17 @@ class WebFeedImprovementsTest {
             assertThat(b2.entries()).extracting(e -> e.payload().orderId()).containsExactly("o2", "o1");
             assertThat(b2.next()).isEqualTo(0L);
             assertThat(b2.more()).isFalse();
+
+            // Lower-bounded backward read from 4 stopping strictly above 2 -> [o4, o3] then done
+            Page<PublishedEntry<OrderPayload>, Long> bb1 = source.readBackward("0", 4L, 2L, 1);
+            assertThat(bb1.entries()).extracting(e -> e.payload().orderId()).containsExactly("o4");
+            assertThat(bb1.next()).isEqualTo(3L);
+            assertThat(bb1.more()).isTrue();
+            Page<PublishedEntry<OrderPayload>, Long> bb2 = source.readBackward("0", bb1.next(), 2L, 5);
+            assertThat(bb2.entries()).extracting(e -> e.payload().orderId()).containsExactly("o3");
+            assertThat(bb2.next()).isEqualTo(2L);
+            assertThat(bb2.more()).isFalse();
+            assertThat(source.readBackward("0", 2L, 2L, 5).entries()).isEmpty();
 
             // Retention trim fails forward read when cursor < trimmed
             trimmed.set(2L);

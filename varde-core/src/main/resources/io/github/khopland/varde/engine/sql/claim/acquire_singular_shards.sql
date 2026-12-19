@@ -34,14 +34,17 @@ renewed AS (
 ),
 candidates AS (
     SELECT ss.topic_id, ss.lane_shard
-    FROM varde.singular_shard ss, ts
+    FROM varde.singular_shard ss
+    JOIN varde.topic t ON t.id = ss.topic_id
+    CROSS JOIN ts
     WHERE ss.topic_id = ?
       AND ss.lane_shard <> ALL (ARRAY(SELECT rl.lane_shard FROM renew_lock rl))
       AND (
           ss.node_id IS NULL
           OR ss.lease_until <= ts.wall_now
-          -- Steal only for a key that can run now. Ready tasks behind a running one of the same key cannot,
-          -- so taking their shard would win nothing and only fence the node that is working on it.
+          -- Steal only for a key that can run now. Ready tasks behind a running, dead-lettered, or
+          -- suspended one of the same key (according to lane_blocking) cannot, so taking their shard
+          -- would win nothing and only fence the node that is working on it.
           OR (?::boolean AND ss.node_id <> ? AND EXISTS (
               SELECT 1 FROM varde.run_queue q
               WHERE q.topic_id = ss.topic_id
@@ -55,6 +58,21 @@ candidates AS (
                       AND a.state = 1
                       AND a.lane_shard IS NOT NULL
                       AND a.identifier = q.identifier
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM varde.dead_letter d
+                    WHERE t.lane_blocking >= 1
+                      AND d.topic_id = q.topic_id
+                      AND d.identifier = q.identifier
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM varde.run_queue s
+                    WHERE t.lane_blocking >= 2
+                      AND s.topic_id = q.topic_id
+                      AND s.lane_shard = q.lane_shard
+                      AND s.state = 3
+                      AND s.lane_shard IS NOT NULL
+                      AND s.identifier = q.identifier
                 )
               LIMIT 1
           ))

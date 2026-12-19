@@ -1032,8 +1032,23 @@ public interface VardeAdmin {
         boolean processingLocally,
         @Nullable String pausedReason,
         @Nullable String pausedBy,
-        @Nullable DeadLetterAutoRevive deadLetterAutoRevive
+        @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
+        LaneBlocking laneBlocking
     ) {
+        public TopicInfo(
+            String name,
+            Ordering ordering,
+            Retention retention,
+            @Nullable Instant pausedAt,
+            boolean processingLocally,
+            @Nullable String pausedReason,
+            @Nullable String pausedBy,
+            @Nullable DeadLetterAutoRevive deadLetterAutoRevive
+        ) {
+            this(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy,
+                deadLetterAutoRevive, LaneBlocking.NONE);
+        }
+
         public TopicInfo(
             String name,
             Ordering ordering,
@@ -1043,7 +1058,8 @@ public interface VardeAdmin {
             @Nullable String pausedReason,
             @Nullable String pausedBy
         ) {
-            this(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy, null);
+            this(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy,
+                null, LaneBlocking.NONE);
         }
 
         public TopicInfo(

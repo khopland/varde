@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS varde.feed_partition (
     completed_at         timestamptz,
     initial_scan_done    boolean NOT NULL DEFAULT false,
     forward_cursor_value text,
+    lower_cursor_value   text,
+    upper_cursor_value   text,
     items_ingested       bigint NOT NULL DEFAULT 0,
     items_rejected       bigint NOT NULL DEFAULT 0,
     failures             integer NOT NULL DEFAULT 0,
@@ -51,6 +53,15 @@ CREATE TABLE IF NOT EXISTS varde.feed_seen_key (
 
 CREATE INDEX IF NOT EXISTS feed_seen_key_feed_seen_idx
     ON varde.feed_seen_key (feed_name, partition_name, seen_at DESC);
+
+-- Crash-safe run-scoped deduplication keys (DedupScope.RUN) for multi-page passes/bursts.
+-- Rows are inserted inside each page transaction and deleted atomically when the pass completes.
+CREATE TABLE IF NOT EXISTS varde.feed_run_seen_key (
+    feed_name       text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
+    partition_name  text NOT NULL,
+    dedup_key       text NOT NULL,
+    PRIMARY KEY (feed_name, partition_name, dedup_key)
+);
 
 CREATE TABLE IF NOT EXISTS varde.feed_replay (
     id              text PRIMARY KEY,

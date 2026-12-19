@@ -71,6 +71,7 @@ public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, 
     private final RowMapper<E> mapper;
     private final String readSql;
     private final String readBackwardSql;
+    private final String readBackwardBoundedSql;
     private final String latestSql;
     private final String lagSql;
     private final int lagTimeoutSeconds;
@@ -86,6 +87,8 @@ public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, 
             + " WHERE " + wherePrefix + cursorColumn + " > ? ORDER BY " + cursorColumn + " ASC LIMIT ?";
         this.readBackwardSql = "SELECT " + b.selectColumns + ", " + cursorColumn + " AS " + CURSOR_LABEL + " FROM " + table
             + " WHERE " + wherePrefix + cursorColumn + " <= ? ORDER BY " + cursorColumn + " DESC LIMIT ?";
+        this.readBackwardBoundedSql = "SELECT " + b.selectColumns + ", " + cursorColumn + " AS " + CURSOR_LABEL + " FROM " + table
+            + " WHERE " + wherePrefix + cursorColumn + " <= ? AND " + cursorColumn + " > ? ORDER BY " + cursorColumn + " DESC LIMIT ?";
         this.latestSql = "SELECT MAX(" + cursorColumn + ") FROM " + table + whereOnly;
         this.lagSql = "SELECT COUNT(*) FROM " + table + " WHERE " + wherePrefix + cursorColumn + " > ?";
         this.lagTimeoutSeconds = Math.clamp(b.lagTimeout.plusMillis(999).toSeconds(), 1, Integer.MAX_VALUE);
@@ -148,16 +151,30 @@ public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, 
 
     @Override
     public Page<JdbcRow<E>, Long> readBackward(String partition, Long cursor, int max) throws SQLException {
+        return readBackward(partition, cursor, null, max);
+    }
+
+    @Override
+    public Page<JdbcRow<E>, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) throws SQLException {
         if (max < 1) {
             throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        if (stopAfter != null && cursor <= stopAfter) {
+            return Page.empty(stopAfter);
         }
         if (cursor == Long.MIN_VALUE) {
             return Page.empty(cursor);
         }
+        String sql = stopAfter == null ? readBackwardSql : readBackwardBoundedSql;
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(readBackwardSql)) {
+             PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, cursor);
-            ps.setInt(2, max + 1);
+            if (stopAfter != null) {
+                ps.setLong(2, stopAfter);
+                ps.setInt(3, max + 1);
+            } else {
+                ps.setInt(2, max + 1);
+            }
             try (ResultSet rs = ps.executeQuery()) {
                 List<JdbcRow<E>> rows = new ArrayList<>();
                 boolean more = false;
@@ -171,10 +188,14 @@ public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, 
                     rows.add(new JdbcRow<>(id, value));
                 }
                 if (rows.isEmpty()) {
-                    return Page.empty(cursor);
+                    return Page.empty(stopAfter != null ? stopAfter : cursor);
                 }
                 long oldest = rows.getLast().cursor();
                 long next = oldest == Long.MIN_VALUE ? Long.MIN_VALUE : oldest - 1;
+                if (stopAfter != null) {
+                    boolean hasMore = more && oldest != Long.MIN_VALUE && next > stopAfter;
+                    return Page.of(rows, hasMore ? next : stopAfter, hasMore);
+                }
                 return Page.of(rows, next, more && oldest != Long.MIN_VALUE);
             }
         }

@@ -35,6 +35,8 @@ jobs:
         include:
           - config: Shards.cfg
             tlc_args: ''
+          - config: ShardsLaneBlocking.cfg
+            tlc_args: ''
           - config: ShardsLiveness.cfg
             tlc_args: '-lncheck final'
     steps:

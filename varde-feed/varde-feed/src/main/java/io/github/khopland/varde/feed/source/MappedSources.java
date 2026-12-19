@@ -80,6 +80,14 @@ final class MappedSources {
             Page<E, C> page = ((ReverseCursorSource<E, C>) delegate).readBackward(partition, cursor, max);
             return mapPage(page, mapper);
         }
+        if (name.equals("readBackward") && paramCount == 4 && args != null) {
+            String partition = (String) Objects.requireNonNull(args[0], "partition");
+            C cursor = (C) Objects.requireNonNull(args[1], "cursor");
+            @Nullable C stopAfter = (C) args[2];
+            int max = (Integer) Objects.requireNonNull(args[3], "max");
+            Page<E, C> page = ((ReverseCursorSource<E, C>) delegate).readBackward(partition, cursor, stopAfter, max);
+            return mapPage(page, mapper);
+        }
         if (name.equals("after") && paramCount == 2 && args != null && cursorOf != null) {
             T entry = (T) Objects.requireNonNull(args[1], "entry");
             return Objects.requireNonNull(cursorOf.apply(entry), "mapped cursor");

@@ -43,6 +43,8 @@ class HotStatementPlanTest {
     private static final int SINGULAR_READY = READY / 4;
     private static final int ACTIVE = 10_000;
     private static final int WAITING = 20_000;
+    private static final int SUSPENDED = 5_000;
+    private static final int DEAD_LETTERS = 5_000;
     private static final int DEDUP_KEYS = READY / 2;
     private static final int CANCEL_REQUESTED = 1_000;
     private static final int OUTCOMES = 100_000;
@@ -72,15 +74,40 @@ class HotStatementPlanTest {
             pinned("claim FIFO body", TaskClaimer.SQL_CLAIM_FIFO_BODY, "run_queue_fifo_ready_idx"),
             pinned("lock SINGULAR shards", TaskClaimer.SQL_LOCK_SHARDS_WITH_CONTEXT, "run_queue_shard_ready_idx"),
             pinned("lock SINGULAR shard range", TaskClaimer.SQL_LOCK_SHARDS_RANGE, "run_queue_shard_ready_idx"),
-            pinned("acquire SINGULAR shards", TaskClaimer.SQL_ACQUIRE_SINGULAR_SHARDS, "run_queue_shard_ready_idx"),
+            pinned("acquire SINGULAR shards", TaskClaimer.SQL_ACQUIRE_SINGULAR_SHARDS,
+                "run_queue_shard_ready_idx", "dead_letter_topic_ident_idx", "run_queue_suspended_ident_idx"),
             pinned("claim SINGULAR owned lean", TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
+            pinned("claim SINGULAR owned lean (ON_DEAD_LETTER)",
+                TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx",
+                "dead_letter_topic_ident_idx"),
+            pinned("claim SINGULAR owned lean (ON_DEAD_LETTER_AND_SUSPENDED)",
+                TaskClaimer.SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx",
+                "dead_letter_topic_ident_idx", "run_queue_suspended_ident_idx"),
             pinned("claim SINGULAR", TaskClaimer.SQL_CLAIM_SINGULAR_BATCH,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
+            pinned("claim SINGULAR (ON_DEAD_LETTER)",
+                TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx",
+                "dead_letter_topic_ident_idx"),
+            pinned("claim SINGULAR (ON_DEAD_LETTER_AND_SUSPENDED)",
+                TaskClaimer.SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER_AND_SUSPENDED,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx",
+                "dead_letter_topic_ident_idx", "run_queue_suspended_ident_idx"),
             pinned("complete and claim FIFO", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO, "run_queue_fifo_ready_idx"),
             pinned("complete and claim FIFO lean", TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO_LEAN, "run_queue_fifo_ready_idx"),
             pinned("complete and claim SINGULAR owned lean", TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN,
                 "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx"),
+            pinned("complete and claim SINGULAR owned lean (ON_DEAD_LETTER)",
+                TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx",
+                "dead_letter_topic_ident_idx"),
+            pinned("complete and claim SINGULAR owned lean (ON_DEAD_LETTER_AND_SUSPENDED)",
+                TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED,
+                "run_queue_shard_ready_idx", "run_queue_active_ident_idx", "run_queue_lane_wait_idx",
+                "dead_letter_topic_ident_idx", "run_queue_suspended_ident_idx"),
             pinned("complete and lock SINGULAR shards", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR,
                 "run_queue_shard_ready_idx"),
             pinned("complete and lock SINGULAR shards lean", TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN,
@@ -99,7 +126,8 @@ class HotStatementPlanTest {
             plain("push: batch append", TaskPusher.SQL_PUSH_SIMPLE_BATCH),
             plain("push: dedup batch", TaskPusher.SQL_PUSH_DEDUP_BATCH),
             plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH),
-            byKey("push: replace batch", TaskPusher.SQL_PUSH_REPLACE_BATCH),
+            byKey("push: replace batch", TaskPusher.SQL_PUSH_REPLACE_BATCH, "dead_letter_topic_ident_idx"),
+            byKey("push: supersede batch", TaskPusher.SQL_PUSH_SUPERSEDE_BATCH),
             byKey("cancel pending", Sql.load("admin/cancel_pending")),
             plain("purge outcomes", Sql.load("housekeeping/purge_short_retention_delete_outcomes"),
                 "task_outcome_topic_outcome_idx")
@@ -116,8 +144,11 @@ class HotStatementPlanTest {
     }
 
     /** Finds a key's waiting tasks: through the index on a replaceable topic, by a scan on any other. */
-    private static Hot byKey(String name, String sql) {
-        return new Hot(name, sql, List.of("run_queue_waiting_ident_idx"), false, true);
+    private static Hot byKey(String name, String sql, String... extraIndexes) {
+        List<String> indexes = new ArrayList<>(1 + extraIndexes.length);
+        indexes.add("run_queue_waiting_ident_idx");
+        indexes.addAll(List.of(extraIndexes));
+        return new Hot(name, sql, List.copyOf(indexes), false, true);
     }
 
     @BeforeAll
@@ -145,8 +176,8 @@ class HotStatementPlanTest {
             long node = protocol.registerNode(conn, "plan-node", Duration.ofMinutes(5));
 
             // Queue rows: FIFO ready (half with dedup keys), SINGULAR ready spread over
-            // 64 shards and 10k keys, plus active, waiting-retry and cancel-requested rows in realistic proportions.
-            int total = READY + SINGULAR_READY + ACTIVE + WAITING;
+            // 64 shards and 10k keys, plus active, waiting-retry, suspended, dead-letter, and cancel-requested rows.
+            int total = READY + SINGULAR_READY + ACTIVE + WAITING + SUSPENDED;
             conn.setAutoCommit(false);
             st.execute("""
                 INSERT INTO varde.run_queue
@@ -174,7 +205,21 @@ class HotStatementPlanTest {
                 SELECT g, now() - (g %% 2) * interval '1 day', %1$d, (hashtext('k-' || (g %% 10000)) & 63)::smallint, 'k-' || (g %% 10000),
                        2, 1, 1, now() + interval '1 hour', now() + interval '1 day', 'bin', '\\x00'::bytea
                 FROM generate_series(%2$d, %3$d) g
-                """.formatted(singular, READY + SINGULAR_READY + ACTIVE + 1, total));
+                """.formatted(singular, READY + SINGULAR_READY + ACTIVE + 1, READY + SINGULAR_READY + ACTIVE + WAITING));
+            st.execute("""
+                INSERT INTO varde.run_queue
+                    (task_id, created_at, topic_id, lane_shard, identifier, state, run_at, content_type, payload, suspend_reason)
+                SELECT g, now() - (g %% 2) * interval '1 day', %1$d, (hashtext('k-' || (g %% 10000)) & 63)::smallint, 'k-' || (g %% 10000),
+                       3, now(), 'bin', '\\x00'::bytea, 'held'
+                FROM generate_series(%2$d, %3$d) g
+                """.formatted(singular, READY + SINGULAR_READY + ACTIVE + WAITING + 1, total));
+            st.execute("""
+                INSERT INTO varde.dead_letter
+                    (task_id, created_at, dead_at, topic_id, identifier, claims, failures, last_error, content_type, payload)
+                SELECT g, now() - (g %% 2) * interval '1 day', now(), %1$d, 'k-' || (g %% 10000),
+                       3, 3, 'boom', 'bin', '\\x00'::bytea
+                FROM generate_series(%2$d, %3$d) g
+                """.formatted(singular, total + 1, total + DEAD_LETTERS));
             st.execute("""
                 INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error)
                 SELECT task_id, 1, topic_id, now(), %d, 0, 'boom' FROM varde.run_queue WHERE state = 2
@@ -189,10 +234,11 @@ class HotStatementPlanTest {
                 """.formatted(fifo, OUTCOMES));
             st.execute("UPDATE varde.run_queue SET cancel_requested_at = now() WHERE state = 1 AND task_id <= "
                 + (READY + SINGULAR_READY + CANCEL_REQUESTED));
-            st.execute("SELECT setval('varde.task_id_seq', " + total + ")");
+            st.execute("SELECT setval('varde.task_id_seq', " + (total + DEAD_LETTERS) + ")");
             conn.commit();
             conn.setAutoCommit(true);
             st.execute("VACUUM ANALYZE varde.run_queue");
+            st.execute("VACUUM ANALYZE varde.dead_letter");
             st.execute("ANALYZE varde.task_attempt_error");
             st.execute("VACUUM ANALYZE varde.task_outcome");
             st.execute("ANALYZE varde.singular_shard");
@@ -205,7 +251,7 @@ class HotStatementPlanTest {
                 }
             }
         }
-        assertThat(POPULATED).contains("run_queue", "task_attempt_error", "task_outcome");
+        assertThat(POPULATED).contains("run_queue", "dead_letter", "task_attempt_error", "task_outcome");
     }
 
     @AfterAll

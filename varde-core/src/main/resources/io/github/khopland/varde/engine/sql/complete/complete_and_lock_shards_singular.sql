@@ -5,6 +5,7 @@ WITH ts AS (
 ctx AS (
     SELECT
         t.ordering,
+        t.lane_blocking,
         (t.succeeded_retention_days > 0) AS record_succeeded,
         (t.paused_at IS NULL AND EXISTS (
             SELECT 1 FROM varde.node n
@@ -97,7 +98,8 @@ SELECT
     ts.tx_now,
     COALESCE((SELECT array_agg(us.lane_shard ORDER BY us.off) FROM upd_shards us), '{}'::smallint[]) AS shards,
     COALESCE((SELECT max(us.off) FROM upd_shards us), -1) AS last_off,
-    COALESCE(c.record_succeeded, false) AS record_succeeded
+    COALESCE(c.record_succeeded, false) AS record_succeeded,
+    COALESCE(c.lane_blocking, 0::smallint) AS lane_blocking
 FROM gate gt
 CROSS JOIN ts
 LEFT JOIN ctx c ON true

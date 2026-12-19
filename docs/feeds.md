@@ -40,8 +40,8 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 | `source()` | What to read; call `.map(...)` on a `CursorSource` or `AckSource` to transform entries without losing source capabilities |
 | `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL and `ctx.push(...)` for tasks |
 | `accept`, `filterPage` | Drop entries in memory before database work; override `filterPage` when filtering needs the whole page at once |
-| `dedupKey` | Skip entries already seen, either across pages in Postgres (`DedupScope.PERSISTENT`, default, kept for `dedupRetention`) or in memory per continuous pass (`DedupScope.RUN`) |
-| `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` or `BACKWARD_THEN_FORWARD`; backward needs a `ReverseCursorSource` |
+| `dedupKey` | Skip entries already seen, either permanently across pages (`DedupScope.PERSISTENT`, default, kept for `dedupRetention`) or per backward pass (`DedupScope.RUN`, crash-safe in Postgres and cleared when the pass completes) |
+| `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` (continuous: each poll scans newest-to-oldest down to the previous high-water mark), `BACKWARD_ONCE` (one-shot backward pass), or `BACKWARD_THEN_FORWARD`; backward modes need a `ReverseCursorSource` |
 | `stopWhen` | End the pass at the first matching entry |
 | `onDeadLetter` | Handle a skipped poison entry on a `CursorSource` inside the commit transaction, after its savepoint rolls back |
 | `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying |

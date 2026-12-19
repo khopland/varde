@@ -66,8 +66,8 @@ public interface FeedHandler<E> {
     /**
      * Optional deduplication key for {@code entry}. Returning {@code null} bypasses deduplication
      * for that entry. Override this method to enable deduplication (backed by
-     * {@code varde.feed_seen_key} under {@link DedupScope#PERSISTENT}, or in-memory per continuous
-     * pass under {@link DedupScope#RUN}).
+     * {@code varde.feed_seen_key} under {@link DedupScope#PERSISTENT}, or scoped per continuous
+     * pass/burst under {@link DedupScope#RUN}).
      */
     default @Nullable String dedupKey(E entry) {
         return null;

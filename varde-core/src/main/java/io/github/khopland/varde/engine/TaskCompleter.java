@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.engine.PostgresProtocol.ClaimedRow;
 
 import org.jspecify.annotations.Nullable;
@@ -174,7 +175,12 @@ final class TaskCompleter {
         Sql.load("complete/complete_and_lock_shards_singular_lean");
 
     /** 1-RTT auto-commit E1 {@code completeAndClaim} for SINGULAR topics using leased {@code varde.singular_shard} rows. */
-    static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN = singularOwnedCompleteAndClaimSql();
+    static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN =
+        singularOwnedCompleteAndClaimSql(LaneBlocking.NONE);
+    static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER =
+        singularOwnedCompleteAndClaimSql(LaneBlocking.ON_DEAD_LETTER);
+    static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED =
+        singularOwnedCompleteAndClaimSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO);
@@ -182,10 +188,13 @@ final class TaskCompleter {
     private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR = HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR);
     private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN =
         HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN);
-    private static final HotPlan.Pinned COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN =
-        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN);
+    private static final HotPlan.Pinned[] COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN = new HotPlan.Pinned[] {
+        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN),
+        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER),
+        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED)
+    };
 
-    private static String singularOwnedCompleteAndClaimSql() {
+    private static String singularOwnedCompleteAndClaimSql(LaneBlocking laneBlocking) {
         return """
             WITH ts AS (
                 SELECT (clock_timestamp() + (?::bigint * interval '1 microsecond')) AS wall_now
@@ -193,6 +202,7 @@ final class TaskCompleter {
             ctx AS (
                 SELECT
                     t.ordering,
+                    t.lane_blocking,
                     (t.succeeded_retention_days > 0) AS record_succeeded,
                     (t.paused_at IS NULL AND EXISTS (
                         SELECT 1 FROM varde.node n
@@ -246,7 +256,7 @@ final class TaskCompleter {
                   AND ss.epoch = u.epoch
                   AND ss.lease_until > (SELECT ts.wall_now FROM ts)
                   AND (SELECT g.matched = g.expected AND g.lean_ok FROM gate g)
-                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 FROM ctx c), false)
+                  AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.lane_blocking = %d FROM ctx c), false)
                 ORDER BY ss.lane_shard ASC
                 FOR SHARE OF ss
             ),
@@ -268,12 +278,13 @@ final class TaskCompleter {
                       AND r.lane_shard IS NOT NULL
                 ) AS any_waiting
             ),
-            """ + TaskClaimer.SINGULAR_OWNED_PICK_AND_CLAIM + """
+            """.formatted(laneBlocking.code()) + TaskClaimer.singularOwnedPickAndClaim(laneBlocking) + """
             SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
                    c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id,
                    0::bigint AS owned_mask, false AS can_claim,
                    0::smallint AS actual_ordering, false AS record_succeeded,
-                   0::int AS done_count, false AS lean_ok
+                   0::int AS done_count, false AS lean_ok,
+                   0::smallint AS actual_lane_blocking
             FROM claimed c
             UNION ALL
             SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int,
@@ -283,7 +294,8 @@ final class TaskCompleter {
                    COALESCE((SELECT cx.ordering FROM ctx cx), -1::smallint),
                    COALESCE((SELECT cx.record_succeeded FROM ctx cx), false),
                    (SELECT g.matched FROM gate g),
-                   (SELECT g.lean_ok FROM gate g)
+                   (SELECT g.lean_ok FROM gate g),
+                   COALESCE((SELECT cx.lane_blocking FROM ctx cx), 0::smallint)
             """;
     }
 
@@ -536,9 +548,11 @@ final class TaskCompleter {
             ? l.tryCheckoutShards(pickCount)
             : TaskClaimer.ShardCheckout.EMPTY;
         long confirmedMask = 0L;
+        boolean reclaimAfterHintUpdate = false;
         try {
             long offsetMicros = clock.offsetMicros();
             int perShardLimit = TaskClaimer.ownedPerShardLimit(Math.max(1, claimLimit), checkout.shards().length);
+            LaneBlocking hint = claimer.laneBlockingHint(topicId);
 
             List<ClaimedRow> rows = new ArrayList<>();
             long ownedMask = 0L;
@@ -547,8 +561,9 @@ final class TaskCompleter {
             boolean recordSucceeded = false;
             int doneCount = 0;
             boolean leanOk = false;
+            short actualLaneBlocking = 0;
 
-            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN, synchronousCommit)) {
+            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN[hint.code()], synchronousCommit)) {
                 int idx = 1;
                 ps.setLong(idx++, offsetMicros);
                 ps.setLong(idx++, nodeId);
@@ -565,9 +580,10 @@ final class TaskCompleter {
                 ps.setInt(idx++, topicId);
                 ps.setInt(idx++, topicId);
                 ps.setInt(idx++, topicId);
+                idx = TaskClaimer.bindLaneBlockingPredicateParams(ps, idx, topicId, hint);
                 ps.setInt(idx++, perShardLimit);
                 ps.setInt(idx++, Math.max(0, claimLimit));
-                ps.setLong(idx++, nodeId);
+                ps.setLong(idx, nodeId);
                 try (ResultSet rs = HotPlan.executeQuery(ps)) {
                     while (rs.next()) {
                         rs.getLong(1);
@@ -578,6 +594,7 @@ final class TaskCompleter {
                             recordSucceeded = rs.getBoolean(15);
                             doneCount = rs.getInt(16);
                             leanOk = rs.getBoolean(17);
+                            actualLaneBlocking = rs.getShort(18);
                         } else {
                             rows.add(PostgresProtocol.readClaimedRow(rs));
                         }
@@ -591,6 +608,9 @@ final class TaskCompleter {
             if (actualOrdering == 0 || actualOrdering == 1) {
                 claimer.recordOrderingHint(topicId, actualOrdering);
             }
+            if (actualOrdering == 1) {
+                claimer.recordLaneBlockingHint(topicId, LaneBlocking.fromCode(actualLaneBlocking));
+            }
             if (doneCount < expected) {
                 throw fencedException(expected, doneCount);
             }
@@ -599,13 +619,23 @@ final class TaskCompleter {
                 return null;
             }
             if (canClaim && actualOrdering == 1) {
-                confirmedMask = ownedMask;
+                if (actualLaneBlocking != hint.code()) {
+                    // Done tasks were committed, but owned was gated out due to stale laneBlocking hint.
+                    // Release this checkout intact and claim with the healed hint below.
+                    reclaimAfterHintUpdate = claimLimit > 0;
+                } else {
+                    confirmedMask = ownedMask;
+                }
             }
-            rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-            return rows;
+            if (!reclaimAfterHintUpdate) {
+                rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
+                return rows;
+            }
         } finally {
             l.releaseShards(checkout, confirmedMask);
         }
+        return claimer.claimSingularSingleStatement(
+            conn, topicId, nodeId, claimLimit, startShard, synchronousCommit);
     }
 
     private List<ClaimedRow> completeAndClaimSingular(
@@ -628,6 +658,7 @@ final class TaskCompleter {
         Short[] lockedShards = new Short[0];
         int lastOff = -1;
         boolean completed = false;
+        LaneBlocking laneBlocking = LaneBlocking.NONE;
 
         if (!claimer.recordSucceededHint(topicId)) {
             boolean leanOk;
@@ -656,6 +687,7 @@ final class TaskCompleter {
                     lastOff = rs.getInt(6);
                     leanOk = rs.getBoolean(7);
                     recordSucceeded = rs.getBoolean(8);
+                    laneBlocking = LaneBlocking.fromCode(rs.getShort(9));
                 }
             }
             if (recordSucceeded) {
@@ -688,6 +720,7 @@ final class TaskCompleter {
                     lockedShards = TaskClaimer.readShortArray(rs, 5);
                     lastOff = rs.getInt(6);
                     claimer.recordSucceededHint(topicId, rs.getBoolean(7));
+                    laneBlocking = LaneBlocking.fromCode(rs.getShort(8));
                 }
             }
         }
@@ -702,8 +735,9 @@ final class TaskCompleter {
             claimer.recordOrderingHint(topicId, (short) 0);
             return claimer.claimFifoBody(conn, topicId, nodeId, claimLimit);
         }
+        claimer.recordLaneBlockingHint(topicId, laneBlocking);
         return claimer.claimSingularFromLockedShards(
-            conn, topicId, nodeId, claimLimit, start, lockedShards, lastOff, budget
+            conn, topicId, nodeId, claimLimit, start, lockedShards, lastOff, budget, laneBlocking
         );
     }
 

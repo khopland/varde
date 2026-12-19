@@ -65,17 +65,27 @@ final class TaskPusher {
 
     /**
      * Single-RTT batched {@code REPLACE} CTE (input identifiers are pre-collapsed in Java so the last
-     * draft per identifier wins). Locks and deletes existing waiting ({@code READY}/{@code SCHEDULED})
-     * rows in canonical {@code task_id} order, records them as {@code CANCELLED} in {@code task_outcome},
-     * and inserts the replacement tasks.
+     * draft per identifier wins). Locks and deletes existing non-active ({@code READY}/{@code SCHEDULED}/
+     * {@code SUSPENDED}) rows and dead letters in canonical {@code task_id} order, records them as
+     * {@code CANCELLED} in {@code task_outcome}, and inserts the replacement tasks.
      */
     static final String SQL_PUSH_REPLACE_BATCH = Sql.load("push/push_replace_batch");
     private static final HotPlan.AsyncSql ASYNC_PUSH_REPLACE_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_REPLACE_BATCH);
+
+    /**
+     * Single-RTT batched {@code SUPERSEDE} CTE (input identifiers are pre-collapsed in Java so the last
+     * draft per identifier wins). Locks and deletes existing waiting ({@code READY}/{@code SCHEDULED})
+     * rows in canonical {@code task_id} order, records them as {@code CANCELLED} in {@code task_outcome},
+     * and inserts the replacement tasks while leaving {@code SUSPENDED} rows and dead letters intact.
+     */
+    static final String SQL_PUSH_SUPERSEDE_BATCH = Sql.load("push/push_supersede_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_SUPERSEDE_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_SUPERSEDE_BATCH);
 
     private static final int KIND_APPEND = 0;
     private static final int KIND_DEDUP = 1;
     private static final int KIND_COALESCE = 2;
     private static final int KIND_REPLACE = 3;
+    private static final int KIND_SUPERSEDE = 4;
 
     private final DbClock clock;
 
@@ -110,6 +120,7 @@ final class TaskPusher {
             case APPEND -> KIND_APPEND;
             case COALESCE -> item.suspended() ? KIND_APPEND : KIND_COALESCE;
             case REPLACE -> KIND_REPLACE;
+            case SUPERSEDE -> KIND_SUPERSEDE;
         };
     }
 
@@ -213,7 +224,8 @@ final class TaskPusher {
         List<IndexedItem> dedups = null;
         List<IndexedItem> coalesces = null;
         List<IndexedItem> replaces = null;
-        int[] kindOrder = new int[4];
+        List<IndexedItem> supersedes = null;
+        int[] kindOrder = new int[5];
         int kindCount = 0;
 
         for (int i = from; i < to; i++) {
@@ -240,6 +252,13 @@ final class TaskPusher {
                     }
                     replaces.add(new IndexedItem(i, item));
                 }
+                case KIND_SUPERSEDE -> {
+                    if (supersedes == null) {
+                        supersedes = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_SUPERSEDE;
+                    }
+                    supersedes.add(new IndexedItem(i, item));
+                }
                 default -> {
                     if (appends == null) {
                         appends = new ArrayList<>();
@@ -252,7 +271,7 @@ final class TaskPusher {
 
         for (int k = 0; k < kindCount; k++) {
             try {
-                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces,
+                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces, supersedes,
                     offsetMicros, synchronousCommit, results);
             } catch (MissingTopicException e) {
                 if (from > 0 || k > 0) {
@@ -272,6 +291,7 @@ final class TaskPusher {
         @Nullable List<IndexedItem> dedups,
         @Nullable List<IndexedItem> coalesces,
         @Nullable List<IndexedItem> replaces,
+        @Nullable List<IndexedItem> supersedes,
         long offsetMicros,
         boolean synchronousCommit,
         PushResult[] results
@@ -304,8 +324,12 @@ final class TaskPusher {
                 conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, results);
             case KIND_COALESCE -> pushCoalesceBatch(
                 conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, synchronousCommit, results);
-            case KIND_REPLACE -> pushReplaceBatch(
-                conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, synchronousCommit, results);
+            case KIND_REPLACE -> pushReplaceOrSupersedeBatch(
+                conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, synchronousCommit,
+                ASYNC_PUSH_REPLACE_BATCH, true, results);
+            case KIND_SUPERSEDE -> pushReplaceOrSupersedeBatch(
+                conn, topicId, java.util.Objects.requireNonNull(supersedes), offsetMicros, synchronousCommit,
+                ASYNC_PUSH_SUPERSEDE_BATCH, false, results);
             default -> throw new AssertionError("Unknown push partition kind: " + kind);
         }
     }
@@ -690,13 +714,15 @@ final class TaskPusher {
         }
     }
 
-    /** Batched {@code REPLACE} push with in-batch identifier pre-collapse (last draft per identifier wins, 1 RTT). */
-    private static void pushReplaceBatch(
+    /** Batched {@code REPLACE} or {@code SUPERSEDE} push with in-batch identifier pre-collapse (last draft per identifier wins, 1 RTT). */
+    private static void pushReplaceOrSupersedeBatch(
         Connection conn,
         int topicId,
         List<IndexedItem> items,
         long offsetMicros,
         boolean synchronousCommit,
+        HotPlan.AsyncSql sql,
+        boolean clearsDeadLetters,
         PushResult[] results
     ) throws SQLException {
         Map<String, ReplaceGroup> byIdent = new LinkedHashMap<>();
@@ -745,25 +771,29 @@ final class TaskPusher {
             suspendReasons[i] = e.suspendReason();
         }
 
-        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_REPLACE_BATCH, synchronousCommit)) {
-            ps.setLong(1, offsetMicros);
-            ps.setInt(2, topicId);
-            ps.setArray(3, conn.createArrayOf("text", identifiers));
-            ps.setArray(4, conn.createArrayOf("text", contentTypes));
-            ps.setArray(5, conn.createArrayOf("bytea", payloads));
-            ps.setArray(6, conn.createArrayOf("text", headers));
-            ps.setArray(7, conn.createArrayOf("text", systemMetas));
-            ps.setArray(8, conn.createArrayOf("int2", priorities));
-            ps.setArray(9, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(10, conn.createArrayOf("bigint", delayMicros));
-            ps.setArray(11, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(12, conn.createArrayOf("bigint", ttlMicros));
-            ps.setArray(13, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(14, conn.createArrayOf("bigint", rootIds));
-            ps.setArray(15, conn.createArrayOf("boolean", suspended));
-            ps.setArray(16, conn.createArrayOf("text", suspendReasons));
-            ps.setInt(17, topicId);
-            ps.setInt(18, topicId);
+        try (PreparedStatement ps = HotPlan.prepare(conn, sql, synchronousCommit)) {
+            int p = 1;
+            ps.setLong(p++, offsetMicros);
+            ps.setInt(p++, topicId);
+            ps.setArray(p++, conn.createArrayOf("text", identifiers));
+            ps.setArray(p++, conn.createArrayOf("text", contentTypes));
+            ps.setArray(p++, conn.createArrayOf("bytea", payloads));
+            ps.setArray(p++, conn.createArrayOf("text", headers));
+            ps.setArray(p++, conn.createArrayOf("text", systemMetas));
+            ps.setArray(p++, conn.createArrayOf("int2", priorities));
+            ps.setArray(p++, conn.createArrayOf("timestamptz", runAts));
+            ps.setArray(p++, conn.createArrayOf("bigint", delayMicros));
+            ps.setArray(p++, conn.createArrayOf("timestamptz", expiresAts));
+            ps.setArray(p++, conn.createArrayOf("bigint", ttlMicros));
+            ps.setArray(p++, conn.createArrayOf("bigint", parentIds));
+            ps.setArray(p++, conn.createArrayOf("bigint", rootIds));
+            ps.setArray(p++, conn.createArrayOf("boolean", suspended));
+            ps.setArray(p++, conn.createArrayOf("text", suspendReasons));
+            ps.setInt(p++, topicId);
+            if (clearsDeadLetters) {
+                ps.setInt(p++, topicId);
+            }
+            ps.setInt(p, topicId);
 
             boolean any = false;
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {

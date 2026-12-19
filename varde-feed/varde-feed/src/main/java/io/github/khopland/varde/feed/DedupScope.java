@@ -12,9 +12,11 @@ public enum DedupScope {
     PERSISTENT,
 
     /**
-     * In-memory deduplication for one continuous pass (for example a {@link FeedDirection#BACKWARD}
-     * or {@link FeedDirection#BACKWARD_THEN_FORWARD} sweep), avoiding {@code varde.feed_seen_key}
-     * writes. Cleared when the pass ends, catches up, pauses, resets, or changes cursor out-of-band.
+     * Crash-safe deduplication scoped to one continuous pass or backward burst (for example a
+     * {@link FeedDirection#BACKWARD} burst or {@link FeedDirection#BACKWARD_THEN_FORWARD} initial
+     * sweep). Single-page bursts deduplicate purely in memory; multi-page passes persist keys in
+     * {@code varde.feed_run_seen_key} inside each page transaction and delete them atomically when
+     * the pass finishes, pauses-and-seeks, or resets. Never touches {@code varde.feed_seen_key}.
      */
     RUN
 }

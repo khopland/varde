@@ -241,6 +241,22 @@ class RateLimitTest {
     }
 
     @Test
+    void availableAndHasOverrideTakeTheTopicClass() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(4).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            h.claim("emails", 3, 3);
+            assertThat(limit.available(EmailsTopic.class)).isEqualTo(limit.available("emails")).isEqualTo(1);
+            assertThat(limit.hasOverride(EmailsTopic.class)).isFalse();
+        }
+    }
+
+    @Test
+    void rejectsABlankName() {
+        assertThatThrownBy(() -> RateLimit.builder(1, Duration.ofSeconds(1)).name(" "))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("blank");
+    }
+
+    @Test
     void rejectsBadSettings() {
         assertThatThrownBy(() -> RateLimit.builder(0, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> RateLimit.builder(1, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);

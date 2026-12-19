@@ -60,6 +60,22 @@ class VardeFeedAutoConfigurationTest {
     }
 
     @Test
+    void feedConfigurersAdjustTheBuilder() {
+        runner.withBean(VardeFeedConfigurer.class, () -> builder -> builder.handler(new OtherFeed()))
+            .run(ctx -> assertThat(ctx.getBean(VardeFeeds.class).feeds()).extracting(Feed::name)
+                .containsExactlyInAnyOrder("sample", "other"));
+    }
+
+    @Test
+    void feedMetricsTakeTheMetricsProperties() {
+        runner.withPropertyValues("varde.metrics.queue-refresh-interval=7s", "varde.metrics.queue-query-timeout=0s")
+            .run(ctx -> assertThat(ctx.getBean(VardeFeedMetrics.class).nextRefreshDelay()).isEqualTo(Duration.ofSeconds(7)));
+        // A ceiling below the refresh interval reaches the feed gauges' builder, which rejects it
+        runner.withPropertyValues("varde.metrics.queue-refresh-interval=7s", "varde.metrics.queue-max-refresh-interval=3s")
+            .run(ctx -> assertThat(ctx).hasFailed());
+    }
+
+    @Test
     void configuresHowLongDeduplicationKeysAreKept() {
         runner.withPropertyValues("varde.feed.defaults.dedup-retention=10d").run(ctx ->
             assertThat(ctx.getBean(VardeFeeds.class).feeds().getFirst().options().dedupRetention()).isEqualTo(Duration.ofDays(10)));
@@ -131,6 +147,9 @@ class VardeFeedAutoConfigurationTest {
 
     @VardeName("sample-target")
     interface SampleTarget extends TopicSpec<String> {}
+
+    /** Named {@code other} by convention. */
+    static class OtherFeed extends SampleFeed {}
 
     /** Named {@code sample} by convention: the {@code Feed} suffix is stripped. */
     static class SampleFeed implements FeedHandler<String> {

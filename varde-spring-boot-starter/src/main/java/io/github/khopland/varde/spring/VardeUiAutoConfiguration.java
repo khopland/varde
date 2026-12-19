@@ -27,7 +27,7 @@ import org.springframework.context.annotation.Configuration;
  * {@code varde.ui.enabled=true}. With {@code varde-flow} on the classpath and a {@link VardeFlows} bean, the
  * dashboard's workflow pages can also cancel, terminate, revive, retry and rerun runs.
  */
-@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class})
+@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class, VardeFlowAutoConfiguration.class})
 @ConditionalOnClass(VardeUiServer.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @ConditionalOnProperty(prefix = "varde.ui", name = "enabled", havingValue = "true")
@@ -49,7 +49,9 @@ public class VardeUiAutoConfiguration {
         VardeUiServer.Builder builder = VardeUiServer.builder(varde, dataSource)
             .host(ui.getHost())
             .port(ui.getPort())
-            .allowedHosts(ui.getAllowedHosts());
+            .allowedHosts(ui.getAllowedHosts())
+            .requestTimeout(ui.getRequestTimeout())
+            .maxConcurrentRequests(ui.getMaxConcurrentRequests());
         String token = ui.getBearerToken();
         if (token != null && !token.isBlank()) {
             byte[] expected = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);

@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -11,9 +12,12 @@ import io.github.khopland.varde.feed.FeedStatus;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.PeekPage;
 import io.github.khopland.varde.feed.ReplayStatus;
+import io.github.khopland.varde.feed.UnknownFeedException;
 import io.github.khopland.varde.feed.VardeFeeds;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,8 +41,18 @@ public class VardeFeedAdminController {
 
     private final FeedAdmin admin;
 
+    /** Runs each query with the default {@code varde.admin.query-timeout}; the constructor Spring uses when it scans this class. */
+    @Autowired
     public VardeFeedAdminController(VardeFeeds feeds) {
-        this.admin = Objects.requireNonNull(feeds, "feeds").admin();
+        this(feeds, VardeAdminProperties.DEFAULT_QUERY_TIMEOUT);
+    }
+
+    /** @param queryTimeout timeout for each admin query; {@link Duration#ZERO} runs them without one */
+    public VardeFeedAdminController(VardeFeeds feeds, Duration queryTimeout) {
+        FeedAdmin feedAdmin = Objects.requireNonNull(feeds, "feeds").admin();
+        this.admin = Objects.requireNonNull(queryTimeout, "queryTimeout").isZero()
+            ? feedAdmin
+            : feedAdmin.withQueryTimeout(queryTimeout);
     }
 
     @GetMapping
@@ -239,10 +253,24 @@ public class VardeFeedAdminController {
         return admin.peek(feed, partition, from, cursor, limit, backward);
     }
 
+    /** A feed this application does not run: 404, as an unknown task or run is in the other admin controllers. */
+    @ExceptionHandler(UnknownFeedException.class)
+    public ResponseEntity<Map<String, String>> handleUnknownFeed(UnknownFeedException ex) {
+        String message = ex.getMessage() != null ? ex.getMessage() : "Unknown feed";
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", message));
+    }
+
     @ExceptionHandler({IllegalArgumentException.class, UnsupportedOperationException.class})
     public ResponseEntity<Map<String, String>> handleBadRequest(RuntimeException ex) {
         String message = ex.getMessage() != null ? ex.getMessage() : "Invalid request";
         return ResponseEntity.badRequest().body(Map.of("error", message));
+    }
+
+    /** The feeds are not running (before startup or after shutdown), or the action does not apply now. */
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Map<String, String>> handleConflict(IllegalStateException ex) {
+        String message = ex.getMessage() != null ? ex.getMessage() : "Conflict";
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", message));
     }
 
     public record PauseRequest(@Nullable String reason, @Nullable String pausedBy) {}

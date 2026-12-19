@@ -166,11 +166,24 @@ final class FlowStore {
         return new FlowStore(QueryTimeouts.wrap(dataSource, timeout), schema, doneChannel);
     }
 
+    /** The versioned schema scripts under {@code db/}, in order. */
+    static final List<String> SCRIPT_NAMES = List.of(SCHEMA_RESOURCE.substring(SCHEMA_RESOURCE.lastIndexOf('/') + 1));
+
     /** Creates the flow tables (idempotent), serialized across nodes by an advisory lock. */
     void migrate() {
-        ExtensionJdbc.migrateSchema(dataSource, 30,
-            schema.render(ExtensionJdbc.loadSqlResource(FlowStore.class, SCHEMA_RESOURCE)),
+        migrate(dataSource, schema);
+    }
+
+    /** Creates the flow tables in {@code schema} (idempotent), serialized across nodes by an advisory lock. */
+    static void migrate(DataSource dataSource, SqlSchema schema) {
+        ExtensionJdbc.migrateSchema(schema.wrap(dataSource), 30,
+            ExtensionJdbc.loadSqlResource(FlowStore.class, SCHEMA_RESOURCE),
             "Failed to migrate varde flow tables");
+    }
+
+    /** The schema scripts rendered for {@code schema}, in order. */
+    static List<String> script(SqlSchema schema) {
+        return List.of(schema.render(ExtensionJdbc.loadSqlResource(FlowStore.class, SCHEMA_RESOURCE)));
     }
 
     /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */

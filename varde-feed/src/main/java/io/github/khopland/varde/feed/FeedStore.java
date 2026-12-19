@@ -95,9 +95,18 @@ final class FeedStore {
         return new FeedStore(QueryTimeouts.wrap(dataSource, timeout), schema);
     }
 
+    /** The versioned schema scripts under {@code db/}, in order. */
+    static final List<String> SCRIPT_NAMES = List.of(SCHEMA_RESOURCE.substring(SCHEMA_RESOURCE.lastIndexOf('/') + 1));
+
+    /** Runs the schema scripts on {@code dataSource}, which renders each statement for its schema itself. */
     static void migrate(DataSource dataSource) {
         ExtensionJdbc.migrateSchema(dataSource, 20, ExtensionJdbc.loadSqlResource(FeedStore.class, SCHEMA_RESOURCE),
             "Failed to migrate varde feed tables");
+    }
+
+    /** The schema scripts rendered for {@code schema}, in order. */
+    static List<String> script(SqlSchema schema) {
+        return List.of(schema.render(ExtensionJdbc.loadSqlResource(FeedStore.class, SCHEMA_RESOURCE)));
     }
 
     /** Creates the {@code varde.feed} row of each configured feed that has none yet. */

@@ -11,6 +11,30 @@ schema; the release's section says what changed and what to do about it.
 
 - `varde-recurring`: `VardeScheduler.pause(name)`, `resume(name)`, and `delete(name)` now return `boolean` indicating
   whether a schedule was modified (source-compatible; callers compiled against the old `void` signatures must recompile).
+- **Breaking:** `varde-micrometer`: `VardeFeedMetrics.refresh()` and `VardeFlowMetrics.refresh()` are now
+  `refreshNow()`, as on `VardeQueueMetrics`. Rename the calls.
+- **Breaking:** `varde-spring-boot-starter`: the feed admin endpoints (`/varde/admin/feeds`) answer an unknown feed with
+  `404 Not Found` instead of `400`, and feeds that are not running (before startup or after shutdown) with
+  `409 Conflict` instead of `500`, as the task and workflow endpoints do. Unknown feeds throw the new
+  `UnknownFeedException`, an `IllegalArgumentException`.
+- **Breaking:** `varde-core`: `VardeAdmin.Selector` rejects inverted ranges (`createdAfter` after `createdBefore`, the
+  same for `dead` and `completed`, and `afterTaskId >= beforeTaskId` when `beforeTaskId` is set) with
+  `IllegalArgumentException` instead of matching nothing. `VardeAdmin` has a new abstract `replay(long)`, so your own
+  implementations of the interface must add it.
+- `varde-core`: `VardeAdmin.setRateLimit` rejects a period longer than `RateLimitOverride.MAX_PER` (about 292 years),
+  which `RateLimit` would ignore as malformed when syncing. `stats`, `deadLetters(topic, limit)` and
+  `recentOutcomes(topic, limit)` reject a `null` topic, the last two a `limit` below 1, and the actions on task ids a
+  `null` array, all before touching the database.
+- `varde-core`: `VardeAdmin.deleteTopic` also deletes the topic's `varde.topic_rate_limit` override and its
+  cluster-wide `varde.rate_limit_bucket` rows, so a later topic of the same name starts without them.
+- `varde-resilience`: `RateLimit.Builder.name` and `CircuitBreaker.Builder.name` reject a blank name, as
+  `PrioritizingTaskLimiter.Builder.name` does, and `CircuitBreaker.state(String)` rejects `null`.
+- `varde-recurring`: `VardeScheduler.pause`, `resume` and `delete` reject a `null` name.
+- `varde-spring-boot-starter`: the feed and workflow gauges take `varde.metrics.queue-query-timeout`,
+  `queue-backoff-factor` and `queue-max-refresh-interval`, as the queue gauges do. The admin endpoints run each query
+  with a 10-second timeout (`varde.admin.query-timeout`). `VardeUiAutoConfiguration` now runs after
+  `VardeFlowAutoConfiguration`.
+
 - **Breaking:** `varde-feed`: the operator actions moved from `VardeFeeds` to `FeedAdmin`, from `feeds.admin()`, as
   they are on `varde.admin()` and `flows.admin()`. Replace `feeds.pause(name)`, `feeds.seek(...)`,
   `feeds.status(name)` and the rest with `feeds.admin().pause(name)` and so on; `feeds.of(Feed.class)` still returns a
@@ -165,6 +189,21 @@ schema; the release's section says what changed and what to do about it.
   `addStateChangeListener`); `RateLimit.deferredCount()` / `gatedTopics()`; `PrioritizingTaskLimiter.waitingTopicCount()`
   / `deferredCount()`; and `VardeResilienceMetrics` (`varde.resilience.circuit_breaker.*`,
   `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`), auto-bound by `VardeMetricsAutoConfiguration`.
+- `varde-feed`, `varde-flow`, `varde-recurring`: Flyway and Liquibase packaging like the core's. `VardeFeeds`,
+  `VardeFlows` and `VardeScheduler` have `FLYWAY_LOCATION`, `LIQUIBASE_CHANGELOG`, `scriptNames()`,
+  `script(SqlSchema)` and `migrate(DataSource, SqlSchema)` / `migrate(DataSource, String)`, and each module ships
+  `io/github/khopland/varde/<module>/db/liquibase/varde-<module>-changelog.xml`. See
+  [Schema migration](docs/configuration.md#schema-migration).
+- `varde-core`: `VardeAdmin.replay(long taskId)`, without `completedAt`; topic-class overloads of
+  `reviveDeadLetters`, `discardDeadLetters`, `runNow`, `cancel`, `suspend` and `resumeSuspended` on task ids;
+  `suspend(Selector)` without a reason; and `completedAfter` / `completedBefore` on `Selector.Builder`.
+- `varde-micrometer`: `VardeFeedMetrics.builder(feeds)` and `VardeFlowMetrics.builder(flows)` with `refreshInterval`,
+  `queryTimeout`, `backoffFactor` and `maxRefreshInterval`, plus `lastRefreshDuration()`, `nextRefreshDelay()` and
+  public meter-name constants, as on `VardeQueueMetrics`.
+- `varde-resilience`: `RateLimit.available` and `RateLimit.hasOverride` take a `TopicSpec` class.
+- `varde-spring-boot-starter`: `varde.admin.query-timeout`, `varde.ui.request-timeout` and
+  `varde.ui.max-concurrent-requests`; `VardeFeedConfigurer` and `VardeFlowConfigurer` beans adjust the
+  `VardeFeeds.Builder` and `VardeFlows.Builder` before they are built.
 - `varde-core`, `varde-spring-boot-starter`: transactional retention purge callbacks via `RetentionPurgeCallback`
   (`Varde.Builder.retentionPurgeCallback(...)` globally or per topic, or Spring `RetentionPurgeCallback` beans).
   Callbacks run on the exact JDBC connection and transaction that deletes expired `varde.task_outcome` or

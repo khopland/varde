@@ -1,6 +1,7 @@
 package io.github.khopland.varde.micrometer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 
@@ -49,7 +50,7 @@ class VardeFlowMetricsTest {
 
         RunHandle<String> run = flows.start(GreetWorkflow.class, "k1", "Ada");
         FlowTester.of(flows, ext.tester()).runToEnd(run);
-        metrics.refresh();
+        metrics.refreshNow();
 
         Gauge workflows = registry.find("varde.flow.workflows").gauge();
         assertThat(workflows).isNotNull();
@@ -65,5 +66,38 @@ class VardeFlowMetricsTest {
         Gauge attention = registry.find("varde.flow.runs.attention").gauge();
         assertThat(attention).isNotNull();
         assertThat(attention.value()).isEqualTo(0.0);
+    }
+
+    @Test
+    void builderTakesTheQueueMetricsSettings() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try (VardeFlowMetrics metrics = VardeFlowMetrics.builder(flows)
+            .refreshInterval(Duration.ofSeconds(2))
+            .queryTimeout(Duration.ZERO)
+            .backoffFactor(1.5)
+            .maxRefreshInterval(Duration.ofSeconds(3))
+            .build()) {
+            metrics.bindTo(registry);
+            RunHandle<String> run = flows.start(GreetWorkflow.class, "k2", "Bo");
+            FlowTester.of(flows, ext.tester()).runToEnd(run);
+            metrics.refreshNow();
+
+            assertThat(registry.get(VardeFlowMetrics.WORKFLOWS).gauge().value()).isEqualTo(1.0);
+            assertThat(registry.get(VardeFlowMetrics.RUNS).tag("status", "completed").gauge().value()).isEqualTo(1.0);
+            assertThat(registry.get(VardeFlowMetrics.RUNS_ATTENTION).gauge().value()).isZero();
+            assertThat(metrics.lastRefreshDuration().isNegative()).isFalse();
+            assertThat(metrics.nextRefreshDelay()).isBetween(Duration.ofSeconds(2), Duration.ofSeconds(3));
+        }
+    }
+
+    @Test
+    void builderRejectsBadSettings() {
+        assertThatThrownBy(() -> VardeFlowMetrics.builder(flows).backoffFactor(0.5).build())
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> VardeFlowMetrics.builder(flows).queryTimeout(Duration.ofSeconds(-1)).build())
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> VardeFlowMetrics.builder(flows)
+            .refreshInterval(Duration.ofMinutes(1)).maxRefreshInterval(Duration.ofSeconds(1)).build())
+            .isInstanceOf(IllegalArgumentException.class);
     }
 }

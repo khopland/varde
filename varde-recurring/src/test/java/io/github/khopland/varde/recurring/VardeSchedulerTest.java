@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static java.time.temporal.ChronoUnit.MILLIS;
 
@@ -209,5 +210,13 @@ class VardeSchedulerTest {
                 return ts.toInstant();
             }
         }
+    }
+
+    @Test
+    @SuppressWarnings("NullAway")
+    void namedOperationsRejectANullName() {
+        assertThatThrownBy(() -> scheduler.pause(null)).isInstanceOf(NullPointerException.class).hasMessage("name");
+        assertThatThrownBy(() -> scheduler.resume(null)).isInstanceOf(NullPointerException.class).hasMessage("name");
+        assertThatThrownBy(() -> scheduler.delete(null)).isInstanceOf(NullPointerException.class).hasMessage("name");
     }
 }

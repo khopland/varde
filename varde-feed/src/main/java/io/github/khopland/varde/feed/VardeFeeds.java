@@ -57,6 +57,16 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
     /** Header attached to every task enqueued by a bounded range replay. */
     public static final String REPLAY_HEADER = "varde-feed-replay";
 
+    /**
+     * Classpath location of the feed scripts, for Flyway's {@code locations(...)}. They are numbered from
+     * {@code V001} like the core's, so give them a Flyway instance of their own with its own history {@code table}.
+     */
+    public static final String FLYWAY_LOCATION = "classpath:io/github/khopland/varde/feed/db";
+
+    /** Classpath changelog to include from Liquibase when managing the feed tables yourself. */
+    public static final String LIQUIBASE_CHANGELOG =
+        "classpath:io/github/khopland/varde/feed/db/liquibase/varde-feed-changelog.xml";
+
     static final String REPLAY_LANE_PREFIX = "~replay/";
     static final Duration DEFAULT_KEEPER_INTERVAL = Duration.ofMinutes(1);
     private static final RetryPolicy FEED_RETRY = RetryPolicy.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5))
@@ -117,6 +127,34 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         for (FeedPublication<?> publication : builder.publications) {
             register(publication);
         }
+    }
+
+    /** Ordered names of the feed schema scripts under {@code io/github/khopland/varde/feed/db/}. */
+    public static List<String> scriptNames() {
+        return FeedStore.SCRIPT_NAMES;
+    }
+
+    /**
+     * Every feed schema script rendered for {@code schema}, in order, for applying the DDL with your own tooling.
+     * Flyway and Liquibase apply the bundled scripts as they are, which suits the default schema only.
+     */
+    public static List<String> script(SqlSchema schema) {
+        return FeedStore.script(Objects.requireNonNull(schema, "schema"));
+    }
+
+    /** Creates the feed tables in the default schema; the engine's schema must exist. Idempotent. */
+    public static void migrate(DataSource dataSource) {
+        migrate(dataSource, SqlSchema.DEFAULT);
+    }
+
+    /** Creates the feed tables in {@code schema}; the engine's schema must exist. Idempotent. */
+    public static void migrate(DataSource dataSource, SqlSchema schema) {
+        FeedStore.migrate(Objects.requireNonNull(schema, "schema").wrap(Objects.requireNonNull(dataSource, "dataSource")));
+    }
+
+    /** As {@link #migrate(DataSource, SqlSchema)}, for the schema called {@code schema}. */
+    public static void migrate(DataSource dataSource, String schema) {
+        migrate(dataSource, SqlSchema.of(schema));
     }
 
     public static Builder builder() {
@@ -539,7 +577,7 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         try {
             Feed<?> feed = feeds.get(name);
             if (feed == null) {
-                throw new IllegalArgumentException("Unknown feed: '" + name + "'");
+                throw new UnknownFeedException(name);
             }
             return feed;
         } finally {

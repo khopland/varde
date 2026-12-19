@@ -18,6 +18,10 @@ you call them from a service that doesn't process the topic.
 | Limit work | `setRateLimit`, `clearRateLimit`, `rateLimit`, `rateLimits` |
 | Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `indexStats` |
 
+Every action on task ids also takes the topic, as a name or a `TopicSpec` class, and then ignores ids of other topics.
+`replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
+that outcome finished at that time.
+
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
 `setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) built with
 `syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
@@ -40,11 +44,13 @@ while (admin.reschedule(queued, runAt) > 0) { }
 ```
 
 `replay` is the exception: outcomes stay after a replay, so page with `ReplayResult.lastTaskId()` and bound the selector
-with `completedBetween`. A filter that makes no sense for an action is refused.
+with `completedBetween` (or `completedAfter` and `completedBefore`). A filter that makes no sense for an action is refused,
+and so is a range whose lower bound is past its upper one.
 
 ### Deleting a topic
 
-`deleteTopic` removes the topic, its dead letters and its outcomes. It throws `TopicInUseException` while this node
+`deleteTopic` removes the topic, its dead letters, its outcomes, its rate-limit override and the cluster-wide rate-limit
+buckets kept for it. It throws `TopicInUseException` while this node
 registers the topic, while tasks are queued, or while a schedule targets it. Postgres does not know which topics other
 nodes use, so redeploy every node without the topic first: one that still has it cached keeps pushing to the deleted id.
 Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker loop and 64 shard rows if `SINGULAR`.
@@ -63,7 +69,9 @@ list that name in `varde.ui.allowed-hosts`, written as the browser shows it: `va
 `[2001:db8::1]`. An entry without a port is allowed with any port. To listen on every interface (`0.0.0.0` or `::`) you must
 list at least one.
 
-A request is given up with HTTP 503 after 30 seconds (`requestTimeout` on the builder), and each of its queries after 5 or 10.
+A request is given up with HTTP 503 after 30 seconds (`requestTimeout` on the builder, `varde.ui.request-timeout`), and
+each of its queries after 5 or 10. At most 8 requests run at once (`maxConcurrentRequests`,
+`varde.ui.max-concurrent-requests`).
 An action that timed out may still have taken effect, so look before you repeat it. Lists are cut off at a fixed length, and
 outcomes are read at most 31 days back from where the request starts. To also limit how long a client may take to send its
 request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
@@ -80,7 +88,10 @@ With the Spring starter:
 - `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
   `varde-feed` runs (status, partition controls, peek, cursor/time seek, replay start/cancel, skip failing, dedup clear,
   reset, complete) and `/varde/admin/flows` when `varde-flow` runs. It has no security of its own, so cover the path
-  with yours. `varde.admin.path` moves all three.
+  with yours. `varde.admin.path` moves all three, and `varde.admin.query-timeout` (default `10s`) bounds each of their
+  queries.
+  - All three answer an unknown task, run or feed with `404 Not Found`, bad input with `400 Bad Request`, and an
+    action that does not apply now, such as feed actions before the feeds start, with `409 Conflict`.
   - `POST /varde/admin/topics/{topic}/dead-letters/discard` accepts optional `reason` and `discardedBy` fields, stored on
     the discarded outcome and returned by `GET /varde/admin/tasks/{taskId}`.
   - `GET`, `PUT`, and `DELETE /varde/admin/rate-limits/{topic}` support HTTP `ETag`, `If-Match`, and `If-None-Match`
@@ -148,9 +159,10 @@ queueMetrics.bindTo(registry);
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
 `maxRefreshInterval` and resets once a refresh succeeds. `VardeFeedMetrics` (`varde.feed.lag` and the other partition
-gauges) and `VardeFlowMetrics` (`varde.flow.runs`) work the same way; close them on shutdown too. Like the queue's
-oldest-task ages, `varde.feed.cursor.age.seconds` is measured against the database's clock when the snapshot was
-taken, not the JVM's.
+gauges) and `VardeFlowMetrics` (`varde.flow.runs`) work the same way, with the same `builder(...)` settings,
+`refreshNow()`, `lastRefreshDuration()`, `nextRefreshDelay()` and meter-name constants; close them on shutdown too.
+Under Spring the `varde.metrics.queue-*` properties apply to all three. Like the queue's oldest-task ages,
+`varde.feed.cursor.age.seconds` is measured against the database's clock when the snapshot was taken, not the JVM's.
 
 For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
 to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerFlowObserver(registry)` and

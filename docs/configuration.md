@@ -1,7 +1,8 @@
 # Configuration
 
-Every property has an equivalent on `Varde.Builder`, `VardeFeeds.Builder` or `VardeFlows.Builder`. To reach the builder
-from Spring, define a `VardeConfigurer` bean.
+Every property has an equivalent on `Varde.Builder`, `VardeFeeds.Builder` or `VardeFlows.Builder`. To reach those
+builders from Spring, define a `VardeConfigurer`, `VardeFeedConfigurer` or `VardeFlowConfigurer` bean. They run after the
+properties are applied, in `@Order`.
 
 ## Engine
 
@@ -51,15 +52,18 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | Property | Default | Description |
 |---|---|---|
 | `varde.metrics.queue-gauges-enabled` | `true` | Publish queue, feed and workflow gauges |
-| `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes |
-| `varde.metrics.queue-query-timeout` | `5s` | Per-query JDBC timeout for background gauge refreshes |
-| `varde.metrics.queue-backoff-factor` | `2.0` | Adaptive delay multiplier (`max(refresh-interval, last-duration * factor)`) |
+| `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes (at least `1s` for feed and workflow gauges) |
+| `varde.metrics.queue-query-timeout` | `5s` | Per-query JDBC timeout for background gauge refreshes; `0` turns it off |
+| `varde.metrics.queue-backoff-factor` | `4.0` | Adaptive delay multiplier (`max(refresh-interval, last-duration * factor)`) |
 | `varde.metrics.queue-max-refresh-interval` | `5m` | Ceiling for adaptive and error backoff between gauge refreshes |
 | `varde.admin.enabled` | `false` | Serve the [admin endpoints](operations.md#http-endpoints) from your own Spring MVC application |
 | `varde.admin.path` | `/varde/admin` | Their base path |
+| `varde.admin.query-timeout` | `10s` | Timeout for each query the admin endpoints run, as the dashboard's; `0` turns it off |
 | `varde.ui.enabled` | `false` | Start the [dashboard](operations.md#dashboard-varde-ui) |
 | `varde.ui.host`, `varde.ui.port` | `127.0.0.1`, `8085` | Where it listens |
 | `varde.ui.bearer-token` | unset | Token for its API; needed for any action, and to listen on other addresses |
+| `varde.ui.request-timeout` | `30s` | How long one dashboard API request may run before it is given up with 503 |
+| `varde.ui.max-concurrent-requests` | `8` | Dashboard API requests served at once; another waits up to 2 s for a slot, then gets 503 |
 | `varde.ui.allowed-hosts` | empty | Further hosts it is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
@@ -91,9 +95,28 @@ With `varde.migrate-schema=true` Varde creates its schema and tables on startup 
 - **Other tools, or another schema name:** run the DDL from `SchemaMigrator.script(SqlSchema.of("orders_q"))`. The bundled
   scripts name `varde` directly, so Flyway and Liquibase only work for the default schema.
 
-The other modules ship their own scripts under `io/github/khopland/varde/<module>/db`. Each is numbered `V001` too, so
-they can't share one Flyway history with the core. Copy them into your own migrations, or leave `migrate-schema` on for
-those modules.
+`varde-feed`, `varde-flow` and `varde-recurring` package their tables the same way, on `VardeFeeds`, `VardeFlows` and
+`VardeScheduler`: `FLYWAY_LOCATION`, `LIQUIBASE_CHANGELOG`, `scriptNames()`, `script(SqlSchema)` and
+`migrate(DataSource, schema)`. Turn the module's own migration off with `varde.<module>.migrate-schema=false`.
+
+| Module | Flyway location | Liquibase changelog |
+|---|---|---|
+| core | `classpath:io/github/khopland/varde/db` | `io/github/khopland/varde/db/liquibase/varde-changelog.xml` |
+| `varde-feed` | `classpath:io/github/khopland/varde/feed/db` | `io/github/khopland/varde/feed/db/liquibase/varde-feed-changelog.xml` |
+| `varde-flow` | `classpath:io/github/khopland/varde/flow/db` | `io/github/khopland/varde/flow/db/liquibase/varde-flow-changelog.xml` |
+| `varde-recurring` | `classpath:io/github/khopland/varde/recurring/db` | `io/github/khopland/varde/recurring/db/liquibase/varde-recurring-changelog.xml` |
+
+Include the module changelogs after the core's in Liquibase. Every module's scripts start at `V001`, so in Flyway give
+each module an instance of its own with its own history table, after the core's:
+
+```java
+Flyway.configure().dataSource(ds).locations(SchemaMigrator.FLYWAY_LOCATION).load().migrate();
+Flyway.configure().dataSource(ds).locations(VardeFeeds.FLYWAY_LOCATION)
+    .table("varde_feed_schema_history").load().migrate();
+```
+
+As with the core, the bundled scripts name `varde`. For another schema, use `script(SqlSchema)` or
+`migrate(dataSource, "orders_q")`, for example `VardeScheduler.migrate(dataSource, "orders_q")`.
 
 Once the tables exist, the engine needs no DDL rights. Set `varde.reindex-interval=0` if its role doesn't own the indexes.
 

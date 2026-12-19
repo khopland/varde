@@ -65,7 +65,14 @@ public class VardeMetricsAutoConfiguration {
         @ConditionalOnBean(VardeFeeds.class)
         @ConditionalOnMissingBean(VardeFeedMetrics.class)
         VardeFeedMetrics vardeFeedMetrics(VardeFeeds feeds, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
-            VardeFeedMetrics metrics = new VardeFeedMetrics(feeds, properties.getQueueRefreshInterval());
+            VardeFeedMetrics.Builder builder = VardeFeedMetrics.builder(feeds)
+                .refreshInterval(properties.getQueueRefreshInterval())
+                .queryTimeout(properties.getQueueQueryTimeout())
+                .backoffFactor(properties.getQueueBackoffFactor());
+            if (properties.getQueueMaxRefreshInterval() != null) {
+                builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
+            }
+            VardeFeedMetrics metrics = builder.build();
             metrics.bindTo(meterRegistry);
             return metrics;
         }
@@ -77,7 +84,14 @@ public class VardeMetricsAutoConfiguration {
         @ConditionalOnBean(VardeFlows.class)
         @ConditionalOnMissingBean(VardeFlowMetrics.class)
         VardeFlowMetrics vardeFlowMetrics(VardeFlows flows, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
-            VardeFlowMetrics metrics = new VardeFlowMetrics(flows, properties.getQueueRefreshInterval());
+            VardeFlowMetrics.Builder builder = VardeFlowMetrics.builder(flows)
+                .refreshInterval(properties.getQueueRefreshInterval())
+                .queryTimeout(properties.getQueueQueryTimeout())
+                .backoffFactor(properties.getQueueBackoffFactor());
+            if (properties.getQueueMaxRefreshInterval() != null) {
+                builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
+            }
+            VardeFlowMetrics metrics = builder.build();
             metrics.bindTo(meterRegistry);
             return metrics;
         }

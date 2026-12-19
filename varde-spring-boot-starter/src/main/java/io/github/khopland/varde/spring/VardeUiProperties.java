@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -18,6 +19,10 @@ public class VardeUiProperties {
      * behind a proxy, and to listen on every interface (0.0.0.0 or ::).
      */
     private List<String> allowedHosts = new ArrayList<>();
+    /** How long one API request may run before it is cut off with {@code 503} (default 30 s). */
+    private Duration requestTimeout = Duration.ofSeconds(30);
+    /** API requests served at once; another waits up to 2 s for a slot, then gets {@code 503} (default 8). */
+    private int maxConcurrentRequests = 8;
 
     public boolean isEnabled() {
         return enabled;
@@ -60,5 +65,27 @@ public class VardeUiProperties {
 
     public void setAllowedHosts(List<String> allowedHosts) {
         this.allowedHosts = allowedHosts != null ? new ArrayList<>(allowedHosts) : new ArrayList<>();
+    }
+
+    public Duration getRequestTimeout() {
+        return requestTimeout;
+    }
+
+    public void setRequestTimeout(Duration requestTimeout) {
+        if (!requestTimeout.isPositive()) {
+            throw new IllegalArgumentException("varde.ui.request-timeout must be > 0");
+        }
+        this.requestTimeout = requestTimeout;
+    }
+
+    public int getMaxConcurrentRequests() {
+        return maxConcurrentRequests;
+    }
+
+    public void setMaxConcurrentRequests(int maxConcurrentRequests) {
+        if (maxConcurrentRequests < 1) {
+            throw new IllegalArgumentException("varde.ui.max-concurrent-requests must be >= 1");
+        }
+        this.maxConcurrentRequests = maxConcurrentRequests;
     }
 }

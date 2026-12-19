@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +13,7 @@ import io.github.khopland.varde.flow.VardeFlows;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -36,13 +38,23 @@ import org.springframework.web.bind.annotation.RestController;
 public class VardeFlowAdminController {
 
     private final VardeFlows flows;
+    private final Duration queryTimeout;
 
+    /** Runs each query with the default {@code varde.admin.query-timeout}; the constructor Spring uses when it scans this class. */
+    @Autowired
     public VardeFlowAdminController(VardeFlows flows) {
+        this(flows, VardeAdminProperties.DEFAULT_QUERY_TIMEOUT);
+    }
+
+    /** @param queryTimeout timeout for each admin query; {@link Duration#ZERO} runs them without one */
+    public VardeFlowAdminController(VardeFlows flows, Duration queryTimeout) {
         this.flows = Objects.requireNonNull(flows, "flows");
+        this.queryTimeout = Objects.requireNonNull(queryTimeout, "queryTimeout");
     }
 
     private FlowAdmin admin() {
-        return flows.admin();
+        FlowAdmin admin = flows.admin();
+        return queryTimeout.isZero() ? admin : admin.withQueryTimeout(queryTimeout);
     }
 
     /** Names of the workflows registered on this application. */

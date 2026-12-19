@@ -15,6 +15,7 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -44,9 +45,18 @@ public class VardeAdminController {
     private final VardeAdmin admin;
     private final RateLimitPreconditions preconditions;
 
+    /** Runs each query with the default {@code varde.admin.query-timeout}; the constructor Spring uses when it scans this class. */
+    @Autowired
     public VardeAdminController(Varde varde) {
+        this(varde, VardeAdminProperties.DEFAULT_QUERY_TIMEOUT);
+    }
+
+    /** @param queryTimeout timeout for each admin query; {@link Duration#ZERO} runs them without one */
+    public VardeAdminController(Varde varde, Duration queryTimeout) {
         this.varde = Objects.requireNonNull(varde, "varde");
-        this.admin = varde.admin();
+        this.admin = Objects.requireNonNull(queryTimeout, "queryTimeout").isZero()
+            ? varde.admin()
+            : varde.admin().withQueryTimeout(queryTimeout);
         this.preconditions = new RateLimitPreconditions(admin);
     }
 

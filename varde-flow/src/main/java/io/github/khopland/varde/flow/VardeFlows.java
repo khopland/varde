@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import javax.sql.DataSource;
 
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
@@ -59,6 +60,16 @@ import org.slf4j.LoggerFactory;
  */
 public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable {
 
+    /**
+     * Classpath location of the flow scripts, for Flyway's {@code locations(...)}. They are numbered from
+     * {@code V001} like the core's, so give them a Flyway instance of their own with its own history {@code table}.
+     */
+    public static final String FLYWAY_LOCATION = "classpath:io/github/khopland/varde/flow/db";
+
+    /** Classpath changelog to include from Liquibase when managing the flow tables yourself. */
+    public static final String LIQUIBASE_CHANGELOG =
+        "classpath:io/github/khopland/varde/flow/db/liquibase/varde-flow-changelog.xml";
+
     static final Duration DEFAULT_RUN_PRUNE_INTERVAL = Duration.ofHours(1);
     private static final int PRUNE_BATCH = 1_000;
     private static final Duration FIRST_RUN_PRUNE = Duration.ofMinutes(1);
@@ -95,6 +106,34 @@ public final class VardeFlows implements Consumer<Varde.Builder>, AutoCloseable 
         for (WorkflowHandler<?, ?> handler : builder.handlers) {
             register(handler);
         }
+    }
+
+    /** Ordered names of the flow schema scripts under {@code io/github/khopland/varde/flow/db/}. */
+    public static List<String> scriptNames() {
+        return FlowStore.SCRIPT_NAMES;
+    }
+
+    /**
+     * Every flow schema script rendered for {@code schema}, in order, for applying the DDL with your own tooling.
+     * Flyway and Liquibase apply the bundled scripts as they are, which suits the default schema only.
+     */
+    public static List<String> script(SqlSchema schema) {
+        return FlowStore.script(Objects.requireNonNull(schema, "schema"));
+    }
+
+    /** Creates the flow tables in the default schema; the engine's schema must exist. Idempotent. */
+    public static void migrate(DataSource dataSource) {
+        migrate(dataSource, SqlSchema.DEFAULT);
+    }
+
+    /** Creates the flow tables in {@code schema}; the engine's schema must exist. Idempotent. */
+    public static void migrate(DataSource dataSource, SqlSchema schema) {
+        FlowStore.migrate(Objects.requireNonNull(dataSource, "dataSource"), Objects.requireNonNull(schema, "schema"));
+    }
+
+    /** As {@link #migrate(DataSource, SqlSchema)}, for the schema called {@code schema}. */
+    public static void migrate(DataSource dataSource, String schema) {
+        migrate(dataSource, SqlSchema.of(schema));
     }
 
     public static Builder builder() {

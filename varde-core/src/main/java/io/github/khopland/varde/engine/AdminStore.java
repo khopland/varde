@@ -499,6 +499,16 @@ final class AdminStore {
             ps.setInt(1, topicId);
             ps.executeUpdate();
         }
+        // Rate-limit rows are keyed by topic name, not id: leave none behind for a later topic of the same name
+        try (PreparedStatement ps = conn.prepareStatement(Sql.load("admin/drop_topic_delete_rate_limit"))) {
+            ps.setString(1, name);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(Sql.load("admin/drop_topic_delete_rate_limit_buckets"))) {
+            ps.setString(1, name);
+            ps.setString(2, name);
+            ps.executeUpdate();
+        }
         return Optional.of(new DroppedTopic(topicId, deadLetters));
     }
 
@@ -574,6 +584,19 @@ final class AdminStore {
                    o.headers, o.system_meta, o.root_id
             FROM varde.task_outcome o
             WHERE o.task_id = ? AND o.completed_at = ?""", params);
+        return replayed.isEmpty()
+            ? Optional.empty()
+            : Optional.of(new NewTask(replayed.getFirst().newTaskId(), replayed.getFirst().topicId()));
+    }
+
+    Optional<NewTask> replayOutcome(Connection conn, long taskId) throws SQLException {
+        List<Object> params = new ArrayList<>();
+        params.add(taskId);
+        List<Replayed> replayed = replay(conn, """
+            SELECT o.task_id, o.topic_id, o.identifier, o.content_type, o.payload,
+                   o.headers, o.system_meta, o.root_id
+            FROM varde.task_outcome o
+            WHERE o.task_id = ?""", params);
         return replayed.isEmpty()
             ? Optional.empty()
             : Optional.of(new NewTask(replayed.getFirst().newTaskId(), replayed.getFirst().topicId()));

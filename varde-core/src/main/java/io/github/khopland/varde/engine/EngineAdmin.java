@@ -46,20 +46,21 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public TopicStats stats(String topic) {
+        Objects.requireNonNull(topic, "topic");
         return forTopicRead(topic, new TopicStats(0, 0, 0, 0, 0), (conn, tid) -> queries().topicStats(conn, tid));
     }
 
     @Override
     public List<DeadLetterTask> deadLetters(String topic, int limit) {
+        Objects.requireNonNull(topic, "topic");
+        checkLimit(limit);
         return forTopicRead(topic, List.of(), (conn, tid) -> queries().deadLetters(conn, tid, topic, limit));
     }
 
     @Override
     public List<DeadLetterTask> deadLetters(String topic, long afterTaskId, int limit) {
         Objects.requireNonNull(topic, "topic");
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
-        }
+        checkLimit(limit);
         return forTopicRead(topic, List.of(),
             (conn, tid) -> queries().deadLetters(conn, tid, topic, afterTaskId, limit));
     }
@@ -456,6 +457,14 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
+    public Optional<Long> replay(long taskId) {
+        Optional<PostgresProtocol.NewTask> replayed =
+            engine.tx.inTransaction(dataSource, conn -> engine.protocol.replayOutcome(conn, taskId));
+        replayed.ifPresent(r -> engine.announceTopic(r.topicId()));
+        return replayed.map(PostgresProtocol.NewTask::taskId);
+    }
+
+    @Override
     public Optional<Long> replay(long taskId, Instant completedAt) {
         Objects.requireNonNull(completedAt, "completedAt");
         Optional<PostgresProtocol.NewTask> replayed =
@@ -467,6 +476,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<CompletedTask> recentOutcomes(String topic, int limit) {
         Objects.requireNonNull(topic, "topic");
+        checkLimit(limit);
         return forTopicRead(topic, List.of(), (conn, tid) -> queries().recentOutcomes(conn, tid, topic, limit));
     }
 
@@ -656,8 +666,11 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("permits must be >= 1");
         }
         Objects.requireNonNull(per, "per");
-        if (per.toMillis() < 1) {
+        if (per.compareTo(Duration.ofMillis(1)) < 0) {
             throw new IllegalArgumentException("per must be >= 1ms");
+        }
+        if (per.compareTo(RateLimitOverride.MAX_PER) > 0) {
+            throw new IllegalArgumentException("per must be at most " + RateLimitOverride.MAX_PER);
         }
         if (burst < 1) {
             throw new IllegalArgumentException("burst must be >= 1");
@@ -731,10 +744,17 @@ final class EngineAdmin implements VardeAdmin {
 
     /** Runs a mutation on explicit task ids, of any topic; no ids affect nothing. */
     private PostgresProtocol.TopicEffect byIds(long[] taskIds, TargetWork work) {
+        Objects.requireNonNull(taskIds, "taskIds");
         if (taskIds.length == 0) {
             return new PostgresProtocol.TopicEffect(0, Set.of());
         }
         return engine.tx.inTransaction(dataSource, conn -> work.apply(conn, AdminTarget.ids(taskIds)));
+    }
+
+    private static void checkLimit(int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1");
+        }
     }
 
     /** Reads about {@code topic} in auto-commit, or returns {@code empty} when it doesn't exist. */

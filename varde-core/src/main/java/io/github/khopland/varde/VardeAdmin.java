@@ -69,6 +69,10 @@ public interface VardeAdmin {
      */
     int reviveDeadLetters(String topic, long... taskIds);
 
+    default int reviveDeadLetters(Class<? extends TopicSpec<?>> topic, long... taskIds) {
+        return reviveDeadLetters(SpecResolver.topicName(topic), taskIds);
+    }
+
     /**
      * Revives up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
      * like {@link #reviveDeadLetters(long...)}. Revived tasks leave the dead-letter table, so call this in a loop
@@ -103,12 +107,22 @@ public interface VardeAdmin {
      */
     int discardDeadLetters(String topic, long... taskIds);
 
+    default int discardDeadLetters(Class<? extends TopicSpec<?>> topic, long... taskIds) {
+        return discardDeadLetters(SpecResolver.topicName(topic), taskIds);
+    }
+
     /**
      * Discards dead letters belonging to {@code topic} with optional operator audit metadata.
      */
     int discardDeadLetters(
         String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
     );
+
+    default int discardDeadLetters(
+        Class<? extends TopicSpec<?>> topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
+    ) {
+        return discardDeadLetters(SpecResolver.topicName(topic), reason, discardedBy, taskIds);
+    }
 
     /**
      * Discards up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
@@ -132,6 +146,10 @@ public interface VardeAdmin {
      */
     int runNow(String topic, long... taskIds);
 
+    default int runNow(Class<? extends TopicSpec<?>> topic, long... taskIds) {
+        return runNow(SpecResolver.topicName(topic), taskIds);
+    }
+
     /**
      * Promotes up to {@link Selector#limit()} scheduled tasks matching {@code selector}, exactly like
      * {@link #runNow(long...)}. Loop until it returns {@code 0}. Accepts identifier, created and state filters.
@@ -148,6 +166,10 @@ public interface VardeAdmin {
      * Cancels tasks belonging to {@code topic}; task ids belonging to other topics are ignored.
      */
     int cancel(String topic, long... taskIds);
+
+    default int cancel(Class<? extends TopicSpec<?>> topic, long... taskIds) {
+        return cancel(SpecResolver.topicName(topic), taskIds);
+    }
 
     /**
      * Cancels up to {@link Selector#limit()} tasks matching {@code selector}, exactly like {@link #cancel(long...)}.
@@ -233,8 +255,17 @@ public interface VardeAdmin {
      */
     int suspend(String topic, @Nullable String reason, long... taskIds);
 
+    default int suspend(Class<? extends TopicSpec<?>> topic, @Nullable String reason, long... taskIds) {
+        return suspend(SpecResolver.topicName(topic), reason, taskIds);
+    }
+
     /** Suspends up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}. */
     int suspend(Selector selector, @Nullable String reason);
+
+    /** Suspends up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}, with no reason. */
+    default int suspend(Selector selector) {
+        return suspend(selector, null);
+    }
 
     /** Moves suspended tasks back to ready state and wakes workers on every node. */
     int resumeSuspended(long... taskIds);
@@ -244,6 +275,10 @@ public interface VardeAdmin {
      * other topics are ignored.
      */
     int resumeSuspended(String topic, long... taskIds);
+
+    default int resumeSuspended(Class<? extends TopicSpec<?>> topic, long... taskIds) {
+        return resumeSuspended(SpecResolver.topicName(topic), taskIds);
+    }
 
     /** Releases up to {@link Selector#limit()} suspended tasks matching {@code selector} back to ready. */
     int resumeSuspended(Selector selector);
@@ -299,6 +334,18 @@ public interface VardeAdmin {
 
     Optional<DeletedTopic> deleteTopic(String topic);
 
+    /**
+     * Pushes a finished task again from its retained outcome in {@code varde.task_outcome}: a new task with the same
+     * topic, identifier, payload and headers, whose {@code parent_id} is the original.
+     *
+     * @return the new task id, or empty if no outcome with a retained payload exists for {@code taskId}
+     */
+    Optional<Long> replay(long taskId);
+
+    /**
+     * As {@link #replay(long)}, only if the outcome finished at exactly {@code completedAt}, which guards against
+     * replaying a different run of the task than the one an operator looked at.
+     */
     Optional<Long> replay(long taskId, Instant completedAt);
 
     /**
@@ -582,6 +629,9 @@ public interface VardeAdmin {
         @Nullable String updatedBy,
         long revision
     ) {
+        /** The longest {@link #per()} an override may have: what fits in a {@code long} of nanoseconds (~292 years). */
+        public static final Duration MAX_PER = Duration.ofNanos(Long.MAX_VALUE);
+
         public RateLimitOverride(String topic, int permits, Duration per, int burst, Instant updatedAt) {
             this(topic, permits, per, burst, updatedAt, null, 1L);
         }
@@ -742,7 +792,21 @@ public interface VardeAdmin {
             if (beforeTaskId < 0) {
                 throw new IllegalArgumentException("beforeTaskId must be >= 0: " + beforeTaskId);
             }
+            if (beforeTaskId != 0 && afterTaskId >= beforeTaskId) {
+                throw new IllegalArgumentException(
+                    "afterTaskId must be < beforeTaskId: " + afterTaskId + " >= " + beforeTaskId);
+            }
+            checkRange("created", createdAfter, createdBefore);
+            checkRange("dead", deadAfter, deadBefore);
+            checkRange("completed", completedAfter, completedBefore);
             headers = copyHeaders(headers);
+        }
+
+        private static void checkRange(String name, @Nullable Instant after, @Nullable Instant before) {
+            if (after != null && before != null && after.isAfter(before)) {
+                throw new IllegalArgumentException(
+                    name + "After must not be after " + name + "Before: " + after + " > " + before);
+            }
         }
 
         public static Builder builder(String topic) {
@@ -818,6 +882,18 @@ public interface VardeAdmin {
 
             public Builder deadBefore(@Nullable Instant deadBefore) {
                 this.deadBefore = deadBefore;
+                return this;
+            }
+
+            /** Inclusive lower bound on when the task finished. */
+            public Builder completedAfter(@Nullable Instant completedAfter) {
+                this.completedAfter = completedAfter;
+                return this;
+            }
+
+            /** Exclusive upper bound on when the task finished. */
+            public Builder completedBefore(@Nullable Instant completedBefore) {
+                this.completedBefore = completedBefore;
                 return this;
             }
 

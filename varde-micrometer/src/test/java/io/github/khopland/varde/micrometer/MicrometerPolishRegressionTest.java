@@ -133,8 +133,8 @@ class MicrometerPolishRegressionTest {
 
             RunHandle<Void> run = flows.workflow(SampleWorkflow.class).start("wf-1", "hello");
             FlowTester.of(flows, ext.tester()).runToEnd(run);
-            feedMetrics.refresh();
-            flowMetrics.refresh();
+            feedMetrics.refreshNow();
+            flowMetrics.refreshNow();
 
             assertThat(reg1.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
             assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);

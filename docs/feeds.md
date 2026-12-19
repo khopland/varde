@@ -45,7 +45,7 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 | `stopWhen` | End the pass at the first matching entry |
 | `onDeadLetter` | Handle a skipped poison entry on a `CursorSource` inside the commit transaction, after its savepoint rolls back |
 | `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying |
-| `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `maxConsecutiveFailures`, `retryPolicy` |
+| `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryPolicy` |
 
 While `onEntry`, `onPage`, or `onDeadLetter` runs, Varde sets SLF4J MDC keys `varde.feed` and `varde.partition`, plus
 `varde.replay` with the replay id during a replay poll, and restores the previous values afterward.

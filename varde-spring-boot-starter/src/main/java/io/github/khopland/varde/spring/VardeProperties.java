@@ -46,6 +46,7 @@ public class VardeProperties {
     private boolean dedicatedHeartbeatPool = true;
     private List<String> mdcHeaders = new ArrayList<>();
     private final Processing processing = new Processing();
+    private final Health health = new Health();
     private final TopicOverride defaults = new TopicOverride();
     private final Map<String, TopicOverride> topics = new LinkedHashMap<>();
     private final Metrics metrics = new Metrics();
@@ -73,6 +74,10 @@ public class VardeProperties {
 
     public Processing getProcessing() {
         return processing;
+    }
+
+    public Health getHealth() {
+        return health;
     }
 
     public TopicOverride getDefaults() {
@@ -320,6 +325,10 @@ public class VardeProperties {
         /** Auto-pause a partition after this many consecutive poll failures ({@code 0} disables auto-pause). */
         private @Nullable Integer maxConsecutiveFailures;
         private final RetryOverride retry = new RetryOverride();
+        /** How a paused feed or partition affects Actuator health reporting ({@code IGNORE}, {@code DEGRADED}, {@code DOWN}). */
+        private @Nullable String healthOnPause;
+        /** How long a pause is tolerated before {@code healthOnPause} takes effect. */
+        private @Nullable Duration pauseGracePeriod;
 
         public @Nullable Integer getPageSize() {
             return pageSize;
@@ -403,6 +412,22 @@ public class VardeProperties {
 
         public RetryOverride getRetry() {
             return retry;
+        }
+
+        public @Nullable String getHealthOnPause() {
+            return healthOnPause;
+        }
+
+        public void setHealthOnPause(@Nullable String healthOnPause) {
+            this.healthOnPause = healthOnPause;
+        }
+
+        public @Nullable Duration getPauseGracePeriod() {
+            return pauseGracePeriod;
+        }
+
+        public void setPauseGracePeriod(@Nullable Duration pauseGracePeriod) {
+            this.pauseGracePeriod = pauseGracePeriod;
         }
     }
 
@@ -788,6 +813,19 @@ public class VardeProperties {
         }
     }
 
+    /** Global health thresholds under {@code varde.health.*}. Local to this node. */
+    public static final class Health {
+        private @Nullable Long maxTotalQueueSize;
+
+        public @Nullable Long getMaxTotalQueueSize() {
+            return maxTotalQueueSize;
+        }
+
+        public void setMaxTotalQueueSize(@Nullable Long maxTotalQueueSize) {
+            this.maxTotalQueueSize = maxTotalQueueSize;
+        }
+    }
+
     /**
      * Per-topic SLA health overrides under {@code varde.defaults.health.*} and
      * {@code varde.topics.<name>.health.*}. Local to this node and not stored in {@code varde.topic}.
@@ -798,6 +836,7 @@ public class VardeProperties {
         private @Nullable Duration maxIdleTime;
         private @Nullable Duration failureWindow;
         private @Nullable Long minSamples;
+        private @Nullable Long maxQueueSize;
 
         public @Nullable Boolean getEnabled() {
             return enabled;
@@ -839,9 +878,17 @@ public class VardeProperties {
             this.minSamples = minSamples;
         }
 
+        public @Nullable Long getMaxQueueSize() {
+            return maxQueueSize;
+        }
+
+        public void setMaxQueueSize(@Nullable Long maxQueueSize) {
+            this.maxQueueSize = maxQueueSize;
+        }
+
         boolean hasAnyOverride() {
             return enabled != null || maxFailureRate != null || maxIdleTime != null
-                || failureWindow != null || minSamples != null;
+                || failureWindow != null || minSamples != null || maxQueueSize != null;
         }
 
         @Nullable TopicHealthPolicy applyTo(@Nullable TopicHealthPolicy base) {
@@ -863,11 +910,15 @@ public class VardeProperties {
             long effectiveMinSamples = minSamples != null
                 ? minSamples
                 : (base != null ? base.minSamples() : TopicHealthPolicy.DEFAULT_MIN_SAMPLES);
+            Long effectiveMaxQueueSize = maxQueueSize != null
+                ? maxQueueSize
+                : (base != null ? base.maxQueueSize() : null);
             return new TopicHealthPolicy(
                 effectiveFailureRate,
                 effectiveIdleTime,
                 effectiveWindow,
-                effectiveMinSamples
+                effectiveMinSamples,
+                effectiveMaxQueueSize
             );
         }
     }

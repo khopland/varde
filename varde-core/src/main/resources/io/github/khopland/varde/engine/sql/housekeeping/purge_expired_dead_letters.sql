@@ -5,11 +5,8 @@ WITH doomed AS (
       AND d.dead_at < ?
     ORDER BY d.dead_at
     LIMIT ?
-),
-dl AS (
-    DELETE FROM varde.dead_letter d
-    USING doomed x
-    WHERE d.task_id = x.task_id
-    RETURNING 1
 )
-SELECT count(*) FROM dl
+DELETE FROM varde.dead_letter d
+USING doomed x
+WHERE d.task_id = x.task_id
+RETURNING d.task_id

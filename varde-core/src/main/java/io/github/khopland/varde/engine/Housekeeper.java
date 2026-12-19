@@ -329,7 +329,10 @@ final class Housekeeper {
         int total = 0;
         int batch;
         do {
-            batch = engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.purgeExpiredOutcomes(conn, VardeEngine.PURGE_BATCH));
+            batch = engine.tx.inTransaction(
+                engine.dataSource,
+                conn -> engine.protocol.purgeExpiredOutcomes(conn, VardeEngine.PURGE_BATCH, engine::purgeCallbacksFor)
+            );
             total += batch;
         } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
         return total;
@@ -343,7 +346,10 @@ final class Housekeeper {
         int total = 0;
         int batch;
         do {
-            batch = engine.tx.inTransaction(engine.dataSource, conn -> engine.protocol.purgeExpiredDeadLetters(conn, VardeEngine.PURGE_BATCH));
+            batch = engine.tx.inTransaction(
+                engine.dataSource,
+                conn -> engine.protocol.purgeExpiredDeadLetters(conn, VardeEngine.PURGE_BATCH, engine::purgeCallbacksFor)
+            );
             total += batch;
         } while (batch >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
         return total;

@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -11,6 +12,7 @@ import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedHealthOnError;
+import io.github.khopland.varde.feed.FeedHealthOnPause;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -117,13 +119,77 @@ class VardeFeedHealthIndicatorTest {
         }
     }
 
+    @VardeName("degraded-on-pause")
+    private static final class DegradedOnPauseFeed implements FeedHandler<String> {
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.healthOnPause(FeedHealthOnPause.DEGRADED)
+                .pauseGracePeriod(Duration.ofMinutes(5));
+        }
+
+        @Override
+        public FeedSource source() {
+            return emptyCursorSource(List.of("default"));
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(Target.class, entry, entry);
+        }
+    }
+
+    @VardeName("down-on-pause")
+    private static final class DownOnPauseFeed implements FeedHandler<String> {
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.healthOnPause(FeedHealthOnPause.DOWN);
+        }
+
+        @Override
+        public FeedSource source() {
+            // Zero discovered partitions: whole-feed pause must still surface as DOWN.
+            return emptyCursorSource(List.of());
+        }
+
+        @Override
+        public void onEntry(String entry, FeedContext ctx) {
+            ctx.push(Target.class, entry, entry);
+        }
+    }
+
+    private static CursorSource<String, Long> emptyCursorSource(List<String> partitions) {
+        return new CursorSource<String, Long>() {
+            @Override
+            public List<String> partitions() {
+                return partitions;
+            }
+
+            @Override
+            public CursorCodec<Long> cursors() {
+                return CursorCodec.number();
+            }
+
+            @Override
+            public Long beginning(String partition) {
+                return 0L;
+            }
+
+            @Override
+            public Page<String, Long> read(String partition, Long cursor, int max) {
+                return Page.empty(cursor);
+            }
+        };
+    }
+
     private final AtomicBoolean flakyBroken = new AtomicBoolean();
     private final AtomicBoolean degradedBroken = new AtomicBoolean();
     private final AtomicBoolean ignoredBroken = new AtomicBoolean();
     private final VardeFeeds feeds = VardeFeeds.of(
         new FlakyFeed(flakyBroken),
         new DegradedFeed(degradedBroken),
-        new IgnoredFeed(ignoredBroken)
+        new IgnoredFeed(ignoredBroken),
+        new DegradedOnPauseFeed(),
+        new DownOnPauseFeed()
     );
 
     @RegisterExtension
@@ -192,5 +258,87 @@ class VardeFeedHealthIndicatorTest {
         Health downHealth = indicator.health();
         assertThat(downHealth.getStatus()).isEqualTo(Status.DOWN);
         assertThat(downHealth.getDetails()).containsEntry("degraded", false);
+    }
+
+    @Test
+    void pausedFeedWithDefaultIgnorePolicyStaysUpAndNotDegraded() {
+        VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds);
+        feeds.pause("flaky", "planned maintenance", "ops");
+
+        Health health = indicator.health();
+        assertThat(health.getStatus()).isEqualTo(Status.UP);
+        assertThat(health.getDetails()).containsEntry("degraded", false);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> flaky = (Map<String, Object>) ((Map<String, Object>) health.getDetails().get("feeds")).get("flaky");
+        assertThat(flaky.get("feedPaused")).isEqualTo(true);
+        assertThat(flaky.get("pausedReason")).isEqualTo("planned maintenance");
+        assertThat(flaky.get("pausedBy")).isEqualTo("ops");
+    }
+
+    @Test
+    void pausedFeedWithDegradedPolicyRespectsGracePeriodAndRecoversOnResume() {
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
+        VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds, now::get);
+
+        feeds.pause("degraded-on-pause", "deploy freeze", "alice");
+        Instant pausedAt = feeds.feedStatus("degraded-on-pause").pausedAt();
+        assertThat(pausedAt).isNotNull();
+
+        // Inside 5m grace period: UP and not degraded
+        now.set(pausedAt.plus(Duration.ofMinutes(4)));
+        Health withinGrace = indicator.health();
+        assertThat(withinGrace.getStatus()).isEqualTo(Status.UP);
+        assertThat(withinGrace.getDetails()).containsEntry("degraded", false);
+
+        // At/past 5m grace period: UP with degraded=true
+        now.set(pausedAt.plus(Duration.ofMinutes(5)));
+        Health pastGrace = indicator.health();
+        assertThat(pastGrace.getStatus()).isEqualTo(Status.UP);
+        assertThat(pastGrace.getDetails()).containsEntry("degraded", true);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> feedInfo = (Map<String, Object>) ((Map<String, Object>) pastGrace.getDetails().get("feeds"))
+            .get("degraded-on-pause");
+        assertThat(feedInfo.get("pauseHealth")).isEqualTo("DEGRADED");
+
+        // Resuming restores degraded=false
+        feeds.resume("degraded-on-pause");
+        Health resumed = indicator.health();
+        assertThat(resumed.getStatus()).isEqualTo(Status.UP);
+        assertThat(resumed.getDetails()).containsEntry("degraded", false);
+    }
+
+    @Test
+    void pausedPartitionTriggersDegradedPolicy() {
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
+        VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds, now::get);
+
+        feeds.pause("degraded-on-pause", "default", "investigating", "bob");
+        Instant pausedAt = feeds.status("degraded-on-pause").getFirst().pausedAt();
+        assertThat(pausedAt).isNotNull();
+
+        now.set(pausedAt.plus(Duration.ofMinutes(6)));
+        Health health = indicator.health();
+        assertThat(health.getStatus()).isEqualTo(Status.UP);
+        assertThat(health.getDetails()).containsEntry("degraded", true);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> feedInfo = (Map<String, Object>) ((Map<String, Object>) health.getDetails().get("feeds"))
+            .get("degraded-on-pause");
+        assertThat(feedInfo.get("pausedPartitions").toString()).contains("investigating");
+    }
+
+    @Test
+    void wholeFeedPauseWithDownPolicyReportsDownEvenWithZeroPartitions() {
+        VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds);
+        assertThat(feeds.status("down-on-pause")).isEmpty();
+
+        feeds.pause("down-on-pause", "halted", "ops");
+        Health health = indicator.health();
+        assertThat(health.getStatus()).isEqualTo(Status.DOWN);
+        assertThat(health.getDetails()).containsEntry("degraded", false);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> feedInfo = (Map<String, Object>) ((Map<String, Object>) health.getDetails().get("feeds"))
+            .get("down-on-pause");
+        assertThat(feedInfo.get("feedPaused")).isEqualTo(true);
+        assertThat(feedInfo.get("pauseHealth")).isEqualTo("DOWN");
     }
 }

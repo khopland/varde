@@ -8,7 +8,7 @@ import io.github.khopland.varde.RetryPolicy;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Per-feed polling and concurrency settings, mirroring {@link io.github.khopland.varde.TopicOptions}.
+ * Per-feed polling, concurrency, and health settings, mirroring {@link io.github.khopland.varde.TopicOptions}.
  *
  * @param dedupRetention          how long after an entry was last seen its deduplication key is kept, give or take
  *                                a day; an entry that comes back after that is taken for a new one
@@ -17,6 +17,8 @@ import org.jspecify.annotations.Nullable;
  * @param healthGracePeriod       how long a partition may fail before affecting aggregate health
  * @param maxConsecutiveFailures  auto-pause a partition after this many consecutive failures (0 = never auto-pause)
  * @param retryPolicy             optional retry policy for poll failures; {@code null} uses the default feed retry policy
+ * @param healthOnPause           how a paused feed or non-completed paused partition affects health reporting
+ * @param pauseGracePeriod        how long a pause is tolerated before {@code healthOnPause} takes effect
  */
 public record FeedOptions(
     int pageSize,
@@ -29,13 +31,17 @@ public record FeedOptions(
     FeedHealthOnError healthOnError,
     Duration healthGracePeriod,
     int maxConsecutiveFailures,
-    @Nullable RetryPolicy retryPolicy
+    @Nullable RetryPolicy retryPolicy,
+    FeedHealthOnPause healthOnPause,
+    Duration pauseGracePeriod
 ) {
 
     public static final int DEFAULT_PAGE_SIZE = 100;
     public static final Duration DEFAULT_POLL_INTERVAL = Duration.ofSeconds(5);
     public static final int DEFAULT_CONCURRENCY = 4;
     public static final Duration DEFAULT_DEDUP_RETENTION = Duration.ofDays(90);
+    public static final FeedHealthOnPause DEFAULT_HEALTH_ON_PAUSE = FeedHealthOnPause.IGNORE;
+    public static final Duration DEFAULT_PAUSE_GRACE_PERIOD = Duration.ZERO;
 
     private static final FeedOptions DEFAULTS = new FeedOptions(DEFAULT_PAGE_SIZE, DEFAULT_POLL_INTERVAL, DEFAULT_CONCURRENCY);
 
@@ -54,7 +60,7 @@ public record FeedOptions(
         this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, DEFAULT_DEDUP_RETENTION);
     }
 
-    /** Options with default dedup scope, health policy, and retry policy. */
+    /** Options with default dedup scope, health policies, and retry policy. */
     public FeedOptions(
         int pageSize,
         Duration pollInterval,
@@ -64,7 +70,27 @@ public record FeedOptions(
         Duration dedupRetention
     ) {
         this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention,
-            DedupScope.PERSISTENT, FeedHealthOnError.DOWN, Duration.ZERO, 0, null);
+            DedupScope.PERSISTENT, FeedHealthOnError.DOWN, Duration.ZERO, 0, null,
+            DEFAULT_HEALTH_ON_PAUSE, DEFAULT_PAUSE_GRACE_PERIOD);
+    }
+
+    /** Options with default {@code healthOnPause} and {@code pauseGracePeriod}. */
+    public FeedOptions(
+        int pageSize,
+        Duration pollInterval,
+        int concurrency,
+        PoisonPolicy poisonPolicy,
+        @Nullable Boolean startPaused,
+        Duration dedupRetention,
+        DedupScope dedupScope,
+        FeedHealthOnError healthOnError,
+        Duration healthGracePeriod,
+        int maxConsecutiveFailures,
+        @Nullable RetryPolicy retryPolicy
+    ) {
+        this(pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention,
+            dedupScope, healthOnError, healthGracePeriod, maxConsecutiveFailures, retryPolicy,
+            DEFAULT_HEALTH_ON_PAUSE, DEFAULT_PAUSE_GRACE_PERIOD);
     }
 
     public FeedOptions {
@@ -92,6 +118,11 @@ public record FeedOptions(
         if (maxConsecutiveFailures < 0) {
             throw new IllegalArgumentException("maxConsecutiveFailures must be >= 0, not " + maxConsecutiveFailures);
         }
+        Objects.requireNonNull(healthOnPause, "healthOnPause");
+        Objects.requireNonNull(pauseGracePeriod, "pauseGracePeriod");
+        if (pauseGracePeriod.isNegative()) {
+            throw new IllegalArgumentException("pauseGracePeriod must be >= 0");
+        }
     }
 
     public static FeedOptions defaults() {
@@ -114,7 +145,9 @@ public record FeedOptions(
             .healthOnError(healthOnError)
             .healthGracePeriod(healthGracePeriod)
             .maxConsecutiveFailures(maxConsecutiveFailures)
-            .retryPolicy(retryPolicy);
+            .retryPolicy(retryPolicy)
+            .healthOnPause(healthOnPause)
+            .pauseGracePeriod(pauseGracePeriod);
     }
 
     public FeedOptions withPageSize(int pageSize) {
@@ -161,6 +194,14 @@ public record FeedOptions(
         return toBuilder().retryPolicy(retryPolicy).build();
     }
 
+    public FeedOptions withHealthOnPause(FeedHealthOnPause healthOnPause) {
+        return toBuilder().healthOnPause(healthOnPause).build();
+    }
+
+    public FeedOptions withPauseGracePeriod(Duration pauseGracePeriod) {
+        return toBuilder().pauseGracePeriod(pauseGracePeriod).build();
+    }
+
     public static final class Builder {
         private int pageSize = DEFAULT_PAGE_SIZE;
         private Duration pollInterval = DEFAULT_POLL_INTERVAL;
@@ -173,6 +214,8 @@ public record FeedOptions(
         private Duration healthGracePeriod = Duration.ZERO;
         private int maxConsecutiveFailures = 0;
         private @Nullable RetryPolicy retryPolicy;
+        private FeedHealthOnPause healthOnPause = DEFAULT_HEALTH_ON_PAUSE;
+        private Duration pauseGracePeriod = DEFAULT_PAUSE_GRACE_PERIOD;
 
         private Builder() {}
 
@@ -240,10 +283,23 @@ public record FeedOptions(
             return this;
         }
 
+        /** How a paused feed or non-completed paused partition affects Actuator health reporting. */
+        public Builder healthOnPause(FeedHealthOnPause healthOnPause) {
+            this.healthOnPause = Objects.requireNonNull(healthOnPause, "healthOnPause");
+            return this;
+        }
+
+        /** How long a pause is tolerated before {@link #healthOnPause} takes effect (default 0s). */
+        public Builder pauseGracePeriod(Duration pauseGracePeriod) {
+            this.pauseGracePeriod = Objects.requireNonNull(pauseGracePeriod, "pauseGracePeriod");
+            return this;
+        }
+
         public FeedOptions build() {
             return new FeedOptions(
                 pageSize, pollInterval, concurrency, poisonPolicy, startPaused, dedupRetention,
-                dedupScope, healthOnError, healthGracePeriod, maxConsecutiveFailures, retryPolicy);
+                dedupScope, healthOnError, healthGracePeriod, maxConsecutiveFailures, retryPolicy,
+                healthOnPause, pauseGracePeriod);
         }
     }
 }

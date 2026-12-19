@@ -12,7 +12,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
+import io.github.khopland.varde.RetentionPurgeCallback;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.PostgresProtocol.HousekeepResult;
 import io.github.khopland.varde.engine.PostgresProtocol.TopicEffect;
 
@@ -162,9 +165,15 @@ final class HousekeepingStore {
 
     /**
      * Deletes up to {@code limit} outcomes, over all topics and outcomes together, whose age exceeds their
-     * topic and outcome retention. Returns the number deleted; {@code limit} means there may be more.
+     * topic and outcome retention, invoking any registered {@link RetentionPurgeCallback}s in the same
+     * transaction for each non-empty deleted batch. Returns the number deleted; {@code limit} means there may
+     * be more.
      */
-    int purgeExpiredOutcomes(Connection conn, int limit) throws SQLException {
+    int purgeExpiredOutcomes(
+        Connection conn,
+        int limit,
+        Function<String, List<RetentionPurgeCallback>> callbacksForTopic
+    ) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 3)");
              ResultSet rs = ps.executeQuery()) {
             rs.next();
@@ -179,7 +188,7 @@ final class HousekeepingStore {
         try (PreparedStatement ps = conn.prepareStatement(pairsSql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                retentions.add(new ShortRetention(rs.getInt(1), rs.getShort(2), rs.getInt(3)));
+                retentions.add(new ShortRetention(rs.getInt(1), rs.getString(4), rs.getShort(2), rs.getInt(3)));
             }
         }
 
@@ -191,24 +200,53 @@ final class HousekeepingStore {
                 break;
             }
             Instant cutoff = now.minus(java.time.Duration.ofDays(sr.retentionDays()));
+            List<RetentionPurgeCallback> callbacks = callbacksForTopic.apply(sr.topicName());
+            List<Long> deletedIds = callbacks.isEmpty() ? null : new ArrayList<>();
+            int deleted = 0;
             try (PreparedStatement ps = conn.prepareStatement(deleteOutcomesSql)) {
                 ps.setInt(1, sr.topicId());
                 ps.setShort(2, sr.outcome());
                 ps.setTimestamp(3, Timestamp.from(cutoff));
                 ps.setInt(4, limit - total);
-                total += ps.executeUpdate();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        deleted++;
+                        if (deletedIds != null) {
+                            deletedIds.add(rs.getLong(1));
+                        }
+                    }
+                }
             }
+            if (deletedIds != null && !deletedIds.isEmpty()) {
+                RetentionPurgeCallback.PurgeBatch batch = new RetentionPurgeCallback.PurgeBatch(
+                    sr.topicName(),
+                    RetentionPurgeCallback.Target.OUTCOME,
+                    VardeAdmin.Outcome.fromCode(sr.outcome()),
+                    deletedIds,
+                    cutoff
+                );
+                for (RetentionPurgeCallback cb : callbacks) {
+                    cb.onPurge(conn, batch);
+                }
+            }
+            total += deleted;
         }
         return total;
     }
 
-    private record ShortRetention(int topicId, short outcome, int retentionDays) {}
+    private record ShortRetention(int topicId, String topicName, short outcome, int retentionDays) {}
 
     /**
      * Deletes up to {@code limit} dead letters, over all topics together, that died longer ago than their
-     * topic's dead-letter retention (topics without one keep theirs). No outcome row is written.
+     * topic's dead-letter retention (topics without one keep theirs), invoking any registered
+     * {@link RetentionPurgeCallback}s in the same transaction for each non-empty deleted batch. No outcome
+     * row is written.
      */
-    int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
+    int purgeExpiredDeadLetters(
+        Connection conn,
+        int limit,
+        Function<String, List<RetentionPurgeCallback>> callbacksForTopic
+    ) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_xact_lock(1003, 4)");
              ResultSet rs = ps.executeQuery()) {
             rs.next();
@@ -219,10 +257,10 @@ final class HousekeepingStore {
         Instant now = clock.txNow(conn);
         List<ShortRetention> topics = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT id, dead_letter_retention_days FROM varde.topic WHERE dead_letter_retention_days IS NOT NULL ORDER BY id");
+                "SELECT id, name, dead_letter_retention_days FROM varde.topic WHERE dead_letter_retention_days IS NOT NULL ORDER BY id");
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                topics.add(new ShortRetention(rs.getInt(1), (short) 0, rs.getInt(2)));
+                topics.add(new ShortRetention(rs.getInt(1), rs.getString(2), (short) 0, rs.getInt(3)));
             }
         }
         String sql = Sql.load("housekeeping/purge_expired_dead_letters");
@@ -231,15 +269,36 @@ final class HousekeepingStore {
             if (total >= limit) {
                 break;
             }
+            Instant cutoff = now.minus(java.time.Duration.ofDays(topic.retentionDays()));
+            List<RetentionPurgeCallback> callbacks = callbacksForTopic.apply(topic.topicName());
+            List<Long> deletedIds = callbacks.isEmpty() ? null : new ArrayList<>();
+            int deleted = 0;
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setInt(1, topic.topicId());
-                ps.setTimestamp(2, Timestamp.from(now.minus(java.time.Duration.ofDays(topic.retentionDays()))));
+                ps.setTimestamp(2, Timestamp.from(cutoff));
                 ps.setInt(3, limit - total);
                 try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    total += rs.getInt(1);
+                    while (rs.next()) {
+                        deleted++;
+                        if (deletedIds != null) {
+                            deletedIds.add(rs.getLong(1));
+                        }
+                    }
                 }
             }
+            if (deletedIds != null && !deletedIds.isEmpty()) {
+                RetentionPurgeCallback.PurgeBatch batch = new RetentionPurgeCallback.PurgeBatch(
+                    topic.topicName(),
+                    RetentionPurgeCallback.Target.DEAD_LETTER,
+                    null,
+                    deletedIds,
+                    cutoff
+                );
+                for (RetentionPurgeCallback cb : callbacks) {
+                    cb.onPurge(conn, batch);
+                }
+            }
+            total += deleted;
         }
         return total;
     }

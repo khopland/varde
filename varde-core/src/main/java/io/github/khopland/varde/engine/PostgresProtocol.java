@@ -304,11 +304,27 @@ public final class PostgresProtocol {
     }
 
     public int purgeExpiredOutcomes(Connection conn, int limit) throws SQLException {
-        return housekeepingStore.purgeExpiredOutcomes(conn, limit);
+        return housekeepingStore.purgeExpiredOutcomes(conn, limit, _ -> List.of());
+    }
+
+    public int purgeExpiredOutcomes(
+        Connection conn,
+        int limit,
+        java.util.function.Function<String, List<io.github.khopland.varde.RetentionPurgeCallback>> callbacksForTopic
+    ) throws SQLException {
+        return housekeepingStore.purgeExpiredOutcomes(conn, limit, callbacksForTopic);
     }
 
     public int purgeExpiredDeadLetters(Connection conn, int limit) throws SQLException {
-        return housekeepingStore.purgeExpiredDeadLetters(conn, limit);
+        return housekeepingStore.purgeExpiredDeadLetters(conn, limit, _ -> List.of());
+    }
+
+    public int purgeExpiredDeadLetters(
+        Connection conn,
+        int limit,
+        java.util.function.Function<String, List<io.github.khopland.varde.RetentionPurgeCallback>> callbacksForTopic
+    ) throws SQLException {
+        return housekeepingStore.purgeExpiredDeadLetters(conn, limit, callbacksForTopic);
     }
 
     public TopicEffect autoReviveDeadLetters(Connection conn, int limit) throws SQLException {

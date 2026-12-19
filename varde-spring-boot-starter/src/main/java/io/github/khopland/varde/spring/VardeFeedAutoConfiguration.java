@@ -8,6 +8,7 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.feed.DedupScope;
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedHealthOnError;
+import io.github.khopland.varde.feed.FeedHealthOnPause;
 import io.github.khopland.varde.feed.FeedObserver;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedPublication;
@@ -112,6 +113,13 @@ public class VardeFeedAutoConfiguration {
         if (override.getRetry().hasAnyOverride()) {
             RetryPolicy existing = b.build().retryPolicy();
             b.retryPolicy(override.getRetry().applyTo(existing != null ? existing : DEFAULT_FEED_RETRY));
+        }
+        if (override.getHealthOnPause() != null && !override.getHealthOnPause().isBlank()) {
+            b.healthOnPause(FeedHealthOnPause.valueOf(
+                override.getHealthOnPause().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+        }
+        if (override.getPauseGracePeriod() != null) {
+            b.pauseGracePeriod(override.getPauseGracePeriod());
         }
     }
 }

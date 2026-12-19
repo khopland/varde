@@ -26,6 +26,7 @@ from Spring, define a `VardeConfigurer` bean.
 | `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers |
 | `varde.reindex-interval` | `1d` | How often bloated `run_queue` indexes are rebuilt concurrently (`0` turns it off); at most one bloated index is rebuilt per pass |
 | `varde.reindex-bloat-threshold` | `0.7` | Estimated dead space at which an index of at least 64 MiB is rebuilt |
+| `varde.health.max-total-queue-size` | unset | Maximum total live tasks (`ready + active + scheduled + suspended`) across all topics before `Varde.health()` reports `DEGRADED` |
 
 ## Topics
 
@@ -40,8 +41,8 @@ Both take `ordering`, `lane-blocking`, `concurrency`, `batch-size`, `batch-deadl
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
 `jitter`, `max-attempts`, `budget`, `forever`), `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
 `discarded`, `dead-letters`), `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`) and `health.*`
-(`enabled`, `max-failure-rate`, `max-idle-time`, `failure-window`, `min-samples`). Set `enabled=false` on a topic to
-turn off an inherited default.
+(`enabled`, `max-failure-rate`, `max-idle-time`, `max-queue-size`, `failure-window`, `min-samples`). Set `enabled=false`
+on a topic to turn off an inherited default.
 
 A name or pattern that matches no topic fails at startup, as it does for feeds and workflows.
 
@@ -66,7 +67,7 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | `varde.feed.auto-start` | `true` | Start polling with the engine |
 | `varde.feed.start-new-feeds-paused` | `false` | Create new feeds paused |
 | `varde.feed.keeper-interval` | `1m` | How often to look for new partitions and delete published events past their retention |
-| `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `health-on-error`, `health-grace-period`, `max-consecutive-failures`, `retry.*` |
+| `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `health-on-error`, `health-grace-period`, `health-on-pause`, `pause-grace-period`, `max-consecutive-failures`, `retry.*` |
 | `varde.flow.enabled` | `true` | Configure `VardeFlows` |
 | `varde.flow.run-prune-interval` | `1h` | How often expired runs are deleted |
 | `varde.flow.defaults.*`, `varde.flow.workflows.<name>.*` | unset | `concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |

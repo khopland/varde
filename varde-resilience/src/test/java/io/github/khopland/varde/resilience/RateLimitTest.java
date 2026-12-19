@@ -1,19 +1,21 @@
 package io.github.khopland.varde.resilience;
 
-import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
-import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.SpecResolver;
@@ -78,51 +80,12 @@ class RateLimitTest {
     }
 
     @Test
-    void acrossNodesSplitsTheRateAndBurstOverTheLiveNodes() {
-        RateLimit limit = RateLimit.builder(12, Duration.ofSeconds(1)).acrossNodes(Duration.ofSeconds(5)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").liveNodes(3).start()) {
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(4);  // 12 / 3
-            assertThat(limit.liveNodes()).isEqualTo(3);
-            assertThat(h.diagnostics().get("rate-limit"))
-                .containsEntry("nodes", "3 live; this node takes 1/3 of the rate")
-                .containsEntry("emails", "0/4 tokens");
-
-            h.advanceClock(Duration.ofSeconds(1));
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(4);  // refills at 4 a second
-
-            // a node stops; this node notices at the next count, 5 s after the last
-            h.liveNodes(2);
-            h.advanceClock(Duration.ofSeconds(1));
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(4);
-            h.advanceClock(Duration.ofSeconds(3));
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(6);  // 12 / 2
-            assertThat(limit.liveNodes()).isEqualTo(2);
-
-            // nodes join: the share shrinks, and what is already in the bucket is cut to it
-            h.liveNodes(6);
-            h.advanceClock(Duration.ofSeconds(5));
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(2);  // 12 / 6
-        }
-    }
-
-    @Test
     void withoutAcrossNodesEachNodeGetsTheWholeRate() {
         RateLimit limit = RateLimit.builder(12, Duration.ofSeconds(1)).build();
         try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").liveNodes(3).start()) {
             assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(12);
-            assertThat(limit.liveNodes()).isEqualTo(1);
-            assertThat(h.diagnostics().get("rate-limit")).doesNotContainKey("nodes");
-        }
-    }
-
-    @Test
-    void aShareNeverDropsBelowOneTask() {
-        RateLimit limit = RateLimit.builder(1, Duration.ofSeconds(1)).acrossNodes().build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").liveNodes(4).start()) {
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(1);
-            ExtensionHarness.Claim next = h.claim("emails", 10, 10);
-            // a quarter of a task a second: the next one is due in 4 s
-            assertThat(next.deferredFor()).isEqualTo(Duration.ofSeconds(4));
+            assertThat(limit.isAcrossNodes()).isFalse();
+            assertThat(h.diagnostics().get("rate-limit")).doesNotContainKey("mode");
         }
     }
 
@@ -256,64 +219,6 @@ class RateLimitTest {
         }
     }
 
-    /** With a slow count, taking the interval from before the query would leave the next one already due. */
-    @Test
-    void theNextNodeCountIsDueAnIntervalAfterTheLastOneFinished() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).acrossNodes(Duration.ofSeconds(5)).build();
-        AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
-        AtomicInteger counts = new AtomicInteger();
-        VardeAdmin admin = (VardeAdmin) Proxy.newProxyInstance(VardeAdmin.class.getClassLoader(),
-            new Class<?>[] {VardeAdmin.class}, (proxy, method, args) -> {
-                assertThat(method.getName()).isEqualTo("nodes");
-                counts.incrementAndGet();
-                now.updateAndGet(t -> t.plusSeconds(8));  // slower than the interval
-                return List.of();
-            });
-        limit.onStart(new StubContext(now::get, admin));
-        ClaimGate gate = Objects.requireNonNull(limit.claimGate("emails", TopicOptions.builder().build()));
-
-        for (int i = 0; i < 5; i++) {
-            gate.beforeClaim(1);
-        }
-        assertThat(counts).hasValue(1);
-        now.updateAndGet(t -> t.plusSeconds(5));
-        gate.beforeClaim(1);
-        assertThat(counts).hasValue(2);
-    }
-
-    private record StubContext(InstantSource clock, VardeAdmin admin) implements ExtensionContext {
-        @Override
-        public DataSource dataSource() {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public long nodeId() {
-            return 1;
-        }
-
-        @Override
-        public Duration clockOffset() {
-            return Duration.ZERO;
-        }
-
-        @Override
-        public boolean migrateSchema() {
-            return false;
-        }
-
-        @Override
-        public Map<String, TopicOptions> workerTopics() {
-            return Map.of();
-        }
-
-        @Override
-        public void wakeTopic(String topic) {}
-
-        @Override
-        public void announceReady(String topic) {}
-    }
-
     @Test
     void topicsLimitsWhereItApplies() {
         RateLimit limit = RateLimit.builder(1, Duration.ofSeconds(1)).topics(EmailsTopic.class).build();
@@ -325,8 +230,6 @@ class RateLimitTest {
 
     @Test
     void rejectsBadSettings() {
-        assertThatThrownBy(() -> RateLimit.builder(1, Duration.ofSeconds(1)).acrossNodes(Duration.ZERO))
-            .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> RateLimit.builder(0, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> RateLimit.builder(1, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> RateLimit.builder(1, Duration.ofSeconds(1)).burst(0)).isInstanceOf(IllegalArgumentException.class);
@@ -526,17 +429,26 @@ class RateLimitTest {
     @Nested
     class AcrossNodesOnTheEngine {
 
-        private final RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).topics(RlAcrossTopic.class)
-            .acrossNodes(Duration.ofMillis(50)).build();
+        private final List<Instant> ranAt = new CopyOnWriteArrayList<>();
+        private final AtomicInteger ranCount = new AtomicInteger();
+        private final RateLimit limit = RateLimit.builder(4, Duration.ofSeconds(10))
+            .burst(4)
+            .topics(RlAcrossTopic.class)
+            .acrossNodes()
+            .syncFromDatabase(Duration.ofMillis(50))
+            .build();
+        private volatile InstantSource engineClock;
 
-        private static final class RlAcrossHandler implements RlAcrossTopic, TopicHandler<String> {
+        private final class RlAcrossHandler implements RlAcrossTopic, TopicHandler<String> {
             @Override
             public void configure(TopicOptions.Builder options) {
-                options.pollInterval(Duration.ofMillis(20));
+                options.concurrency(4).batchSize(4).pollInterval(Duration.ofMillis(20));
             }
 
             @Override
             public Decision handle(Task<String> task) {
+                ranCount.incrementAndGet();
+                ranAt.add(engineClock.instant());
                 return Decision.success();
             }
         }
@@ -549,38 +461,195 @@ class RateLimitTest {
         }
 
         @RegisterExtension
-        final VardeExtension ext = VardeExtension.create().configure(b -> b
+        final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
+            .extension(new TopicExtension() {
+                @Override
+                public String name() {
+                    return "across-clock-probe";
+                }
+
+                @Override
+                public void onStart(ExtensionContext context) {
+                    engineClock = context.clock();
+                }
+            })
             .extension(limit)
             .handler(new RlAcrossHandler()));
 
         @Test
-        void countsTheProcessingNodesRegisteredInPostgres() throws Exception {
-            awaitLiveNodes(1);
+        void activeNodeUsesFullClusterRateEvenWhenOtherNodesDoNotProcessTheTopic() {
+            ranAt.clear();
+            ranCount.set(0);
+            try (Varde otherNode = Varde.builder(ext.dataSource()).nodeName("other-topic-node")
+                .migrateSchema(false).handler(new RlOtherHandler()).build()) {
+                otherNode.start();
 
-            // a push-only node does not register, so it does not take a share
-            try (Varde pushOnly = Varde.builder(ext.dataSource()).migrateSchema(false)
-                .processingEnabled(false).build()) {
-                pushOnly.start();
-                Varde second = Varde.builder(ext.dataSource()).nodeName("second").migrateSchema(false)
-                    .handler(new RlOtherHandler()).build();
-                second.start();
-                try {
-                    awaitLiveNodes(2);
-                    assertThat(ext.varde().health().extensionDiagnostics().get("rate-limit"))
-                        .containsEntry("nodes", "2 live; this node takes 1/2 of the rate");
-                } finally {
-                    second.close();
+                for (int i = 0; i < 4; i++) {
+                    ext.varde().push(TaskDraft.of(RlAcrossTopic.class, "full-" + i, "x"));
                 }
-                awaitLiveNodes(1);
+                // All 4 burst permits are available to this active node (other node never eats a 1/2 share)
+                try (var _ = ext.tester().claimOnly(RlAcrossTopic.class)) {
+                    ext.tester().awaitIdle();
+                }
+                assertThat(ranCount).hasValue(4);
+                assertThat(limit.available(SpecResolver.topicName(RlAcrossTopic.class))).isEqualTo(0);
+                assertThat(ext.varde().health().extensionDiagnostics().get("rate-limit"))
+                    .containsEntry("mode", "cluster-wide (postgres)")
+                    .containsEntry(SpecResolver.topicName(RlAcrossTopic.class), "0/4 tokens");
             }
         }
 
-        private void awaitLiveNodes(int expected) throws InterruptedException {
-            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (limit.liveNodes() != expected && System.nanoTime() < deadline) {
-                Thread.sleep(20);
+        @Test
+        void sharesSingleBurstAndRefillAcrossTwoNodesAndRefundsUnusedPermits() throws Exception {
+            String topicName = SpecResolver.topicName(RlAcrossTopic.class);
+            RateLimit secondLimit = RateLimit.builder(4, Duration.ofSeconds(10))
+                .burst(4)
+                .topics(RlAcrossTopic.class)
+                .acrossNodes()
+                .build();
+            AtomicInteger node2Ran = new AtomicInteger();
+            final class SecondAcrossHandler implements RlAcrossTopic, TopicHandler<String> {
+                @Override
+                public void configure(TopicOptions.Builder options) {
+                    options.concurrency(2).batchSize(4).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
+                    node2Ran.incrementAndGet();
+                    return Decision.success();
+                }
             }
-            assertThat(limit.liveNodes()).isEqualTo(expected);
+            try (Varde second = Varde.builder(ext.dataSource())
+                .nodeName("second-worker")
+                .migrateSchema(false)
+                .defaultTopicOptions(opts -> opts.retention(io.github.khopland.varde.Retention.defaults()
+                    .withSucceeded(Duration.ofDays(7))))
+                .extension(secondLimit)
+                .handler(new SecondAcrossHandler())
+                .build()) {
+                // Only 1 task pushed: second node asks for up to 4 permits, claims 1, and refunds 3
+                ext.varde().push(TaskDraft.of(RlAcrossTopic.class, "refund-1", "x"));
+                second.start();
+                await(() -> node2Ran.get() == 1, "second node handles the single task");
+                await(() -> limit.available(topicName) == 3, "unused 3 permits are refunded to Postgres");
+                assertThat(secondLimit.available(topicName)).isEqualTo(3);
+
+                // Push 5 more tasks: total burst remaining across the cluster is 3, so at most 3 run immediately
+                for (int i = 0; i < 5; i++) {
+                    ext.varde().push(TaskDraft.of(RlAcrossTopic.class, "shared-" + i, "x"));
+                }
+                await(() -> node2Ran.get() == 4, "second node consumes the 3 remaining shared tokens");
+                assertThat(limit.available(topicName)).isEqualTo(0);
+                // First node is also blocked by the shared empty bucket (no extra 4-token per-node burst)
+                ranCount.set(0);
+                try (var _ = ext.tester().claimOnly(RlAcrossTopic.class)) {
+                    ext.tester().awaitIdle();
+                }
+                assertThat(ranCount).hasValue(0);
+            }
+        }
+
+        @Test
+        void drainsWithVirtualClockAcrossPostgresBucket() {
+            ranAt.clear();
+            ranCount.set(0);
+            for (int i = 0; i < 8; i++) {
+                ext.varde().push(TaskDraft.of(RlAcrossTopic.class, "vclock-" + i, "x"));
+            }
+            VardeAdmin.TopicStats stats = ext.tester().drain(RlAcrossTopic.class, Duration.ofSeconds(15));
+            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0));
+            assertThat(ranCount).hasValue(8);
+            List<Instant> sorted = ranAt.stream().sorted().toList();
+            // 4 burst immediately, then 4 more over the next 10s of virtual time
+            assertThat(Duration.between(sorted.get(0), sorted.get(7))).isGreaterThanOrEqualTo(Duration.ofSeconds(9));
+        }
+
+        @Test
+        void concurrentDatabaseTakesNeverOverGrantTokens() throws Exception {
+            String key = "stress:concurrent-bucket";
+            // Seed with capacity 5 and negligible refill (1 per hour)
+            int threads = 8;
+            CountDownLatch ready = new CountDownLatch(threads);
+            CountDownLatch go = new CountDownLatch(1);
+            AtomicInteger totalGranted = new AtomicInteger();
+            ExecutorService pool = Executors.newFixedThreadPool(threads);
+            try {
+                List<Future<?>> futures = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    futures.add(pool.submit(() -> {
+                        ready.countDown();
+                        go.await();
+                        ClaimPermit p = DatabaseRateLimitBuckets.take(
+                            ext.dataSource(), key, 5.0, 1.0 / 3600.0, 3, 0L);
+                        if (p instanceof ClaimPermit.Allow(int n)) {
+                            totalGranted.addAndGet(n);
+                        }
+                        return null;
+                    }));
+                }
+                ready.await();
+                go.countDown();
+                for (Future<?> f : futures) {
+                    f.get();
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+            assertThat(totalGranted).hasValue(5);
+            assertThat(DatabaseRateLimitBuckets.peek(ext.dataSource(), key, 5.0, 1.0 / 3600.0, 0L)).isEqualTo(0);
+        }
+
+        @Test
+        void takeStatementUsesPrimaryKeyIndexPlan() throws Exception {
+            // Seed enough rows so the planner prefers index lookup over seq scan
+            try (Connection conn = ext.dataSource().getConnection();
+                 PreparedStatement ps = conn.prepareStatement(DatabaseRateLimitBuckets.SQL_SEED)) {
+                for (int i = 0; i < 2_000; i++) {
+                    ps.setString(1, "plan-key-" + i);
+                    ps.setDouble(2, 10.0);
+                    ps.setLong(3, 0L);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            try (Connection conn = ext.dataSource().getConnection()) {
+                try (Statement st = conn.createStatement()) {
+                    st.execute("ANALYZE varde.rate_limit_bucket");
+                    st.execute("SET plan_cache_mode = force_generic_plan");
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                    "EXPLAIN (FORMAT TEXT) " + DatabaseRateLimitBuckets.SQL_TAKE)) {
+                    ps.setString(1, "plan-key-42");
+                    ps.setDouble(2, 10.0);
+                    ps.setDouble(3, 1.0);
+                    ps.setInt(4, 2);
+                    ps.setLong(5, 0L);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        StringBuilder plan = new StringBuilder();
+                        while (rs.next()) {
+                            plan.append(rs.getString(1)).append('\n');
+                        }
+                        assertThat(plan.toString())
+                            .contains("rate_limit_bucket_pkey")
+                            .doesNotContain("Seq Scan on rate_limit_bucket");
+                    }
+                } finally {
+                    try (Statement st = conn.createStatement()) {
+                        st.execute("SET plan_cache_mode = DEFAULT");
+                    }
+                }
+            }
+        }
+
+        private static void await(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!condition.getAsBoolean()) {
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("Timed out waiting until " + what);
+                }
+                Thread.sleep(10);
+            }
         }
     }
 
@@ -698,7 +767,9 @@ class RateLimitTest {
                 await(() -> handled.get() > handledBefore
                         || (deferred() > deferredBefore && inFlight.get() == 0 && limit.available(topicName) == 0),
                     "the task runs or the rate limit defers it");
-                if (handled.get() == handledBefore && ext.varde().admin().stats(topicName).active() == 0) {
+                // Ask whether the new task still waits, not whether none is active: the previous task, already
+                // handled, stays active until the worker's next claim completes it, and a deferred claim may not
+                if (handled.get() == handledBefore && ext.varde().admin().stats(topicName).ready() == 1) {
                     expectedHandled = handledBefore + 1;
                     return topicName;
                 }

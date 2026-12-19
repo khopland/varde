@@ -334,6 +334,16 @@ CREATE TABLE IF NOT EXISTS varde.topic_rate_limit (
 );
 
 -- ---------------------------------------------------------------------------
+-- Shared cluster-wide rate-limit token buckets (used by RateLimit.acrossNodes())
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS varde.rate_limit_bucket (
+    bucket_key   text PRIMARY KEY,
+    tokens       double precision NOT NULL,
+    refilled_at  timestamptz NOT NULL,
+    last_granted integer NOT NULL DEFAULT 0
+) WITH (fillfactor = 50);
+
+-- ---------------------------------------------------------------------------
 -- Human-friendly unified inspection view across run_queue, dead_letter, and task_outcome
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE VIEW varde.task_view AS

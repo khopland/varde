@@ -161,6 +161,21 @@ options.retention(Retention.defaults()
     .withDeadLetters(Duration.ofDays(90)));
 ```
 
+To clean up application side tables keyed by `task_id` in the same transaction as Varde's retention purge, register a
+`RetentionPurgeCallback` (globally or per topic via `Varde.Builder.retentionPurgeCallback(...)`, or as a Spring bean):
+
+```java
+builder.retentionPurgeCallback(OrdersHandler.class, (conn, batch) -> {
+    try (PreparedStatement ps = conn.prepareStatement("DELETE FROM order_audit WHERE task_id = ANY(?)")) {
+        ps.setArray(1, conn.createArrayOf("bigint", batch.taskIds().toArray(Long[]::new)));
+        ps.executeUpdate();
+    }
+});
+```
+
+Callbacks run only for non-empty batches of deleted `OUTCOME` or `DEAD_LETTER` rows. Throwing an exception rolls back
+the whole purge batch (both Varde's deletes and any callback writes) so Varde retries on the next maintenance cycle.
+
 ## Recurring schedules (`varde-recurring`)
 
 Declare schedules as beans. They live in `varde.schedule`, and one node fires each of them:
@@ -199,10 +214,12 @@ PrioritizingTaskLimiter.builder(16)
     .build();
 ```
 
-A `RateLimit` is per node, so N nodes run up to N times the rate. Options:
+A `RateLimit` is per node by default (in memory, no extra database work), so N nodes run up to N times the rate.
+Options:
 
-- `.acrossNodes()` makes it a limit for the cluster: each node takes `1/N` of it, counting live nodes every 5 seconds.
-  Every node that processes tasks counts, even if it does not process these topics.
+- `.acrossNodes()` backs the limit with a shared Postgres token bucket in `varde.rate_limit_bucket` so active workers
+  across the cluster share one rate and burst budget. Idle nodes never waste tokens, and unused permits from partial
+  claims are refunded immediately.
 - `.shared()` puts several topics on one bucket.
 - `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.setRateLimit`, on every node within one
   sync interval. A worker the old limit held back waits at most that long before it looks again.

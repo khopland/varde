@@ -9,6 +9,10 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `varde-resilience`: `RateLimit.Builder.acrossNodes()` now uses a shared Postgres token bucket in
+  `varde.rate_limit_bucket` instead of dividing the rate evenly (`1/N`) across every live node in `varde.node`.
+  Active workers share burst capacity and unused tokens regardless of how many idle nodes exist in the cluster.
+  Removed `RateLimit.Builder.acrossNodes(Duration)` and `RateLimit.liveNodes()`.
 - `varde-micrometer`, `varde-spring-boot-starter`: `VardeQueueMetrics` now refreshes queue, feed, and workflow gauges on
   a daemon background scheduler with a query timeout (`5s` default) and adaptive backoff (`max(refreshInterval,
   lastDuration * backoffFactor)`, plus exponential backoff on errors up to `maxRefreshInterval`) instead of querying
@@ -83,6 +87,19 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde-core`, `varde-spring-boot-starter`: transactional retention purge callbacks via `RetentionPurgeCallback`
+  (`Varde.Builder.retentionPurgeCallback(...)` globally or per topic, or Spring `RetentionPurgeCallback` beans).
+  Callbacks run on the exact JDBC connection and transaction that deletes expired `varde.task_outcome` or
+  `varde.dead_letter` rows (`PurgeBatch` with `topic`, `target`, `outcome`, `taskIds`, `cutoff`), rolling back the
+  whole batch if a callback fails.
+- `varde-core`, `varde-spring-boot-starter`: queue-size health checks via `TopicHealthPolicy.maxQueueSize` (per-topic,
+  `varde.defaults.health.max-queue-size` / `varde.topics.<name>.health.max-queue-size`) and
+  `Varde.Builder.maxTotalQueueSize` (global across all topics, `varde.health.max-total-queue-size`), reporting
+  `IssueKind.QUEUE_SIZE` and `IssueKind.TOTAL_QUEUE_SIZE`.
+- `varde-feed`, `varde-spring-boot-starter`: paused-feed health reporting via `FeedHealthOnPause` (`IGNORE`,
+  `DEGRADED`, `DOWN`) and `FeedOptions.pauseGracePeriod` (`varde.feed.defaults.health-on-pause`,
+  `varde.feed.defaults.pause-grace-period`, and `varde.feed.feeds.<name>.*`). `VardeFeedHealthIndicator` surfaces
+  degraded paused feeds as `UP` with `degraded: true` and down paused feeds as `DOWN`.
 - `varde-feed`, `varde-feed-web`, `varde-feed-kafka`, `varde-micrometer`, `varde-ui`, `varde-spring-boot-starter`:
   - `ReverseCursorSource` support on `SqlFeeds` (`JdbcFeedSource`), `FeedLogSource` (published feeds), and `KafkaFeeds`,
     so `BACKWARD` and `BACKWARD_THEN_FORWARD` work out of the box on database tables, published feeds, and Kafka topics.

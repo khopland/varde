@@ -215,6 +215,14 @@ public final class Feed<E> {
         return options.startPaused();
     }
 
+    public FeedHealthOnPause healthOnPause() {
+        return options.healthOnPause();
+    }
+
+    public Duration pauseGracePeriod() {
+        return options.pauseGracePeriod();
+    }
+
     public FeedDirection direction() {
         return direction;
     }

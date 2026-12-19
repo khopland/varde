@@ -37,7 +37,7 @@ package io.github.khopland.varde;
  *
  * <p>A pipeline topic is a batch topic: {@code concurrency} is the number of batches in flight, and
  * per-task steps run one task at a time within a batch. A retry starts again from the first step; use
- * {@code WorkflowHandler} from {@code varde-flow} when finished steps must not run again.
+ * {@code WorkflowHandler} from {@code varde-workflow} when finished steps must not run again.
  *
  * @param <T> payload type
  */

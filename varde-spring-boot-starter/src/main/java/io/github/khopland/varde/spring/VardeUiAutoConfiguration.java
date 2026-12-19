@@ -7,7 +7,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.ui.VardeUiServer;
 
 import org.springframework.beans.factory.BeanFactory;
@@ -24,10 +24,10 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * Auto-configures {@link VardeUiServer} when {@code varde-ui} is on the classpath and
- * {@code varde.ui.enabled=true}. With {@code varde-flow} on the classpath and a {@link VardeFlows} bean, the
+ * {@code varde.ui.enabled=true}. With {@code varde-workflow} on the classpath and a {@link VardeWorkflows} bean, the
  * dashboard's workflow pages can also cancel, terminate, revive, retry and rerun runs.
  */
-@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class, VardeFlowAutoConfiguration.class})
+@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class, VardeWorkflowAutoConfiguration.class})
 @ConditionalOnClass(VardeUiServer.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @ConditionalOnProperty(prefix = "varde.ui", name = "enabled", havingValue = "true")
@@ -68,14 +68,14 @@ public class VardeUiAutoConfiguration {
     @FunctionalInterface
     interface UiBuilderCustomizer extends Consumer<VardeUiServer.Builder> {}
 
-    /** Mounts the workflow admin actions when {@code varde-flow} is present; without it the class is never loaded. */
+    /** Mounts the workflow admin actions when {@code varde-workflow} is present; without it the class is never loaded. */
     @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(VardeFlows.class)
+    @ConditionalOnClass(VardeWorkflows.class)
     static class FlowsUiConfiguration {
 
         @Bean
-        UiBuilderCustomizer vardeUiFlowsCustomizer(ObjectProvider<VardeFlows> flows) {
-            return builder -> flows.ifAvailable(builder::flows);
+        UiBuilderCustomizer vardeUiFlowsCustomizer(ObjectProvider<VardeWorkflows> flows) {
+            return builder -> flows.ifAvailable(builder::workflows);
         }
     }
 

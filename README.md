@@ -98,7 +98,7 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 |---|---|
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
-| [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-flow`) |
+| [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-workflow`) |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
@@ -116,7 +116,7 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 | `varde-spring-boot-starter` | Auto-configuration, `@Transactional` pushes, health and `@VardeTest` |
 | `varde-junit` | Embedded Postgres, test clock and assertions |
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
-| `varde-flow` | Durable workflows |
+| `varde-workflow` | Durable workflows |
 | `varde-feed` | Durable feed reading and publishing, with SQL sources built in |
 | `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits |
 | `varde-recurring` | Cron and fixed-rate schedules |

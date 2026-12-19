@@ -4,7 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
-import io.github.khopland.varde.flow.FlowObserver;
+import io.github.khopland.varde.workflow.WorkflowObserver;
 import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
 import io.github.khopland.varde.resilience.RateLimit;
@@ -20,24 +20,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ModuleObservabilityTest {
 
     @Test
-    void micrometerAndObservationFlowObserversRecordMetricsAndSpans() {
+    void micrometerAndObservationWorkflowObserversRecordMetricsAndSpans() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MicrometerFlowObserver metrics = new MicrometerFlowObserver(registry);
+        MicrometerWorkflowObserver metrics = new MicrometerWorkflowObserver(registry);
         UUID runId = UUID.randomUUID();
 
-        metrics.onStepCompleted("orders", runId, "charge", FlowObserver.StepOutcome.SUCCEEDED, 5_000_000L);
-        metrics.onStepCompleted("orders", runId, "charge", FlowObserver.StepOutcome.REPLAYED, 0L);
-        metrics.onActivationCompleted("orders", runId, 1L, FlowObserver.ActivationOutcome.COMPLETED, 12_000_000L);
+        metrics.onStepCompleted("orders", runId, "charge", WorkflowObserver.StepOutcome.SUCCEEDED, 5_000_000L);
+        metrics.onStepCompleted("orders", runId, "charge", WorkflowObserver.StepOutcome.SKIPPED, 0L);
+        metrics.onActivationCompleted("orders", runId, 1L, WorkflowObserver.ActivationOutcome.COMPLETED, 12_000_000L);
 
-        assertThat(registry.get(MicrometerFlowObserver.ACTIVATIONS)
+        assertThat(registry.get(MicrometerWorkflowObserver.ACTIVATIONS)
             .tag("workflow", "orders").tag("outcome", "completed").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get(MicrometerFlowObserver.ACTIVATION_DURATION)
+        assertThat(registry.get(MicrometerWorkflowObserver.ACTIVATION_DURATION)
             .tag("workflow", "orders").tag("outcome", "completed").timer().count()).isEqualTo(1L);
-        assertThat(registry.get(MicrometerFlowObserver.STEPS)
+        assertThat(registry.get(MicrometerWorkflowObserver.STEPS)
             .tag("workflow", "orders").tag("step", "charge").tag("outcome", "succeeded").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get(MicrometerFlowObserver.STEPS)
-            .tag("workflow", "orders").tag("step", "charge").tag("outcome", "replayed").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get(MicrometerFlowObserver.STEP_DURATION)
+        assertThat(registry.get(MicrometerWorkflowObserver.STEPS)
+            .tag("workflow", "orders").tag("step", "charge").tag("outcome", "skipped").counter().count()).isEqualTo(1.0);
+        assertThat(registry.get(MicrometerWorkflowObserver.STEP_DURATION)
             .tag("workflow", "orders").tag("step", "charge").tag("outcome", "succeeded").timer().count()).isEqualTo(1L);
 
         ObservationRegistry obsRegistry = ObservationRegistry.create();
@@ -53,15 +53,15 @@ class ModuleObservabilityTest {
                 started.add(context.getName());
             }
         });
-        ObservationFlowObserver obsObserver = new ObservationFlowObserver(obsRegistry);
-        try (FlowObserver.Scope act = obsObserver.openActivationScope("orders", runId, 1L);
-             FlowObserver.Scope step = obsObserver.openStepScope("orders", runId, "charge")) {
+        ObservationWorkflowObserver obsObserver = new ObservationWorkflowObserver(obsRegistry);
+        try (WorkflowObserver.Scope act = obsObserver.openActivationScope("orders", runId, 1L);
+             WorkflowObserver.Scope step = obsObserver.openStepScope("orders", runId, "charge")) {
             assertThat(act).isNotNull();
             assertThat(step).isNotNull();
         }
         assertThat(started).containsExactly(
-            ObservationFlowObserver.ACTIVATION_OBSERVATION,
-            ObservationFlowObserver.STEP_OBSERVATION
+            ObservationWorkflowObserver.ACTIVATION_OBSERVATION,
+            ObservationWorkflowObserver.STEP_OBSERVATION
         );
     }
 

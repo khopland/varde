@@ -1,135 +1,119 @@
-# Workflows (`varde-flow`)
+# Workflows (`varde-workflow`)
 
-A workflow is plain Java that survives restarts, retries and long waits. Each time a run is activated its code runs from
-the start, and every `Flow` call that completed before returns its recorded result from the run's journal
-(`varde.flow_event`) instead of running again.
+A workflow is a **batch-capable durable pipeline** backed by Postgres. Like [`Pipeline`](pipelines.md) in `varde-core`,
+you declare a sequence of named steps that share a typed `Workflow.Context` and can process multiple ready runs together
+in batches. Unlike an ephemeral `Pipeline`, every durable step is checkpointed in `varde.workflow_event` under its
+unique step path, so completed steps never run again across crashes, retries, sleeps, or signal waits.
 
 ```java
+@VardeName("order-fulfillment")
+public interface OrderFlow extends WorkflowSpec<OrderRequest, Receipt> {}
+
 record Stage(String status) {}
 
-@Component
-public class OrderFulfillmentWorkflow implements WorkflowHandler<OrderRequest, Receipt> {
-    private final Payments payments; // an interface
-    private final OrderRepo orders;
+@Bean
+WorkflowHandler<OrderRequest, Receipt> orderFlow(
+        CustomerClient customers, Payments payments, OrderRepo orders) {
+    return Workflow.forSpec(OrderFlow.class)
+        .configure(opts -> opts.batchSize(50).concurrency(4).retention(Duration.ofDays(14)))
+        .publish(new Stage("CHARGING"))
 
-    public OrderFulfillmentWorkflow(Payments payments, OrderRepo orders) {
-        this.payments = payments;
-        this.orders = orders;
-    }
+        // Durable batch step: 1 bulk call for all runs at this step; each run's Customer is persisted
+        .stepBatch("load-customers", Customer.class, (runs, _) -> {
+            Set<String> ids = runs.stream().map(r -> r.input().customerId()).collect(toSet());
+            Map<String, Customer> byId = customers.findAll(ids);
+            return runs.stream().collect(toMap(Workflow.Run::id, r -> byId.get(r.input().customerId())));
+        })
 
-    @Override
-    public Receipt run(Flow flow, OrderRequest req) throws Exception {
-        flow.publish(new Stage("CHARGING"));
-        Charge charge = flow.use(payments).charge(req.customerId(), req.totalCents()); // step "Payments.charge"
-        flow.sleep(Duration.ofHours(1));                                               // parks; no thread held
-        Receipt receipt = flow.transact("mark-paid", conn -> orders.markPaid(conn, req.orderId(), charge.id()));
-        flow.publish(new Stage("DONE"));
-        return receipt;
-    }
+        // Per-run durable step, concurrent across the batch on virtual threads
+        .stepConcurrent("charge", Charge.class, (run, ctx) ->
+                payments.charge(run.input(), ctx.require(run, Customer.class), run.idempotencyKey()))
+            .retry(RetryPolicy.standard().attempts(5))
+            .timeout(Duration.ofSeconds(10))
+            .compensate("refund", (run, ctx) -> payments.refund(ctx.require(run, Charge.class).id()))
+
+        .sleep("cooldown", Duration.ofHours(1))
+
+        // Bulk SQL transaction: 1 tx commits all runs' SQL + checkpoints together (falls back to 1-by-1 on error)
+        .transactBatch("mark-paid", Receipt.class, (conn, runs, ctx) ->
+            orders.markPaidBatch(conn, runs, ctx))
+
+        .sameKey("notify", OrderCompletedTopic.class, (run, ctx) -> ctx.require(run, Receipt.class))
+        .publish(new Stage("DONE"))
+        .returns(Receipt.class);
 }
 ```
 
+Or implement `WorkflowHandler<I, O>` directly on a `@Component` class, and group inline handlers with
+`WorkflowHandlers.of(...)`:
+
 ```java
-RunHandle<Receipt> run = flows.start(OrderFulfillmentWorkflow.class, "order-42", request); // joins @Transactional
-run.query(Stage.class);                                                                    // what was published last
+RunHandle<Receipt> run = workflows.start(OrderFlow.class, "order-42", request); // joins @Transactional
+run.query(Stage.class);                                                         // what was published last
 Receipt receipt = run.await(Duration.ofMinutes(5));
 ```
 
-The starter registers `WorkflowHandler` beans and gives you a `VardeFlows` bean. Without Spring:
+The starter registers `WorkflowHandler` and `WorkflowHandlers` beans and gives you a `VardeWorkflows` bean. Without Spring:
 
 ```java
-VardeFlows flows = VardeFlows.of(new OrderFulfillmentWorkflow(payments, orders));
-Varde varde = Varde.builder(dataSource).codecs(jacksonCodecs).configure(flows).build();
+VardeWorkflows workflows = VardeWorkflows.of(orderFlow);
+Varde varde = Varde.builder(dataSource).codecs(jacksonCodecs).configure(workflows).build();
 varde.start();
 ```
 
-## Rules for workflow code
+## Wave coalescing and batching
 
-- **Make the same calls in the same order on every activation.** Get the time from `flow.now()` and random values from
-  `flow.uuid()` and `flow.randomLong()`. Put everything else that can vary inside a step.
-- **A mismatch stops the run.** If the code no longer matches the journal, the run becomes `STUCK` and keeps its journal.
-  Deploy matching code and call `flows.admin().revive(runId)`. `flow.version(changeId, min, max)` lets old and new runs
-  take different branches after a deploy.
-- **Don't catch `Throwable` or `Error` around `Flow` calls.** Waiting unwinds the code with an `Error`.
+Each workflow's driver topic (`workflow.<name>`) claims up to `WorkflowOptions.batchSize` (default `10`) ready runs at
+once, activates and loads them in bulk, and walks the compiled step graph in order. Runs waking up at an earlier step
+checkpoint in one bulk fenced transaction and immediately coalesce with runs waiting at the next step.
 
 ## Steps
 
-| Call | Runs |
+| Builder method | Runs |
 |---|---|
-| `use(service)` | Every method of the service's interfaces as a step |
-| `step`, `run` | Your code, at least once |
-| `call`, `callVoid` | The same, with an idempotency key (`<workflow>/<runId>/<seq>`, see below) to send to external APIs |
-| `transact`, `transactVoid` | Your SQL exactly once, in the transaction that records the step |
-| `push`, `coalesce`, `replace` | A task push, once |
-| `all`, `mapParallel`, `race` | Branches at the same time, each with its own journal |
-| `startChild`, `runChild` | Another workflow, linked to this run |
-| `compensate` | Registers an undo action, run in reverse order if the run fails or is cancelled |
-| `continueAsNew` | Starts over with new input and an empty journal, for long-running loops |
+| `step`, `doStep`, `with` | Per-run durable step, at least once; `step` persists its result into `Workflow.Context` |
+| `stepConcurrent`, `doStepConcurrent` | Per-run durable step running concurrently across the batch on virtual threads |
+| `stepBatch`, `doBatch`, `withBatch` | Durable batch step: runs once for all runs currently at this step, checkpoints in bulk |
+| `prefetch` | Ephemeral per-activation batch lookup (not persisted to Postgres) |
+| `transact`, `transactVoid` | Per-run SQL inside the transaction that records the checkpoint (exactly once) |
+| `transactBatch`, `transactBatchVoid` | Bulk SQL + checkpoints in one transaction, falling back to 1-by-1 if the batch tx fails |
+| `sleep`, `sleepUntil` | Durable timer; parks runs in bulk without holding threads |
+| `await`, `awaitAny` | Waits for signals (`await("approval", Approval.class, w -> w.timeout(...).where(...).onTimeout(...))`) or composite `Wait` conditions |
+| `when` / `otherwise` | Conditional sub-pipeline (`when(name, cond, thenBranch, elseBranch)` or `.otherwise(...)`); splits the batch and rejoins after |
+| `parallel`, `race`, `forEachParallel`, `mapParallel` | Concurrent durable branches and ordered fan-out/fan-in on virtual threads (`mapParallel` collects results into a `Workflow.Key<List<B>>`) |
+| `child`, `startChild`, `awaitChild` | Linked child workflows |
+| `sameKey`, `push` | Enqueues a Varde task atomically with the checkpoint |
+| `publish`, `clearState` | Updates live queryable state in `varde.workflow_state` |
+| `continueAsNew` | Restarts the run in a fresh generation with new input |
+| `apply` | Reusable step fragments |
 
-`StepOptions` gives a step its own retry policy and timeout, and `catchable(true)` lets the workflow catch its final
-failure as a `StepFailedException`. A timeout interrupts the attempt and moves on, so an attempt that ignores the
-interrupt can overlap the next one.
+Attach `.retry(policy)`, `.timeout(duration)`, `.onError(...)`, and `.compensate(name, undo)` directly after the step
+they apply to.
 
-The idempotency key is the same on every retry of a step. After `continueAsNew` or `rerunFromStart` it also names the
-generation (`<workflow>/<runId>/g1/<seq>`), and in a parallel branch the branch.
-
-`race` ends as soon as one branch returns. The others are interrupted and record nothing more, but a step they had
-already done stays done: register a `compensate` in the branch if it needs undoing when the run fails.
-
-`startChild` with a business key that already names a run returns that run. If another run started it, this run checks
-on it every 30 seconds instead of being woken when it finishes.
-
-A workflow that throws is retried with `WorkflowOptions.retryPolicy`, replaying what is already done. After
-`maxAttempts` failures in a row without progress the run ends as `FAILED`, and `await` throws `FlowFailedException`.
+Every step receives `Workflow.Run<I>` (with `run.idempotencyKey()`, `run.now()`, `run.uuid()`) and `Workflow.Context`
+(`require`/`probe`/`register` with `Class<C>` or `Workflow.Key<C>`, mirroring `Pipeline.Context`).
 
 ## Signals and waits
 
-Signals are plain classes, named like topics:
-
 ```java
-flows.signal(runId, Approval.class, approval, webhookEventId); // or run.signal(approval)
+workflows.signal(runId, Approval.class, approval, webhookEventId); // or run.signal(approval)
 ```
 
-The signal is stored and the run is woken in the caller's transaction. A repeated deduplication key is dropped. The
-workflow takes signals in arrival order:
-
-```java
-switch (flow.awaitAny(Wait.signal(Approval.class), Wait.timer(Duration.ofHours(24)))) {
-    case WaitResult.Signalled s -> approve(s.payload(Approval.class));
-    case WaitResult.TimedOut t -> expire();
-    case WaitResult.ChildFinished c -> throw new IllegalStateException("no children");
-}
-```
-
-`flow.await(Approval.class)` and `flow.await(Approval.class, timeout)` cover the simple cases, and `Wait.signalWhere`,
-`Wait.until` and `Wait.child` the rest.
+Signals are stored and the run is woken in the caller's transaction. Repeated deduplication keys are dropped.
 
 ## Starting and operating runs
 
-- **One run per business key.** `KeyUniqueness` is `FOREVER` (default), `WHILE_OPEN` or `forDuration(window)`. A
-  duplicate start returns the existing run with `created() == false`.
-- **`flows.admin()`** lists runs, shows journals, signals and children, and can `terminate`, `revive`,
-  `retryFromFailure`, `rerunFromStart` or `resetToSeq`. `flows.cancel(runId, reason)` cancels and runs compensations,
-  also for a run that gave up compensating. A run that stays `STUCK` after a cancel can only be ended with `terminate`.
-- **`retryFromFailure`** keeps every completed step, also those that were compensated. To do those again, use
-  `resetToSeq` or `rerunFromStart`. `resetToSeq` clears published state that only the removed entries had set.
-- **Under the hood** each workflow has a `SINGULAR` topic `flow.<name>` keyed by run id, so a run has one activation at a
-  time. Every journal write is fenced, so a paused node that lost its lease can't record anything.
-- **`await`** is woken by `NOTIFY` from the node that finished the run and checks again every second.
-- **Finished runs** are deleted after `WorkflowOptions.retention` (30 days), by a pass that each processing node makes
-  every `runPruneInterval` (one hour).
-- **`continueAsNew`** deletes the previous generations' journal and the signals they took. Signals with a deduplication
-  key stay for the retention period, so that a repeated one is still dropped.
-
-Inputs, outputs, step results and signals are stored with the engine's codecs. A step that returns a generic collection
-needs `flow.use(...)` or a `TypeRef`.
+- **One run per business key.** `KeyUniqueness` is `FOREVER` (default), `WHILE_OPEN` or `forDuration(window)`.
+- **`workflows.admin()`** (`WorkflowAdmin`) lists runs, exposes the static step graph (`stepGraph(workflowName)`),
+  inspects journals/signals/children/state, and supports `cancel`, `terminate`, `revive`, `retryFromFailure`,
+  `rerunFromStart`, and `resetToStep(runId, stepPath)`.
+- **Finished runs** are deleted after `WorkflowOptions.retention` (30 days) by a periodic pass (`runPruneInterval`).
 
 ## Testing
 
-`FlowTester.of(flows, ext.tester())` drives runs on the [test clock](testing.md): `drive` goes as far as it can, `runToEnd`
-skips timers and backoffs (also those of child runs the run waits on) and fails fast on a `STUCK` or
-`COMPENSATION_FAILED` run, and `crashAfterEachStep` crashes the run after every journal entry and checks that each replay
-reaches the same result.
-
-With `@VardeTest` in Spring, `FlowTester` is a bean, and the reset after each test also deletes runs, so a `FOREVER`
-business key can be started again in the next test.
+- **In memory (no Postgres):** `Workflow.runner(handler)` runs single runs or batches (`run` / `runBatch`) in
+  milliseconds with stubbed signals (`withSignal`), child workflows (`withChild`), and captured task pushes
+  (`pushedTasks`).
+- **With Postgres:** `WorkflowTester.of(workflows, ext.tester())` drives runs on the [test clock](testing.md):
+  `drive`, `driveAll`, `runToEnd`, and `crashAfterEachStep`. With `@VardeTest` in Spring, `WorkflowTester` is a bean
+  and workflow runs are wiped between tests.

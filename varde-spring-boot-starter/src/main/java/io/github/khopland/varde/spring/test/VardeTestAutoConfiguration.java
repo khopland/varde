@@ -6,15 +6,15 @@ import java.util.List;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.flow.FlowTester;
-import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.workflow.WorkflowTester;
+import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.junit.VardeTestClock;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.spring.VardeAutoConfiguration;
 import io.github.khopland.varde.spring.VardeConfigurer;
 import io.github.khopland.varde.spring.VardeFeedAutoConfiguration;
-import io.github.khopland.varde.spring.VardeFlowAutoConfiguration;
+import io.github.khopland.varde.spring.VardeWorkflowAutoConfiguration;
 import io.github.khopland.varde.spring.VardeRecurringAutoConfiguration;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -33,13 +33,13 @@ import org.springframework.core.env.Environment;
 /**
  * Test auto-configuration imported by {@link VardeTest}: a movable {@link VardeTestClock} wired into
  * the auto-configured {@link Varde} (and {@link VardeScheduler}), plus a {@link VardeTester} bean, and a
- * {@link FlowTester} bean when {@code varde-flow} is present. {@link VardeTester#reset()} also resets the companion
+ * {@link WorkflowTester} bean when {@code varde-workflow} is present. {@link VardeTester#reset()} also resets the companion
  * modules that are present: workflow runs, feed state and published feed events.
  */
 @AutoConfiguration(after = {
     VardeAutoConfiguration.class,
     VardeRecurringAutoConfiguration.class,
-    VardeFlowAutoConfiguration.class,
+    VardeWorkflowAutoConfiguration.class,
     VardeFeedAutoConfiguration.class
 })
 @ConditionalOnClass(VardeTester.class)
@@ -125,29 +125,29 @@ public class VardeTestAutoConfiguration {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(VardeFlows.class)
+    @ConditionalOnClass(VardeWorkflows.class)
     static class FlowTestConfiguration {
 
         /**
-         * Lazy, and not conditional on the {@link VardeFlows} bean: {@code @VardeTest} imports this configuration
-         * before the flow auto-configuration defines it. Injecting it without a {@code VardeFlows} bean fails then.
+         * Lazy, and not conditional on the {@link VardeWorkflows} bean: {@code @VardeTest} imports this configuration
+         * before the flow auto-configuration defines it. Injecting it without a {@code VardeWorkflows} bean fails then.
          */
         @Bean
         @Lazy
         @ConditionalOnMissingBean
-        @ConditionalOnProperty(name = {"varde.enabled", "varde.flow.enabled"}, havingValue = "true", matchIfMissing = true)
-        FlowTester flowTester(ObjectProvider<VardeFlows> flows, VardeTester tester) {
-            return FlowTester.of(flows.getObject(), tester);
+        @ConditionalOnProperty(name = {"varde.enabled", "varde.workflow.enabled"}, havingValue = "true", matchIfMissing = true)
+        WorkflowTester flowTester(ObjectProvider<VardeWorkflows> flows, VardeTester tester) {
+            return WorkflowTester.of(flows.getObject(), tester);
         }
 
         /** Runs, their journals, signals and state go with every reset; their driver tasks go with the tasks. */
         @Bean
-        VardeTestHook vardeFlowsTestHook(ObjectProvider<VardeFlows> flows) {
+        VardeTestHook vardeWorkflowsTestHook(ObjectProvider<VardeWorkflows> flows) {
             return new VardeTestHook() {
                 @Override
                 public List<String> tablesToWipe() {
                     return flows.getIfAvailable() != null
-                        ? List.of("flow_signal", "flow_state", "flow_event", "flow_run")
+                        ? List.of("workflow_signal", "workflow_state", "workflow_event", "workflow_run")
                         : List.of();
                 }
             };

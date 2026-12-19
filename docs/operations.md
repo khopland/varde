@@ -78,7 +78,7 @@ request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
 
 Without Spring, build a `VardeUiServer` with your own `authorizer`. Actions on workflow runs need `.flows(flows)` and
 live feed actions (pause/resume per partition, poll now, peek, seek, replay, skip failing, clear dedup, reset, complete)
-need `.feeds(feeds)`. The starter passes both `VardeFlows` and `VardeFeeds` when those modules are on the classpath.
+need `.feeds(feeds)`. The starter passes both `VardeWorkflows` and `VardeFeeds` when those modules are on the classpath.
 
 ## HTTP endpoints
 
@@ -87,7 +87,7 @@ With the Spring starter:
 - `/actuator/varde` is an Actuator endpoint with an overview and simple topic actions. Expose it like any other.
 - `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
   `varde-feed` runs (status, partition controls, peek, cursor/time seek, replay start/cancel, skip failing, dedup clear,
-  reset, complete) and `/varde/admin/flows` when `varde-flow` runs. It has no security of its own, so cover the path
+  reset, complete) and `/varde/admin/flows` when `varde-workflow` runs. It has no security of its own, so cover the path
   with yours. `varde.admin.path` moves all three, and `varde.admin.query-timeout` (default `10s`) bounds each of their
   queries.
   - All three answer an unknown task, run or feed with `404 Not Found`, bad input with `400 Bad Request`, and an
@@ -137,7 +137,7 @@ instead of hanging the health endpoint. To also surface paused feeds or
 non-completed paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or
 `DOWN`) and `pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
 
-With `varde-flow`, a `vardeFlow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
+With `varde-workflow`, a `vardeWorkflow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
 `COMPENSATION_FAILED`, since those wait for an operator, and lists up to ten of them.
 
 ## Metrics and tracing (`varde-micrometer`)
@@ -159,14 +159,14 @@ queueMetrics.bindTo(registry);
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
 `maxRefreshInterval` and resets once a refresh succeeds. `VardeFeedMetrics` (`varde.feed.lag` and the other partition
-gauges) and `VardeFlowMetrics` (`varde.flow.runs`) work the same way, with the same `builder(...)` settings,
+gauges) and `VardeWorkflowMetrics` (`varde.workflow.runs`) work the same way, with the same `builder(...)` settings,
 `refreshNow()`, `lastRefreshDuration()`, `nextRefreshDelay()` and meter-name constants; close them on shutdown too.
 Under Spring the `varde.metrics.queue-*` properties apply to all three. Like the queue's oldest-task ages,
 `varde.feed.cursor.age.seconds` is measured against the database's clock when the snapshot was taken, not the JVM's.
 
 For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
-to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerFlowObserver(registry)` and
-`new ObservationFlowObserver(observationRegistry)` to `VardeFlows.Builder.observer(...)`. For recurring schedules, pass
+to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkflowObserver(registry)` and
+`new ObservationWorkflowObserver(observationRegistry)` to `VardeWorkflows.Builder.observer(...)`. For recurring schedules, pass
 `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For resilience extensions, bind
 `new VardeResilienceMetrics(circuitBreakers, rateLimits, limiters)` to `registry`.
 
@@ -181,13 +181,13 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerFlowOb
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
 | `varde.feed.poll.duration`, `varde.feed.polls`, `varde.feed.entries.*` | Feed poll latency, outcomes (`processed`, `empty`, `failed`, `skipped`, `stopped`), and raw/accepted/ingested/rejected entry counts |
-| `varde.flow.runs.attention` | Workflow runs that are stuck |
+| `varde.workflow.runs.attention` | Workflow runs that are stuck |
 | `varde.flow.activations`, `varde.flow.activation.duration`, `varde.flow.steps`, `varde.flow.step.duration` | Workflow activation and step latency, counts, and outcomes |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
 | `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*` | Circuit breaker states/transitions, rate-limit deferrals, and limiter utilization |
 
 `ObservationVardeObserver` carries a trace from the push to the handler, `ObservationFeedObserver` creates a
-`varde.feed.poll` observation per poll, and `ObservationFlowObserver` creates `varde.flow.activation` and
+`varde.feed.poll` observation per poll, and `ObservationWorkflowObserver` creates `varde.flow.activation` and
 `varde.flow.step` observations for workflow activations and live steps.
 
 ## Looking with SQL

@@ -9,10 +9,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
-import io.github.khopland.varde.flow.FlowAdmin;
-import io.github.khopland.varde.flow.FlowError;
-import io.github.khopland.varde.flow.RunStatus;
-import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.workflow.RunStatus;
+import io.github.khopland.varde.workflow.VardeWorkflows;
+import io.github.khopland.varde.workflow.WorkflowAdmin;
+import io.github.khopland.varde.workflow.WorkflowError;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.jspecify.annotations.Nullable;
@@ -24,13 +24,13 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
     private static final int MAX_RELATED = 200;
     private static final String UNIQUE_VIOLATION = "23505";
 
-    private final VardeFlows flows;
+    private final VardeWorkflows flows;
 
-    FlowsUiHandler(VardeFlows flows) {
+    FlowsUiHandler(VardeWorkflows flows) {
         this.flows = flows;
     }
 
-    private FlowAdmin admin() {
+    private WorkflowAdmin admin() {
         return flows.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT);
     }
 
@@ -43,7 +43,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
     public boolean handleGet(HttpExchange ex, String path) throws IOException {
         if ("/api/flows/runs".equals(path)) {
             String query = ex.getRequestURI().getRawQuery();
-            FlowAdmin.RunQuery.Builder qb = FlowAdmin.RunQuery.builder();
+            WorkflowAdmin.RunQuery.Builder qb = WorkflowAdmin.RunQuery.builder();
             String wf = UiHttp.parseQueryParam(query, "workflow");
             if (wf != null && !wf.isBlank()) {
                 qb.workflowName(wf);
@@ -58,7 +58,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
             }
             qb.limit(UiHttp.parseQueryInt(query, "limit", 50));
             qb.offset(UiHttp.parseQueryOffset(query, "offset"));
-            List<FlowAdmin.RunInfo> runs = admin().runs(qb.build());
+            List<WorkflowAdmin.RunInfo> runs = admin().runs(qb.build());
             UiHttp.sendJson(ex, 200, UiJson.write(runs.stream().map(RunDto::of).toList()));
             return true;
         }
@@ -70,8 +70,8 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
                     UiHttp.sendJson(ex, 400, "{\"error\":\"bad run id\"}");
                     return true;
                 }
-                FlowAdmin admin = admin();
-                Optional<FlowAdmin.RunInfo> info = admin.run(runId);
+                WorkflowAdmin admin = admin();
+                Optional<WorkflowAdmin.RunInfo> info = admin.run(runId);
                 if (info.isEmpty()) {
                     UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
                     return true;
@@ -108,7 +108,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
             return false;
         }
         String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
-        FlowAdmin admin = admin();
+        WorkflowAdmin admin = admin();
         boolean ok;
         try {
             ok = switch (action) {
@@ -156,7 +156,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
         Instant updatedAt,
         @Nullable Instant finishedAt
     ) {
-        static RunDto of(FlowAdmin.RunInfo r) {
+        static RunDto of(WorkflowAdmin.RunInfo r) {
             UUID parent = r.parentRunId();
             return new RunDto(r.id().toString(), r.workflowName(), r.businessKey(), r.status().name(),
                 r.generation(), r.workflowVersion(), r.failedActivations(), r.cancelRequested(), r.cancelReason(),
@@ -166,7 +166,7 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
     }
 
     record ErrorDto(String type, @Nullable String message) {
-        static @Nullable ErrorDto of(@Nullable FlowError error) {
+        static @Nullable ErrorDto of(@Nullable WorkflowError error) {
             return error == null ? null : new ErrorDto(error.type(), error.message());
         }
     }
@@ -181,8 +181,8 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
         @Nullable ErrorDto error,
         Instant createdAt
     ) {
-        static JournalDto of(FlowAdmin.JournalEntry e) {
-            return new JournalDto(e.branchPath(), e.seq(), e.kind().name(), e.name(), e.status(), e.durationMs(),
+        static JournalDto of(WorkflowAdmin.JournalEntry e) {
+            return new JournalDto(e.stepPath(), e.ordinal(), e.kind().name(), e.name(), e.status(), e.durationMs(),
                 ErrorDto.of(e.error()), e.createdAt());
         }
     }
@@ -193,11 +193,11 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
         @Nullable String dedupKey,
         Instant receivedAt,
         @Nullable Instant consumedAt,
-        @Nullable Integer consumedSeq
+        @Nullable String consumedStepPath
     ) {
-        static SignalDto of(FlowAdmin.SignalInfo s) {
+        static SignalDto of(WorkflowAdmin.SignalInfo s) {
             return new SignalDto(s.id(), s.signalName(), s.dedupKey(), s.receivedAt(), s.consumedAt(),
-                s.consumedSeq());
+                s.consumedStepPath());
         }
     }
 

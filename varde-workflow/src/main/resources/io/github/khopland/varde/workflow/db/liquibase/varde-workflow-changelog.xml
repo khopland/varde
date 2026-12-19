@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!--
+      Varde workflow PostgreSQL schema changelog.
+      Include this from your application's master Liquibase changelog with:
+        <include file="io/github/khopland/varde/workflow/db/liquibase/varde-workflow-changelog.xml"/>
+      and disable the module's built-in migration (varde.workflow.migrate-schema=false).
+      Include it after the core changelog: the tables live in the core's varde schema.
+      References the exact same SQL files used by Flyway and the module's own migration.
+    -->
+
+    <changeSet id="varde-workflow-001-initial-schema" author="varde" dbms="postgresql">
+        <sqlFile path="../V001__varde_workflow.sql"
+                 relativeToChangelogFile="true"
+                 splitStatements="false"
+                 stripComments="false"/>
+    </changeSet>
+
+</databaseChangeLog>

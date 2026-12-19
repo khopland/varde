@@ -2,7 +2,7 @@ package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.workflow.VardeWorkflows;
 
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -18,11 +18,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Auto-configures the Spring MVC {@link VardeAdminController} (when {@code varde.admin.enabled=true} and Spring MVC
- * is on the classpath), with {@link VardeFeedAdminController} and {@link VardeFlowAdminController} when
- * {@code varde-feed} or {@code varde-flow} is active, and the Spring Boot Actuator {@link VardeActuatorEndpoint} (when Spring Boot Actuator is on
+ * is on the classpath), with {@link VardeFeedAdminController} and {@link VardeWorkflowAdminController} when
+ * {@code varde-feed} or {@code varde-workflow} is active, and the Spring Boot Actuator {@link VardeActuatorEndpoint} (when Spring Boot Actuator is on
  * the classpath and {@code management.endpoint.varde.enabled} is not {@code false}).
  */
-@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFlowAutoConfiguration.class, VardeFeedAutoConfiguration.class})
+@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeWorkflowAutoConfiguration.class, VardeFeedAutoConfiguration.class})
 @ConditionalOnBean(Varde.class)
 @EnableConfigurationProperties({VardeProperties.class, VardeAdminProperties.class})
 public class VardeAdminAutoConfiguration {
@@ -55,16 +55,16 @@ public class VardeAdminAutoConfiguration {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass({RestController.class, VardeFlows.class})
+    @ConditionalOnClass({RestController.class, VardeWorkflows.class})
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-    @ConditionalOnBean(VardeFlows.class)
+    @ConditionalOnBean(VardeWorkflows.class)
     @ConditionalOnProperty(prefix = "varde.admin", name = "enabled", havingValue = "true")
-    static class MvcFlowAdminConfiguration {
+    static class MvcWorkflowAdminConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        public VardeFlowAdminController vardeFlowAdminController(VardeFlows flows, VardeAdminProperties properties) {
-            return new VardeFlowAdminController(flows, properties.getQueryTimeout());
+        public VardeWorkflowAdminController vardeWorkflowAdminController(VardeWorkflows flows, VardeAdminProperties properties) {
+            return new VardeWorkflowAdminController(flows, properties.getQueryTimeout());
         }
     }
 

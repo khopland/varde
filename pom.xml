@@ -46,7 +46,7 @@
     <module>varde-feed-rabbitmq</module>
     <module>varde-feed-sqs</module>
     <module>varde-feed-test</module>
-    <module>varde-flow</module>
+    <module>varde-workflow</module>
     <module>varde-micrometer</module>
     <module>varde-resilience</module>
     <module>varde-ui</module>
@@ -139,7 +139,7 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
-        <artifactId>varde-flow</artifactId>
+        <artifactId>varde-workflow</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

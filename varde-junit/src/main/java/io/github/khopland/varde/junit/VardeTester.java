@@ -998,7 +998,7 @@ public final class VardeTester implements AutoCloseable {
     /**
      * Deletes every row of {@code tables}, plain names of tables in the engine's schema, in one transaction and in
      * the given order (children before parents). For reset hooks that wipe a companion module's own tables, such as
-     * {@code varde-flow}'s runs.
+     * {@code varde-workflow}'s runs.
      */
     public VardeTester wipeTables(List<String> tables) {
         engines.getFirst().testHooks().deleteAllRowsForTests(List.copyOf(tables));

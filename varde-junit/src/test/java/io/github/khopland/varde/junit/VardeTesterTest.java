@@ -139,6 +139,23 @@ class VardeTesterTest {
     );
 
     @Test
+    void closeDetachesPushCaptureAndFailureInjectionWithoutStoppingTheEngine() {
+        VardeTester second = VardeTester.of(ext.varde());
+        second.failNext(Step2Topic.class, 1);
+        second.close();
+        second.close();
+
+        ext.varde().push(TaskDraft.of(Step2Topic.class, "after-close", "x"));
+        ext.tester().drain(Step2Topic.class);
+
+        ext.tester().assertSucceeded(Step2Topic.class, "after-close");
+        assertThat(step2Handled).containsExactly("x");
+        assertThat(second.pendingInjectedFailures(Step2Topic.class)).isEqualTo(1);
+        assertThat(second.captured()).isEmpty();
+        assertThat(ext.tester().pushedIdentifiers(Step2Topic.class)).containsExactly("after-close");
+    }
+
+    @Test
     void resetWipesCompanionTablesAndRunsAfterResetHooksOnceTasksAreGone() throws Exception {
         VardeTester tester = ext.tester();
         VardeAdmin admin = ext.varde().admin();

@@ -13,6 +13,9 @@ schema; the release's section says what changed and what to do about it.
   they are on `varde.admin()` and `flows.admin()`. Replace `feeds.pause(name)`, `feeds.seek(...)`,
   `feeds.status(name)` and the rest with `feeds.admin().pause(name)` and so on; `feeds.of(Feed.class)` still returns a
   client bound to one feed. `FeedAdmin.withQueryTimeout(Duration)` limits how long each statement may run.
+- `varde-junit`: `VardeTester` is `AutoCloseable`. `close()` removes its push capture listener and its `failNext`
+  injector from each engine, so testers made one after another on the same engine no longer pile up listeners.
+  `VardeExtension` closes its tester after each test.
 - `varde-micrometer`: `VardeFeedMetrics` reads partition status with the same 5-second query timeout as the queue and
   workflow metrics. The dashboard's feed actions use its admin query timeout too.
 

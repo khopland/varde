@@ -146,6 +146,11 @@ public final class EngineTestHooks {
         engine.pushCaptureListeners.add(Objects.requireNonNull(listener, "listener"));
     }
 
+    /** Test hook: stops {@code listener}, added by {@link #addPushCaptureListener}, observing pushes. */
+    public void removePushCaptureListener(VardeEngine.PushCaptureListener listener) {
+        engine.pushCaptureListeners.remove(Objects.requireNonNull(listener, "listener"));
+    }
+
     /** Test hook: true while any topic worker on this node is executing or committing a batch. */
     public boolean hasInFlightWorkers() {
         for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
@@ -323,6 +328,11 @@ public final class EngineTestHooks {
      */
     public void setFailureInjector(@Nullable Function<String, @Nullable Throwable> injector) {
         engine.testFailureInjector.set(injector);
+    }
+
+    /** Test hook: removes {@code injector} if it is still the one {@link #setFailureInjector} installed. */
+    public void clearFailureInjector(Function<String, @Nullable Throwable> injector) {
+        engine.testFailureInjector.compareAndSet(Objects.requireNonNull(injector, "injector"), null);
     }
 
     /** The configured node lease. */

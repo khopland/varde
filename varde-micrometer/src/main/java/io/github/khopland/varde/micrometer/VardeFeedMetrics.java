@@ -37,8 +37,13 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
 
     private record Key(String feed, String partition) {}
 
+    /** The partitions' status and the database time it was read at, which their ages are measured against. */
+    private record Snapshot(Map<Key, PartitionStatus> partitions, Instant takenAt) {
+        static final Snapshot EMPTY = new Snapshot(Map.of(), Instant.EPOCH);
+    }
+
     private final VardeFeeds feeds;
-    private final BackgroundGaugeBinder<Key, Map<Key, PartitionStatus>> binder;
+    private final BackgroundGaugeBinder<Key, Snapshot> binder;
 
     public VardeFeedMetrics(VardeFeeds feeds) {
         this(feeds, VardeQueueMetrics.DEFAULT_REFRESH_INTERVAL);
@@ -53,7 +58,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
         this.binder = new BackgroundGaugeBinder<>(
             "feed",
             new FeedSource(),
-            Map.of(),
+            Snapshot.EMPTY,
             interval,
             VardeQueueMetrics.DEFAULT_BACKOFF_FACTOR,
             BackgroundGaugeBinder.maxDuration(VardeQueueMetrics.DEFAULT_MAX_REFRESH_INTERVAL, interval),
@@ -85,26 +90,27 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
         binder.close();
     }
 
-    private final class FeedSource implements BackgroundGaugeBinder.Source<Key, Map<Key, PartitionStatus>> {
+    private final class FeedSource implements BackgroundGaugeBinder.Source<Key, Snapshot> {
 
         @Override
-        public @Nullable Map<Key, PartitionStatus> load(Map<Key, PartitionStatus> previous) {
+        public @Nullable Snapshot load(Snapshot previous) {
             if (!feeds.isRunning()) {
                 return null;
             }
             FeedAdmin admin = feeds.admin().withQueryTimeout(VardeQueueMetrics.DEFAULT_QUERY_TIMEOUT);
+            Instant takenAt = admin.databaseNow();
             Map<Key, PartitionStatus> map = new LinkedHashMap<>();
             for (Feed<?> feed : feeds.feeds()) {
                 for (PartitionStatus st : admin.status(feed.name())) {
                     map.put(new Key(st.feed(), st.partition()), st);
                 }
             }
-            return Map.copyOf(map);
+            return new Snapshot(Map.copyOf(map), takenAt);
         }
 
         @Override
-        public Collection<Key> keys(Map<Key, PartitionStatus> snapshot) {
-            return snapshot.keySet();
+        public Collection<Key> keys(Snapshot snapshot) {
+            return snapshot.partitions().keySet();
         }
 
         @Override
@@ -182,21 +188,27 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             .strongReference(true)
             .register(registry);
 
-        Gauge.builder("varde.feed.cursor.age.seconds", this, m -> {
-                PartitionStatus st = m.status(key);
-                if (st == null || st.lastMovedAt() == null) {
-                    return 0.0;
-                }
-                return Math.max(0.0, Duration.between(st.lastMovedAt(), Instant.now()).toMillis() / 1000.0);
-            })
+        Gauge.builder("varde.feed.cursor.age.seconds", this, m -> m.cursorAgeSeconds(key))
             .tag("feed", key.feed())
             .tag("partition", key.partition())
-            .description("Seconds since the partition cursor last moved")
+            .baseUnit("seconds")
+            .description("Seconds since the partition cursor last moved, by the database clock at the last refresh")
             .strongReference(true)
             .register(registry);
     }
 
     private @Nullable PartitionStatus status(Key key) {
-        return binder.latest().get(key);
+        return binder.latest().partitions().get(key);
+    }
+
+    private double cursorAgeSeconds(Key key) {
+        Snapshot snapshot = binder.latest();
+        PartitionStatus st = snapshot.partitions().get(key);
+        Instant movedAt = st != null ? st.lastMovedAt() : null;
+        if (movedAt == null) {
+            return 0.0;
+        }
+        long millis = Duration.between(movedAt, snapshot.takenAt()).toMillis();
+        return millis <= 0 ? 0.0 : millis / 1000.0;
     }
 }

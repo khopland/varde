@@ -9,6 +9,7 @@ import io.github.khopland.varde.feed.VardeFeeds;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.core.JacksonException;
 
 /**
  * HTTP handler for live {@link VardeFeeds} admin operations on {@code /api/feeds/*}:
@@ -202,10 +203,11 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
         UiHttp.sendJson(ex, 200, "{\"sought\":true}");
     }
 
-    private static String serializePeekPage(PeekPage<?> page) {
+    /** Serializes a peek page, falling back to each entry's {@code toString()} when Jackson can't write one. */
+    static String serializePeekPage(PeekPage<?> page) {
         try {
             return UiJson.write(page);
-        } catch (IllegalStateException fallback) {
+        } catch (JacksonException fallback) {
             PeekPage<String> stringified = new PeekPage<>(
                 page.feed(),
                 page.partition(),

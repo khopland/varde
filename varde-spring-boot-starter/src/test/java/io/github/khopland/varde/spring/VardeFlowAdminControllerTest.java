@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -116,6 +117,29 @@ class VardeFlowAdminControllerTest {
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.error").value("upToSeq must be >= 0"));
         mvc.perform(get("/varde/admin/flows/runs").param("limit", "0")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void resetRejectsABodyWithoutUpToSeqAndKeepsTheJournal() throws Exception {
+        RunHandle<String> run = tester.start(AdminOrdersWorkflow.class, "order-4", "d");
+        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        String id = run.id().toString();
+        int journalSize = flows.admin().journal(run.id()).size();
+        assertThat(journalSize).isPositive();
+
+        for (String body : List.of("{}", "{\"upToSeqq\":3}", "{\"upToSeq\":null}")) {
+            mvc.perform(post("/varde/admin/flows/runs/" + id + "/reset")
+                    .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("upToSeq is required"));
+        }
+        assertThat(flows.admin().journal(run.id())).hasSize(journalSize);
+        assertThat(flows.admin().run(run.id()).orElseThrow().status()).isEqualTo(RunStatus.FAILED);
+
+        mvc.perform(post("/varde/admin/flows/runs/" + id + "/reset")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"upToSeq\":0}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.applied").value(true));
     }
 
     @Test

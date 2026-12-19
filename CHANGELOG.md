@@ -338,6 +338,26 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- `varde-core`: `setRateLimit(..., expectedRevision = 0)` from two admins at once no longer lets the second overwrite
+  the first's new override; the second now fails with `RateLimitConflictException` (`409` from the admin API).
+- **Breaking:** `varde-spring-boot-starter`: `POST /varde/admin/flows/runs/{runId}/reset` requires `upToSeq`. A body
+  of `{}` or a misspelled field used to read as `0` and drop the run's whole journal; it is now a `400 Bad Request`.
+- `varde-flow`: `FlowTester.runToEnd` moves the clock for the timers and retry backoffs of child runs (at any depth)
+  that the run waits on, instead of failing as if the run waited for a signal, and reports a `COMPENSATION_FAILED` run
+  as such.
+- `varde-recurring`: `CronExpression` implements `equals`, `hashCode` and `toString`, so two `RecurringSchedule`s with
+  the same cron expression are equal. Expressions that select the same times are equal (`0 0 * * 0` and `0 0 * * 7`).
+- `varde-ui`: peeking a feed whose entries Jackson can't serialize shows them with `toString()` instead of failing
+  with a `500`. Filtering tasks by Done or Canceled asks the server for those outcomes, so they show even when the
+  latest outcomes are all of another kind.
+- `varde-spring-boot-starter`: GraalVM native images register reflection for the admin API's discard-dead-letters,
+  seek-by-time and replay request bodies and for the dashboard's JSON records.
+- `varde-spring-boot-starter`: the `vardeFeed` health indicator limits each query to 5 seconds and reports
+  `degraded: true` while another feed is `DOWN`.
+- `varde-micrometer`: `varde.feed.cursor.age.seconds` is measured against the database's clock (with the engine's
+  clock offset) at the last refresh rather than the JVM's, and declares its base unit as seconds. New
+  `FeedAdmin.databaseNow()` reads that clock.
+
 - `varde-micrometer`: `VardeFeedMetrics` and `VardeFlowMetrics` no longer query Postgres on the Micrometer scrape
   thread. Like `VardeQueueMetrics`, they refresh on a daemon thread with adaptive backoff (the flow counts with a 5 s
   query timeout), and are now `AutoCloseable`: close them on shutdown when you use them without Spring. A

@@ -150,7 +150,12 @@ public class VardeFlowAdminController {
 
     @PostMapping("/runs/{runId}/reset")
     public ActionResult reset(@PathVariable UUID runId, @RequestBody ResetRequest body) {
-        return new ActionResult("reset", admin().resetToSeq(runId, body.upToSeq()));
+        Integer upToSeq = body.upToSeq();
+        if (upToSeq == null) {
+            // Required: a missing or misspelled field must not default to 0 and drop the whole journal
+            throw new IllegalArgumentException("upToSeq is required");
+        }
+        return new ActionResult("reset", admin().resetToSeq(runId, upToSeq));
     }
 
     @ExceptionHandler({IllegalArgumentException.class, UnsupportedOperationException.class})
@@ -172,8 +177,8 @@ public class VardeFlowAdminController {
     /** Optional body of cancel and terminate. */
     public record ReasonRequest(@Nullable String reason) {}
 
-    /** Body of reset: journal entries after {@code upToSeq} are dropped and replayed. */
-    public record ResetRequest(int upToSeq) {}
+    /** Body of reset: journal entries after {@code upToSeq} are dropped and replayed. {@code upToSeq} is required. */
+    public record ResetRequest(@Nullable Integer upToSeq) {}
 
     /** Whether {@code action} changed the run; false when the run is missing or in a state it does not apply to. */
     public record ActionResult(String action, boolean applied) {}

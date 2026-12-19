@@ -1,6 +1,7 @@
 package io.github.khopland.varde.flow;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -280,6 +281,24 @@ class WorkflowSagaTest {
         }
         assertThat(tester.runToEnd(run)).isInstanceOf(cancelled ? RunOutcome.Cancelled.class : RunOutcome.Failed.class);
         assertThat(log).containsExactly("reserve-slow", "reserve-fast", "release-fast", "release-slow");
+    }
+
+    @Test
+    void runToEndReportsARunThatGaveUpCompensating() {
+        body.set((flow, id) -> {
+            flow.run("reserve", () -> {});
+            flow.compensate("release", () -> {
+                throw new IllegalStateException("downstream down");
+            });
+            throw new IllegalStateException("boom");
+        });
+
+        RunHandle<String> run = flows.start(SagaWorkflow.class, "run-to-end-comp-failed", "x");
+        assertThatThrownBy(() -> tester.runToEnd(run))
+            .isInstanceOf(AssertionError.class)
+            .hasMessageContaining("failed to compensate")
+            .hasMessageNotContaining("no activation scheduled");
+        assertThat(flows.admin().run(run.id()).orElseThrow().status()).isEqualTo(RunStatus.COMPENSATION_FAILED);
     }
 
     @Test

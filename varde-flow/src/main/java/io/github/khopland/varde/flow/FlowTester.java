@@ -69,14 +69,13 @@ public final class FlowTester {
     }
 
     /**
-     * Runs the run to its end, moving the clock forward whenever it waits for a timer, a wait's timeout or a retry
-     * backoff.
+     * Runs the run to its end, moving the clock forward whenever it, or a child run it waits on, waits for a timer, a
+     * wait's timeout or a retry backoff.
      *
-     * @throws AssertionError if the run gets stuck, or waits for a signal that was not sent
+     * @throws AssertionError if the run gets stuck, fails to compensate, or waits for a signal that was not sent
      */
     public <O> RunOutcome<O> runToEnd(RunHandle<O> run) {
         Objects.requireNonNull(run, "run");
-        WorkflowDefinition<?, ?> def = flows.requireDefinitionByName(run.workflowName());
         for (int i = 0; i < MAX_ACTIVATIONS; i++) {
             RunStatus status = drive(run);
             if (status.isTerminal()) {
@@ -85,7 +84,11 @@ public final class FlowTester {
             if (status == RunStatus.STUCK) {
                 throw new AssertionError(run + " is stuck: " + error(run));
             }
-            Instant due = nextActivation(def, run);
+            if (status == RunStatus.COMPENSATION_FAILED) {
+                throw new AssertionError(run + " failed to compensate: " + error(run));
+            }
+            // A run waiting on a child is woken by the child, so the child's timers and backoffs count too
+            Instant due = nextActivation(run);
             if (due == null) {
                 throw new AssertionError(run + " is " + status + " with no activation scheduled"
                     + (status == RunStatus.WAITING ? " (it waits for a signal; send it first)" : ""));
@@ -140,9 +143,9 @@ public final class FlowTester {
         tester.advanceClock(duration);
     }
 
-    private @Nullable Instant nextActivation(WorkflowDefinition<?, ?> def, RunHandle<?> run) {
+    private @Nullable Instant nextActivation(RunHandle<?> run) {
         try {
-            return flows.runtime().flowStore().nextDriverRunAt(def.topicName(), run.id());
+            return flows.runtime().flowStore().nextTreeRunAt(run.id());
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the next activation of " + run, e);
         }

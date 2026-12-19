@@ -200,38 +200,51 @@ final class HousekeepingStore {
                 break;
             }
             Instant cutoff = now.minus(java.time.Duration.ofDays(sr.retentionDays()));
-            List<RetentionPurgeCallback> callbacks = callbacksForTopic.apply(sr.topicName());
-            List<Long> deletedIds = callbacks.isEmpty() ? null : new ArrayList<>();
-            int deleted = 0;
             try (PreparedStatement ps = conn.prepareStatement(deleteOutcomesSql)) {
                 ps.setInt(1, sr.topicId());
                 ps.setShort(2, sr.outcome());
                 ps.setTimestamp(3, Timestamp.from(cutoff));
                 ps.setInt(4, limit - total);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        deleted++;
-                        if (deletedIds != null) {
-                            deletedIds.add(rs.getLong(1));
-                        }
-                    }
-                }
+                total += deleteAndNotify(conn, ps, callbacksForTopic.apply(sr.topicName()), ids ->
+                    new RetentionPurgeCallback.PurgeBatch(
+                        sr.topicName(),
+                        RetentionPurgeCallback.Target.OUTCOME,
+                        VardeAdmin.Outcome.fromCode(sr.outcome()),
+                        ids,
+                        cutoff
+                    ));
             }
-            if (deletedIds != null && !deletedIds.isEmpty()) {
-                RetentionPurgeCallback.PurgeBatch batch = new RetentionPurgeCallback.PurgeBatch(
-                    sr.topicName(),
-                    RetentionPurgeCallback.Target.OUTCOME,
-                    VardeAdmin.Outcome.fromCode(sr.outcome()),
-                    deletedIds,
-                    cutoff
-                );
-                for (RetentionPurgeCallback cb : callbacks) {
-                    cb.onPurge(conn, batch);
-                }
-            }
-            total += deleted;
         }
         return total;
+    }
+
+    /**
+     * Runs {@code delete}, which returns the id of each row it deletes, and hands the ids to {@code callbacks} in this
+     * transaction when there are any. Returns the rows deleted.
+     */
+    private static int deleteAndNotify(
+        Connection conn,
+        PreparedStatement delete,
+        List<RetentionPurgeCallback> callbacks,
+        Function<List<Long>, RetentionPurgeCallback.PurgeBatch> batchOf
+    ) throws SQLException {
+        List<Long> deletedIds = callbacks.isEmpty() ? null : new ArrayList<>();
+        int deleted = 0;
+        try (ResultSet rs = delete.executeQuery()) {
+            while (rs.next()) {
+                deleted++;
+                if (deletedIds != null) {
+                    deletedIds.add(rs.getLong(1));
+                }
+            }
+        }
+        if (deletedIds != null && !deletedIds.isEmpty()) {
+            RetentionPurgeCallback.PurgeBatch batch = batchOf.apply(deletedIds);
+            for (RetentionPurgeCallback cb : callbacks) {
+                cb.onPurge(conn, batch);
+            }
+        }
+        return deleted;
     }
 
     private record ShortRetention(int topicId, String topicName, short outcome, int retentionDays) {}
@@ -270,35 +283,19 @@ final class HousekeepingStore {
                 break;
             }
             Instant cutoff = now.minus(java.time.Duration.ofDays(topic.retentionDays()));
-            List<RetentionPurgeCallback> callbacks = callbacksForTopic.apply(topic.topicName());
-            List<Long> deletedIds = callbacks.isEmpty() ? null : new ArrayList<>();
-            int deleted = 0;
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setInt(1, topic.topicId());
                 ps.setTimestamp(2, Timestamp.from(cutoff));
                 ps.setInt(3, limit - total);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        deleted++;
-                        if (deletedIds != null) {
-                            deletedIds.add(rs.getLong(1));
-                        }
-                    }
-                }
+                total += deleteAndNotify(conn, ps, callbacksForTopic.apply(topic.topicName()), ids ->
+                    new RetentionPurgeCallback.PurgeBatch(
+                        topic.topicName(),
+                        RetentionPurgeCallback.Target.DEAD_LETTER,
+                        null,
+                        ids,
+                        cutoff
+                    ));
             }
-            if (deletedIds != null && !deletedIds.isEmpty()) {
-                RetentionPurgeCallback.PurgeBatch batch = new RetentionPurgeCallback.PurgeBatch(
-                    topic.topicName(),
-                    RetentionPurgeCallback.Target.DEAD_LETTER,
-                    null,
-                    deletedIds,
-                    cutoff
-                );
-                for (RetentionPurgeCallback cb : callbacks) {
-                    cb.onPurge(conn, batch);
-                }
-            }
-            total += deleted;
         }
         return total;
     }

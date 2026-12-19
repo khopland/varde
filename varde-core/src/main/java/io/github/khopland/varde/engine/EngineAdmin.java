@@ -46,24 +46,12 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public TopicStats stats(String topic) {
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return new TopicStats(0, 0, 0, 0);
-            }
-            return engine.protocol.topicStats(conn, tid);
-        });
+        return forTopicRead(topic, new TopicStats(0, 0, 0, 0), (conn, tid) -> queries().topicStats(conn, tid));
     }
 
     @Override
     public List<DeadLetterTask> deadLetters(String topic, int limit) {
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return List.of();
-            }
-            return engine.protocol.deadLetters(conn, tid, topic, limit);
-        });
+        return forTopicRead(topic, List.of(), (conn, tid) -> queries().deadLetters(conn, tid, topic, limit));
     }
 
     @Override
@@ -72,13 +60,8 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return List.of();
-            }
-            return engine.protocol.deadLetters(conn, tid, topic, afterTaskId, limit);
-        });
+        return forTopicRead(topic, List.of(),
+            (conn, tid) -> queries().deadLetters(conn, tid, topic, afterTaskId, limit));
     }
 
     /** Runs a bulk mutation on the selector's topic (validated first); an unknown topic affects nothing. */
@@ -123,16 +106,12 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public int reviveDeadLetters(String topic, long... taskIds) {
-        PostgresProtocol.TopicEffect revived = byTopicIds(topic, taskIds, engine.protocol::reviveDeadLetters);
-        engine.announceTopics(revived.topicIds());
-        return revived.affected();
+        return announce(byTopicIds(topic, taskIds, engine.protocol::reviveDeadLetters));
     }
 
     @Override
     public int reviveDeadLetters(Selector selector) {
-        PostgresProtocol.TopicEffect revived = bulk(selector, AdminTarget.Kind.DEAD_LETTER, engine.protocol::reviveDeadLetters);
-        engine.announceTopics(revived.topicIds());
-        return revived.affected();
+        return announce(bulk(selector, AdminTarget.Kind.DEAD_LETTER, engine.protocol::reviveDeadLetters));
     }
 
     @Override
@@ -144,10 +123,8 @@ final class EngineAdmin implements VardeAdmin {
     public int discardDeadLetters(
         String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
     ) {
-        PostgresProtocol.TopicEffect discarded = byTopicIds(topic, taskIds,
-            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy));
-        engine.announceTopics(discarded.topicIds());
-        return discarded.affected();
+        return announce(byTopicIds(topic, taskIds,
+            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy)));
     }
 
     @Override
@@ -157,91 +134,60 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy) {
-        PostgresProtocol.TopicEffect discarded = bulk(selector, AdminTarget.Kind.DEAD_LETTER,
-            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy));
-        engine.announceTopics(discarded.topicIds());
-        return discarded.affected();
+        return announce(bulk(selector, AdminTarget.Kind.DEAD_LETTER,
+            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy)));
     }
 
     @Override
     public int runNow(String topic, long... taskIds) {
-        PostgresProtocol.TopicEffect promoted = byTopicIds(topic, taskIds, engine.protocol::runNow);
-        engine.announceTopics(promoted.topicIds());
-        return promoted.affected();
+        return announce(byTopicIds(topic, taskIds, engine.protocol::runNow));
     }
 
     @Override
     public int runNow(Selector selector) {
-        PostgresProtocol.TopicEffect promoted = bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::runNow);
-        engine.announceTopics(promoted.topicIds());
-        return promoted.affected();
+        return announce(bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::runNow));
     }
 
     @Override
     public int cancel(String topic, long... taskIds) {
-        PostgresProtocol.TopicEffect cancelled = byTopicIds(topic, taskIds, engine.protocol::cancelTasks);
-        engine.announceTopics(cancelled.topicIds());
-        return cancelled.affected();
+        return announce(byTopicIds(topic, taskIds, engine.protocol::cancelTasks));
     }
 
     @Override
     public int cancel(Selector selector) {
-        PostgresProtocol.TopicEffect cancelled = bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::cancelTasks);
-        engine.announceTopics(cancelled.topicIds());
-        return cancelled.affected();
+        return announce(bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::cancelTasks));
     }
 
     @Override
     public int suspend(@Nullable String reason, long... taskIds) {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        PostgresProtocol.TopicEffect suspended = engine.tx.inTransaction(dataSource,
-            conn -> engine.protocol.suspendTasks(conn, AdminTarget.ids(taskIds), reason));
-        engine.announceTopics(suspended.topicIds());
-        return suspended.affected();
+        return announce(byIds(taskIds, (conn, target) -> engine.protocol.suspendTasks(conn, target, reason)));
     }
 
     @Override
     public int suspend(String topic, @Nullable String reason, long... taskIds) {
-        PostgresProtocol.TopicEffect suspended = byTopicIds(topic, taskIds,
-            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason));
-        engine.announceTopics(suspended.topicIds());
-        return suspended.affected();
+        return announce(byTopicIds(topic, taskIds,
+            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason)));
     }
 
     @Override
     public int suspend(Selector selector, @Nullable String reason) {
-        PostgresProtocol.TopicEffect suspended = bulk(selector, AdminTarget.Kind.QUEUE,
-            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason));
-        engine.announceTopics(suspended.topicIds());
-        return suspended.affected();
+        return announce(bulk(selector, AdminTarget.Kind.QUEUE,
+            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason)));
     }
 
     @Override
     public int resumeSuspended(long... taskIds) {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        PostgresProtocol.TopicEffect resumed = engine.tx.inTransaction(dataSource,
-            conn -> engine.protocol.resumeSuspended(conn, AdminTarget.ids(taskIds)));
-        engine.announceTopics(resumed.topicIds());
-        return resumed.affected();
+        return announce(byIds(taskIds, (conn, target) -> engine.protocol.resumeSuspended(conn, target)));
     }
 
     @Override
     public int resumeSuspended(String topic, long... taskIds) {
-        PostgresProtocol.TopicEffect resumed = byTopicIds(topic, taskIds, engine.protocol::resumeSuspended);
-        engine.announceTopics(resumed.topicIds());
-        return resumed.affected();
+        return announce(byTopicIds(topic, taskIds, engine.protocol::resumeSuspended));
     }
 
     @Override
     public int resumeSuspended(Selector selector) {
-        PostgresProtocol.TopicEffect resumed =
-            bulk(selector, AdminTarget.Kind.QUEUE, true, engine.protocol::resumeSuspended);
-        engine.announceTopics(resumed.topicIds());
-        return resumed.affected();
+        return announce(bulk(selector, AdminTarget.Kind.QUEUE, true, engine.protocol::resumeSuspended));
     }
 
     @Override
@@ -365,7 +311,7 @@ final class EngineAdmin implements VardeAdmin {
             if (tid == null) {
                 return Optional.of(0);
             }
-            if (engine.protocol.topicOrdering(conn, tid).orElse((short) 0) == 1) {
+            if (queries().topicOrdering(conn, tid).orElse((short) 0) == 1) {
                 return Optional.<Integer>empty();
             }
             return Optional.of(engine.protocol.reprioritize(conn, AdminTarget.selector(tid, selector), p).affected());
@@ -391,7 +337,7 @@ final class EngineAdmin implements VardeAdmin {
             if (tid == null) {
                 return List.<PostgresProtocol.Replayed>of();
             }
-            return engine.protocol.replayOutcomes(conn, AdminTarget.selector(tid, selector));
+            return store().replayOutcomes(conn, AdminTarget.selector(tid, selector));
         });
         if (replayed.isEmpty()) {
             return new ReplayResult(0, selector.afterTaskId());
@@ -403,12 +349,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public int reviveDeadLetters(long... taskIds) {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        PostgresProtocol.TopicEffect revived = engine.tx.inTransaction(dataSource, conn -> engine.protocol.reviveDeadLetters(conn, taskIds));
-        engine.announceTopics(revived.topicIds());
-        return revived.affected();
+        return announce(byIds(taskIds, engine.protocol::reviveDeadLetters));
     }
 
     @Override
@@ -430,7 +371,7 @@ final class EngineAdmin implements VardeAdmin {
             if (tid == null) {
                 return Optional.empty();
             }
-            return engine.protocol.reviveDeadLetterWithPayload(conn, tid, taskId, codec.contentType(), encoded)
+            return store().reviveDeadLetterWithPayload(conn, tid, taskId, codec.contentType(), encoded)
                 .map(newId -> new PostgresProtocol.NewTask(newId, tid));
         });
         revived.ifPresent(r -> engine.announceTopic(r.topicId()));
@@ -444,35 +385,20 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds) {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        PostgresProtocol.TopicEffect discarded = engine.tx.inTransaction(dataSource,
-            conn -> engine.protocol.discardDeadLetters(conn, AdminTarget.ids(taskIds), reason, discardedBy));
         // A discarded dead letter can unblock queued SINGULAR tasks under LaneBlocking
-        engine.announceTopics(discarded.topicIds());
-        return discarded.affected();
+        return announce(byIds(taskIds,
+            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy)));
     }
 
     @Override
     public int runNow(long... taskIds) {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        PostgresProtocol.TopicEffect promoted = engine.tx.inTransaction(dataSource, conn -> engine.protocol.runNow(conn, taskIds));
-        engine.announceTopics(promoted.topicIds());
-        return promoted.affected();
+        return announce(byIds(taskIds, engine.protocol::runNow));
     }
 
     @Override
     public int cancel(long... taskIds) {
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        PostgresProtocol.TopicEffect cancelled = engine.tx.inTransaction(dataSource, conn -> engine.protocol.cancelTasks(conn, taskIds));
         // A cancelled queued task can free its SINGULAR key for the next task on any node
-        engine.announceTopics(cancelled.topicIds());
-        return cancelled.affected();
+        return announce(byIds(taskIds, engine.protocol::cancelTasks));
     }
 
     @Override
@@ -508,7 +434,7 @@ final class EngineAdmin implements VardeAdmin {
                 + " remove it from every node's configuration before deleting it");
         }
         Optional<AdminStore.DroppedTopic> maybeDropped =
-            engine.tx.inTransaction(dataSource, conn -> engine.protocol.dropTopic(conn, topic));
+            engine.tx.inTransaction(dataSource, conn -> store().dropTopic(conn, topic));
         if (maybeDropped.isEmpty()) {
             return Optional.empty();
         }
@@ -519,11 +445,11 @@ final class EngineAdmin implements VardeAdmin {
         int batch;
         do {
             batch = engine.tx.inAutoCommit(dataSource,
-                conn -> engine.protocol.purgeDroppedTopicAttemptErrors(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
+                conn -> store().purgeDroppedTopicAttemptErrors(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
         } while (batch == VardeEngine.PURGE_BATCH);
         do {
             batch = engine.tx.inTransaction(dataSource,
-                conn -> engine.protocol.purgeDroppedTopicOutcomes(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
+                conn -> store().purgeDroppedTopicOutcomes(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
             outcomes += batch;
         } while (batch == VardeEngine.PURGE_BATCH);
         return Optional.of(new DeletedTopic(topic, dropped.deadLetters(), outcomes));
@@ -541,13 +467,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<CompletedTask> recentOutcomes(String topic, int limit) {
         Objects.requireNonNull(topic, "topic");
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return List.of();
-            }
-            return engine.protocol.recentOutcomes(conn, tid, topic, limit);
-        });
+        return forTopicRead(topic, List.of(), (conn, tid) -> queries().recentOutcomes(conn, tid, topic, limit));
     }
 
     @Override
@@ -564,33 +484,23 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return List.of();
-            }
-            return engine.protocol.outcomes(conn, tid, topic, from, to, outcome, before, limit);
-        });
+        return forTopicRead(topic, List.of(),
+            (conn, tid) -> queries().outcomes(conn, tid, topic, from, to, outcome, before, limit));
     }
 
     @Override
     public OutcomeCounts outcomeCounts(String topic, Instant from, Instant to) {
         Objects.requireNonNull(topic, "topic");
         checkWindow(from, to);
-        List<OutcomeCounts> counts = engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return List.of();
-            }
-            return engine.protocol.outcomeCounts(conn, tid, from, to);
-        });
+        List<OutcomeCounts> counts = forTopicRead(topic, List.of(),
+            (conn, tid) -> queries().outcomeCounts(conn, tid, from, to));
         return counts.isEmpty() ? new OutcomeCounts(topic, from, to, Map.of()) : counts.getFirst();
     }
 
     @Override
     public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
         checkWindow(from, to);
-        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.outcomeCounts(conn, null, from, to));
+        return engine.tx.inAutoCommit(dataSource, conn -> queries().outcomeCounts(conn, null, from, to));
     }
 
     static void checkWindow(Instant from, Instant to) {
@@ -603,12 +513,12 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public Optional<TaskSummary> find(long taskId) {
-        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.findTask(conn, taskId));
+        return engine.tx.inAutoCommit(dataSource, conn -> queries().findTask(conn, taskId));
     }
 
     @Override
     public List<AttemptError> attemptErrors(long taskId) {
-        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.attemptErrors(conn, taskId));
+        return engine.tx.inAutoCommit(dataSource, conn -> queries().attemptErrors(conn, taskId));
     }
 
     @Override
@@ -617,17 +527,17 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.searchByIdentifier(conn, identifier, limit));
+        return engine.tx.inAutoCommit(dataSource, conn -> queries().searchByIdentifier(conn, identifier, limit));
     }
 
     @Override
     public List<TopicInfo> topics() {
-        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.listTopics(conn, engine.enabledWorkerTopics));
+        return engine.tx.inAutoCommit(dataSource, conn -> queries().listTopics(conn, engine.enabledWorkerTopics));
     }
 
     @Override
     public List<NodeInfo> nodes() {
-        return engine.tx.inAutoCommit(dataSource, engine.protocol::listNodes);
+        return engine.tx.inAutoCommit(dataSource, queries()::listNodes);
     }
 
     @Override
@@ -636,13 +546,7 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return List.of();
-            }
-            return engine.protocol.activeTasks(conn, tid, topic, limit);
-        });
+        return forTopicRead(topic, List.of(), (conn, tid) -> queries().activeTasks(conn, tid, topic, limit));
     }
 
     @Override
@@ -651,18 +555,13 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return List.of();
-            }
-            return engine.protocol.queuedTasks(conn, tid, topic, state, afterTaskId, limit);
-        });
+        return forTopicRead(topic, List.of(),
+            (conn, tid) -> queries().queuedTasks(conn, tid, topic, state, afterTaskId, limit));
     }
 
     @Override
     public List<TopicQueueSnapshot> queueSnapshots() {
-        return engine.tx.inAutoCommit(dataSource, engine.protocol::queueSnapshots);
+        return engine.tx.inAutoCommit(dataSource, queries()::queueSnapshots);
     }
 
     @Override
@@ -683,7 +582,7 @@ final class EngineAdmin implements VardeAdmin {
             if (tid == null) {
                 return 0L;
             }
-            return engine.protocol.count(conn, AdminTarget.selector(tid, selector), kind);
+            return queries().count(conn, AdminTarget.selector(tid, selector), kind);
         });
     }
 
@@ -703,7 +602,7 @@ final class EngineAdmin implements VardeAdmin {
             if (tid == null) {
                 return List.of();
             }
-            return engine.protocol.query(conn, AdminTarget.selector(tid, selector), kind, descending);
+            return queries().query(conn, AdminTarget.selector(tid, selector), kind, descending);
         });
     }
 
@@ -711,7 +610,7 @@ final class EngineAdmin implements VardeAdmin {
     public Optional<Long> resolveTaskId(Instant timestamp, boolean preceding) {
         Objects.requireNonNull(timestamp, "timestamp");
         return engine.tx.inAutoCommit(dataSource,
-            conn -> engine.protocol.resolveTaskId(conn, timestamp, preceding));
+            conn -> queries().resolveTaskId(conn, timestamp, preceding));
     }
 
     @Override
@@ -724,7 +623,7 @@ final class EngineAdmin implements VardeAdmin {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inTransaction(dataSource, conn -> engine.protocol.lineage(conn, taskId, limit));
+        return engine.tx.inTransaction(dataSource, conn -> queries().lineage(conn, taskId, limit));
     }
 
     private static AdminTarget.Kind toKind(SelectorScope scope) {
@@ -767,7 +666,7 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("expectedRevision must be >= 0");
         }
         RateLimitOverride saved = engine.tx.inTransaction(dataSource,
-            conn -> engine.protocol.setRateLimit(conn, topic, permits, per, burst, updatedBy, expectedRevision));
+            conn -> store().setRateLimit(conn, topic, permits, per, burst, updatedBy, expectedRevision));
         announceRateLimitChange(topic);
         return saved;
     }
@@ -784,7 +683,7 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("expectedRevision must be >= 0");
         }
         boolean cleared = engine.tx.inTransaction(dataSource,
-            conn -> engine.protocol.clearRateLimit(conn, topic, expectedRevision));
+            conn -> store().clearRateLimit(conn, topic, expectedRevision));
         if (cleared) {
             announceRateLimitChange(topic);
         }
@@ -807,13 +706,48 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public List<RateLimitOverride> rateLimits() {
-        return engine.tx.inTransaction(dataSource, engine.protocol::rateLimits);
+        return engine.tx.inTransaction(dataSource, queries()::rateLimits);
     }
 
     @Override
     public Optional<RateLimitOverride> rateLimit(String topic) {
         Objects.requireNonNull(topic, "topic");
-        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.rateLimit(conn, topic));
+        return engine.tx.inAutoCommit(dataSource, conn -> queries().rateLimit(conn, topic));
+    }
+
+    private AdminQueries queries() {
+        return engine.protocol.adminQueries();
+    }
+
+    private AdminStore store() {
+        return engine.protocol.adminStore();
+    }
+
+    /** Wakes the topics an admin change made work for, and returns how many tasks it changed. */
+    private int announce(PostgresProtocol.TopicEffect effect) {
+        engine.announceTopics(effect.topicIds());
+        return effect.affected();
+    }
+
+    /** Runs a mutation on explicit task ids, of any topic; no ids affect nothing. */
+    private PostgresProtocol.TopicEffect byIds(long[] taskIds, TargetWork work) {
+        if (taskIds.length == 0) {
+            return new PostgresProtocol.TopicEffect(0, Set.of());
+        }
+        return engine.tx.inTransaction(dataSource, conn -> work.apply(conn, AdminTarget.ids(taskIds)));
+    }
+
+    /** Reads about {@code topic} in auto-commit, or returns {@code empty} when it doesn't exist. */
+    private <R> R forTopicRead(String topic, R empty, TopicRead<R> read) {
+        return engine.tx.inAutoCommit(dataSource, conn -> {
+            Integer tid = engine.protocol.findTopicId(conn, topic);
+            return tid == null ? empty : read.apply(conn, tid);
+        });
+    }
+
+    @FunctionalInterface
+    private interface TopicRead<R> {
+        R apply(Connection conn, int topicId) throws SQLException;
     }
 
     @FunctionalInterface

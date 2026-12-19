@@ -419,57 +419,16 @@ final class TaskPusher {
         boolean synchronousCommit
     ) throws SQLException {
         int n = items.size();
-        String[] identifiers = new String[n];
-        String[] contentTypes = new String[n];
-        byte[] @Nullable [] payloads = new byte[n][];
-        @Nullable String[] headers = new @Nullable String[n];
-        @Nullable String[] systemMetas = new @Nullable String[n];
-        Short[] priorities = new Short[n];
-        @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
-        @Nullable Long[] delayMicros = new @Nullable Long[n];
-        @Nullable Timestamp[] expiresAts = new @Nullable Timestamp[n];
-        @Nullable Long[] ttlMicros = new @Nullable Long[n];
-        @Nullable Long[] parentIds = new @Nullable Long[n];
-        @Nullable Long[] rootIds = new @Nullable Long[n];
-        Boolean[] suspended = new Boolean[n];
-        @Nullable String[] suspendReasons = new @Nullable String[n];
-
+        PushColumns columns = new PushColumns(n, true);
         for (int i = 0; i < n; i++) {
-            EncodedPush e = items.get(i);
-            identifiers[i] = e.identifier();
-            contentTypes[i] = e.contentType();
-            payloads[i] = e.payload();
-            headers[i] = e.headersJson();
-            systemMetas[i] = e.systemMetaJson();
-            priorities[i] = e.priority();
-            runAts[i] = e.runAt() != null ? Timestamp.from(e.runAt()) : null;
-            delayMicros[i] = e.delayMicros();
-            expiresAts[i] = e.expiresAt() != null ? Timestamp.from(e.expiresAt()) : null;
-            ttlMicros[i] = e.ttlMicros();
-            parentIds[i] = e.parentId();
-            rootIds[i] = e.rootId();
-            suspended[i] = e.suspended();
-            suspendReasons[i] = e.suspendReason();
+            columns.set(i, items.get(i));
         }
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_SIMPLE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setInt(2, topicId);
             ps.setInt(3, topicId);
-            ps.setArray(4, conn.createArrayOf("text", identifiers));
-            ps.setArray(5, conn.createArrayOf("text", contentTypes));
-            ps.setArray(6, conn.createArrayOf("bytea", payloads));
-            ps.setArray(7, conn.createArrayOf("text", headers));
-            ps.setArray(8, conn.createArrayOf("text", systemMetas));
-            ps.setArray(9, conn.createArrayOf("int2", priorities));
-            ps.setArray(10, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(11, conn.createArrayOf("bigint", delayMicros));
-            ps.setArray(12, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(13, conn.createArrayOf("bigint", ttlMicros));
-            ps.setArray(14, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(15, conn.createArrayOf("bigint", rootIds));
-            ps.setArray(16, conn.createArrayOf("boolean", suspended));
-            ps.setArray(17, conn.createArrayOf("text", suspendReasons));
+            columns.bind(conn, ps, 4, null);
 
             List<PushResult> results = new ArrayList<>(n);
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
@@ -504,39 +463,12 @@ final class TaskPusher {
 
         List<DedupGroup> groups = new ArrayList<>(byKey.values());
         int n = groups.size();
-        String[] identifiers = new String[n];
         String[] dedupKeys = new String[n];
-        String[] contentTypes = new String[n];
-        byte[] @Nullable [] payloads = new byte[n][];
-        @Nullable String[] headers = new @Nullable String[n];
-        @Nullable String[] systemMetas = new @Nullable String[n];
-        Short[] priorities = new Short[n];
-        @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
-        @Nullable Long[] delayMicros = new @Nullable Long[n];
-        @Nullable Timestamp[] expiresAts = new @Nullable Timestamp[n];
-        @Nullable Long[] ttlMicros = new @Nullable Long[n];
-        @Nullable Long[] parentIds = new @Nullable Long[n];
-        @Nullable Long[] rootIds = new @Nullable Long[n];
-        Boolean[] suspended = new Boolean[n];
-        @Nullable String[] suspendReasons = new @Nullable String[n];
-
+        PushColumns columns = new PushColumns(n, true);
         for (int i = 0; i < n; i++) {
             EncodedPush e = groups.get(i).winner;
-            identifiers[i] = e.identifier();
+            columns.set(i, e);
             dedupKeys[i] = java.util.Objects.requireNonNull(e.dedupKey());
-            contentTypes[i] = e.contentType();
-            payloads[i] = e.payload();
-            headers[i] = e.headersJson();
-            systemMetas[i] = e.systemMetaJson();
-            priorities[i] = e.priority();
-            runAts[i] = e.runAt() != null ? Timestamp.from(e.runAt()) : null;
-            delayMicros[i] = e.delayMicros();
-            expiresAts[i] = e.expiresAt() != null ? Timestamp.from(e.expiresAt()) : null;
-            ttlMicros[i] = e.ttlMicros();
-            parentIds[i] = e.parentId();
-            rootIds[i] = e.rootId();
-            suspended[i] = e.suspended();
-            suspendReasons[i] = e.suspendReason();
         }
 
         long[] resolvedIds = new long[n];
@@ -547,23 +479,9 @@ final class TaskPusher {
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_DEDUP_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setInt(2, topicId);
-            ps.setArray(3, conn.createArrayOf("text", identifiers));
-            ps.setArray(4, conn.createArrayOf("text", dedupKeys));
-            ps.setArray(5, conn.createArrayOf("text", contentTypes));
-            ps.setArray(6, conn.createArrayOf("bytea", payloads));
-            ps.setArray(7, conn.createArrayOf("text", headers));
-            ps.setArray(8, conn.createArrayOf("text", systemMetas));
-            ps.setArray(9, conn.createArrayOf("int2", priorities));
-            ps.setArray(10, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(11, conn.createArrayOf("bigint", delayMicros));
-            ps.setArray(12, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(13, conn.createArrayOf("bigint", ttlMicros));
-            ps.setArray(14, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(15, conn.createArrayOf("bigint", rootIds));
-            ps.setArray(16, conn.createArrayOf("boolean", suspended));
-            ps.setArray(17, conn.createArrayOf("text", suspendReasons));
-            ps.setInt(18, topicId);
-            ps.setInt(19, topicId);
+            int p = columns.bind(conn, ps, 3, dedupKeys);
+            ps.setInt(p++, topicId);
+            ps.setInt(p, topicId);
 
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
@@ -646,52 +564,22 @@ final class TaskPusher {
 
         List<CoalesceGroup> groups = new ArrayList<>(byIdent.values());
         int n = groups.size();
-        String[] identifiers = new String[n];
-        String[] contentTypes = new String[n];
-        byte[] @Nullable [] payloads = new byte[n][];
-        @Nullable String[] headers = new @Nullable String[n];
-        @Nullable String[] systemMetas = new @Nullable String[n];
-        Short[] priorities = new Short[n];
-        @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
-        @Nullable Long[] delayMicros = new @Nullable Long[n];
-        @Nullable Timestamp[] expiresAts = new @Nullable Timestamp[n];
-        @Nullable Long[] ttlMicros = new @Nullable Long[n];
-        @Nullable Long[] parentIds = new @Nullable Long[n];
-        @Nullable Long[] rootIds = new @Nullable Long[n];
-
+        PushColumns columns = new PushColumns(n, false);
         for (int i = 0; i < n; i++) {
             CoalesceGroup g = groups.get(i);
-            EncodedPush latest = g.latest;
-            identifiers[i] = latest.identifier();
-            contentTypes[i] = latest.contentType();
-            payloads[i] = latest.payload();
-            headers[i] = latest.headersJson();
-            systemMetas[i] = latest.systemMetaJson();
-            priorities[i] = g.maxPriority;
-            runAts[i] = g.minAbsRunAt != null ? Timestamp.from(g.minAbsRunAt) : null;
-            delayMicros[i] = g.minRelDelayMicros;
-            expiresAts[i] = latest.expiresAt() != null ? Timestamp.from(latest.expiresAt()) : null;
-            ttlMicros[i] = latest.ttlMicros();
-            parentIds[i] = g.lastNonNullParentId;
-            rootIds[i] = g.lastNonNullRootId;
+            columns.setContent(i, g.latest);
+            columns.priorities[i] = g.maxPriority;
+            columns.runAts[i] = g.minAbsRunAt != null ? Timestamp.from(g.minAbsRunAt) : null;
+            columns.delayMicros[i] = g.minRelDelayMicros;
+            columns.parentIds[i] = g.lastNonNullParentId;
+            columns.rootIds[i] = g.lastNonNullRootId;
         }
 
         try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_COALESCE_BATCH, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setInt(2, topicId);
-            ps.setArray(3, conn.createArrayOf("text", identifiers));
-            ps.setArray(4, conn.createArrayOf("text", contentTypes));
-            ps.setArray(5, conn.createArrayOf("bytea", payloads));
-            ps.setArray(6, conn.createArrayOf("text", headers));
-            ps.setArray(7, conn.createArrayOf("text", systemMetas));
-            ps.setArray(8, conn.createArrayOf("int2", priorities));
-            ps.setArray(9, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(10, conn.createArrayOf("bigint", delayMicros));
-            ps.setArray(11, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(12, conn.createArrayOf("bigint", ttlMicros));
-            ps.setArray(13, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(14, conn.createArrayOf("bigint", rootIds));
-            ps.setInt(15, topicId);
+            int p = columns.bind(conn, ps, 3, null);
+            ps.setInt(p, topicId);
 
             boolean any = false;
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
@@ -738,57 +626,16 @@ final class TaskPusher {
 
         List<ReplaceGroup> groups = new ArrayList<>(byIdent.values());
         int n = groups.size();
-        String[] identifiers = new String[n];
-        String[] contentTypes = new String[n];
-        byte[] @Nullable [] payloads = new byte[n][];
-        @Nullable String[] headers = new @Nullable String[n];
-        @Nullable String[] systemMetas = new @Nullable String[n];
-        Short[] priorities = new Short[n];
-        @Nullable Timestamp[] runAts = new @Nullable Timestamp[n];
-        @Nullable Long[] delayMicros = new @Nullable Long[n];
-        @Nullable Timestamp[] expiresAts = new @Nullable Timestamp[n];
-        @Nullable Long[] ttlMicros = new @Nullable Long[n];
-        @Nullable Long[] parentIds = new @Nullable Long[n];
-        @Nullable Long[] rootIds = new @Nullable Long[n];
-        Boolean[] suspended = new Boolean[n];
-        @Nullable String[] suspendReasons = new @Nullable String[n];
-
+        PushColumns columns = new PushColumns(n, true);
         for (int i = 0; i < n; i++) {
-            EncodedPush e = groups.get(i).winner;
-            identifiers[i] = e.identifier();
-            contentTypes[i] = e.contentType();
-            payloads[i] = e.payload();
-            headers[i] = e.headersJson();
-            systemMetas[i] = e.systemMetaJson();
-            priorities[i] = e.priority();
-            runAts[i] = e.runAt() != null ? Timestamp.from(e.runAt()) : null;
-            delayMicros[i] = e.delayMicros();
-            expiresAts[i] = e.expiresAt() != null ? Timestamp.from(e.expiresAt()) : null;
-            ttlMicros[i] = e.ttlMicros();
-            parentIds[i] = e.parentId();
-            rootIds[i] = e.rootId();
-            suspended[i] = e.suspended();
-            suspendReasons[i] = e.suspendReason();
+            columns.set(i, groups.get(i).winner);
         }
 
         try (PreparedStatement ps = HotPlan.prepare(conn, sql, synchronousCommit)) {
             int p = 1;
             ps.setLong(p++, offsetMicros);
             ps.setInt(p++, topicId);
-            ps.setArray(p++, conn.createArrayOf("text", identifiers));
-            ps.setArray(p++, conn.createArrayOf("text", contentTypes));
-            ps.setArray(p++, conn.createArrayOf("bytea", payloads));
-            ps.setArray(p++, conn.createArrayOf("text", headers));
-            ps.setArray(p++, conn.createArrayOf("text", systemMetas));
-            ps.setArray(p++, conn.createArrayOf("int2", priorities));
-            ps.setArray(p++, conn.createArrayOf("timestamptz", runAts));
-            ps.setArray(p++, conn.createArrayOf("bigint", delayMicros));
-            ps.setArray(p++, conn.createArrayOf("timestamptz", expiresAts));
-            ps.setArray(p++, conn.createArrayOf("bigint", ttlMicros));
-            ps.setArray(p++, conn.createArrayOf("bigint", parentIds));
-            ps.setArray(p++, conn.createArrayOf("bigint", rootIds));
-            ps.setArray(p++, conn.createArrayOf("boolean", suspended));
-            ps.setArray(p++, conn.createArrayOf("text", suspendReasons));
+            p = columns.bind(conn, ps, p, null);
             ps.setInt(p++, topicId);
             if (clearsDeadLetters) {
                 ps.setInt(p++, topicId);
@@ -828,6 +675,96 @@ final class TaskPusher {
 
         MissingTopicException(int topicId) {
             super("Topic " + topicId + " does not exist");
+        }
+    }
+
+    /**
+     * The per-row columns of a batched push, bound as one array parameter each, in the order every batch statement
+     * takes them. Coalescing pushes leave out the two suspend columns.
+     */
+    private static final class PushColumns {
+        final String[] identifiers;
+        final String[] contentTypes;
+        final byte[] @Nullable [] payloads;
+        final @Nullable String[] headers;
+        final @Nullable String[] systemMetas;
+        final Short[] priorities;
+        final @Nullable Timestamp[] runAts;
+        final @Nullable Long[] delayMicros;
+        final @Nullable Timestamp[] expiresAts;
+        final @Nullable Long[] ttlMicros;
+        final @Nullable Long[] parentIds;
+        final @Nullable Long[] rootIds;
+        final Boolean @Nullable [] suspended;
+        final @Nullable String @Nullable [] suspendReasons;
+
+        PushColumns(int n, boolean withSuspend) {
+            identifiers = new String[n];
+            contentTypes = new String[n];
+            payloads = new byte[n][];
+            headers = new @Nullable String[n];
+            systemMetas = new @Nullable String[n];
+            priorities = new Short[n];
+            runAts = new @Nullable Timestamp[n];
+            delayMicros = new @Nullable Long[n];
+            expiresAts = new @Nullable Timestamp[n];
+            ttlMicros = new @Nullable Long[n];
+            parentIds = new @Nullable Long[n];
+            rootIds = new @Nullable Long[n];
+            suspended = withSuspend ? new Boolean[n] : null;
+            suspendReasons = withSuspend ? new @Nullable String[n] : null;
+        }
+
+        /** Row {@code i} is {@code e} as it stands. */
+        void set(int i, EncodedPush e) {
+            setContent(i, e);
+            priorities[i] = e.priority();
+            runAts[i] = e.runAt() != null ? Timestamp.from(e.runAt()) : null;
+            delayMicros[i] = e.delayMicros();
+            parentIds[i] = e.parentId();
+            rootIds[i] = e.rootId();
+            if (suspended != null && suspendReasons != null) {
+                suspended[i] = e.suspended();
+                suspendReasons[i] = e.suspendReason();
+            }
+        }
+
+        /** Row {@code i}'s content and expiry from {@code e}; the caller sets priority, timing and lineage. */
+        void setContent(int i, EncodedPush e) {
+            identifiers[i] = e.identifier();
+            contentTypes[i] = e.contentType();
+            payloads[i] = e.payload();
+            headers[i] = e.headersJson();
+            systemMetas[i] = e.systemMetaJson();
+            expiresAts[i] = e.expiresAt() != null ? Timestamp.from(e.expiresAt()) : null;
+            ttlMicros[i] = e.ttlMicros();
+        }
+
+        /**
+         * Binds the columns from parameter {@code p}, with {@code dedupKeys} right after the identifiers when given,
+         * and returns the next parameter index.
+         */
+        int bind(Connection conn, PreparedStatement ps, int p, String @Nullable [] dedupKeys) throws SQLException {
+            ps.setArray(p++, conn.createArrayOf("text", identifiers));
+            if (dedupKeys != null) {
+                ps.setArray(p++, conn.createArrayOf("text", dedupKeys));
+            }
+            ps.setArray(p++, conn.createArrayOf("text", contentTypes));
+            ps.setArray(p++, conn.createArrayOf("bytea", payloads));
+            ps.setArray(p++, conn.createArrayOf("text", headers));
+            ps.setArray(p++, conn.createArrayOf("text", systemMetas));
+            ps.setArray(p++, conn.createArrayOf("int2", priorities));
+            ps.setArray(p++, conn.createArrayOf("timestamptz", runAts));
+            ps.setArray(p++, conn.createArrayOf("bigint", delayMicros));
+            ps.setArray(p++, conn.createArrayOf("timestamptz", expiresAts));
+            ps.setArray(p++, conn.createArrayOf("bigint", ttlMicros));
+            ps.setArray(p++, conn.createArrayOf("bigint", parentIds));
+            ps.setArray(p++, conn.createArrayOf("bigint", rootIds));
+            if (suspended != null && suspendReasons != null) {
+                ps.setArray(p++, conn.createArrayOf("boolean", suspended));
+                ps.setArray(p++, conn.createArrayOf("text", suspendReasons));
+            }
+            return p;
         }
     }
 

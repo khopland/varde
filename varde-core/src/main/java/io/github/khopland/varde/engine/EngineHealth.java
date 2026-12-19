@@ -137,7 +137,7 @@ final class EngineHealth {
     private List<VardeHealth.TopicIssue> evaluateTopicHealth(Connection conn, List<SlaTarget> slaTopics)
         throws SQLException {
         Connection timedConn = QueryTimeouts.wrap(conn, SLA_QUERY_TIMEOUT);
-        List<VardeAdmin.TopicQueueSnapshot> snapshotList = engine.protocol.queueSnapshots(timedConn);
+        List<VardeAdmin.TopicQueueSnapshot> snapshotList = engine.protocol.adminQueries().queueSnapshots(timedConn);
         Map<String, VardeAdmin.TopicQueueSnapshot> snapshots = new HashMap<>(snapshotList.size() * 2);
         Instant dbNow = null;
         for (VardeAdmin.TopicQueueSnapshot s : snapshotList) {
@@ -153,7 +153,7 @@ final class EngineHealth {
         for (SlaTarget target : slaTopics) {
             TopicHealthPolicy policy = target.policy();
             if (policy.maxFailureRate() != null && !outcomesByWindow.containsKey(policy.failureWindow())) {
-                List<VardeAdmin.OutcomeCounts> rows = engine.protocol.outcomeCounts(
+                List<VardeAdmin.OutcomeCounts> rows = engine.protocol.adminQueries().outcomeCounts(
                     timedConn, null, now.minus(policy.failureWindow()), now);
                 Map<String, VardeAdmin.OutcomeCounts> byTopic = new HashMap<>(rows.size() * 2);
                 for (VardeAdmin.OutcomeCounts c : rows) {

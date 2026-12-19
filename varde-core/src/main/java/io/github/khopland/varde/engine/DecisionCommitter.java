@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
+import java.util.function.IntFunction;
 
 import io.github.khopland.varde.BatchContext;
 import io.github.khopland.varde.CommitHook;
@@ -154,39 +155,10 @@ final class DecisionCommitter<T> {
             }
         }
         if (allSucceededPlain) {
-            TopicWorker<T>.GateGrant grant = null;
-            int prefetchLimit = 0;
-            if (claimLimit > 0
-                && engine.testLoseCommit.get() == null
-                && !engine.isTopicHeld(worker.topicName)
-                && !worker.isPaused()
-                && !worker.isStopping()
-                && !engine.healthReporter.isFenced()) {
-                if (worker.claimGates.isEmpty()) {
-                    prefetchLimit = claimLimit;
-                } else {
-                    TopicWorker<T>.GateGrant g = worker.acquireGates(claimLimit);
-                    if (g.deferDelay() == null) {
-                        grant = g;
-                        prefetchLimit = g.limit();
-                    }
-                }
-            }
-            int prefetchedCount = 0;
-            try {
-                CommitResult result = prefetchLimit > 0
+            return withPrefetch(claimLimit, activeContexts, fastPathHandles,
+                prefetchLimit -> prefetchLimit > 0
                     ? completeAndClaimOrComplete(rows, prefetchLimit)
-                    : completeOnly(rows);
-                prefetchedCount = result.next().rows().size();
-                if (!result.rolledBack() && activeContexts != null && fastPathHandles != null && !fastPathHandles.isEmpty()) {
-                    runAfterCommit(activeContexts, fastPathHandles);
-                }
-                return result;
-            } finally {
-                if (grant != null) {
-                    grant.release(prefetchedCount);
-                }
-            }
+                    : completeOnly(rows));
         }
 
         List<PostgresProtocol.ClaimedRow> succeeded = new ArrayList<>();
@@ -249,11 +221,27 @@ final class DecisionCommitter<T> {
         // completion, then runs hooks, staged pushes and the other decisions; the claim costs no extra
         // round trip. FIFO only, so no SINGULAR shard lock is held while user hooks run.
         boolean fused = !succeeded.isEmpty() && !hasSucceededDetail && engine.protocol.isFifoHint(worker.topicId);
+        boolean hasSucceededDetailFinal = hasSucceededDetail;
+        return withPrefetch(fused && failed.isEmpty() ? claimLimit : 0, activeContexts, succeededHandles,
+            prefetchLimit -> commitInTransaction(
+                rows, succeeded, succeededDetails, hasSucceededDetailFinal, succeededHandles, contextHooks,
+                cancelled, filtered, failed, later, suspended, prefetchLimit));
+    }
+
+    /**
+     * Commits with {@code commit}, letting it claim up to {@code claimLimit} more tasks in the same transaction when
+     * this worker may claim now and its claim gates allow, then runs the batch contexts' after-commit hooks for
+     * {@code succeededHandles}. Gate permits it did not use go back.
+     */
+    private CommitResult withPrefetch(
+        int claimLimit,
+        @Nullable BatchContext @Nullable [] activeContexts,
+        @Nullable List<ActiveTaskHandle<T>> succeededHandles,
+        IntFunction<CommitResult> commit
+    ) {
         TopicWorker<T>.GateGrant grant = null;
         int prefetchLimit = 0;
         if (claimLimit > 0
-            && fused
-            && failed.isEmpty()
             && engine.testLoseCommit.get() == null
             && !engine.isTopicHeld(worker.topicName)
             && !worker.isPaused()
@@ -271,11 +259,9 @@ final class DecisionCommitter<T> {
         }
         int prefetchedCount = 0;
         try {
-            CommitResult result = commitInTransaction(
-                rows, succeeded, succeededDetails, hasSucceededDetail, succeededHandles, contextHooks,
-                cancelled, filtered, failed, later, suspended, prefetchLimit);
+            CommitResult result = commit.apply(prefetchLimit);
             prefetchedCount = result.next().rows().size();
-            if (!result.rolledBack() && activeContexts != null && !succeededHandles.isEmpty()) {
+            if (!result.rolledBack() && activeContexts != null && succeededHandles != null) {
                 runAfterCommit(activeContexts, succeededHandles);
             }
             return result;

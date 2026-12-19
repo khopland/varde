@@ -17,7 +17,6 @@ import java.util.function.Supplier;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 
 import org.jspecify.annotations.Nullable;
@@ -65,6 +64,16 @@ public final class PostgresProtocol {
     /** Public factory for tests that exercise the state machine directly against a JDBC connection. */
     public static PostgresProtocol create(Supplier<Duration> clockOffsetSupplier) {
         return new PostgresProtocol(clockOffsetSupplier);
+    }
+
+    /** The admin writes, for {@link EngineAdmin}. */
+    AdminStore adminStore() {
+        return adminStore;
+    }
+
+    /** The admin reads, for {@link EngineAdmin}. */
+    AdminQueries adminQueries() {
+        return adminQueries;
     }
 
     // --- Topics ---
@@ -335,10 +344,6 @@ public final class PostgresProtocol {
         return housekeepingStore.pruneAttemptErrors(conn, limit);
     }
 
-    public List<VardeAdmin.AttemptError> attemptErrors(Connection conn, long taskId) throws SQLException {
-        return adminQueries.attemptErrors(conn, taskId);
-    }
-
     public int pruneStoppedNodes(Connection conn, Duration retention, int limit) throws SQLException {
         return nodeLeaseStore.pruneStoppedNodes(conn, retention, limit);
     }
@@ -349,45 +354,12 @@ public final class PostgresProtocol {
         return clock.txNow(conn);
     }
 
-    VardeAdmin.TopicStats topicStats(Connection conn, int topicId) throws SQLException {
-        return adminQueries.topicStats(conn, topicId);
-    }
-
-    Optional<NextScheduled> nextScheduledRun(Connection conn, int topicId) throws SQLException {
-        return adminQueries.nextScheduledRun(conn, topicId);
-    }
-
-    List<VardeAdmin.TopicQueueSnapshot> queueSnapshots(Connection conn) throws SQLException {
-        return adminQueries.queueSnapshots(conn);
-    }
-
-    List<VardeAdmin.DeadLetterTask> deadLetters(Connection conn, int topicId, String topicName, int limit)
-            throws SQLException {
-        return adminQueries.deadLetters(conn, topicId, topicName, limit);
-    }
-
-    List<VardeAdmin.DeadLetterTask> deadLetters(
-        Connection conn, int topicId, String topicName, long afterTaskId, int limit
-    ) throws SQLException {
-        return adminQueries.deadLetters(conn, topicId, topicName, afterTaskId, limit);
-    }
-
     public TopicEffect reviveDeadLetters(Connection conn, long[] taskIds) throws SQLException {
         return adminStore.reviveDeadLetters(conn, AdminTarget.ids(taskIds));
     }
 
     public TopicEffect reviveDeadLetters(Connection conn, AdminTarget target) throws SQLException {
         return adminStore.reviveDeadLetters(conn, target);
-    }
-
-    public Optional<Long> reviveDeadLetterWithPayload(
-        Connection conn,
-        int topicId,
-        long taskId,
-        String contentType,
-        byte @Nullable [] payload
-    ) throws SQLException {
-        return adminStore.reviveDeadLetterWithPayload(conn, topicId, taskId, contentType, payload);
     }
 
     public TopicEffect discardDeadLetters(Connection conn, long[] taskIds) throws SQLException {
@@ -422,15 +394,6 @@ public final class PostgresProtocol {
         return adminStore.reprioritize(conn, target, priority);
     }
 
-    /** Replays the finished tasks a selector target matches, lowest original task id first. */
-    public List<Replayed> replayOutcomes(Connection conn, AdminTarget target) throws SQLException {
-        return adminStore.replayOutcomes(conn, target);
-    }
-
-    Optional<Short> topicOrdering(Connection conn, int topicId) throws SQLException {
-        return adminQueries.topicOrdering(conn, topicId);
-    }
-
     public boolean pauseTopic(Connection conn, int topicId) throws SQLException {
         return adminStore.pauseTopic(conn, topicId);
     }
@@ -452,50 +415,6 @@ public final class PostgresProtocol {
         return adminStore.resumeSuspended(conn, target);
     }
 
-    Optional<AdminStore.DroppedTopic> dropTopic(Connection conn, String name) throws SQLException {
-        return adminStore.dropTopic(conn, name);
-    }
-
-    int purgeDroppedTopicOutcomes(Connection conn, int topicId, int limit) throws SQLException {
-        return adminStore.purgeDroppedTopicOutcomes(conn, topicId, limit);
-    }
-
-    int purgeDroppedTopicAttemptErrors(Connection conn, int topicId, int limit) throws SQLException {
-        return adminStore.purgeDroppedTopicAttemptErrors(conn, topicId, limit);
-    }
-
-    Optional<VardeAdmin.TaskSummary> findTask(Connection conn, long taskId) throws SQLException {
-        return adminQueries.findTask(conn, taskId);
-    }
-
-    List<VardeAdmin.TaskSummary> searchByIdentifier(Connection conn, String identifier, int limit) throws SQLException {
-        return adminQueries.searchByIdentifier(conn, identifier, limit);
-    }
-
-    List<VardeAdmin.TopicInfo> listTopics(Connection conn, Set<String> processingLocally) throws SQLException {
-        return adminQueries.listTopics(conn, processingLocally);
-    }
-
-    List<VardeAdmin.NodeInfo> listNodes(Connection conn) throws SQLException {
-        return adminQueries.listNodes(conn);
-    }
-
-    List<VardeAdmin.ActiveTaskInfo> activeTasks(Connection conn, int topicId, String topicName, int limit)
-            throws SQLException {
-        return adminQueries.activeTasks(conn, topicId, topicName, limit);
-    }
-
-    List<VardeAdmin.QueuedTask> queuedTasks(
-        Connection conn,
-        int topicId,
-        String topicName,
-        VardeAdmin.@Nullable QueueState state,
-        long afterTaskId,
-        int limit
-    ) throws SQLException {
-        return adminQueries.queuedTasks(conn, topicId, topicName, state, afterTaskId, limit);
-    }
-
     public TopicEffect cancelTasks(Connection conn, long[] taskIds) throws SQLException {
         return adminStore.cancelTasks(conn, AdminTarget.ids(taskIds));
     }
@@ -510,86 +429,6 @@ public final class PostgresProtocol {
 
     public Optional<NewTask> replayOutcome(Connection conn, long taskId, Instant completedAt) throws SQLException {
         return adminStore.replayOutcome(conn, taskId, completedAt);
-    }
-
-    List<VardeAdmin.CompletedTask> recentOutcomes(Connection conn, int topicId, String topicName, int limit)
-            throws SQLException {
-        return adminQueries.recentOutcomes(conn, topicId, topicName, limit);
-    }
-
-    List<VardeAdmin.CompletedTask> outcomes(
-        Connection conn,
-        int topicId,
-        String topicName,
-        Instant from,
-        Instant to,
-        VardeAdmin.@Nullable Outcome outcome,
-        VardeAdmin.@Nullable OutcomeCursor before,
-        int limit
-    ) throws SQLException {
-        return adminQueries.outcomes(conn, topicId, topicName, from, to, outcome, before, limit);
-    }
-
-    List<VardeAdmin.OutcomeCounts> outcomeCounts(Connection conn, @Nullable Integer topicId, Instant from, Instant to)
-            throws SQLException {
-        return adminQueries.outcomeCounts(conn, topicId, from, to);
-    }
-
-    long count(Connection conn, AdminTarget target, AdminTarget.Kind kind) throws SQLException {
-        return adminQueries.count(conn, target, kind);
-    }
-
-    List<VardeAdmin.TaskSummary> preview(Connection conn, AdminTarget target, AdminTarget.Kind kind)
-            throws SQLException {
-        return adminQueries.preview(conn, target, kind);
-    }
-
-    List<VardeAdmin.TaskSummary> query(
-        Connection conn, AdminTarget target, AdminTarget.Kind kind, boolean descending
-    ) throws SQLException {
-        return adminQueries.query(conn, target, kind, descending);
-    }
-
-    Optional<Long> resolveTaskId(Connection conn, Instant timestamp, boolean preceding) throws SQLException {
-        return adminQueries.resolveTaskId(conn, timestamp, preceding);
-    }
-
-    List<VardeAdmin.TaskSummary> lineage(Connection conn, long taskId, int limit) throws SQLException {
-        return adminQueries.lineage(conn, taskId, limit);
-    }
-
-    VardeAdmin.RateLimitOverride setRateLimit(
-        Connection conn, String topic, int permits, Duration per, int burst
-    ) throws SQLException {
-        return adminStore.setRateLimit(conn, topic, permits, per, burst);
-    }
-
-    VardeAdmin.RateLimitOverride setRateLimit(
-        Connection conn,
-        String topic,
-        int permits,
-        Duration per,
-        int burst,
-        @Nullable String updatedBy,
-        @Nullable Long expectedRevision
-    ) throws SQLException {
-        return adminStore.setRateLimit(conn, topic, permits, per, burst, updatedBy, expectedRevision);
-    }
-
-    boolean clearRateLimit(Connection conn, String topic) throws SQLException {
-        return adminStore.clearRateLimit(conn, topic);
-    }
-
-    boolean clearRateLimit(Connection conn, String topic, @Nullable Long expectedRevision) throws SQLException {
-        return adminStore.clearRateLimit(conn, topic, expectedRevision);
-    }
-
-    List<VardeAdmin.RateLimitOverride> rateLimits(Connection conn) throws SQLException {
-        return adminQueries.rateLimits(conn);
-    }
-
-    Optional<VardeAdmin.RateLimitOverride> rateLimit(Connection conn, String topic) throws SQLException {
-        return adminQueries.rateLimit(conn, topic);
     }
 
     // --- Shared helpers & records ---
@@ -713,10 +552,6 @@ public final class PostgresProtocol {
             this(identifier, contentType, payload, headersJson, systemMetaJson,
                 coalescable ? Insertion.COALESCE : Insertion.APPEND,
                 priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null, false, null);
-        }
-
-        public boolean coalescable() {
-            return insertion == Insertion.COALESCE;
         }
     }
 

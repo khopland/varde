@@ -222,7 +222,7 @@ public final class EngineTestHooks {
             if (tid == null) {
                 return Optional.empty();
             }
-            return engine.protocol.nextScheduledRun(conn, tid)
+            return engine.protocol.adminQueries().nextScheduledRun(conn, tid)
                 .map(n -> new VardeEngine.NextScheduledRun(n.nextRunAt(), n.dbNow()));
         });
     }

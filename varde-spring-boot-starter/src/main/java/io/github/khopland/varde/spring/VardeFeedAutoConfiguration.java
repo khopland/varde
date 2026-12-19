@@ -44,7 +44,10 @@ public class VardeFeedAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public VardeFeeds vardeFeeds(
-        VardeProperties properties, VardeFeedProperties cfg, ObjectProvider<FeedObserver> observers
+        VardeProperties properties,
+        VardeFeedProperties cfg,
+        ObjectProvider<FeedObserver> observers,
+        ObjectProvider<VardeFeedConfigurer> configurers
     ) {
         VardeFeeds.Builder builder = VardeFeeds.builder()
             .autoStart(cfg.isAutoStart())
@@ -55,6 +58,7 @@ public class VardeFeedAutoConfiguration {
         builder.defaultFeedOptions(opts -> applyOverride(cfg.getDefaults(), opts));
         cfg.getFeeds().forEach((name, override) ->
             builder.overrideFeedOptions(name, opts -> applyOverride(override, opts)));
+        configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
         return builder.build();
     }
 

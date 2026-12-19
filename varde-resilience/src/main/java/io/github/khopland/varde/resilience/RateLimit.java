@@ -64,7 +64,7 @@ public final class RateLimit implements TopicExtension {
     private static final Logger log = LoggerFactory.getLogger(RateLimit.class);
     private static final String SHARED = "";
     /** The longest period that fits in a {@code long} of nanoseconds (about 292 years). */
-    private static final Duration MAX_PER = Duration.ofNanos(Long.MAX_VALUE);
+    private static final Duration MAX_PER = VardeAdmin.RateLimitOverride.MAX_PER;
     private static final Duration DB_ERROR_DEFER = Duration.ofSeconds(1);
 
     private final String name;
@@ -228,9 +228,19 @@ public final class RateLimit implements TopicExtension {
     }
 
     /** Whole tokens available now in {@code topic}'s bucket (or the shared bucket). */
+    public int available(Class<? extends TopicSpec<?>> topic) {
+        return available(SpecResolver.topicName(topic));
+    }
+
+    /** Whole tokens available now in {@code topic}'s bucket (or the shared bucket). */
     public int available(String topic) {
         String key = shared ? SHARED : Objects.requireNonNull(topic, "topic");
         return store.available(key);
+    }
+
+    /** Returns true if a persisted DB override is currently active for {@code topic} (or this shared limit's name). */
+    public boolean hasOverride(Class<? extends TopicSpec<?>> topic) {
+        return hasOverride(SpecResolver.topicName(topic));
     }
 
     /** Returns true if a persisted DB override is currently active for {@code topic} (or this shared limit's name). */
@@ -631,7 +641,11 @@ public final class RateLimit implements TopicExtension {
 
         /** Name in logs and diagnostics (default {@code rate-limit}); give each instance its own. */
         public Builder name(String name) {
-            this.name = Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(name, "name");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("name must not be blank");
+            }
+            this.name = name;
             return this;
         }
 

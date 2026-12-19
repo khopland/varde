@@ -32,6 +32,23 @@ import org.jspecify.annotations.Nullable;
  */
 public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
 
+    /** Number of registered feeds. */
+    public static final String FEEDS = "varde.feed.count";
+    /** Unread entries behind a partition's cursor, tagged {@code feed} and {@code partition}. */
+    public static final String LAG = "varde.feed.lag";
+    /** 1 while a partition is paused. */
+    public static final String PAUSED = "varde.feed.paused";
+    /** 1 while a partition's polls keep failing. */
+    public static final String FAILING = "varde.feed.failing";
+    /** Consecutive failed polls of a partition. */
+    public static final String FAILURES = "varde.feed.failures";
+    /** Deliveries a partition rejected. */
+    public static final String ITEMS_REJECTED = "varde.feed.items.rejected";
+    /** Entries a partition accepted. */
+    public static final String ITEMS_INGESTED = "varde.feed.items.ingested";
+    /** Seconds since a partition's cursor last moved. */
+    public static final String CURSOR_AGE_SECONDS = "varde.feed.cursor.age.seconds";
+
     /** Shortest interval between background refreshes; a shorter {@code refreshInterval} is raised to it. */
     static final Duration MIN_REFRESH_INTERVAL = Duration.ofSeconds(1);
 
@@ -43,6 +60,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
     }
 
     private final VardeFeeds feeds;
+    private final Duration queryTimeout;
     private final BackgroundGaugeBinder<Key, Snapshot> binder;
 
     public VardeFeedMetrics(VardeFeeds feeds) {
@@ -53,17 +71,36 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
      * @param refreshInterval base interval between background refreshes; values below one second are raised to it
      */
     public VardeFeedMetrics(VardeFeeds feeds, Duration refreshInterval) {
+        this(feeds, refreshInterval, VardeQueueMetrics.DEFAULT_QUERY_TIMEOUT, VardeQueueMetrics.DEFAULT_BACKOFF_FACTOR,
+            null);
+    }
+
+    private VardeFeedMetrics(
+        VardeFeeds feeds,
+        Duration refreshInterval,
+        Duration queryTimeout,
+        double backoffFactor,
+        @Nullable Duration maxRefreshInterval
+    ) {
         this.feeds = Objects.requireNonNull(feeds, "feeds");
+        this.queryTimeout = checkQueryTimeout(queryTimeout);
         Duration interval = backgroundInterval(refreshInterval);
         this.binder = new BackgroundGaugeBinder<>(
             "feed",
             new FeedSource(),
             Snapshot.EMPTY,
             interval,
-            VardeQueueMetrics.DEFAULT_BACKOFF_FACTOR,
-            BackgroundGaugeBinder.maxDuration(VardeQueueMetrics.DEFAULT_MAX_REFRESH_INTERVAL, interval),
+            backoffFactor,
+            maxRefreshInterval != null
+                ? maxRefreshInterval
+                : BackgroundGaugeBinder.maxDuration(VardeQueueMetrics.DEFAULT_MAX_REFRESH_INTERVAL, interval),
             System::nanoTime
         );
+    }
+
+    /** Creates a builder with configurable query timeout and adaptive backoff, like {@link VardeQueueMetrics#builder}. */
+    public static Builder builder(VardeFeeds feeds) {
+        return new Builder(feeds);
     }
 
     static Duration backgroundInterval(Duration refreshInterval) {
@@ -74,14 +111,32 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
         return BackgroundGaugeBinder.maxDuration(refreshInterval, MIN_REFRESH_INTERVAL);
     }
 
+    static Duration checkQueryTimeout(Duration queryTimeout) {
+        Objects.requireNonNull(queryTimeout, "queryTimeout");
+        if (queryTimeout.isNegative()) {
+            throw new IllegalArgumentException("queryTimeout must be >= 0");
+        }
+        return queryTimeout;
+    }
+
     @Override
     public void bindTo(MeterRegistry registry) {
         binder.bindTo(registry);
     }
 
     /** Forces a snapshot refresh and registers gauges for any newly discovered partitions. */
-    public void refresh() {
+    public void refreshNow() {
         binder.refreshNow();
+    }
+
+    /** Duration of the most recent refresh attempt (zero before the first refresh). */
+    public Duration lastRefreshDuration() {
+        return binder.lastRefreshDuration();
+    }
+
+    /** Adaptive delay scheduled before the next background refresh. */
+    public Duration nextRefreshDelay() {
+        return binder.nextRefreshDelay();
     }
 
     /** Stops the background refresh thread; gauges keep the last snapshot. */
@@ -97,7 +152,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             if (!feeds.isRunning()) {
                 return null;
             }
-            FeedAdmin admin = feeds.admin().withQueryTimeout(VardeQueueMetrics.DEFAULT_QUERY_TIMEOUT);
+            FeedAdmin admin = queryTimeout.isZero() ? feeds.admin() : feeds.admin().withQueryTimeout(queryTimeout);
             Instant takenAt = admin.databaseNow();
             Map<Key, PartitionStatus> map = new LinkedHashMap<>();
             for (Feed<?> feed : feeds.feeds()) {
@@ -115,7 +170,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
 
         @Override
         public void registerFixedGauges(MeterRegistry registry) {
-            Gauge.builder("varde.feed.count", feeds, f -> f.feeds().size())
+            Gauge.builder(FEEDS, feeds, f -> f.feeds().size())
                 .description("Number of registered Varde feeds")
                 .strongReference(true)
                 .register(registry);
@@ -128,7 +183,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
     }
 
     private void registerPartitionGauges(MeterRegistry registry, Key key) {
-        Gauge.builder("varde.feed.lag", this, m -> {
+        Gauge.builder(LAG, this, m -> {
                 PartitionStatus st = m.status(key);
                 return st != null && st.lag() != null ? st.lag().doubleValue() : Double.NaN;
             })
@@ -138,7 +193,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             .strongReference(true)
             .register(registry);
 
-        Gauge.builder("varde.feed.paused", this, m -> {
+        Gauge.builder(PAUSED, this, m -> {
                 PartitionStatus st = m.status(key);
                 return st != null && st.paused() ? 1.0 : 0.0;
             })
@@ -148,7 +203,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             .strongReference(true)
             .register(registry);
 
-        Gauge.builder("varde.feed.failing", this, m -> {
+        Gauge.builder(FAILING, this, m -> {
                 PartitionStatus st = m.status(key);
                 return st != null && st.failing() ? 1.0 : 0.0;
             })
@@ -158,7 +213,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             .strongReference(true)
             .register(registry);
 
-        Gauge.builder("varde.feed.failures", this, m -> {
+        Gauge.builder(FAILURES, this, m -> {
                 PartitionStatus st = m.status(key);
                 return st != null ? (double) st.failures() : 0.0;
             })
@@ -168,7 +223,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             .strongReference(true)
             .register(registry);
 
-        Gauge.builder("varde.feed.items.rejected", this, m -> {
+        Gauge.builder(ITEMS_REJECTED, this, m -> {
                 PartitionStatus st = m.status(key);
                 return st != null ? (double) st.itemsRejected() : 0.0;
             })
@@ -178,7 +233,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             .strongReference(true)
             .register(registry);
 
-        Gauge.builder("varde.feed.items.ingested", this, m -> {
+        Gauge.builder(ITEMS_INGESTED, this, m -> {
                 PartitionStatus st = m.status(key);
                 return st != null ? (double) st.itemsIngested() : 0.0;
             })
@@ -188,7 +243,7 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             .strongReference(true)
             .register(registry);
 
-        Gauge.builder("varde.feed.cursor.age.seconds", this, m -> m.cursorAgeSeconds(key))
+        Gauge.builder(CURSOR_AGE_SECONDS, this, m -> m.cursorAgeSeconds(key))
             .tag("feed", key.feed())
             .tag("partition", key.partition())
             .baseUnit("seconds")
@@ -210,5 +265,46 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
         }
         long millis = Duration.between(movedAt, snapshot.takenAt()).toMillis();
         return millis <= 0 ? 0.0 : millis / 1000.0;
+    }
+
+    /** Builder for {@link VardeFeedMetrics}, with the same settings as {@link VardeQueueMetrics.Builder}. */
+    public static final class Builder {
+        private final VardeFeeds feeds;
+        private Duration refreshInterval = VardeQueueMetrics.DEFAULT_REFRESH_INTERVAL;
+        private Duration queryTimeout = VardeQueueMetrics.DEFAULT_QUERY_TIMEOUT;
+        private double backoffFactor = VardeQueueMetrics.DEFAULT_BACKOFF_FACTOR;
+        private @Nullable Duration maxRefreshInterval;
+
+        private Builder(VardeFeeds feeds) {
+            this.feeds = Objects.requireNonNull(feeds, "feeds");
+        }
+
+        /** Base interval between background refreshes (default 10 s); values below one second are raised to it. */
+        public Builder refreshInterval(Duration refreshInterval) {
+            this.refreshInterval = Objects.requireNonNull(refreshInterval, "refreshInterval");
+            return this;
+        }
+
+        /** Timeout for each refresh query (default 5 s; {@link Duration#ZERO} disables). */
+        public Builder queryTimeout(Duration queryTimeout) {
+            this.queryTimeout = Objects.requireNonNull(queryTimeout, "queryTimeout");
+            return this;
+        }
+
+        /** Adaptive multiplier applied to the last refresh duration (default 4.0). */
+        public Builder backoffFactor(double backoffFactor) {
+            this.backoffFactor = backoffFactor;
+            return this;
+        }
+
+        /** Upper bound for adaptive and failure backoff delays (default 5 m, or the refresh interval if longer). */
+        public Builder maxRefreshInterval(Duration maxRefreshInterval) {
+            this.maxRefreshInterval = Objects.requireNonNull(maxRefreshInterval, "maxRefreshInterval");
+            return this;
+        }
+
+        public VardeFeedMetrics build() {
+            return new VardeFeedMetrics(feeds, refreshInterval, queryTimeout, backoffFactor, maxRefreshInterval);
+        }
     }
 }

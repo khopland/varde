@@ -39,6 +39,7 @@ public class VardeFlowAutoConfiguration {
     @ConditionalOnMissingBean
     public VardeFlows vardeFlows(VardeProperties properties, VardeFlowProperties cfg,
                                  ObjectProvider<FlowObserver> observers,
+                                 ObjectProvider<VardeFlowConfigurer> configurers,
                                  ObjectProvider<Consumer<VardeFlows.Builder>> customizers) {
         VardeFlows.Builder builder = VardeFlows.builder()
             .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
@@ -47,6 +48,7 @@ public class VardeFlowAutoConfiguration {
         builder.defaultWorkflowOptions(opts -> applyOverride(cfg.getDefaults(), opts));
         cfg.getWorkflows().forEach((name, override) ->
             builder.overrideWorkflowOptions(name, opts -> applyOverride(override, opts)));
+        configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
         customizers.orderedStream().forEach(customizer -> customizer.accept(builder));
         return builder.build();
     }

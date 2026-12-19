@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!--
+      Varde recurring PostgreSQL schema changelog.
+      Include this from your application's master Liquibase changelog with:
+        <include file="io/github/khopland/varde/recurring/db/liquibase/varde-recurring-changelog.xml"/>
+      and disable the module's built-in migration (varde.recurring.migrate-schema=false).
+      Creates the varde schema if it is missing.
+      References the exact same SQL files used by Flyway and the module's own migration.
+    -->
+
+    <changeSet id="varde-recurring-001-initial-schema" author="varde" dbms="postgresql">
+        <sqlFile path="../V001__varde_recurring.sql"
+                 relativeToChangelogFile="true"
+                 splitStatements="false"
+                 stripComments="false"/>
+    </changeSet>
+
+</databaseChangeLog>

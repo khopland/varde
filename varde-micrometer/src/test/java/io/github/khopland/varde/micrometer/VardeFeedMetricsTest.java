@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeFeedMetricsTest {
 
@@ -97,8 +98,8 @@ class VardeFeedMetricsTest {
             assertThat(registry.find("varde.feed.lag").gauge()).isNull();
 
             feeds.start();
-            // The background refresh finds the partitions the feeds now have; refresh() does it now.
-            metrics.refresh();
+            // The background refresh finds the partitions the feeds now have; refreshNow() does it now.
+            metrics.refreshNow();
             assertThat(registry.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
             assertThat(registry.get("varde.feed.lag").tag("feed", "lagging").tag("partition", "0").gauge().value())
                 .isEqualTo(7.0);
@@ -118,16 +119,48 @@ class VardeFeedMetricsTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         try (VardeFeedMetrics metrics = new VardeFeedMetrics(feeds, Duration.ofMinutes(1))) {
             metrics.bindTo(registry);
-            metrics.refresh();
+            metrics.refreshNow();
             var age = registry.get("varde.feed.cursor.age.seconds").tag("feed", "lagging").tag("partition", "0").gauge();
             assertThat(age.getId().getBaseUnit()).isEqualTo("seconds");
             assertThat(age.value()).isBetween(0.0, 60.0);
 
             // The engine's clock (the database's, moved by the test) is what counts, not this JVM's
             ext.tester().advanceClock(Duration.ofHours(1));
-            metrics.refresh();
+            metrics.refreshNow();
             assertThat(age.value()).isBetween(3600.0, 3660.0);
         }
+    }
+
+    @Test
+    void builderTakesTheQueueMetricsSettings() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try (VardeFeedMetrics metrics = VardeFeedMetrics.builder(feeds)
+            .refreshInterval(Duration.ofSeconds(2))
+            .queryTimeout(Duration.ZERO)
+            .backoffFactor(1.5)
+            .maxRefreshInterval(Duration.ofSeconds(3))
+            .build()) {
+            feeds.start();
+            metrics.bindTo(registry);
+            metrics.refreshNow();
+
+            assertThat(registry.get(VardeFeedMetrics.FEEDS).gauge().value()).isEqualTo(1.0);
+            assertThat(registry.get(VardeFeedMetrics.LAG).tag("feed", "lagging").gauge().value()).isEqualTo(7.0);
+            assertThat(registry.get(VardeFeedMetrics.CURSOR_AGE_SECONDS).tag("feed", "lagging").gauge()).isNotNull();
+            assertThat(metrics.lastRefreshDuration().isNegative()).isFalse();
+            assertThat(metrics.nextRefreshDelay()).isBetween(Duration.ofSeconds(2), Duration.ofSeconds(3));
+        }
+    }
+
+    @Test
+    void builderRejectsBadSettings() {
+        assertThatThrownBy(() -> VardeFeedMetrics.builder(feeds).backoffFactor(0.5).build())
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> VardeFeedMetrics.builder(feeds).queryTimeout(Duration.ofSeconds(-1)).build())
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> VardeFeedMetrics.builder(feeds)
+            .refreshInterval(Duration.ofMinutes(1)).maxRefreshInterval(Duration.ofSeconds(1)).build())
+            .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

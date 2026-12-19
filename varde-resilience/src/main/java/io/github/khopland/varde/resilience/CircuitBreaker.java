@@ -102,7 +102,7 @@ public final class CircuitBreaker implements TopicExtension {
 
     /** The state of {@code topic}'s circuit ({@link State#CLOSED} for a topic it has not seen). */
     public State state(String topic) {
-        Circuit circuit = circuits.get(topic);
+        Circuit circuit = circuits.get(Objects.requireNonNull(topic, "topic"));
         return circuit == null ? State.CLOSED : circuit.state();
     }
 
@@ -510,7 +510,11 @@ public final class CircuitBreaker implements TopicExtension {
 
         /** Name in logs and diagnostics (default {@code circuit-breaker}); give each instance its own. */
         public Builder name(String name) {
-            this.name = Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(name, "name");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("name must not be blank");
+            }
+            this.name = name;
             return this;
         }
 

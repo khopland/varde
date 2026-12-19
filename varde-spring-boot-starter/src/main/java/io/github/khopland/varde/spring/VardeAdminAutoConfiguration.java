@@ -35,8 +35,8 @@ public class VardeAdminAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        public VardeAdminController vardeAdminController(Varde varde) {
-            return new VardeAdminController(varde);
+        public VardeAdminController vardeAdminController(Varde varde, VardeAdminProperties properties) {
+            return new VardeAdminController(varde, properties.getQueryTimeout());
         }
     }
 
@@ -49,8 +49,8 @@ public class VardeAdminAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        public VardeFeedAdminController vardeFeedAdminController(VardeFeeds feeds) {
-            return new VardeFeedAdminController(feeds);
+        public VardeFeedAdminController vardeFeedAdminController(VardeFeeds feeds, VardeAdminProperties properties) {
+            return new VardeFeedAdminController(feeds, properties.getQueryTimeout());
         }
     }
 
@@ -63,8 +63,8 @@ public class VardeAdminAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        public VardeFlowAdminController vardeFlowAdminController(VardeFlows flows) {
-            return new VardeFlowAdminController(flows);
+        public VardeFlowAdminController vardeFlowAdminController(VardeFlows flows, VardeAdminProperties properties) {
+            return new VardeFlowAdminController(flows, properties.getQueryTimeout());
         }
     }
 

@@ -57,6 +57,20 @@ class VardeFlowAutoConfigurationTest {
         });
     }
 
+    /** Named {@code farewell} by convention. */
+    static class FarewellWorkflow extends GreetWorkflow {}
+
+    @Test
+    void flowConfigurersAdjustTheBuilder() {
+        runner.withBean(VardeFlowConfigurer.class, () -> builder -> builder.handler(new FarewellWorkflow()))
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThatThrownBy(() -> ctx.getBean(VardeFlows.class).register(new FarewellWorkflow()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("farewell");
+            });
+    }
+
     @Test
     void backsOffWhenDisabled() {
         runner.withPropertyValues("varde.flow.enabled=false").run(ctx -> {

@@ -423,4 +423,13 @@ class CircuitBreakerTest {
             };
         }
     }
+
+    @Test
+    @SuppressWarnings("NullAway")
+    void rejectsABlankNameAndANullTopic() {
+        assertThatThrownBy(() -> CircuitBreaker.builder().name(""))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("blank");
+        CircuitBreaker breaker = CircuitBreaker.builder().build();
+        assertThatThrownBy(() -> breaker.state((String) null)).isInstanceOf(NullPointerException.class);
+    }
 }

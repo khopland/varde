@@ -133,7 +133,9 @@ class VardePackagingAndAutoConfigPolishTest {
                     "varde.auto-start=false",
                     "varde.dedicated-heartbeat-pool=false",
                     "varde.ui.enabled=true",
-                    "varde.ui.port=0"
+                    "varde.ui.port=0",
+                    "varde.ui.request-timeout=5s",
+                    "varde.ui.max-concurrent-requests=2"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();

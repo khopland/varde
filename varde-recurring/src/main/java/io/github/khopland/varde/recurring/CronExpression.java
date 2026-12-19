@@ -13,6 +13,8 @@ import java.util.BitSet;
 import java.util.List;
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * 5-field Vixie-compatible Unix cron expression parser ({@code minute hour dayOfMonth month dayOfWeek})
  * supporting wildcards, steps, ranges ({@code a-b}), and comma-separated lists.
@@ -86,6 +88,33 @@ public final class CronExpression {
     }
 
     public String expression() {
+        return expression;
+    }
+
+    /**
+     * Two expressions are equal when they select the same minutes, hours, days of month, months and days of week,
+     * and restrict the same day fields: {@code 0 0 * * 0} equals {@code 0 0 * * 7}, and spacing does not matter.
+     */
+    @Override
+    public boolean equals(@Nullable Object o) {
+        return this == o || (o instanceof CronExpression other
+            && domWildcard == other.domWildcard
+            && dowWildcard == other.dowWildcard
+            && minutes.equals(other.minutes)
+            && hours.equals(other.hours)
+            && daysOfMonth.equals(other.daysOfMonth)
+            && months.equals(other.months)
+            && daysOfWeek.equals(other.daysOfWeek));
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(minutes, hours, daysOfMonth, months, daysOfWeek, domWildcard, dowWildcard);
+    }
+
+    /** The expression as parsed, trimmed. */
+    @Override
+    public String toString() {
         return expression;
     }
 

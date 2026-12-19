@@ -134,6 +134,9 @@ final class FlowStore {
     /** When the run's next scheduled activation is due (for {@link FlowTester}). */
     private static final String NEXT_DRIVER_RUN_AT = sql("next_driver_run_at");
 
+    /** When the next scheduled activation of a run or any of its descendants is due (for {@link FlowTester}). */
+    private static final String NEXT_TREE_RUN_AT = sql("next_tree_run_at");
+
     /** A run that gave up compensating goes back to COMPENSATING, since an activation skips COMPENSATION_FAILED runs. */
     private static final String REQUEST_CANCEL = sql("request_cancel");
 
@@ -790,6 +793,19 @@ final class FlowStore {
              PreparedStatement ps = conn.prepareStatement(render(NEXT_DRIVER_RUN_AT))) {
             ps.setString(1, topic);
             ps.setString(2, runId.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                Timestamp at = rs.next() ? rs.getTimestamp(1) : null;
+                return at != null ? at.toInstant() : null;
+            }
+        }
+    }
+
+    /** The earliest scheduled activation of {@code runId} or of any child run under it, at any depth. */
+    @Nullable Instant nextTreeRunAt(UUID runId) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(render(NEXT_TREE_RUN_AT))) {
+            ps.setObject(1, runId);
+            ps.setString(2, WorkflowDefinition.TOPIC_PREFIX);
             try (ResultSet rs = ps.executeQuery()) {
                 Timestamp at = rs.next() ? rs.getTimestamp(1) : null;
                 return at != null ? at.toInstant() : null;

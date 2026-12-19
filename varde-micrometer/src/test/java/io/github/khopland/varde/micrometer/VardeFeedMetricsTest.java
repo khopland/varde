@@ -109,6 +109,28 @@ class VardeFeedMetricsTest {
     }
 
     @Test
+    void cursorAgeIsMeasuredAgainstTheDatabaseClockInSeconds() {
+        feeds.start();
+        laggingFeed.nextBatch.addAll(List.of("a", "b"));
+        try (var _ = ext.tester().claimOnly("feed.lagging")) {
+            ext.tester().awaitIdle();
+        }
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try (VardeFeedMetrics metrics = new VardeFeedMetrics(feeds, Duration.ofMinutes(1))) {
+            metrics.bindTo(registry);
+            metrics.refresh();
+            var age = registry.get("varde.feed.cursor.age.seconds").tag("feed", "lagging").tag("partition", "0").gauge();
+            assertThat(age.getId().getBaseUnit()).isEqualTo("seconds");
+            assertThat(age.value()).isBetween(0.0, 60.0);
+
+            // The engine's clock (the database's, moved by the test) is what counts, not this JVM's
+            ext.tester().advanceClock(Duration.ofHours(1));
+            metrics.refresh();
+            assertThat(age.value()).isBetween(3600.0, 3660.0);
+        }
+    }
+
+    @Test
     void observerRecordsPollTimersOutcomeEntryCountersAndObservations() {
         feeds.start();
         laggingFeed.nextBatch.addAll(List.of("a", "b"));

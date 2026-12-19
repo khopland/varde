@@ -600,6 +600,15 @@ public final class FeedAdmin {
     // Status and history
     // -------------------------------------------------------------------------
 
+    /**
+     * The database's current time, moved by the engine's simulated clock offset like the rest of Varde's time. The
+     * clock to measure the age of feed timestamps such as {@link PartitionStatus#lastMovedAt()} against, shared by
+     * every node, unlike each JVM's own clock.
+     */
+    public Instant databaseNow() {
+        return store().databaseNow(feeds.clockOffset());
+    }
+
     public List<PartitionStatus> status(String feedName) {
         Feed<?> feed = feeds.requireFeed(feedName);
         return status(feed, store());

@@ -1,9 +1,14 @@
 package io.github.khopland.varde.spring;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -249,14 +254,32 @@ class VardeFeedHealthIndicatorTest {
         assertThat(degradedHealth.getStatus()).isEqualTo(Status.UP);
         assertThat(degradedHealth.getDetails()).containsEntry("degraded", true);
 
-        // DOWN outranks DEGRADED and clears the degraded flag
+        // DOWN outranks DEGRADED, and the degraded feed is still reported
         flakyBroken.set(true);
         try (var _ = ext.tester().claimOnly("feed.flaky")) {
             ext.tester().awaitIdle();
         }
         Health downHealth = indicator.health();
         assertThat(downHealth.getStatus()).isEqualTo(Status.DOWN);
-        assertThat(downHealth.getDetails()).containsEntry("degraded", false);
+        assertThat(downHealth.getDetails()).containsEntry("degraded", true);
+    }
+
+    @Test
+    void boundsItsQueriesSoALockedFeedTableCannotHangTheHealthCheck() throws Exception {
+        VardeFeedHealthIndicator indicator =
+            new VardeFeedHealthIndicator(feeds, InstantSource.system(), Duration.ofSeconds(1));
+        try (Connection locker = ext.dataSource().getConnection(); Statement st = locker.createStatement()) {
+            locker.setAutoCommit(false);
+            st.execute("LOCK TABLE varde.feed IN ACCESS EXCLUSIVE MODE");
+            try {
+                Health health = CompletableFuture.supplyAsync(indicator::health).get(30, TimeUnit.SECONDS);
+                assertThat(health.getStatus()).isEqualTo(Status.DOWN);
+                assertThat(health.getDetails()).containsKey("error");
+            } finally {
+                locker.rollback();
+            }
+        }
+        assertThat(indicator.health().getStatus()).isEqualTo(Status.UP);
     }
 
     @Test

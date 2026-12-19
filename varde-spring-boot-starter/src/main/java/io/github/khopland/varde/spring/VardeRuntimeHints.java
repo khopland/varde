@@ -22,7 +22,8 @@ import org.springframework.aot.hint.TypeReference;
 /**
  * Spring AOT / GraalVM Native Image hints for Varde: registers SQL schema and engine statement
  * scripts, admin UI static assets, reflective HikariCP getters used by {@code PoolInfo} and
- * {@link VardeHeartbeatPool}, Actuator/Admin JSON DTO records (the feed and flow admin APIs' included), and JDBC
+ * {@link VardeHeartbeatPool}, Actuator/Admin JSON DTO records (the feed and flow admin APIs' and the dashboard's
+ * included), and JDBC
  * dynamic proxies used by
  * {@code SchemaJdbc} for non-default schemas.
  */
@@ -48,6 +49,44 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.flow.FlowError",
         "io.github.khopland.varde.flow.RunStatus",
         "io.github.khopland.varde.flow.EventKind"
+    };
+
+    /**
+     * {@code varde-ui} records the dashboard server writes as JSON with Jackson, by name so the jar stays optional.
+     * Its UI is not a Spring MVC app, but it runs in the same native image when the starter serves it.
+     */
+    static final String[] UI_DTO_TYPES = {
+        "io.github.khopland.varde.ui.UiJson$TopicRow",
+        "io.github.khopland.varde.ui.UiJson$DeadLetterRow",
+        "io.github.khopland.varde.ui.UiJson$HealthDto",
+        "io.github.khopland.varde.ui.UiJson$OutcomeDto",
+        "io.github.khopland.varde.ui.UiJson$QueuedTaskDto",
+        "io.github.khopland.varde.ui.UiJson$TaskPayloadDto",
+        "io.github.khopland.varde.ui.UiJson$TaskDetailDto",
+        "io.github.khopland.varde.ui.UiJson$RateLimitDto",
+        "io.github.khopland.varde.ui.UiJson$PreviewDto",
+        "io.github.khopland.varde.ui.UiJson$FlowRunDto",
+        "io.github.khopland.varde.ui.UiJson$FlowEventDto",
+        "io.github.khopland.varde.ui.UiJson$FlowRunDetailDto",
+        "io.github.khopland.varde.ui.UiQueries$Capabilities",
+        "io.github.khopland.varde.ui.UiQueries$FlowWorkflowCountsRow",
+        "io.github.khopland.varde.ui.UiQueries$TaskPayload",
+        "io.github.khopland.varde.ui.UiQueries$FlowRunRow",
+        "io.github.khopland.varde.ui.UiQueries$FlowEventRow",
+        "io.github.khopland.varde.ui.UiQueries$FlowStateRow",
+        "io.github.khopland.varde.ui.UiQueries$FlowSignalRow",
+        "io.github.khopland.varde.ui.UiQueries$FlowRunDetail",
+        "io.github.khopland.varde.ui.UiQueries$FeedSummaryRow",
+        "io.github.khopland.varde.ui.UiQueries$FeedPartitionRow",
+        "io.github.khopland.varde.ui.UiQueries$FeedReplayRow",
+        "io.github.khopland.varde.ui.UiQueries$FeedHistoryRow",
+        "io.github.khopland.varde.ui.UiQueries$FeedDetail",
+        "io.github.khopland.varde.ui.UiQueries$ScheduleRow",
+        "io.github.khopland.varde.ui.FlowsUiHandler$RunDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$ErrorDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$JournalDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$SignalDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$RunDetailDto"
     };
 
     @Override
@@ -105,6 +144,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         // Optional WebMVC / Feed Admin DTOs (registered by name so Native Image builds without optional jars)
         registerOptionalDtoTypes(reflection,
             "io.github.khopland.varde.spring.VardeAdminController$PauseRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$DiscardDeadLettersRequest",
             "io.github.khopland.varde.spring.VardeAdminController$ManualTaskRequest",
             "io.github.khopland.varde.spring.VardeAdminController$SuspendRequest",
             "io.github.khopland.varde.spring.VardeAdminController$BulkActionRequest",
@@ -115,6 +155,8 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             "io.github.khopland.varde.spring.VardeAdminController$DryRunResponse",
             "io.github.khopland.varde.spring.VardeFeedAdminController$PauseRequest",
             "io.github.khopland.varde.spring.VardeFeedAdminController$SeekRequest",
+            "io.github.khopland.varde.spring.VardeFeedAdminController$SeekTimeRequest",
+            "io.github.khopland.varde.spring.VardeFeedAdminController$ReplayRequest",
             "io.github.khopland.varde.feed.FeedStatus",
             "io.github.khopland.varde.feed.PartitionStatus",
             "io.github.khopland.varde.feed.FeedHistoryEntry",
@@ -124,6 +166,9 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
 
         // Optional varde-flow DTOs served by VardeFlowAdminController and VardeFlowHealthIndicator
         registerOptionalDtoTypes(reflection, FLOW_DTO_TYPES);
+
+        // Optional varde-ui DTOs written by the dashboard's JSON API
+        registerOptionalDtoTypes(reflection, UI_DTO_TYPES);
 
         hints.proxies()
             .registerJdkProxy(DataSource.class)

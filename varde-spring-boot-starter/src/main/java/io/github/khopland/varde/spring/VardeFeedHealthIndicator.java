@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.feed.Feed;
+import io.github.khopland.varde.feed.FeedAdmin;
 import io.github.khopland.varde.feed.FeedHealthAction;
 import io.github.khopland.varde.feed.FeedStatus;
 import io.github.khopland.varde.feed.PartitionStatus;
@@ -31,17 +32,26 @@ import org.springframework.boot.health.contributor.Health;
  */
 public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
 
+    /** How long one health query may run, so a locked or slow database can't hang the health endpoint. */
+    private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(5);
+
     private final VardeFeeds feeds;
     private final InstantSource clock;
+    private final Duration queryTimeout;
 
     public VardeFeedHealthIndicator(VardeFeeds feeds) {
         this(feeds, InstantSource.system());
     }
 
     public VardeFeedHealthIndicator(VardeFeeds feeds, InstantSource clock) {
+        this(feeds, clock, QUERY_TIMEOUT);
+    }
+
+    VardeFeedHealthIndicator(VardeFeeds feeds, InstantSource clock, Duration queryTimeout) {
         super("Varde feeds health check failed");
         this.feeds = Objects.requireNonNull(feeds, "feeds");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.queryTimeout = Objects.requireNonNull(queryTimeout, "queryTimeout");
     }
 
     @Override
@@ -56,8 +66,9 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
         Map<String, Object> details = new LinkedHashMap<>();
         boolean anyDown = false;
         boolean anyDegraded = false;
+        FeedAdmin admin = feeds.admin().withQueryTimeout(queryTimeout);
         for (Feed<?> feed : feeds.feeds()) {
-            FeedStatus feedStatus = feeds.admin().feedStatus(feed.name());
+            FeedStatus feedStatus = admin.feedStatus(feed.name());
             List<PartitionStatus> partitions = feedStatus.partitions();
             long paused = partitions.stream().filter(PartitionStatus::paused).count();
             long maxLag = partitions.stream()
@@ -152,11 +163,10 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
             details.put(feed.name(), info);
         }
         // Use standard UP/DOWN statuses so SimpleStatusAggregator never lets an unknown
-        // custom status code outrank DOWN; surface degraded state explicitly in details.
-        Health.Builder statusBuilder = anyDown
-            ? builder.down().withDetail("degraded", false)
-            : builder.up().withDetail("degraded", anyDegraded);
-        statusBuilder
+        // custom status code outrank DOWN; surface degraded state explicitly in details,
+        // also while another feed is down.
+        (anyDown ? builder.down() : builder.up())
+            .withDetail("degraded", anyDegraded)
             .withDetail("running", true)
             .withDetail("feeds", details);
     }

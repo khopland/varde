@@ -14,7 +14,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.flow.VardeFlows;
+import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -73,7 +73,7 @@ class VardeAddonsAutoConfigTest {
     VardeUiServer uiServer;
 
     @Autowired
-    VardeFlows flows;
+    VardeWorkflows flows;
 
     @Test
     void autoConfiguresDedicatedHeartbeatPoolRecurringSchedulerAndUiServer() throws Exception {
@@ -133,7 +133,7 @@ class VardeAddonsAutoConfigTest {
     }
 
     @Test
-    void uiServerGetsTheVardeFlowsBeanSoWorkflowAdminActionsWork() throws Exception {
+    void uiServerGetsTheVardeWorkflowsBeanSoWorkflowAdminActionsWork() throws Exception {
         assertThat(flows).isNotNull();
         String base = "http://127.0.0.1:" + uiServer.port();
         HttpClient client = HttpClient.newHttpClient();
@@ -146,7 +146,7 @@ class VardeAddonsAutoConfigTest {
         assertThat(caps.statusCode()).isEqualTo(200);
         assertThat(caps.body()).contains("\"flow\":true").contains("\"flowAdmin\":true");
 
-        // An admin action on an unknown run reaches VardeFlows instead of answering 404 for a missing route
+        // An admin action on an unknown run reaches VardeWorkflows instead of answering 404 for a missing route
         HttpResponse<String> cancel = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + java.util.UUID.randomUUID() + "/cancel"))
                 .header("Authorization", "Bearer top-secret")

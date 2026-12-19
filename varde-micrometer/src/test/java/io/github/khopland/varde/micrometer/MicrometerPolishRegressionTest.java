@@ -26,11 +26,11 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.flow.Flow;
-import io.github.khopland.varde.flow.FlowTester;
-import io.github.khopland.varde.flow.RunHandle;
-import io.github.khopland.varde.flow.VardeFlows;
-import io.github.khopland.varde.flow.VoidWorkflowHandler;
+import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.WorkflowTester;
+import io.github.khopland.varde.workflow.RunHandle;
+import io.github.khopland.varde.workflow.VardeWorkflows;
+import io.github.khopland.varde.workflow.VoidWorkflowHandler;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -111,7 +111,7 @@ class MicrometerPolishRegressionTest {
     @Test
     void feedAndFlowMetricsSupportMultipleRegistriesAndSurviveDbErrors() {
         VardeExtension ext = VardeExtension.create();
-        VardeFlows flows = VardeFlows.builder()
+        VardeWorkflows flows = VardeWorkflows.builder()
             .handler(new SampleWorkflow())
             .build();
         VardeFeeds feeds = VardeFeeds.builder()
@@ -127,27 +127,27 @@ class MicrometerPolishRegressionTest {
             feedMetrics.bindTo(reg1);
             feedMetrics.bindTo(reg2);
 
-            VardeFlowMetrics flowMetrics = new VardeFlowMetrics(flows, Duration.ofSeconds(30));
+            VardeWorkflowMetrics flowMetrics = new VardeWorkflowMetrics(flows, Duration.ofSeconds(30));
             flowMetrics.bindTo(reg1);
             flowMetrics.bindTo(reg2);
 
             RunHandle<Void> run = flows.workflow(SampleWorkflow.class).start("wf-1", "hello");
-            FlowTester.of(flows, ext.tester()).runToEnd(run);
+            WorkflowTester.of(flows, ext.tester()).runToEnd(run);
             feedMetrics.refreshNow();
             flowMetrics.refreshNow();
 
             assertThat(reg1.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
             assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
-            assertThat(reg1.get("varde.flow.workflows").gauge().value()).isEqualTo(1.0);
-            assertThat(reg2.get("varde.flow.workflows").gauge().value()).isEqualTo(1.0);
-            assertThat(reg1.find("varde.flow.runs").tag("workflow", "sample-wf").gauges()).isNotEmpty();
-            assertThat(reg2.find("varde.flow.runs").tag("workflow", "sample-wf").gauges()).isNotEmpty();
+            assertThat(reg1.get("varde.workflow.workflows").gauge().value()).isEqualTo(1.0);
+            assertThat(reg2.get("varde.workflow.workflows").gauge().value()).isEqualTo(1.0);
+            assertThat(reg1.find("varde.workflow.runs").tag("workflow", "sample-wf").gauges()).isNotEmpty();
+            assertThat(reg2.find("varde.workflow.runs").tag("workflow", "sample-wf").gauges()).isNotEmpty();
 
             // Even after closing the underlying pool, scraping metrics must never throw and break /actuator/prometheus
             ext.varde().close();
             flows.close();
             feeds.close();
-            assertThat(reg1.get("varde.flow.runs.attention").gauge().value()).isGreaterThanOrEqualTo(0.0);
+            assertThat(reg1.get("varde.workflow.runs.attention").gauge().value()).isGreaterThanOrEqualTo(0.0);
             assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
         } finally {
             ext.afterEach(null);
@@ -266,8 +266,8 @@ class MicrometerPolishRegressionTest {
     @VardeName("sample-wf")
     static final class SampleWorkflow implements VoidWorkflowHandler<String> {
         @Override
-        public void execute(Flow flow, String input) {
-            // No-op workflow for metrics binding test
+        public Workflow<String, Void> workflow(Workflow.Builder<String, Void> steps) {
+            return steps.build();
         }
     }
 

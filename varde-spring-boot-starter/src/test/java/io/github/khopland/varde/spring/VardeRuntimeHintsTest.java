@@ -74,7 +74,7 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/recurring/db/V001__varde_recurring.sql",
             "io/github/khopland/varde/feed/db/V001__varde_feed.sql",
             "io/github/khopland/varde/feed/sql/advance_partition.sql",
-            "io/github/khopland/varde/flow/db/V001__varde_flow.sql",
+            "io/github/khopland/varde/workflow/db/V001__varde_flow.sql",
             "io/github/khopland/varde/ui/static/index.html");
 
         for (String path : representativePaths) {
@@ -104,7 +104,7 @@ class VardeRuntimeHintsTest {
     }
 
     @Test
-    void registersFlowAdminDtoReflectionHintsForClassesThatExist() throws ClassNotFoundException {
+    void registersWorkflowAdminDtoReflectionHintsForClassesThatExist() throws ClassNotFoundException {
         RuntimeHints hints = registerHints();
 
         for (String name : VardeRuntimeHints.FLOW_DTO_TYPES) {
@@ -117,11 +117,11 @@ class VardeRuntimeHintsTest {
                 .accepts(hints);
         }
         assertThat(VardeRuntimeHints.FLOW_DTO_TYPES).contains(
-            io.github.khopland.varde.flow.FlowAdmin.RunInfo.class.getName(),
-            io.github.khopland.varde.flow.FlowError.class.getName(),
-            io.github.khopland.varde.flow.RunStatus.class.getName(),
-            VardeFlowAdminController.RunsPage.class.getName(),
-            VardeFlowAdminController.ResetRequest.class.getName());
+            io.github.khopland.varde.workflow.WorkflowAdmin.RunInfo.class.getName(),
+            io.github.khopland.varde.workflow.WorkflowError.class.getName(),
+            io.github.khopland.varde.workflow.RunStatus.class.getName(),
+            VardeWorkflowAdminController.RunsPage.class.getName(),
+            VardeWorkflowAdminController.ResetRequest.class.getName());
     }
 
     /** Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count. */
@@ -131,7 +131,7 @@ class VardeRuntimeHintsTest {
         List<Class<?>> owners = List.of(
             VardeAdminController.class,
             VardeFeedAdminController.class,
-            VardeFlowAdminController.class,
+            VardeWorkflowAdminController.class,
             Class.forName("io.github.khopland.varde.ui.UiJson"),
             Class.forName("io.github.khopland.varde.ui.UiQueries"),
             Class.forName("io.github.khopland.varde.ui.FlowsUiHandler"));

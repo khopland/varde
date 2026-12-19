@@ -35,20 +35,20 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         MemberCategory.ACCESS_DECLARED_FIELDS
     };
 
-    /** {@code varde-flow} types the flow admin API reads or writes as JSON, by name so the jar stays optional. */
+    /** {@code varde-workflow} types the flow admin API reads or writes as JSON, by name so the jar stays optional. */
     static final String[] FLOW_DTO_TYPES = {
-        "io.github.khopland.varde.spring.VardeFlowAdminController$RunsPage",
-        "io.github.khopland.varde.spring.VardeFlowAdminController$ReasonRequest",
-        "io.github.khopland.varde.spring.VardeFlowAdminController$ResetRequest",
-        "io.github.khopland.varde.spring.VardeFlowAdminController$ActionResult",
-        "io.github.khopland.varde.flow.FlowAdmin$RunInfo",
-        "io.github.khopland.varde.flow.FlowAdmin$JournalEntry",
-        "io.github.khopland.varde.flow.FlowAdmin$SignalInfo",
-        "io.github.khopland.varde.flow.FlowAdmin$StateEntry",
-        "io.github.khopland.varde.flow.FlowAdmin$RunQuery",
-        "io.github.khopland.varde.flow.FlowError",
-        "io.github.khopland.varde.flow.RunStatus",
-        "io.github.khopland.varde.flow.EventKind"
+        "io.github.khopland.varde.spring.VardeWorkflowAdminController$RunsPage",
+        "io.github.khopland.varde.spring.VardeWorkflowAdminController$ReasonRequest",
+        "io.github.khopland.varde.spring.VardeWorkflowAdminController$ResetRequest",
+        "io.github.khopland.varde.spring.VardeWorkflowAdminController$ActionResult",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$RunInfo",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$JournalEntry",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$SignalInfo",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$StateEntry",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$RunQuery",
+        "io.github.khopland.varde.workflow.WorkflowError",
+        "io.github.khopland.varde.workflow.RunStatus",
+        "io.github.khopland.varde.workflow.EventKind"
     };
 
     /**
@@ -98,8 +98,8 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             .registerPattern("io/github/khopland/varde/recurring/db/*")
             .registerPattern("io/github/khopland/varde/feed/db/*")
             .registerPattern("io/github/khopland/varde/feed/sql/*")
-            .registerPattern("io/github/khopland/varde/flow/db/*")
-            .registerPattern("io/github/khopland/varde/flow/sql/*")
+            .registerPattern("io/github/khopland/varde/workflow/db/*")
+            .registerPattern("io/github/khopland/varde/workflow/sql/*")
             .registerPattern("io/github/khopland/varde/ui/**");
 
         ReflectionHints reflection = hints.reflection();
@@ -164,7 +164,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             "io.github.khopland.varde.feed.PeekPage"
         );
 
-        // Optional varde-flow DTOs served by VardeFlowAdminController and VardeFlowHealthIndicator
+        // Optional varde-workflow DTOs served by VardeWorkflowAdminController and VardeWorkflowHealthIndicator
         registerOptionalDtoTypes(reflection, FLOW_DTO_TYPES);
 
         // Optional varde-ui DTOs written by the dashboard's JSON API

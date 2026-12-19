@@ -899,10 +899,10 @@ public final class VardeUiServer implements AutoCloseable {
             return this;
         }
 
-        /** Mounts {@code /api/flows/*} workflow inspection and admin endpoints backed by {@code flows}. */
-        public Builder flows(io.github.khopland.varde.flow.VardeFlows flows) {
-            Objects.requireNonNull(flows, "flows");
-            this.flowsEndpoint = new FlowsUiHandler(flows);
+        /** Mounts {@code /api/flows/*} workflow inspection and admin endpoints backed by {@code workflows}. */
+        public Builder workflows(io.github.khopland.varde.workflow.VardeWorkflows workflows) {
+            Objects.requireNonNull(workflows, "workflows");
+            this.flowsEndpoint = new FlowsUiHandler(workflows);
             return this;
         }
 

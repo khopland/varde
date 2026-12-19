@@ -47,7 +47,7 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-flow</artifactId>
+      <artifactId>varde-workflow</artifactId>
       <optional>true</optional>
     </dependency>
     <dependency>

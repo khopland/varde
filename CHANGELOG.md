@@ -9,6 +9,13 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `varde-workflow` replaces `varde-flow` with a batch-capable durable pipeline API mirroring `Pipeline` in
+  `varde-core` (`Workflow.forSpec(...)`, `WorkflowHandler<I, O>`, `WorkflowHandlers.of(...)`, `Workflow.Context`,
+  `Workflow.Run`, `stepBatch`, `transactBatch`, `prefetch`, `stepConcurrent`, `sleep`, `await`, `when`/`otherwise`,
+  `parallel`, `forEachParallel`, `race`, `child`, `.compensate(...)`, `VardeWorkflows`, `WorkflowAdmin.resetToStep`,
+  `WorkflowAdmin.stepGraph`, `WorkflowTester`). Tables are now `varde.workflow_run`, `varde.workflow_event` (keyed by
+  named `step_path` + `ordinal`), `varde.workflow_signal`, and `varde.workflow_state`; Spring properties moved to
+  `varde.workflow.*` (with new `batch-size` and `step-concurrency` options) and Micrometer meters to `varde.workflow.*`.
 - `varde-recurring`: `VardeScheduler.pause(name)`, `resume(name)`, and `delete(name)` now return `boolean` indicating
   whether a schedule was modified (source-compatible; callers compiled against the old `void` signatures must recompile).
 - **Breaking:** `varde-micrometer`: `VardeFeedMetrics.refresh()` and `VardeFlowMetrics.refresh()` are now

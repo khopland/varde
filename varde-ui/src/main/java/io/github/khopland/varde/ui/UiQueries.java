@@ -183,7 +183,7 @@ final class UiQueries {
     static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable, boolean flowAdmin, boolean feedAdmin) {
         String sql = """
             SELECT
-              to_regclass(? || '.flow_run') IS NOT NULL AS has_flow,
+              to_regclass(? || '.workflow_run') IS NOT NULL AS has_flow,
               to_regclass(? || '.feed') IS NOT NULL AS has_feed,
               to_regclass(? || '.schedule') IS NOT NULL AS has_recurring
             """;
@@ -277,7 +277,7 @@ final class UiQueries {
     static List<FlowWorkflowCountsRow> listFlowCounts(DataSource ds, List<String> registered) {
         String sql = """
             SELECT workflow_name, status, COUNT(*)
-              FROM varde.flow_run
+              FROM varde.workflow_run
              GROUP BY workflow_name, status
              ORDER BY workflow_name ASC, status ASC
             """;
@@ -313,7 +313,7 @@ final class UiQueries {
             SELECT id, workflow_name, business_key, status, workflow_version, generation,
                    failed_activations, parent_run_id, cancel_requested, error_json::text,
                    created_at, updated_at, finished_at
-              FROM varde.flow_run
+              FROM varde.workflow_run
              WHERE 1 = 1
             """);
         List<Object> params = new ArrayList<>();
@@ -357,7 +357,7 @@ final class UiQueries {
                    created_at, updated_at, finished_at,
                    input_content_type, substring(input_payload FROM 1 FOR ?),
                    output_content_type, substring(output_payload FROM 1 FOR ?)
-              FROM varde.flow_run
+              FROM varde.workflow_run
              WHERE id = ?
             """;
         try (Connection conn = ds.getConnection()) {
@@ -381,11 +381,11 @@ final class UiQueries {
 
             List<FlowEventRow> events = new ArrayList<>();
             String evSql = """
-                SELECT generation, branch_path, seq, kind, name, status, attempt, value_type,
+                SELECT generation, step_path, ordinal, kind, name, status, attempt, value_type,
                        content_type, substring(payload FROM 1 FOR ?), error_json::text, duration_ms, created_at
-                  FROM varde.flow_event
+                  FROM varde.workflow_event
                  WHERE run_id = ?
-                 ORDER BY generation ASC, branch_path ASC, seq ASC
+                 ORDER BY generation ASC, ordinal ASC
                  LIMIT 1000
                 """;
             try (PreparedStatement ps = conn.prepareStatement(evSql)) {
@@ -417,7 +417,7 @@ final class UiQueries {
             List<FlowStateRow> states = new ArrayList<>();
             String stSql = """
                 SELECT state_key, content_type, substring(payload FROM 1 FOR ?), updated_at
-                  FROM varde.flow_state
+                  FROM varde.workflow_state
                  WHERE run_id = ?
                  ORDER BY state_key ASC
                  LIMIT 200
@@ -441,8 +441,8 @@ final class UiQueries {
             List<FlowSignalRow> signals = new ArrayList<>();
             String sigSql = """
                 SELECT id, signal_name, dedup_key, content_type, substring(payload FROM 1 FOR ?),
-                       received_at, consumed_at, consumed_seq
-                  FROM varde.flow_signal
+                       received_at, consumed_at, consumed_step_path
+                  FROM varde.workflow_signal
                  WHERE run_id = ?
                  ORDER BY id DESC
                  LIMIT 200
@@ -454,8 +454,6 @@ final class UiQueries {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         Timestamp consumed = rs.getTimestamp(7);
-                        int rawSeq = rs.getInt(8);
-                        Integer consumedSeq = rs.wasNull() ? null : rawSeq;
                         signals.add(new FlowSignalRow(
                             rs.getLong(1),
                             rs.getString(2),
@@ -464,7 +462,7 @@ final class UiQueries {
                             decodeTextPreview(rs.getBytes(5), rs.getString(4)),
                             rs.getTimestamp(6).toInstant(),
                             consumed != null ? consumed.toInstant() : null,
-                            consumedSeq
+                            null
                         ));
                     }
                 }
@@ -475,7 +473,7 @@ final class UiQueries {
                 SELECT id, workflow_name, business_key, status, workflow_version, generation,
                        failed_activations, parent_run_id, cancel_requested, error_json::text,
                        created_at, updated_at, finished_at
-                  FROM varde.flow_run
+                  FROM varde.workflow_run
                  WHERE parent_run_id = ?
                  ORDER BY created_at ASC
                  LIMIT 200

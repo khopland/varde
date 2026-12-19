@@ -1,6 +1,6 @@
 # Configuration
 
-Every property has an equivalent on `Varde.Builder`, `VardeFeeds.Builder` or `VardeFlows.Builder`. To reach those
+Every property has an equivalent on `Varde.Builder`, `VardeFeeds.Builder` or `VardeWorkflows.Builder`. To reach those
 builders from Spring, define a `VardeConfigurer`, `VardeFeedConfigurer` or `VardeFlowConfigurer` bean. They run after the
 properties are applied, in `@Order`.
 
@@ -72,15 +72,15 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | `varde.feed.start-new-feeds-paused` | `false` | Create new feeds paused |
 | `varde.feed.keeper-interval` | `1m` | How often to look for new partitions and delete published events past their retention |
 | `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `health-on-error`, `health-grace-period`, `health-on-pause`, `pause-grace-period`, `max-consecutive-failures`, `retry.*` |
-| `varde.flow.enabled` | `true` | Configure `VardeFlows` |
-| `varde.flow.run-prune-interval` | `1h` | How often expired runs are deleted |
-| `varde.flow.defaults.*`, `varde.flow.workflows.<name>.*` | unset | `concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |
+| `varde.workflow.enabled` | `true` | Configure `VardeWorkflows` |
+| `varde.workflow.run-prune-interval` | `1h` | How often expired runs are deleted |
+| `varde.workflow.defaults.*`, `varde.workflow.workflows.<name>.*` | unset | `concurrency`, `batch-size`, `step-concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |
 
-`varde.recurring`, `varde.feed` and `varde.flow` each have a `migrate-schema` that follows
+`varde.recurring`, `varde.feed` and `varde.workflow` each have a `migrate-schema` that follows
 `varde.migrate-schema` unless you set it.
 
 Each module binds its own properties bean, which you can inject: `VardeProperties` (`varde.*`), `VardeFeedProperties`
-(`varde.feed.*`), `VardeFlowProperties` (`varde.flow.*`), `VardeUiProperties` (`varde.ui.*`),
+(`varde.feed.*`), `VardeWorkflowProperties` (`varde.workflow.*`), `VardeUiProperties` (`varde.ui.*`),
 `VardeRecurringProperties` (`varde.recurring.*`), `VardeAdminProperties` (`varde.admin.*`) and
 `VardeMetricsProperties` (`varde.metrics.*`). Feed enums such as `poison-policy` and `health-on-error` bind to their
 types, so a misspelt value fails at startup and your IDE completes the values.
@@ -95,7 +95,7 @@ With `varde.migrate-schema=true` Varde creates its schema and tables on startup 
 - **Other tools, or another schema name:** run the DDL from `SchemaMigrator.script(SqlSchema.of("orders_q"))`. The bundled
   scripts name `varde` directly, so Flyway and Liquibase only work for the default schema.
 
-`varde-feed`, `varde-flow` and `varde-recurring` package their tables the same way, on `VardeFeeds`, `VardeFlows` and
+`varde-feed`, `varde-workflow` and `varde-recurring` package their tables the same way, on `VardeFeeds`, `VardeWorkflows` and
 `VardeScheduler`: `FLYWAY_LOCATION`, `LIQUIBASE_CHANGELOG`, `scriptNames()`, `script(SqlSchema)` and
 `migrate(DataSource, schema)`. Turn the module's own migration off with `varde.<module>.migrate-schema=false`.
 
@@ -103,7 +103,7 @@ With `varde.migrate-schema=true` Varde creates its schema and tables on startup 
 |---|---|---|
 | core | `classpath:io/github/khopland/varde/db` | `io/github/khopland/varde/db/liquibase/varde-changelog.xml` |
 | `varde-feed` | `classpath:io/github/khopland/varde/feed/db` | `io/github/khopland/varde/feed/db/liquibase/varde-feed-changelog.xml` |
-| `varde-flow` | `classpath:io/github/khopland/varde/flow/db` | `io/github/khopland/varde/flow/db/liquibase/varde-flow-changelog.xml` |
+| `varde-workflow` | `classpath:io/github/khopland/varde/workflow/db` | `io/github/khopland/varde/workflow/db/liquibase/varde-workflow-changelog.xml` |
 | `varde-recurring` | `classpath:io/github/khopland/varde/recurring/db` | `io/github/khopland/varde/recurring/db/liquibase/varde-recurring-changelog.xml` |
 
 Include the module changelogs after the core's in Liquibase. Every module's scripts start at `V001`, so in Flyway give

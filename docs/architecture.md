@@ -64,7 +64,7 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
 - **At-least-once delivery.** A handler can run again if its node dies before the commit. Writes in `task.onCommit`
   happen once.
 - **No stored results.** Write results with `task.onCommit`, or push them to the next topic. For results across steps,
-  use [`varde-flow`](workflows.md).
+  use [`varde-workflow`](workflows.md).
 - **Two orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR` and a task's `priority`.
   Traffic control is built on `TopicExtension` instead of on more SQL.
 - **Recent platforms only.** Nothing older than Java 25, Postgres 17, Spring Boot 4 or Jackson 3 is tested.

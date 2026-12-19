@@ -24,11 +24,11 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.flow.Flow;
-import io.github.khopland.varde.flow.RunHandle;
-import io.github.khopland.varde.flow.VardeFlows;
-import io.github.khopland.varde.flow.VoidWorkflowHandler;
-import io.github.khopland.varde.flow.WorkflowHandler;
+import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.RunHandle;
+import io.github.khopland.varde.workflow.VardeWorkflows;
+import io.github.khopland.varde.workflow.VoidWorkflowHandler;
+import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 
@@ -58,8 +58,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "varde.topics.audit-log.batch-size=4",
         "varde.feed.defaults.poll-interval=30s",
         "varde.feed.feeds.spring-items.page-size=15",
-        "varde.flow.defaults.retention=14d",
-        "varde.flow.workflows.spring-greet.concurrency=2"
+        "varde.workflow.defaults.retention=14d",
+        "varde.workflow.workflows.spring-greet.concurrency=2"
     }
 )
 @VardeTest
@@ -73,7 +73,7 @@ class VardeBindingAutoConfigTest {
     VardeFeeds feeds;
 
     @Autowired
-    VardeFlows flows;
+    VardeWorkflows flows;
 
     @Autowired
     FakeRepo repo;
@@ -149,8 +149,8 @@ class VardeBindingAutoConfigTest {
         assertThat(itemsFeed.pollInterval()).isEqualTo(Duration.ofSeconds(30));
         assertThat(itemsFeed.pageSize()).isEqualTo(15);
 
-        // Workflow driver topic reflects varde.flow.workflows.spring-greet.concurrency=2
-        TopicOptions greetDriverOpts = engine.registeredTopicOptions("flow.spring-greet");
+        // Workflow driver topic reflects varde.workflow.workflows.spring-greet.concurrency=2
+        TopicOptions greetDriverOpts = engine.registeredTopicOptions("workflow.spring-greet");
         assertThat(greetDriverOpts).isNotNull();
         assertThat(greetDriverOpts.concurrency()).isEqualTo(2);
     }
@@ -270,8 +270,8 @@ class VardeBindingAutoConfigTest {
     @VardeName("spring-greet")
     static final class SpringGreetWorkflow implements WorkflowHandler<String, String> {
         @Override
-        public String run(Flow flow, String input) {
-            return "hello " + input;
+        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
+            return steps.returns((run, _) -> "hello " + run.input());
         }
     }
 
@@ -280,8 +280,10 @@ class VardeBindingAutoConfigTest {
         private final List<String> received = new CopyOnWriteArrayList<>();
 
         @Override
-        public void execute(Flow flow, String input) throws Exception {
-            flow.step("record", () -> received.add(input));
+        public Workflow<String, Void> workflow(Workflow.Builder<String, Void> steps) {
+            return steps
+                .doStep("record", (run, _) -> received.add(run.input()))
+                .build();
         }
 
         List<String> received() {

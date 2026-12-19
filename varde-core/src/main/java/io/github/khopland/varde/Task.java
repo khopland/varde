@@ -36,7 +36,7 @@ public interface Task<T> {
     /**
      * Id of the dead-lettered task this task was revived from ({@link VardeAdmin#reviveDeadLetters} and
      * {@link VardeAdmin#reviveWithPayload} give the revived task a new id), or null if it was not revived.
-     * Lets handlers carry per-task state (such as {@code varde-flow} checkpoints) over to the revived task.
+     * Lets handlers carry per-task state (such as {@code varde-workflow} checkpoints) over to the revived task.
      */
     default @Nullable Long revivedFrom() {
         return null;

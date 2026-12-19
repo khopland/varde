@@ -92,7 +92,7 @@ public interface TopicExtension {
     /**
      * Pre-start hook invoked at the beginning of {@link io.github.khopland.varde.Varde#start()},
      * before the engine freezes its topic registry, applies topic option overrides, and validates
-     * include/exclude globs. Companion modules (such as {@code varde-feed} and {@code varde-flow})
+     * include/exclude globs. Companion modules (such as {@code varde-feed} and {@code varde-workflow})
      * use this to freeze their own registries and register driver topics.
      */
     default void onBeforeStart(InternalTopicRegistrar registrar) {}

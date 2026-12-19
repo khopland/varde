@@ -225,7 +225,7 @@ final class EngineLifecycle {
             }
         }
 
-        // Let companion extensions (e.g. VardeFeeds, VardeFlows) freeze their registries and add driver topics
+        // Let companion extensions (e.g. VardeFeeds, VardeWorkflows) freeze their registries and add driver topics
         for (TopicExtension ext : engine.extensions) {
             ext.onBeforeStart(topic -> {
                 Objects.requireNonNull(topic, "topic");

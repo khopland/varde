@@ -18,16 +18,16 @@ import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.flow.Flow;
-import io.github.khopland.varde.flow.VardeFlows;
-import io.github.khopland.varde.flow.VoidWorkflowHandler;
-import io.github.khopland.varde.flow.WorkflowOptions;
+import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.VardeWorkflows;
+import io.github.khopland.varde.workflow.VoidWorkflowHandler;
+import io.github.khopland.varde.workflow.WorkflowOptions;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 import io.github.khopland.varde.micrometer.VardeFeedMetrics;
-import io.github.khopland.varde.micrometer.VardeFlowMetrics;
+import io.github.khopland.varde.micrometer.VardeWorkflowMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -75,7 +75,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 "varde.schema",
                 "varde.auto-start",
                 "varde.topics",
-                "varde.flow.workflows",
+                "varde.workflow.workflows",
                 "varde.feed.feeds"
             );
         }
@@ -88,7 +88,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 VardeHeartbeatPoolAutoConfiguration.class,
                 VardeObservabilityAutoConfiguration.class,
                 VardeFeedAutoConfiguration.class,
-                VardeFlowAutoConfiguration.class,
+                VardeWorkflowAutoConfiguration.class,
                 VardeAutoConfiguration.class,
                 VardeMetricsAutoConfiguration.class,
                 VardeRecurringAutoConfiguration.class,
@@ -106,14 +106,14 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).doesNotHaveBean(Varde.class);
                 assertThat(ctx).doesNotHaveBean(VardeHeartbeatPool.class);
                 assertThat(ctx).doesNotHaveBean(VardeFeeds.class);
-                assertThat(ctx).doesNotHaveBean(VardeFlows.class);
+                assertThat(ctx).doesNotHaveBean(VardeWorkflows.class);
                 assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(MicrometerVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
                 assertThat(ctx).doesNotHaveBean(VardeFeedMetrics.class);
-                assertThat(ctx).doesNotHaveBean(VardeFlowMetrics.class);
+                assertThat(ctx).doesNotHaveBean(VardeWorkflowMetrics.class);
             });
     }
 
@@ -151,7 +151,7 @@ class VardePackagingAndAutoConfigPolishTest {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(
-                    VardeFlowAutoConfiguration.class,
+                    VardeWorkflowAutoConfiguration.class,
                     VardeAutoConfiguration.class,
                     VardeMetricsAutoConfiguration.class
                 ))
@@ -160,18 +160,18 @@ class VardePackagingAndAutoConfigPolishTest {
                 .withBean(CustomRetryWorkflow.class, CustomRetryWorkflow::new)
                 .withPropertyValues(
                     "varde.dedicated-heartbeat-pool=false",
-                    "varde.flow.workflows.custom-retry-wf.retry.initial-delay=3s",
-                    "varde.flow.workflows.custom-retry-wf.retry.multiplier=4.0"
+                    "varde.workflow.workflows.custom-retry-wf.retry.initial-delay=3s",
+                    "varde.workflow.workflows.custom-retry-wf.retry.multiplier=4.0"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
-                    VardeFlows flows = ctx.getBean(VardeFlows.class);
-                    assertThat(ctx).hasSingleBean(VardeFlowMetrics.class);
+                    VardeWorkflows flows = ctx.getBean(VardeWorkflows.class);
+                    assertThat(ctx).hasSingleBean(VardeWorkflowMetrics.class);
 
                     // Inspect the registered WorkflowOptions via reflection or behavior:
                     // Handler configured attempts(9) + deadLetterAt(IllegalStateException.class);
                     // YAML overrode initialDelay=3s and multiplier=4.0 -> both must be preserved!
-                    var defMethod = VardeFlows.class.getDeclaredMethod("requireDefinitionByName", String.class);
+                    var defMethod = VardeWorkflows.class.getDeclaredMethod("requireDefinitionByName", String.class);
                     defMethod.setAccessible(true);
                     Object def = defMethod.invoke(flows, "custom-retry-wf");
                     var optionsMethod = def.getClass().getDeclaredMethod("options");
@@ -204,7 +204,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 ObservationVardeObserver.class,
                 VardeQueueMetrics.class,
                 VardeFeedMetrics.class,
-                VardeFlowMetrics.class
+                VardeWorkflowMetrics.class
             ))
             .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
             .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
@@ -217,7 +217,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
                 assertThat(ctx).doesNotHaveBean(VardeFeedMetrics.class);
-                assertThat(ctx).doesNotHaveBean(VardeFlowMetrics.class);
+                assertThat(ctx).doesNotHaveBean(VardeWorkflowMetrics.class);
             });
     }
 
@@ -279,6 +279,8 @@ class VardePackagingAndAutoConfigPolishTest {
         }
 
         @Override
-        public void execute(Flow flow, String input) {}
+        public Workflow<String, Void> workflow(Workflow.Builder<String, Void> steps) {
+            return steps.build();
+        }
     }
 }

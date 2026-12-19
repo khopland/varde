@@ -57,7 +57,7 @@ class OrderFlowTest {
   topics, so tests share one Spring context. It also deletes workflow runs, feed positions and history (feeds then
   start again from their configured state). It does not touch your own tables. Turn it
   off with `resetAfterEach = false`.
-- **`FlowTester`** is a bean when `varde-flow` is on the classpath.
+- **`WorkflowTester`** is a bean when `varde-workflow` is on the classpath.
 
 [`QuickstartTest`](../examples/quickstart/src/test/java/com/example/quickstart/QuickstartTest.java) shows the whole setup.
 
@@ -108,4 +108,4 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
 
-Workflows have [`FlowTester`](workflows.md#testing), and custom feed sources have test kits in `varde-feed-test`.
+Workflows have [`WorkflowTester`](workflows.md#testing), and custom feed sources have test kits in `varde-feed-test`.

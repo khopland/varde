@@ -9,15 +9,15 @@ import java.net.http.HttpResponse;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.flow.Flow;
-import io.github.khopland.varde.flow.FlowTester;
-import io.github.khopland.varde.flow.KeyUniqueness;
-import io.github.khopland.varde.flow.RunHandle;
-import io.github.khopland.varde.flow.RunStatus;
-import io.github.khopland.varde.flow.StartOptions;
-import io.github.khopland.varde.flow.VardeFlows;
-import io.github.khopland.varde.flow.WorkflowHandler;
-import io.github.khopland.varde.flow.WorkflowOptions;
+import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.WorkflowTester;
+import io.github.khopland.varde.workflow.KeyUniqueness;
+import io.github.khopland.varde.workflow.RunHandle;
+import io.github.khopland.varde.workflow.RunStatus;
+import io.github.khopland.varde.workflow.StartOptions;
+import io.github.khopland.varde.workflow.VardeWorkflows;
+import io.github.khopland.varde.workflow.WorkflowHandler;
+import io.github.khopland.varde.workflow.WorkflowOptions;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -36,14 +36,15 @@ class FlowsUiTest {
         }
 
         @Override
-        public String run(Flow flow, String id) throws Exception {
-            flow.step("validate", () -> "valid:" + id);
-            Go signal = flow.await(Go.class);
-            return signal != null ? signal.value() : "";
+        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
+            return steps
+                .step("validate", String.class, (run, _) -> "valid:" + run.input())
+                .await("go", Go.class)
+                .returns((run, ctx) -> ctx.probe(run, Go.class).map(Go::value).orElse(""));
         }
     }
 
-    private final VardeFlows flows = VardeFlows.builder()
+    private final VardeWorkflows flows = VardeWorkflows.builder()
         .handler(new OrderWorkflow())
         .build();
 
@@ -55,12 +56,12 @@ class FlowsUiTest {
     @Test
     void servesFlowCountsRunsDetailsAndMutations() throws Exception {
         RunHandle<String> run = flows.start(OrderWorkflow.class, "ord-42", "42");
-        FlowTester.of(flows, ext.tester()).drive(run);
+        WorkflowTester.of(flows, ext.tester()).drive(run);
 
         try (VardeUiServer server = VardeUiServer.builder(ext.varde(), ext.dataSource())
                 .port(0)
                 .authorizer(ex -> true)
-                .flows(flows)
+                .workflows(flows)
                 .build()) {
             server.start();
             String base = "http://127.0.0.1:" + server.port();
@@ -99,10 +100,10 @@ class FlowsUiTest {
     @Test
     void countsEveryWorkflowAndListsFromTheFirstRun() throws Exception {
         RunHandle<String> run = flows.start(OrderWorkflow.class, "ord-1", "1");
-        FlowTester.of(flows, ext.tester()).drive(run);
+        WorkflowTester.of(flows, ext.tester()).drive(run);
         // As a workflow that runs in another application, or was removed from this one
         try (var conn = ext.dataSource().getConnection(); var st = conn.createStatement()) {
-            st.execute("UPDATE " + ext.varde().schema() + ".flow_run SET workflow_name = 'elsewhere'");
+            st.execute("UPDATE " + ext.varde().schema() + ".workflow_run SET workflow_name = 'elsewhere'");
         }
         try (VardeUiServer server = server()) {
             server.start();
@@ -137,6 +138,6 @@ class FlowsUiTest {
     }
 
     private VardeUiServer server() {
-        return VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).authorizer(_ -> true).flows(flows).build();
+        return VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).authorizer(_ -> true).workflows(flows).build();
     }
 }

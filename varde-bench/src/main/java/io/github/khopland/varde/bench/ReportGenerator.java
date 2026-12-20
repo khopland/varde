@@ -186,7 +186,7 @@ final class ReportGenerator {
                 .append(commitLink(options, run.commit())).append("</td><td>").append(esc(started(run))).append("</td>");
             if (run.isLoad()) {
                 double executed = num(s, "executed");
-                double seconds = num(s, "seconds");
+                double seconds = completionSeconds(s);
                 boolean ramp = s.path("steps").isArray() && !s.path("steps").isEmpty();
                 double rate = ramp ? 0 : s.path("options").path("rate").asDouble();
                 boolean timed = num(s, "p99Ms") > 0;
@@ -259,7 +259,7 @@ final class ReportGenerator {
     private static void loadKpis(StringBuilder h, Run run) {
         JsonNode s = run.summary();
         double executed = num(s, "executed");
-        double seconds = num(s, "seconds");
+        double seconds = completionSeconds(s);
         h.append("<div class=\"kpis\">");
         kpi(h, "Completed", fmt(executed), seconds > 0 ? fmt(executed / seconds) + "/s over " + duration(seconds) : "");
         kpi(h, "Latency p50 / p99", fmt(num(s, "p50Ms")) + " / " + fmt(num(s, "p99Ms")) + " ms",
@@ -556,7 +556,7 @@ final class ReportGenerator {
         }
         if (run.isLoad()) {
             double rate = s.path("options").path("rate").asDouble();
-            double seconds = num(s, "seconds");
+            double seconds = completionSeconds(s);
             if (rate > 0 && seconds > 0) {
                 double done = num(s, "executed") / seconds;
                 return done >= rate * 0.98 ? "kept up" : "fell behind (" + fmt(100 * done / rate) + "% of offered)";
@@ -564,6 +564,17 @@ final class ReportGenerator {
             return "drained in " + duration(num(s, "drainSecondsAfterStop"));
         }
         return s.path("metrics").isObject() ? s.path("metrics").size() + " metrics" : "";
+    }
+
+    /**
+     * The seconds the executed tasks took. With a producer that is the measured run plus the drain after it stopped,
+     * since {@code executed} counts the tasks drained then too: dividing by the run alone would let a run that fell
+     * behind and caught up afterwards look as if it kept up. Without one ({@code --rate=0}) the run is the drain.
+     */
+    private static double completionSeconds(JsonNode summary) {
+        double seconds = num(summary, "seconds");
+        boolean produced = summary.path("options").path("rate").asDouble() > 0;
+        return seconds > 0 && produced ? seconds + Math.max(0, num(summary, "drainSecondsAfterStop")) : seconds;
     }
 
     private static String commitLink(Options options, @Nullable String commit) {

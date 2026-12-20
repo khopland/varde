@@ -60,6 +60,35 @@ class ReportGeneratorTest {
     }
 
     @Test
+    void countsTheDrainAfterStopWhenJudgingWhetherARunKeptUp(@TempDir Path tmp) throws Exception {
+        Path behind = loadBundle(tmp, "behind", """
+            {"scenario":"retry-heavy","seconds":900,"executed":4050000,"drainSecondsAfterStop":370,"p50Ms":17,
+             "p99Ms":333000,"walBytes":6.0E9,"roundTrips":3200000,"options":{"rate":4500}}""");
+        Path kept = loadBundle(tmp, "kept", """
+            {"scenario":"soak-1h","seconds":1800,"executed":12960000,"drainSecondsAfterStop":1.4,"p50Ms":10,
+             "p99Ms":900,"walBytes":1.8E10,"roundTrips":7000000,"options":{"rate":7200}}""");
+        Path drained = loadBundle(tmp, "drained", """
+            {"scenario":"backlog","seconds":68.7,"executed":1000000,"drainSecondsAfterStop":68.7,"p50Ms":0,
+             "p99Ms":0,"walBytes":8.4E8,"roundTrips":155000,"options":{"rate":0}}""");
+
+        Path out = tmp.resolve("report.html");
+        VardeBenchmark.main(new String[] {"report", "--out=" + out, behind.toString(), kept.toString(),
+            drained.toString()});
+
+        assertThat(Files.readString(out, StandardCharsets.UTF_8))
+            .contains("fell behind (70.9% of offered)", "kept up", "drained in");
+    }
+
+    private static Path loadBundle(Path tmp, String name, String summary) throws Exception {
+        Path dir = tmp.resolve(name);
+        Files.createDirectories(dir);
+        write(dir, "meta.json", "{\"gitCommit\":\"" + SHA + "\"}");
+        write(dir, "summary.json", summary);
+        write(dir, "series.jsonl", "{\"t\":0,\"completedPerSec\":0,\"p99Ms\":0,\"ready\":0}\n");
+        return dir;
+    }
+
+    @Test
     void refusesAnUnfinishedBundle(@TempDir Path tmp) {
         assertThatThrownBy(() -> ReportGenerator.run(new String[] {"--out=" + tmp.resolve("r.html"), tmp.toString()}))
             .hasMessageContaining("no summary.json");

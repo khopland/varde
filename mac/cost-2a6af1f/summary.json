@@ -1,0 +1,705 @@
+{
+  "scenario" : "cost",
+  "options" : {
+    "tasks" : 20000,
+    "payloadBytes" : 256,
+    "batchSize" : 16,
+    "concurrency" : 64,
+    "batchHandler" : false
+  },
+  "walinspect" : true,
+  "statements" : true,
+  "metrics" : {
+    "fifo.push.walRecordBytes" : 527.4632222222223,
+    "fifo.push.walRecords" : 3.0434444444444444,
+    "fifo.push.commits" : 0.005,
+    "fifo.push.btreeInserts" : 1.9937777777777779,
+    "fifo.push.heapInserts" : 1.0001111111111112,
+    "fifo.push.heapUpdates" : 0.0,
+    "fifo.push.roundTrips" : 0.005222222222222222,
+    "fifo.push.statements" : 0.005666666666666667,
+    "fifo.push.sharedBuffers" : 6.0905555555555555,
+    "fifo.push.walBytes" : 534.8595555555555,
+    "fifo.push.walFpiBytes" : 4.596444444444445,
+    "fifo.drain.walRecordBytes" : 656.1986666666667,
+    "fifo.drain.walRecords" : 7.051111111111111,
+    "fifo.drain.commits" : 0.06311111111111112,
+    "fifo.drain.btreeInserts" : 1.9976666666666667,
+    "fifo.drain.heapInserts" : 1.1111111111111112E-4,
+    "fifo.drain.heapUpdates" : 1.0001111111111112,
+    "fifo.drain.roundTrips" : 0.0641111111111111,
+    "fifo.drain.statements" : 0.128,
+    "fifo.drain.sharedBuffers" : 16.85188888888889,
+    "fifo.drain.buffersPerClaim" : 267.38271604938274,
+    "fifo.drain.rowsPerClaim" : 16.86596119929453,
+    "fifo.drain.msPerClaim" : 0.300957671957672,
+    "fifo.drain.walBytes" : 671.7724444444444,
+    "fifo.drain.walFpiBytes" : 1.1644444444444444,
+    "retry.push.walRecordBytes" : 527.7105,
+    "retry.push.walRecords" : 3.0445,
+    "retry.push.commits" : 0.005,
+    "retry.push.btreeInserts" : 1.9945,
+    "retry.push.heapInserts" : 1.0005,
+    "retry.push.heapUpdates" : 0.0,
+    "retry.push.roundTrips" : 0.006,
+    "retry.push.statements" : 0.0065,
+    "retry.push.sharedBuffers" : 6.15,
+    "retry.push.walBytes" : 530.476,
+    "retry.push.walFpiBytes" : 0.0,
+    "retry.drain.walRecordBytes" : 1694.9605,
+    "retry.drain.walRecords" : 20.5955,
+    "retry.drain.commits" : 0.19,
+    "retry.drain.btreeInserts" : 8.9935,
+    "retry.drain.heapInserts" : 1.0005,
+    "retry.drain.heapUpdates" : 3.0005,
+    "retry.drain.roundTrips" : 0.369,
+    "retry.drain.statements" : 0.676,
+    "retry.drain.sharedBuffers" : 54.919,
+    "retry.drain.buffersPerClaim" : 222.8078431372549,
+    "retry.drain.rowsPerClaim" : 16.172549019607843,
+    "retry.drain.msPerClaim" : 0.3422352941176471,
+    "retry.drain.walBytes" : 1734.668,
+    "retry.drain.walFpiBytes" : 0.0,
+    "singular.push.walRecordBytes" : 523.4938571428571,
+    "singular.push.walRecords" : 3.0425714285714287,
+    "singular.push.commits" : 0.005,
+    "singular.push.btreeInserts" : 1.9938571428571428,
+    "singular.push.heapInserts" : 1.0001428571428572,
+    "singular.push.heapUpdates" : 0.0,
+    "singular.push.roundTrips" : 0.005285714285714286,
+    "singular.push.statements" : 0.0054285714285714284,
+    "singular.push.sharedBuffers" : 6.146142857142857,
+    "singular.push.walBytes" : 530.1931428571429,
+    "singular.push.walFpiBytes" : 0.0,
+    "singular.drain.walRecordBytes" : 1023.6798571428571,
+    "singular.drain.walRecords" : 11.605428571428572,
+    "singular.drain.commits" : 0.06814285714285714,
+    "singular.drain.btreeInserts" : 5.000571428571429,
+    "singular.drain.heapInserts" : 0.009285714285714286,
+    "singular.drain.heapUpdates" : 2.0092857142857143,
+    "singular.drain.roundTrips" : 0.07042857142857142,
+    "singular.drain.statements" : 0.14057142857142857,
+    "singular.drain.sharedBuffers" : 34.918571428571425,
+    "singular.drain.buffersPerClaim" : 389.2395833333333,
+    "singular.drain.rowsPerClaim" : 15.583333333333334,
+    "singular.drain.msPerClaim" : 0.47158125,
+    "singular.drain.walBytes" : 1041.3405714285714,
+    "singular.drain.walFpiBytes" : 0.0,
+    "coalesce.push.walRecordBytes" : 129.9415,
+    "coalesce.push.walRecords" : 1.447,
+    "coalesce.push.commits" : 0.005,
+    "coalesce.push.btreeInserts" : 0.319,
+    "coalesce.push.heapInserts" : 0.0505,
+    "coalesce.push.heapUpdates" : 0.45,
+    "coalesce.push.roundTrips" : 0.006,
+    "coalesce.push.statements" : 0.006,
+    "coalesce.push.sharedBuffers" : 3.271,
+    "coalesce.push.walBytes" : 133.616,
+    "coalesce.push.walFpiBytes" : 0.0,
+    "coalesce.drain.walRecordBytes" : 1108.29,
+    "coalesce.drain.walRecords" : 16.24,
+    "coalesce.drain.commits" : 0.18,
+    "coalesce.drain.btreeInserts" : 6.66,
+    "coalesce.drain.heapInserts" : 0.65,
+    "coalesce.drain.heapUpdates" : 2.65,
+    "coalesce.drain.roundTrips" : 0.36,
+    "coalesce.drain.statements" : 0.61,
+    "coalesce.drain.sharedBuffers" : 72.94,
+    "coalesce.drain.buffersPerClaim" : 116.08695652173913,
+    "coalesce.drain.rowsPerClaim" : 5.3478260869565215,
+    "coalesce.drain.msPerClaim" : 0.19717391304347825,
+    "coalesce.drain.walBytes" : 1130.16,
+    "coalesce.drain.walFpiBytes" : 0.0,
+    "all.push.walRecordBytes" : 486.3465,
+    "all.push.walRecords" : 2.8836,
+    "all.push.commits" : 0.005,
+    "all.push.btreeInserts" : 1.8264,
+    "all.push.heapInserts" : 0.9052,
+    "all.push.heapUpdates" : 0.045,
+    "all.push.roundTrips" : 0.0054,
+    "all.push.statements" : 0.0057,
+    "all.push.sharedBuffers" : 5.834,
+    "all.push.walBytes" : 492.6636,
+    "all.push.walFpiBytes" : 2.0684,
+    "all.drain.walRecordBytes" : 915.5965193370166,
+    "all.drain.walRecords" : 10.359834254143646,
+    "all.drain.commits" : 0.07972375690607734,
+    "all.drain.btreeInserts" : 3.9577900552486187,
+    "all.drain.heapInserts" : 0.11779005524861878,
+    "all.drain.heapUpdates" : 1.6205524861878453,
+    "all.drain.roundTrips" : 0.10187845303867403,
+    "all.drain.statements" : 0.19607734806629834,
+    "all.drain.sharedBuffers" : 28.355193370165747,
+    "all.drain.buffersPerClaim" : 300.3222641509434,
+    "all.drain.rowsPerClaim" : 16.067924528301887,
+    "all.drain.msPerClaim" : 0.36891094339622643,
+    "all.drain.walBytes" : 934.6788950276243,
+    "all.drain.walFpiBytes" : 0.5790055248618785
+  },
+  "phases" : [ {
+    "name" : "fifo",
+    "pushed" : 9000,
+    "enqueued" : 9000,
+    "executed" : 9000,
+    "pushSeconds" : 0.103741417,
+    "drainSeconds" : 0.25196775,
+    "push" : {
+      "units" : 9000,
+      "walBytes" : 4813736,
+      "walRecordBytes" : 4747169,
+      "walFpiBytes" : 41368,
+      "walRecords" : 27391,
+      "commits" : 45,
+      "btreeInserts" : 17944,
+      "heapInserts" : 9001,
+      "heapUpdates" : 0,
+      "roundTrips" : 47,
+      "statementCalls" : 51,
+      "sharedBuffers" : 54815,
+      "claimCalls" : 0,
+      "claimBuffers" : 0,
+      "claimRows" : 0,
+      "claimMicros" : 0,
+      "topStatements" : [ {
+        "query" : "WITH ctx AS ( -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again SELECT (now() + ($1::bigint * interval $7)) AS ts_now, (t.ordering = $8) AS is_singular, t.replaceable FROM varde.topic t WHERE t.id = $2 ) INSERT INTO varde.run_queue ( task_id, created_at, run_at, topic_id, state, lane_shard, replaceable, identifier, content_type, payload ) SELECT nextval($9), ctx.ts_now, ctx.ts_now, $3, $10::smallint, CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & $11)::smallint ELSE $12::smallint END, ctx.replaceable, u.ident, COALESCE(u.ctype, $13), u.payload FROM ctx, unnest($4::text[], $5::text[], $6::bytea[]) AS u(ident, ctype, payload) RETURNING task_id",
+        "calls" : 45,
+        "rows" : 9000,
+        "sharedBuffers" : 54794,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT now() + ($1::bigint * interval $7) AS now_ts ), ins AS ( INSERT INTO varde.topic (name, created_at, paused_at, paused_reason) SELECT $2::text, ts.now_ts, CASE WHEN $3::boolean THEN ts.now_ts ELSE $8 END, CASE WHEN $4::boolean THEN $9 ELSE $10 END FROM ts WHERE NOT EXISTS (SELECT $11 FROM varde.topic WHERE name = $5) ON CONFLICT (name) DO NOTHING RETURNING id ) SELECT id FROM ins UNION ALL SELECT id FROM varde.topic WHERE name = $6 LIMIT $12",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 21,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "COMMIT",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SET application_name = 'PostgreSQL JDBC Driver'",
+        "calls" : 3,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    },
+    "drain" : {
+      "units" : 9000,
+      "walBytes" : 6045952,
+      "walRecordBytes" : 5905788,
+      "walFpiBytes" : 10480,
+      "walRecords" : 63460,
+      "commits" : 568,
+      "btreeInserts" : 17979,
+      "heapInserts" : 1,
+      "heapUpdates" : 9001,
+      "roundTrips" : 577,
+      "statementCalls" : 1152,
+      "sharedBuffers" : 151667,
+      "claimCalls" : 567,
+      "claimBuffers" : 151606,
+      "claimRows" : 9563,
+      "claimMicros" : 170643,
+      "topStatements" : [ {
+        "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $13)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days = $14) AS no_outcome, (t.paused_at IS NULL AND EXISTS ( SELECT $15 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $16)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($5::bigint[], $6::int4[]) AS u(id, claims) ), locked AS MATERIALIZED ( SELECT q.task_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $7 AND q.state = $17 ORDER BY q.task_id ASC FOR UPDATE OF q ), lean_check AS ( SELECT COALESCE((SELECT c.no_outcome FROM ctx c), $18) AS lean_ok ), gate AS ( SELECT ((SELECT count(*) FROM locked) = $8 AND (SELECT lc.lean_ok FROM lean_check lc)) AS ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l)) AND q.node_id = $9 AND q.state = $19 RETURNING q.task_id ), del_stats AS ( SELECT count(*)::int AS done_count FROM del ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND (SELECT c.can_claim AND c.ordering = $20 FROM ctx c) AND q.topic_id = $10 AND q.state = $21 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $11 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $12::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $22, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $23 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $24, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $25 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT $26::bigint AS task_id, $27::timestamptz AS created_at, $28::text AS identifier, $29::int AS claims, $30::int AS failures, $31::text AS content_type, $32::bytea AS payload, $33::jsonb AS headers, $34::jsonb AS system_meta, $35::bigint AS parent_id, $36::bigint AS root_id, ds.done_count, c.ordering, c.can_claim, ts.tx_now, lc.lean_ok, COALESCE(NOT c.no_outcome, $37) AS record_succeeded FROM del_stats ds CROSS JOIN lean_check lc CROSS JOIN ts LEFT JOIN ctx c ON $38 UNION ALL SELECT cl.task_id, cl.created_at, cl.identifier, cl.claims, cl.failures, cl.content_type, cl.payload, cl.headers, cl.system_meta, cl.parent_id, cl.root_id, $39::int, $40::smallint, $41::boolean, $42::timestamptz, $43::boolean, $44::boolean FROM claimed cl",
+        "calls" : 563,
+        "rows" : 9499,
+        "sharedBuffers" : 150963,
+        "claim" : true
+      }, {
+        "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $8)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days > $9) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $10 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $11)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT c.can_claim AND c.ordering = $12 FROM ctx c) AND q.topic_id = $5 AND q.state = $13 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $6 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $7::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $14, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $15 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $16, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $17 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $18::timestamptz AS tx_now, $19::smallint AS redirect_ordering, $20::boolean AS record_succeeded FROM claimed c UNION ALL SELECT $21::bigint, $22::timestamptz, $23::text, $24::int, $25::int, $26::text, $27::bytea, $28::jsonb, $29::jsonb, $30::bigint, $31::bigint, ts.tx_now, ctx.ordering, ctx.record_succeeded FROM ctx, ts WHERE ctx.can_claim AND (ctx.ordering <> $32 OR ctx.record_succeeded)",
+        "calls" : 4,
+        "rows" : 64,
+        "sharedBuffers" : 643,
+        "claim" : true
+      }, {
+        "query" : "WITH clk AS ( SELECT (clock_timestamp() + ($1::bigint * interval $4)) AS ts ) INSERT INTO varde.node (name, started_at, heartbeat_at, expires_at) SELECT $2, clk.ts, clk.ts, clk.ts + ($3::bigint * interval $5) FROM clk RETURNING id",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 37,
+        "claim" : false
+      }, {
+        "query" : "WITH clk AS MATERIALIZED ( SELECT (now() + ($1::bigint * interval $10)) AS tx_now, (clock_timestamp() + ($2::bigint * interval $11)) AS clock_now ), due AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state = $12 AND q.run_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.run_at ASC LIMIT $3 FOR UPDATE OF q SKIP LOCKED ), ttl AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state IN ($13, $14) AND q.expires_at IS NOT NULL AND q.expires_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.expires_at ASC LIMIT $4 FOR UPDATE OF q SKIP LOCKED ), promoted AS ( UPDATE varde.run_queue q SET state = $15, lane_shard = CASE WHEN t.ordering = $16 THEN (hashtext(q.identifier) & $17)::smallint ELSE $18::smallint END FROM varde.topic t WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d)) AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x)) AND t.id = q.topic_id RETURNING q.task_id, q.topic_id ), expired AS ( DELETE FROM varde.run_queue q WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x)) AND q.state IN ($19, $20) RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), expired_out AS ( INSERT INTO varde.task_outcome ( task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id ) SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, $21, e.claims, e.failures, e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id FROM expired e JOIN varde.topic t ON t.id = e.topic_id WHERE t.expired_retention_days > $22 RETURNING topic_id ), stopped AS ( UPDATE varde.node n SET stopped_at = c.clock_now FROM clk c WHERE n.stopped_at IS NULL AND n.expires_at <= c.clock_now AND NOT EXISTS ( SELECT $23 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = $24 ) ), misaligned_singular AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $25 AND q.lane_shard IS NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.priority DESC, q.task_id ASC LIMIT $5 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $26 LIMIT $6 ), misaligned_fifo AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $27 AND q.lane_shard IS NOT NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC LIMIT $7 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $28 LIMIT $8 ), repaired_singular AS ( UPDATE varde.run_queue q SET lane_shard = (hashtext(q.identifier) & $29)::smallint WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m)) AND q.state = $30 AND q.lane_shard IS NULL RETURNING q.topic_id ), repaired_fifo AS ( UPDATE varde.run_queue q SET lane_shard = $31 WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m)) AND q.state = $32 AND q.lane_shard IS NOT NULL RETURNING q.topic_id ), live_nodes AS MATERIALIZED ( SELECT n.id FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c.clock_now FROM clk c) ), dead_q AS ( SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues FROM varde.run_queue q WHERE q.state = $33 AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln))) LIMIT $9 ), dead AS ( SELECT q.task_id, q.claims, (q.lease_requeues >= GREATEST($34, t.retry_max_attempts)) AS crash_loop FROM dead_q q JOIN varde.topic t ON t.id = q.topic_id ), dead_agg AS ( SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash FROM dead d ) SELECT ((SELECT count(*) FROM promoted) + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int AS promoted, (SELECT count(*) FROM expired)::int AS expired, ARRAY( SELECT p.topic_id FROM promoted p UNION SELECT e.topic_id FROM expired e UNION SELECT r.topic_id FROM repaired_singular r UNION SELECT r.topic_id FROM repaired_fifo r ) AS woken, da.ids AS dead_ids, da.claims AS dead_claims, da.crash AS dead_crash, LEAST( (SELECT min(q.run_at) FROM varde.run_queue q WHERE q.state = $35 AND q.task_id <> ALL (ARRAY( SELECT p.task_id FROM promoted p UNION ALL SELECT e.task_id FROM expired e ))), (SELECT min(q.expires_at) FROM varde.run_queue q WHERE q.state IN ($36, $37) AND q.expires_at IS NOT NULL AND q.task_id <> ALL (ARRAY(SELECT e.task_id FROM expired e))), (SELECT min(n.expires_at) FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2)) ) AS next_wake_at, c.clock_now AS server_now FROM clk c, dead_agg da",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 13,
+        "claim" : false
+      }, {
+        "query" : "UPDATE varde.topic SET ordering = $1, retry_initial_ms = $2, retry_multiplier = $3, retry_max_ms = $4, retry_jitter = $5, retry_max_attempts = $6, retry_budget_ms = $7, succeeded_retention_days = $8, filtered_retention_days = $9, cancelled_retention_days = $10, expired_retention_days = $11, discarded_retention_days = $12, dead_letter_retention_days = $13, replaceable = $14, dead_letter_auto_revive_ms = $15, dead_letter_max_revives = $16, lane_blocking = $17, settings_version = $18 WHERE id = $19",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 7,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, ordering, retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter, retry_max_attempts, retry_budget_ms, settings_version, succeeded_retention_days, filtered_retention_days, cancelled_retention_days, expired_retention_days, discarded_retention_days, dead_letter_retention_days, replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking FROM varde.topic WHERE name = $1 FOR UPDATE",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 3,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, dead_letter_auto_revive_ms, dead_letter_max_revives FROM varde.topic WHERE dead_letter_auto_revive_ms IS NOT NULL AND paused_at IS NULL ORDER BY id",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 1,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 2,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SELECT set_config($1, $2, $3), set_config($4, $5, $6), set_config($7, $8, $9)",
+        "calls" : 568,
+        "rows" : 568,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SELECT now()",
+        "calls" : 2,
+        "rows" : 2,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SELECT pg_try_advisory_xact_lock($1, $2)",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SET application_name = 'PostgreSQL JDBC Driver'",
+        "calls" : 7,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    }
+  }, {
+    "name" : "retry",
+    "pushed" : 2000,
+    "enqueued" : 2000,
+    "executed" : 2000,
+    "pushSeconds" : 0.014237292,
+    "drainSeconds" : 0.284100416,
+    "push" : {
+      "units" : 2000,
+      "walBytes" : 1060952,
+      "walRecordBytes" : 1055421,
+      "walFpiBytes" : 0,
+      "walRecords" : 6089,
+      "commits" : 10,
+      "btreeInserts" : 3989,
+      "heapInserts" : 2001,
+      "heapUpdates" : 0,
+      "roundTrips" : 12,
+      "statementCalls" : 13,
+      "sharedBuffers" : 12300,
+      "claimCalls" : 0,
+      "claimBuffers" : 0,
+      "claimRows" : 0,
+      "claimMicros" : 0,
+      "topStatements" : [ {
+        "query" : "WITH ctx AS ( -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again SELECT (now() + ($1::bigint * interval $7)) AS ts_now, (t.ordering = $8) AS is_singular, t.replaceable FROM varde.topic t WHERE t.id = $2 ) INSERT INTO varde.run_queue ( task_id, created_at, run_at, topic_id, state, lane_shard, replaceable, identifier, content_type, payload ) SELECT nextval($9), ctx.ts_now, ctx.ts_now, $3, $10::smallint, CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & $11)::smallint ELSE $12::smallint END, ctx.replaceable, u.ident, COALESCE(u.ctype, $13), u.payload FROM ctx, unnest($4::text[], $5::text[], $6::bytea[]) AS u(ident, ctype, payload) RETURNING task_id",
+        "calls" : 10,
+        "rows" : 2000,
+        "sharedBuffers" : 12293,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT now() + ($1::bigint * interval $7) AS now_ts ), ins AS ( INSERT INTO varde.topic (name, created_at, paused_at, paused_reason) SELECT $2::text, ts.now_ts, CASE WHEN $3::boolean THEN ts.now_ts ELSE $8 END, CASE WHEN $4::boolean THEN $9 ELSE $10 END FROM ts WHERE NOT EXISTS (SELECT $11 FROM varde.topic WHERE name = $5) ON CONFLICT (name) DO NOTHING RETURNING id ) SELECT id FROM ins UNION ALL SELECT id FROM varde.topic WHERE name = $6 LIMIT $12",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 7,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SET application_name = 'PostgreSQL JDBC Driver'",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    },
+    "drain" : {
+      "units" : 2000,
+      "walBytes" : 3469336,
+      "walRecordBytes" : 3389921,
+      "walFpiBytes" : 0,
+      "walRecords" : 41191,
+      "commits" : 380,
+      "btreeInserts" : 17987,
+      "heapInserts" : 2001,
+      "heapUpdates" : 6001,
+      "roundTrips" : 738,
+      "statementCalls" : 1352,
+      "sharedBuffers" : 109838,
+      "claimCalls" : 255,
+      "claimBuffers" : 56816,
+      "claimRows" : 4124,
+      "claimMicros" : 87270,
+      "topStatements" : [ {
+        "query" : "WITH err_in AS ( SELECT e.id, e.attempt, e.topic_id, e.kind, e.err FROM unnest($1::bigint[], $2::int4[], $3::int4[], $4::int2[], $5::text[]) AS e(id, attempt, topic_id, kind, err) ), ins_err AS ( INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error) SELECT e.id, e.attempt, e.topic_id, $6::timestamptz, $7::bigint, e.kind, e.err FROM err_in e ON CONFLICT (task_id, attempt) DO NOTHING ), trim_err AS ( DELETE FROM varde.task_attempt_error x USING err_in e WHERE x.task_id = e.id AND e.attempt > $13 AND x.attempt <= e.attempt - $14 ) UPDATE varde.run_queue q SET state = r.next_state, node_id = $15, failures = r.new_failures, first_failed_at = r.first_failed_at, run_at = r.next_run, cancel_requested_at = $16 FROM unnest($8::bigint[], $9::int2[], $10::int4[], $11::timestamptz[], $12::timestamptz[]) AS r(id, next_state, new_failures, first_failed_at, next_run) WHERE q.task_id = r.id",
+        "calls" : 126,
+        "rows" : 2000,
+        "sharedBuffers" : 41968,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $13)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days = $14) AS no_outcome, (t.paused_at IS NULL AND EXISTS ( SELECT $15 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $16)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($5::bigint[], $6::int4[]) AS u(id, claims) ), locked AS MATERIALIZED ( SELECT q.task_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $7 AND q.state = $17 ORDER BY q.task_id ASC FOR UPDATE OF q ), lean_check AS ( SELECT COALESCE((SELECT c.no_outcome FROM ctx c), $18) AS lean_ok ), gate AS ( SELECT ((SELECT count(*) FROM locked) = $8 AND (SELECT lc.lean_ok FROM lean_check lc)) AS ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l)) AND q.node_id = $9 AND q.state = $19 RETURNING q.task_id ), del_stats AS ( SELECT count(*)::int AS done_count FROM del ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND (SELECT c.can_claim AND c.ordering = $20 FROM ctx c) AND q.topic_id = $10 AND q.state = $21 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $11 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $12::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $22, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $23 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $24, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $25 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT $26::bigint AS task_id, $27::timestamptz AS created_at, $28::text AS identifier, $29::int AS claims, $30::int AS failures, $31::text AS content_type, $32::bytea AS payload, $33::jsonb AS headers, $34::jsonb AS system_meta, $35::bigint AS parent_id, $36::bigint AS root_id, ds.done_count, c.ordering, c.can_claim, ts.tx_now, lc.lean_ok, COALESCE(NOT c.no_outcome, $37) AS record_succeeded FROM del_stats ds CROSS JOIN lean_check lc CROSS JOIN ts LEFT JOIN ctx c ON $38 UNION ALL SELECT cl.task_id, cl.created_at, cl.identifier, cl.claims, cl.failures, cl.content_type, cl.payload, cl.headers, cl.system_meta, cl.parent_id, cl.root_id, $39::int, $40::smallint, $41::boolean, $42::timestamptz, $43::boolean, $44::boolean FROM claimed cl",
+        "calls" : 124,
+        "rows" : 2060,
+        "sharedBuffers" : 32607,
+        "claim" : true
+      }, {
+        "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $8)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days > $9) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $10 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $11)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT c.can_claim AND c.ordering = $12 FROM ctx c) AND q.topic_id = $5 AND q.state = $13 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $6 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $7::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $14, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $15 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $16, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $17 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $18::timestamptz AS tx_now, $19::smallint AS redirect_ordering, $20::boolean AS record_succeeded FROM claimed c UNION ALL SELECT $21::bigint, $22::timestamptz, $23::text, $24::int, $25::int, $26::text, $27::bytea, $28::jsonb, $29::jsonb, $30::bigint, $31::bigint, ts.tx_now, ctx.ordering, ctx.record_succeeded FROM ctx, ts WHERE ctx.can_claim AND (ctx.ordering <> $32 OR ctx.record_succeeded)",
+        "calls" : 131,
+        "rows" : 2064,
+        "sharedBuffers" : 24209,
+        "claim" : true
+      }, {
+        "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $5)) AS tx_now ) SELECT q.task_id, q.failures, q.first_failed_at, (q.cancel_requested_at IS NOT NULL) AS cancel_requested, t.retry_initial_ms, t.retry_multiplier, t.retry_max_ms, t.retry_jitter, t.retry_max_attempts, t.retry_budget_ms, ts.tx_now, q.topic_id FROM unnest($2::bigint[], $3::int4[]) AS u(id, claims) JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims AND q.node_id = $4 AND q.state = $6 JOIN varde.topic t ON t.id = q.topic_id CROSS JOIN ts ORDER BY q.task_id ASC FOR UPDATE OF q",
+        "calls" : 126,
+        "rows" : 2000,
+        "sharedBuffers" : 8032,
+        "claim" : false
+      }, {
+        "query" : "WITH clk AS MATERIALIZED ( SELECT (now() + ($1::bigint * interval $10)) AS tx_now, (clock_timestamp() + ($2::bigint * interval $11)) AS clock_now ), due AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state = $12 AND q.run_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.run_at ASC LIMIT $3 FOR UPDATE OF q SKIP LOCKED ), ttl AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state IN ($13, $14) AND q.expires_at IS NOT NULL AND q.expires_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.expires_at ASC LIMIT $4 FOR UPDATE OF q SKIP LOCKED ), promoted AS ( UPDATE varde.run_queue q SET state = $15, lane_shard = CASE WHEN t.ordering = $16 THEN (hashtext(q.identifier) & $17)::smallint ELSE $18::smallint END FROM varde.topic t WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d)) AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x)) AND t.id = q.topic_id RETURNING q.task_id, q.topic_id ), expired AS ( DELETE FROM varde.run_queue q WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x)) AND q.state IN ($19, $20) RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), expired_out AS ( INSERT INTO varde.task_outcome ( task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id ) SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, $21, e.claims, e.failures, e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id FROM expired e JOIN varde.topic t ON t.id = e.topic_id WHERE t.expired_retention_days > $22 RETURNING topic_id ), stopped AS ( UPDATE varde.node n SET stopped_at = c.clock_now FROM clk c WHERE n.stopped_at IS NULL AND n.expires_at <= c.clock_now AND NOT EXISTS ( SELECT $23 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = $24 ) ), misaligned_singular AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $25 AND q.lane_shard IS NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.priority DESC, q.task_id ASC LIMIT $5 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $26 LIMIT $6 ), misaligned_fifo AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $27 AND q.lane_shard IS NOT NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC LIMIT $7 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $28 LIMIT $8 ), repaired_singular AS ( UPDATE varde.run_queue q SET lane_shard = (hashtext(q.identifier) & $29)::smallint WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m)) AND q.state = $30 AND q.lane_shard IS NULL RETURNING q.topic_id ), repaired_fifo AS ( UPDATE varde.run_queue q SET lane_shard = $31 WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m)) AND q.state = $32 AND q.lane_shard IS NOT NULL RETURNING q.topic_id ), live_nodes AS MATERIALIZED ( SELECT n.id FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c.clock_now FROM clk c) ), dead_q AS ( SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues FROM varde.run_queue q WHERE q.state = $33 AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln))) LIMIT $9 ), dead AS ( SELECT q.task_id, q.claims, (q.lease_requeues >= GREATEST($34, t.retry_max_attempts)) AS crash_loop FROM dead_q q JOIN varde.topic t ON t.id = q.topic_id ), dead_agg AS ( SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash FROM dead d ) SELECT ((SELECT count(*) FROM promoted) + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int AS promoted, (SELECT count(*) FROM expired)::int AS expired, ARRAY( SELECT p.topic_id FROM promoted p UNION SELECT e.topic_id FROM expired e UNION SELECT r.topic_id FROM repaired_singular r UNION SELECT r.topic_id FROM repaired_fifo r ) AS woken, da.ids AS dead_ids, da.claims AS dead_claims, da.crash AS dead_crash, LEAST( (SELECT min(q.run_at) FROM varde.run_queue q WHERE q.state = $35 AND q.task_id <> ALL (ARRAY( SELECT p.task_id FROM promoted p UNION ALL SELECT e.task_id FROM expired e ))), (SELECT min(q.expires_at) FROM varde.run_queue q WHERE q.state IN ($36, $37) AND q.expires_at IS NOT NULL AND q.task_id <> ALL (ARRAY(SELECT e.task_id FROM expired e))), (SELECT min(n.expires_at) FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2)) ) AS next_wake_at, c.clock_now AS server_now FROM clk c, dead_agg da",
+        "calls" : 94,
+        "rows" : 94,
+        "sharedBuffers" : 2898,
+        "claim" : false
+      }, {
+        "query" : "WITH uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($1::bigint[], $2::int4[]) AS u(id, claims) ), locked AS MATERIALIZED ( SELECT q.task_id, q.topic_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $3 AND q.state = $4 ORDER BY q.task_id ASC FOR UPDATE OF q ), lean_check AS ( SELECT NOT EXISTS ( SELECT $5 FROM locked l LEFT JOIN varde.topic t ON t.id = l.topic_id WHERE COALESCE(t.succeeded_retention_days > $6, $7) ) AS lean_ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT lc.lean_ok FROM lean_check lc) AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l)) RETURNING q.task_id ) SELECT (SELECT lc.lean_ok FROM lean_check lc) AS lean_ok, (SELECT count(*)::int FROM del) AS done_count",
+        "calls" : 2,
+        "rows" : 2,
+        "sharedBuffers" : 111,
+        "claim" : false
+      }, {
+        "query" : "UPDATE varde.topic SET ordering = $1, retry_initial_ms = $2, retry_multiplier = $3, retry_max_ms = $4, retry_jitter = $5, retry_max_attempts = $6, retry_budget_ms = $7, succeeded_retention_days = $8, filtered_retention_days = $9, cancelled_retention_days = $10, expired_retention_days = $11, discarded_retention_days = $12, dead_letter_retention_days = $13, replaceable = $14, dead_letter_auto_revive_ms = $15, dead_letter_max_revives = $16, lane_blocking = $17, settings_version = $18 WHERE id = $19",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 5,
+        "claim" : false
+      }, {
+        "query" : "WITH clk AS ( SELECT (clock_timestamp() + ($1::bigint * interval $4)) AS ts ) INSERT INTO varde.node (name, started_at, heartbeat_at, expires_at) SELECT $2, clk.ts, clk.ts, clk.ts + ($3::bigint * interval $5) FROM clk RETURNING id",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 4,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, ordering, retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter, retry_max_attempts, retry_budget_ms, settings_version, succeeded_retention_days, filtered_retention_days, cancelled_retention_days, expired_retention_days, discarded_retention_days, dead_letter_retention_days, replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking FROM varde.topic WHERE name = $1 FOR UPDATE",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 3,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, dead_letter_auto_revive_ms, dead_letter_max_revives FROM varde.topic WHERE dead_letter_auto_revive_ms IS NOT NULL AND paused_at IS NULL ORDER BY id",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 1,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 128,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SELECT set_config($1, $2, $3), set_config($4, $5, $6), set_config($7, $8, $9)",
+        "calls" : 349,
+        "rows" : 349,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    }
+  }, {
+    "name" : "singular",
+    "pushed" : 7000,
+    "enqueued" : 7000,
+    "executed" : 7000,
+    "pushSeconds" : 0.053966167,
+    "drainSeconds" : 0.394638875,
+    "push" : {
+      "units" : 7000,
+      "walBytes" : 3711352,
+      "walRecordBytes" : 3664457,
+      "walFpiBytes" : 0,
+      "walRecords" : 21298,
+      "commits" : 35,
+      "btreeInserts" : 13957,
+      "heapInserts" : 7001,
+      "heapUpdates" : 0,
+      "roundTrips" : 37,
+      "statementCalls" : 38,
+      "sharedBuffers" : 43023,
+      "claimCalls" : 0,
+      "claimBuffers" : 0,
+      "claimRows" : 0,
+      "claimMicros" : 0,
+      "topStatements" : [ {
+        "query" : "WITH ctx AS ( -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again SELECT (now() + ($1::bigint * interval $7)) AS ts_now, (t.ordering = $8) AS is_singular, t.replaceable FROM varde.topic t WHERE t.id = $2 ) INSERT INTO varde.run_queue ( task_id, created_at, run_at, topic_id, state, lane_shard, replaceable, identifier, content_type, payload ) SELECT nextval($9), ctx.ts_now, ctx.ts_now, $3, $10::smallint, CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & $11)::smallint ELSE $12::smallint END, ctx.replaceable, u.ident, COALESCE(u.ctype, $13), u.payload FROM ctx, unnest($4::text[], $5::text[], $6::bytea[]) AS u(ident, ctype, payload) RETURNING task_id",
+        "calls" : 35,
+        "rows" : 7000,
+        "sharedBuffers" : 43016,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT now() + ($1::bigint * interval $7) AS now_ts ), ins AS ( INSERT INTO varde.topic (name, created_at, paused_at, paused_reason) SELECT $2::text, ts.now_ts, CASE WHEN $3::boolean THEN ts.now_ts ELSE $8 END, CASE WHEN $4::boolean THEN $9 ELSE $10 END FROM ts WHERE NOT EXISTS (SELECT $11 FROM varde.topic WHERE name = $5) ON CONFLICT (name) DO NOTHING RETURNING id ) SELECT id FROM ins UNION ALL SELECT id FROM varde.topic WHERE name = $6 LIMIT $12",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 7,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      }, {
+        "query" : "SET application_name = 'PostgreSQL JDBC Driver'",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    },
+    "drain" : {
+      "units" : 7000,
+      "walBytes" : 7289384,
+      "walRecordBytes" : 7165759,
+      "walFpiBytes" : 0,
+      "walRecords" : 81238,
+      "commits" : 477,
+      "btreeInserts" : 35004,
+      "heapInserts" : 65,
+      "heapUpdates" : 14065,
+      "roundTrips" : 493,
+      "statementCalls" : 984,
+      "sharedBuffers" : 244430,
+      "claimCalls" : 480,
+      "claimBuffers" : 186835,
+      "claimRows" : 7480,
+      "claimMicros" : 226359,
+      "topStatements" : [ {
+        "query" : "WITH ts AS ( SELECT (clock_timestamp() + ($1::bigint * interval $19)) AS wall_now ), ctx AS ( SELECT t.ordering, t.lane_blocking, (t.succeeded_retention_days > $20) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $21 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (SELECT ts.wall_now FROM ts) )) AS can_claim FROM varde.topic t WHERE t.id = $3 ), uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($4::bigint[], $5::int4[]) AS u(id, claims) ), done_locked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $6 AND q.state = $22 ORDER BY q.task_id ASC FOR UPDATE OF q ), gate AS MATERIALIZED ( SELECT (SELECT count(*)::int FROM done_locked) AS matched, $7::int AS expected, COALESCE((SELECT NOT c.record_succeeded FROM ctx c), $23) AS lean_ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND q.ctid = ANY (ARRAY(SELECT dl.tid FROM done_locked dl)) RETURNING q.task_id ), -- Rows updated after this statement's snapshot (a cancel request, say) have a ctid it cannot see del_moved AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND q.task_id = ANY (ARRAY( SELECT dl.task_id FROM done_locked dl WHERE dl.task_id <> ALL (ARRAY(SELECT d.task_id FROM del d)) )) ), owned AS MATERIALIZED ( SELECT ss.lane_shard FROM unnest($8::smallint[], $9::bigint[]) AS u(shard, epoch) JOIN varde.singular_shard ss ON ss.topic_id = $10 AND ss.lane_shard = u.shard WHERE ss.node_id = $11 AND ss.epoch = u.epoch AND ss.lease_until > (SELECT ts.wall_now FROM ts) AND (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND COALESCE((SELECT c.can_claim AND c.ordering = $24 AND c.lane_blocking = $25 FROM ctx c), $26) ORDER BY ss.lane_shard ASC FOR SHARE OF ss ), active_idents AS MATERIALIZED ( SELECT a.identifier FROM varde.run_queue a WHERE a.topic_id = $12 AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o)) AND a.state = $27 AND a.lane_shard IS NOT NULL AND NOT EXISTS (SELECT $28 FROM del d WHERE d.task_id = a.task_id) ), has_waiting AS ( SELECT EXISTS ( SELECT $29 FROM varde.run_queue r WHERE r.topic_id = $13 AND r.state = $30 AND r.claims > $31 AND r.lane_shard IS NOT NULL ) AS any_waiting ), shard_candidates AS MATERIALIZED ( SELECT sc.tid, sc.task_id, sc.identifier, sc.priority FROM owned o CROSS JOIN LATERAL ( SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority FROM varde.run_queue q WHERE q.topic_id = $14 AND q.lane_shard = o.lane_shard AND q.state = $32 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT $33 FROM active_idents ai WHERE ai.identifier = q.identifier ) AND ( NOT (SELECT hw.any_waiting FROM has_waiting hw) OR NOT EXISTS ( SELECT $34 FROM varde.run_queue r WHERE r.topic_id = $15 AND r.identifier = q.identifier AND r.state = $35 AND r.claims > $36 AND r.lane_shard IS NOT NULL AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id)) ) ) ORDER BY q.priority DESC, q.task_id ASC LIMIT $16 ) sc ), heads AS MATERIALIZED ( SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority FROM shard_candidates sc ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC ), claimer AS ( SELECT $17::int AS max_rows, $18::bigint AS node_id ), picked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM heads h JOIN varde.run_queue q ON q.ctid = h.tid WHERE q.state = $37 ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) FOR UPDATE OF q SKIP LOCKED ), picked_moved AS MATERIALIZED ( SELECT q.task_id FROM heads h JOIN varde.run_queue q ON q.task_id = h.task_id WHERE q.state = $38 AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p)) ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked) FOR UPDATE OF q SKIP LOCKED ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $39, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $40 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed_moved AS ( UPDATE varde.run_queue q SET state = $41, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $42 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) UNION ALL SELECT pm.task_id FROM picked_moved pm )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $43::bigint AS owned_mask, $44 AS can_claim, $45::smallint AS actual_ordering, $46 AS record_succeeded, $47::int AS done_count, $48 AS lean_ok, $49::smallint AS actual_lane_blocking FROM claimed c UNION ALL SELECT $50::bigint, $51::timestamptz, $52::text, $53::int, $54::int, $55::text, $56::bytea, $57::jsonb, $58::jsonb, $59::bigint, $60::bigint, COALESCE((SELECT bit_or($61::bigint << o.lane_shard) FROM owned o), $62::bigint), COALESCE((SELECT cx.can_claim FROM ctx cx), $63), COALESCE((SELECT cx.ordering FROM ctx cx), -$64::smallint), COALESCE((SELECT cx.record_succeeded FROM ctx cx), $65), (SELECT g.matched FROM gate g), (SELECT g.lean_ok FROM gate g), COALESCE((SELECT cx.lane_blocking FROM ctx cx), $66::smallint)",
+        "calls" : 441,
+        "rows" : 7132,
+        "sharedBuffers" : 179869,
+        "claim" : true
+      }, {
+        "query" : "UPDATE varde.run_queue SET lane_shard = (hashtext(identifier) & $2)::smallint WHERE topic_id = $1 AND lane_shard IS NULL",
+        "calls" : 1,
+        "rows" : 7000,
+        "sharedBuffers" : 55560,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT (clock_timestamp() + ($1::bigint * interval $15)) AS wall_now ), ctx AS ( SELECT t.ordering, t.lane_blocking, (t.succeeded_retention_days > $16) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $17 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (SELECT ts.wall_now FROM ts) )) AS can_claim FROM varde.topic t WHERE t.id = $3 ), owned AS MATERIALIZED ( SELECT ss.lane_shard FROM unnest($4::smallint[], $5::bigint[]) AS u(shard, epoch) JOIN varde.singular_shard ss ON ss.topic_id = $6 AND ss.lane_shard = u.shard WHERE ss.node_id = $7 AND ss.epoch = u.epoch AND ss.lease_until > (SELECT ts.wall_now FROM ts) AND COALESCE((SELECT c.can_claim AND c.ordering = $18 AND c.lane_blocking = $19 FROM ctx c), $20) ORDER BY ss.lane_shard ASC FOR SHARE OF ss ), active_idents AS MATERIALIZED ( SELECT a.identifier FROM varde.run_queue a WHERE a.topic_id = $8 AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o)) AND a.state = $21 AND a.lane_shard IS NOT NULL ), has_waiting AS ( SELECT EXISTS ( SELECT $22 FROM varde.run_queue r WHERE r.topic_id = $9 AND r.state = $23 AND r.claims > $24 AND r.lane_shard IS NOT NULL ) AS any_waiting ), shard_candidates AS MATERIALIZED ( SELECT sc.tid, sc.task_id, sc.identifier, sc.priority FROM owned o CROSS JOIN LATERAL ( SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority FROM varde.run_queue q WHERE q.topic_id = $10 AND q.lane_shard = o.lane_shard AND q.state = $25 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT $26 FROM active_idents ai WHERE ai.identifier = q.identifier ) AND ( NOT (SELECT hw.any_waiting FROM has_waiting hw) OR NOT EXISTS ( SELECT $27 FROM varde.run_queue r WHERE r.topic_id = $11 AND r.identifier = q.identifier AND r.state = $28 AND r.claims > $29 AND r.lane_shard IS NOT NULL AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id)) ) ) ORDER BY q.priority DESC, q.task_id ASC LIMIT $12 ) sc ), heads AS MATERIALIZED ( SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority FROM shard_candidates sc ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC ), claimer AS ( SELECT $13::int AS max_rows, $14::bigint AS node_id ), picked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM heads h JOIN varde.run_queue q ON q.ctid = h.tid WHERE q.state = $30 ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) FOR UPDATE OF q SKIP LOCKED ), picked_moved AS MATERIALIZED ( SELECT q.task_id FROM heads h JOIN varde.run_queue q ON q.task_id = h.task_id WHERE q.state = $31 AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p)) ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked) FOR UPDATE OF q SKIP LOCKED ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $32, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $33 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed_moved AS ( UPDATE varde.run_queue q SET state = $34, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $35 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) UNION ALL SELECT pm.task_id FROM picked_moved pm )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $36::bigint AS owned_mask, $37 AS can_claim, $38::smallint AS actual_ordering, $39 AS record_succeeded, $40::smallint AS actual_lane_blocking FROM claimed c UNION ALL SELECT $41::bigint, $42::timestamptz, $43::text, $44::int, $45::int, $46::text, $47::bytea, $48::jsonb, $49::jsonb, $50::bigint, $51::bigint, COALESCE((SELECT bit_or($52::bigint << o.lane_shard) FROM owned o), $53::bigint), COALESCE((SELECT cx.can_claim FROM ctx cx), $54), COALESCE((SELECT cx.ordering FROM ctx cx), -$55::smallint), COALESCE((SELECT cx.record_succeeded FROM ctx cx), $56), COALESCE((SELECT cx.lane_blocking FROM ctx cx), $57::smallint)",
+        "calls" : 35,
+        "rows" : 344,
+        "sharedBuffers" : 6950,
+        "claim" : true
+      }, {
+        "query" : "WITH ts AS MATERIALIZED ( SELECT (clock_timestamp() + ($1::bigint * interval $14)) AS wall_now ), live AS ( SELECT GREATEST($15, count(*)::int) AS node_count FROM varde.node n, ts WHERE n.stopped_at IS NULL AND n.expires_at > ts.wall_now ), target AS ( SELECT (($16 + l.node_count - $17) / l.node_count)::int AS share FROM live l ), renew_lock AS MATERIALIZED ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss, ts WHERE ss.topic_id = $2 AND ss.node_id = $3 AND ss.lease_until > ts.wall_now ORDER BY ss.lane_shard ASC FOR UPDATE OF ss ), renewed AS ( UPDATE varde.singular_shard ss SET lease_until = (SELECT ts.wall_now FROM ts) + ($4::int * interval $18), -- The caller passes the epoch it trusts per shard (-1 for none). Extending such a lease activates -- nothing, so it keeps the epoch and the node's own in-flight claims stay valid. Any other shard -- may have a statement still running on it, which the new epoch fences. epoch = ss.epoch + CASE WHEN ss.epoch = ($5::bigint[])[ss.lane_shard + $19] THEN $20 ELSE $21 END FROM renew_lock rl WHERE ss.topic_id = rl.topic_id AND ss.lane_shard = rl.lane_shard RETURNING ss.lane_shard, ss.epoch ), candidates AS ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss JOIN varde.topic t ON t.id = ss.topic_id CROSS JOIN ts WHERE ss.topic_id = $6 AND ss.lane_shard <> ALL (ARRAY(SELECT rl.lane_shard FROM renew_lock rl)) AND ( ss.node_id IS NULL OR ss.lease_until <= ts.wall_now -- Steal only for a key that can run now. Ready tasks behind a running, dead-lettered, or -- suspended one of the same key (according to lane_blocking) cannot, so taking their shard -- would win nothing and only fence the node that is working on it. OR ($7::boolean AND ss.node_id <> $8 AND EXISTS ( SELECT $22 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = $23 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT $24 FROM varde.run_queue a WHERE a.topic_id = q.topic_id AND a.lane_shard = q.lane_shard AND a.state = $25 AND a.lane_shard IS NOT NULL AND a.identifier = q.identifier ) AND NOT EXISTS ( SELECT $26 FROM varde.dead_letter d WHERE t.lane_blocking >= $27 AND d.topic_id = q.topic_id AND d.identifier = q.identifier ) AND NOT EXISTS ( SELECT $28 FROM varde.run_queue s WHERE t.lane_blocking >= $29 AND s.topic_id = q.topic_id AND s.lane_shard = q.lane_shard AND s.state = $30 AND s.lane_shard IS NOT NULL AND s.identifier = q.identifier ) LIMIT $31 )) ) ORDER BY (ss.node_id IS NOT NULL AND ss.lease_until > ts.wall_now) ASC, (NOT EXISTS ( SELECT $32 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = $33 AND q.lane_shard IS NOT NULL LIMIT $34 )) ASC, ((ss.lane_shard - $9 + $35) & $36) ASC LIMIT GREATEST( CASE WHEN $10::boolean THEN $37 ELSE $38 END, (SELECT tg.share FROM target tg) - (SELECT count(*)::int FROM renewed) ) FOR UPDATE OF ss SKIP LOCKED ), claimed AS ( UPDATE varde.singular_shard ss SET node_id = $11, lease_until = (SELECT ts.wall_now FROM ts) + ($12::int * interval $39), epoch = ss.epoch + $40 FROM candidates c WHERE ss.topic_id = c.topic_id AND ss.lane_shard = c.lane_shard RETURNING ss.lane_shard, ss.epoch ), all_owned AS ( SELECT lane_shard, epoch FROM renewed UNION ALL SELECT lane_shard, epoch FROM claimed ) SELECT COALESCE((SELECT array_agg(ao.lane_shard ORDER BY ao.lane_shard) FROM all_owned ao), $41::smallint[]) AS shards, COALESCE((SELECT array_agg(ao.epoch ORDER BY ao.lane_shard) FROM all_owned ao), $42::bigint[]) AS epochs, (SELECT count(*)::int FROM varde.singular_shard WHERE topic_id = $13) AS total_shards",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 930,
+        "claim" : false
+      }, {
+        "query" : "INSERT INTO varde.singular_shard (topic_id, lane_shard) SELECT $1, g::smallint FROM generate_series($2, $3) AS g ON CONFLICT DO NOTHING",
+        "calls" : 1,
+        "rows" : 64,
+        "sharedBuffers" : 582,
+        "claim" : false
+      }, {
+        "query" : "WITH clk AS MATERIALIZED ( SELECT (now() + ($1::bigint * interval $10)) AS tx_now, (clock_timestamp() + ($2::bigint * interval $11)) AS clock_now ), due AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state = $12 AND q.run_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.run_at ASC LIMIT $3 FOR UPDATE OF q SKIP LOCKED ), ttl AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state IN ($13, $14) AND q.expires_at IS NOT NULL AND q.expires_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.expires_at ASC LIMIT $4 FOR UPDATE OF q SKIP LOCKED ), promoted AS ( UPDATE varde.run_queue q SET state = $15, lane_shard = CASE WHEN t.ordering = $16 THEN (hashtext(q.identifier) & $17)::smallint ELSE $18::smallint END FROM varde.topic t WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d)) AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x)) AND t.id = q.topic_id RETURNING q.task_id, q.topic_id ), expired AS ( DELETE FROM varde.run_queue q WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x)) AND q.state IN ($19, $20) RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), expired_out AS ( INSERT INTO varde.task_outcome ( task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id ) SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, $21, e.claims, e.failures, e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id FROM expired e JOIN varde.topic t ON t.id = e.topic_id WHERE t.expired_retention_days > $22 RETURNING topic_id ), stopped AS ( UPDATE varde.node n SET stopped_at = c.clock_now FROM clk c WHERE n.stopped_at IS NULL AND n.expires_at <= c.clock_now AND NOT EXISTS ( SELECT $23 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = $24 ) ), misaligned_singular AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $25 AND q.lane_shard IS NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.priority DESC, q.task_id ASC LIMIT $5 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $26 LIMIT $6 ), misaligned_fifo AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $27 AND q.lane_shard IS NOT NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC LIMIT $7 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $28 LIMIT $8 ), repaired_singular AS ( UPDATE varde.run_queue q SET lane_shard = (hashtext(q.identifier) & $29)::smallint WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m)) AND q.state = $30 AND q.lane_shard IS NULL RETURNING q.topic_id ), repaired_fifo AS ( UPDATE varde.run_queue q SET lane_shard = $31 WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m)) AND q.state = $32 AND q.lane_shard IS NOT NULL RETURNING q.topic_id ), live_nodes AS MATERIALIZED ( SELECT n.id FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c.clock_now FROM clk c) ), dead_q AS ( SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues FROM varde.run_queue q WHERE q.state = $33 AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln))) LIMIT $9 ), dead AS ( SELECT q.task_id, q.claims, (q.lease_requeues >= GREATEST($34, t.retry_max_attempts)) AS crash_loop FROM dead_q q JOIN varde.topic t ON t.id = q.topic_id ), dead_agg AS ( SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash FROM dead d ) SELECT ((SELECT count(*) FROM promoted) + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int AS promoted, (SELECT count(*) FROM expired)::int AS expired, ARRAY( SELECT p.topic_id FROM promoted p UNION SELECT e.topic_id FROM expired e UNION SELECT r.topic_id FROM repaired_singular r UNION SELECT r.topic_id FROM repaired_fifo r ) AS woken, da.ids AS dead_ids, da.claims AS dead_claims, da.crash AS dead_crash, LEAST( (SELECT min(q.run_at) FROM varde.run_queue q WHERE q.state = $35 AND q.task_id <> ALL (ARRAY( SELECT p.task_id FROM promoted p UNION ALL SELECT e.task_id FROM expired e ))), (SELECT min(q.expires_at) FROM varde.run_queue q WHERE q.state IN ($36, $37) AND q.expires_at IS NOT NULL AND q.task_id <> ALL (ARRAY(SELECT e.task_id FROM expired e))), (SELECT min(n.expires_at) FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2)) ) AS next_wake_at, c.clock_now AS server_now FROM clk c, dead_agg da",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 510,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $8)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days > $9) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $10 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $11)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT c.can_claim AND c.ordering = $12 FROM ctx c) AND q.topic_id = $5 AND q.state = $13 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $6 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $7::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $14, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $15 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $16, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $17 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $18::timestamptz AS tx_now, $19::smallint AS redirect_ordering, $20::boolean AS record_succeeded FROM claimed c UNION ALL SELECT $21::bigint, $22::timestamptz, $23::text, $24::int, $25::int, $26::text, $27::bytea, $28::jsonb, $29::jsonb, $30::bigint, $31::bigint, ts.tx_now, ctx.ordering, ctx.record_succeeded FROM ctx, ts WHERE ctx.can_claim AND (ctx.ordering <> $32 OR ctx.record_succeeded)",
+        "calls" : 4,
+        "rows" : 4,
+        "sharedBuffers" : 16,
+        "claim" : true
+      }, {
+        "query" : "UPDATE varde.topic SET ordering = $1, retry_initial_ms = $2, retry_multiplier = $3, retry_max_ms = $4, retry_jitter = $5, retry_max_attempts = $6, retry_budget_ms = $7, succeeded_retention_days = $8, filtered_retention_days = $9, cancelled_retention_days = $10, expired_retention_days = $11, discarded_retention_days = $12, dead_letter_retention_days = $13, replaceable = $14, dead_letter_auto_revive_ms = $15, dead_letter_max_revives = $16, lane_blocking = $17, settings_version = $18 WHERE id = $19",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 5,
+        "claim" : false
+      }, {
+        "query" : "WITH clk AS ( SELECT (clock_timestamp() + ($1::bigint * interval $4)) AS ts ) INSERT INTO varde.node (name, started_at, heartbeat_at, expires_at) SELECT $2, clk.ts, clk.ts, clk.ts + ($3::bigint * interval $5) FROM clk RETURNING id",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 4,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, ordering, retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter, retry_max_attempts, retry_budget_ms, settings_version, succeeded_retention_days, filtered_retention_days, cancelled_retention_days, expired_retention_days, discarded_retention_days, dead_letter_retention_days, replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking FROM varde.topic WHERE name = $1 FOR UPDATE",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 3,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, dead_letter_auto_revive_ms, dead_letter_max_revives FROM varde.topic WHERE dead_letter_auto_revive_ms IS NOT NULL AND paused_at IS NULL ORDER BY id",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 1,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 2,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    }
+  }, {
+    "name" : "coalesce",
+    "pushed" : 2000,
+    "enqueued" : 100,
+    "executed" : 100,
+    "pushSeconds" : 0.0179635,
+    "drainSeconds" : 0.012115375,
+    "push" : {
+      "units" : 2000,
+      "walBytes" : 267232,
+      "walRecordBytes" : 259883,
+      "walFpiBytes" : 0,
+      "walRecords" : 2894,
+      "commits" : 10,
+      "btreeInserts" : 638,
+      "heapInserts" : 101,
+      "heapUpdates" : 900,
+      "roundTrips" : 12,
+      "statementCalls" : 12,
+      "sharedBuffers" : 6542,
+      "claimCalls" : 0,
+      "claimBuffers" : 0,
+      "claimRows" : 0,
+      "claimMicros" : 0,
+      "topStatements" : [ {
+        "query" : "WITH ctx AS ( -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again SELECT (now() + ($1::bigint * interval $16)) AS ts_now, (t.ordering = $17) AS is_singular, t.replaceable FROM varde.topic t WHERE t.id = $2 ), items AS MATERIALIZED ( SELECT u.ord::int AS idx, nextval($18) AS id, ctx.ts_now AS created_at, u.ident AS identifier, CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & $19)::smallint ELSE $20::smallint END AS lane_shard, COALESCE(u.ctype, $21) AS content_type, u.payload AS payload, u.hdrs AS headers, u.smeta AS system_meta, u.parent_id AS parent_id, u.root_id AS root_id, COALESCE(u.prio, $22::smallint) AS priority, COALESCE( LEAST( u.rat, CASE WHEN u.delay_us IS NOT NULL THEN ctx.ts_now + (u.delay_us * interval $23) ELSE $24::timestamptz END ), ctx.ts_now ) AS run_at, COALESCE( u.eat, CASE WHEN u.ttl_us IS NOT NULL THEN ctx.ts_now + (u.ttl_us * interval $25) ELSE $26::timestamptz END ) AS expires_at FROM ctx, unnest($3::text[], $4::text[], $5::bytea[], $6::jsonb[], $7::jsonb[], $8::int2[], $9::timestamptz[], $10::bigint[], $11::timestamptz[], $12::bigint[], $13::bigint[], $14::bigint[]) WITH ORDINALITY AS u(ident, ctype, payload, hdrs, smeta, prio, rat, delay_us, eat, ttl_us, parent_id, root_id, ord) ), upsert_queue AS ( INSERT INTO varde.run_queue AS q ( task_id, created_at, topic_id, lane_shard, identifier, dedup_key, coalescable, replaceable, state, priority, run_at, expires_at, content_type, payload, headers, system_meta, parent_id, root_id ) SELECT i.id, i.created_at, $15, i.lane_shard, i.identifier, $27, $28, (SELECT replaceable FROM ctx), CASE WHEN i.run_at <= i.created_at THEN $29::smallint ELSE $30::smallint END, i.priority, i.run_at, i.expires_at, i.content_type, i.payload, i.headers, i.system_meta, i.parent_id, i.root_id FROM items i ORDER BY i.identifier ASC ON CONFLICT (topic_id, identifier) WHERE coalescable AND claims = $31 AND state IN ($32, $33) DO UPDATE SET priority = GREATEST(q.priority, EXCLUDED.priority), run_at = LEAST(q.run_at, EXCLUDED.run_at), state = CASE WHEN q.state = $34 OR LEAST(q.run_at, EXCLUDED.run_at) <= EXCLUDED.created_at THEN $35::smallint ELSE $36::smallint END, expires_at = EXCLUDED.expires_at, content_type = EXCLUDED.content_type, payload = EXCLUDED.payload, headers = EXCLUDED.headers, system_meta = EXCLUDED.system_meta, parent_id = COALESCE(EXCLUDED.parent_id, q.parent_id), root_id = COALESCE(EXCLUDED.root_id, q.root_id) RETURNING q.task_id, q.identifier ) SELECT i.idx, uq.task_id, (uq.task_id = i.id) AS inserted FROM items i JOIN upsert_queue uq ON uq.identifier = i.identifier ORDER BY i.idx",
+        "calls" : 10,
+        "rows" : 1000,
+        "sharedBuffers" : 6535,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT now() + ($1::bigint * interval $7) AS now_ts ), ins AS ( INSERT INTO varde.topic (name, created_at, paused_at, paused_reason) SELECT $2::text, ts.now_ts, CASE WHEN $3::boolean THEN ts.now_ts ELSE $8 END, CASE WHEN $4::boolean THEN $9 ELSE $10 END FROM ts WHERE NOT EXISTS (SELECT $11 FROM varde.topic WHERE name = $5) ON CONFLICT (name) DO NOTHING RETURNING id ) SELECT id FROM ins UNION ALL SELECT id FROM varde.topic WHERE name = $6 LIMIT $12",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 7,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    },
+    "drain" : {
+      "units" : 100,
+      "walBytes" : 113016,
+      "walRecordBytes" : 110829,
+      "walFpiBytes" : 0,
+      "walRecords" : 1624,
+      "commits" : 18,
+      "btreeInserts" : 666,
+      "heapInserts" : 65,
+      "heapUpdates" : 265,
+      "roundTrips" : 36,
+      "statementCalls" : 61,
+      "sharedBuffers" : 7294,
+      "claimCalls" : 23,
+      "claimBuffers" : 2670,
+      "claimRows" : 123,
+      "claimMicros" : 4535,
+      "topStatements" : [ {
+        "query" : "UPDATE varde.run_queue SET lane_shard = (hashtext(identifier) & $2)::smallint WHERE topic_id = $1 AND lane_shard IS NULL",
+        "calls" : 1,
+        "rows" : 100,
+        "sharedBuffers" : 2901,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT (clock_timestamp() + ($1::bigint * interval $19)) AS wall_now ), ctx AS ( SELECT t.ordering, t.lane_blocking, (t.succeeded_retention_days > $20) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $21 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (SELECT ts.wall_now FROM ts) )) AS can_claim FROM varde.topic t WHERE t.id = $3 ), uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($4::bigint[], $5::int4[]) AS u(id, claims) ), done_locked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $6 AND q.state = $22 ORDER BY q.task_id ASC FOR UPDATE OF q ), gate AS MATERIALIZED ( SELECT (SELECT count(*)::int FROM done_locked) AS matched, $7::int AS expected, COALESCE((SELECT NOT c.record_succeeded FROM ctx c), $23) AS lean_ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND q.ctid = ANY (ARRAY(SELECT dl.tid FROM done_locked dl)) RETURNING q.task_id ), -- Rows updated after this statement's snapshot (a cancel request, say) have a ctid it cannot see del_moved AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND q.task_id = ANY (ARRAY( SELECT dl.task_id FROM done_locked dl WHERE dl.task_id <> ALL (ARRAY(SELECT d.task_id FROM del d)) )) ), owned AS MATERIALIZED ( SELECT ss.lane_shard FROM unnest($8::smallint[], $9::bigint[]) AS u(shard, epoch) JOIN varde.singular_shard ss ON ss.topic_id = $10 AND ss.lane_shard = u.shard WHERE ss.node_id = $11 AND ss.epoch = u.epoch AND ss.lease_until > (SELECT ts.wall_now FROM ts) AND (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND COALESCE((SELECT c.can_claim AND c.ordering = $24 AND c.lane_blocking = $25 FROM ctx c), $26) ORDER BY ss.lane_shard ASC FOR SHARE OF ss ), active_idents AS MATERIALIZED ( SELECT a.identifier FROM varde.run_queue a WHERE a.topic_id = $12 AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o)) AND a.state = $27 AND a.lane_shard IS NOT NULL AND NOT EXISTS (SELECT $28 FROM del d WHERE d.task_id = a.task_id) ), has_waiting AS ( SELECT EXISTS ( SELECT $29 FROM varde.run_queue r WHERE r.topic_id = $13 AND r.state = $30 AND r.claims > $31 AND r.lane_shard IS NOT NULL ) AS any_waiting ), shard_candidates AS MATERIALIZED ( SELECT sc.tid, sc.task_id, sc.identifier, sc.priority FROM owned o CROSS JOIN LATERAL ( SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority FROM varde.run_queue q WHERE q.topic_id = $14 AND q.lane_shard = o.lane_shard AND q.state = $32 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT $33 FROM active_idents ai WHERE ai.identifier = q.identifier ) AND ( NOT (SELECT hw.any_waiting FROM has_waiting hw) OR NOT EXISTS ( SELECT $34 FROM varde.run_queue r WHERE r.topic_id = $15 AND r.identifier = q.identifier AND r.state = $35 AND r.claims > $36 AND r.lane_shard IS NOT NULL AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id)) ) ) ORDER BY q.priority DESC, q.task_id ASC LIMIT $16 ) sc ), heads AS MATERIALIZED ( SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority FROM shard_candidates sc ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC ), claimer AS ( SELECT $17::int AS max_rows, $18::bigint AS node_id ), picked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM heads h JOIN varde.run_queue q ON q.ctid = h.tid WHERE q.state = $37 ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) FOR UPDATE OF q SKIP LOCKED ), picked_moved AS MATERIALIZED ( SELECT q.task_id FROM heads h JOIN varde.run_queue q ON q.task_id = h.task_id WHERE q.state = $38 AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p)) ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked) FOR UPDATE OF q SKIP LOCKED ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $39, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $40 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed_moved AS ( UPDATE varde.run_queue q SET state = $41, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $42 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) UNION ALL SELECT pm.task_id FROM picked_moved pm )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $43::bigint AS owned_mask, $44 AS can_claim, $45::smallint AS actual_ordering, $46 AS record_succeeded, $47::int AS done_count, $48 AS lean_ok, $49::smallint AS actual_lane_blocking FROM claimed c UNION ALL SELECT $50::bigint, $51::timestamptz, $52::text, $53::int, $54::int, $55::text, $56::bytea, $57::jsonb, $58::jsonb, $59::bigint, $60::bigint, COALESCE((SELECT bit_or($61::bigint << o.lane_shard) FROM owned o), $62::bigint), COALESCE((SELECT cx.can_claim FROM ctx cx), $63), COALESCE((SELECT cx.ordering FROM ctx cx), -$64::smallint), COALESCE((SELECT cx.record_succeeded FROM ctx cx), $65), (SELECT g.matched FROM gate g), (SELECT g.lean_ok FROM gate g), COALESCE((SELECT cx.lane_blocking FROM ctx cx), $66::smallint)",
+        "calls" : 9,
+        "rows" : 57,
+        "sharedBuffers" : 1584,
+        "claim" : true
+      }, {
+        "query" : "WITH ts AS ( SELECT (clock_timestamp() + ($1::bigint * interval $15)) AS wall_now ), ctx AS ( SELECT t.ordering, t.lane_blocking, (t.succeeded_retention_days > $16) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $17 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (SELECT ts.wall_now FROM ts) )) AS can_claim FROM varde.topic t WHERE t.id = $3 ), owned AS MATERIALIZED ( SELECT ss.lane_shard FROM unnest($4::smallint[], $5::bigint[]) AS u(shard, epoch) JOIN varde.singular_shard ss ON ss.topic_id = $6 AND ss.lane_shard = u.shard WHERE ss.node_id = $7 AND ss.epoch = u.epoch AND ss.lease_until > (SELECT ts.wall_now FROM ts) AND COALESCE((SELECT c.can_claim AND c.ordering = $18 AND c.lane_blocking = $19 FROM ctx c), $20) ORDER BY ss.lane_shard ASC FOR SHARE OF ss ), active_idents AS MATERIALIZED ( SELECT a.identifier FROM varde.run_queue a WHERE a.topic_id = $8 AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o)) AND a.state = $21 AND a.lane_shard IS NOT NULL ), has_waiting AS ( SELECT EXISTS ( SELECT $22 FROM varde.run_queue r WHERE r.topic_id = $9 AND r.state = $23 AND r.claims > $24 AND r.lane_shard IS NOT NULL ) AS any_waiting ), shard_candidates AS MATERIALIZED ( SELECT sc.tid, sc.task_id, sc.identifier, sc.priority FROM owned o CROSS JOIN LATERAL ( SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority FROM varde.run_queue q WHERE q.topic_id = $10 AND q.lane_shard = o.lane_shard AND q.state = $25 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT $26 FROM active_idents ai WHERE ai.identifier = q.identifier ) AND ( NOT (SELECT hw.any_waiting FROM has_waiting hw) OR NOT EXISTS ( SELECT $27 FROM varde.run_queue r WHERE r.topic_id = $11 AND r.identifier = q.identifier AND r.state = $28 AND r.claims > $29 AND r.lane_shard IS NOT NULL AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id)) ) ) ORDER BY q.priority DESC, q.task_id ASC LIMIT $12 ) sc ), heads AS MATERIALIZED ( SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority FROM shard_candidates sc ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC ), claimer AS ( SELECT $13::int AS max_rows, $14::bigint AS node_id ), picked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM heads h JOIN varde.run_queue q ON q.ctid = h.tid WHERE q.state = $30 ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) FOR UPDATE OF q SKIP LOCKED ), picked_moved AS MATERIALIZED ( SELECT q.task_id FROM heads h JOIN varde.run_queue q ON q.task_id = h.task_id WHERE q.state = $31 AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p)) ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked) FOR UPDATE OF q SKIP LOCKED ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $32, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $33 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed_moved AS ( UPDATE varde.run_queue q SET state = $34, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $35 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) UNION ALL SELECT pm.task_id FROM picked_moved pm )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $36::bigint AS owned_mask, $37 AS can_claim, $38::smallint AS actual_ordering, $39 AS record_succeeded, $40::smallint AS actual_lane_blocking FROM claimed c UNION ALL SELECT $41::bigint, $42::timestamptz, $43::text, $44::int, $45::int, $46::text, $47::bytea, $48::jsonb, $49::jsonb, $50::bigint, $51::bigint, COALESCE((SELECT bit_or($52::bigint << o.lane_shard) FROM owned o), $53::bigint), COALESCE((SELECT cx.can_claim FROM ctx cx), $54), COALESCE((SELECT cx.ordering FROM ctx cx), -$55::smallint), COALESCE((SELECT cx.record_succeeded FROM ctx cx), $56), COALESCE((SELECT cx.lane_blocking FROM ctx cx), $57::smallint)",
+        "calls" : 10,
+        "rows" : 62,
+        "sharedBuffers" : 1070,
+        "claim" : true
+      }, {
+        "query" : "WITH ts AS MATERIALIZED ( SELECT (clock_timestamp() + ($1::bigint * interval $14)) AS wall_now ), live AS ( SELECT GREATEST($15, count(*)::int) AS node_count FROM varde.node n, ts WHERE n.stopped_at IS NULL AND n.expires_at > ts.wall_now ), target AS ( SELECT (($16 + l.node_count - $17) / l.node_count)::int AS share FROM live l ), renew_lock AS MATERIALIZED ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss, ts WHERE ss.topic_id = $2 AND ss.node_id = $3 AND ss.lease_until > ts.wall_now ORDER BY ss.lane_shard ASC FOR UPDATE OF ss ), renewed AS ( UPDATE varde.singular_shard ss SET lease_until = (SELECT ts.wall_now FROM ts) + ($4::int * interval $18), -- The caller passes the epoch it trusts per shard (-1 for none). Extending such a lease activates -- nothing, so it keeps the epoch and the node's own in-flight claims stay valid. Any other shard -- may have a statement still running on it, which the new epoch fences. epoch = ss.epoch + CASE WHEN ss.epoch = ($5::bigint[])[ss.lane_shard + $19] THEN $20 ELSE $21 END FROM renew_lock rl WHERE ss.topic_id = rl.topic_id AND ss.lane_shard = rl.lane_shard RETURNING ss.lane_shard, ss.epoch ), candidates AS ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss JOIN varde.topic t ON t.id = ss.topic_id CROSS JOIN ts WHERE ss.topic_id = $6 AND ss.lane_shard <> ALL (ARRAY(SELECT rl.lane_shard FROM renew_lock rl)) AND ( ss.node_id IS NULL OR ss.lease_until <= ts.wall_now -- Steal only for a key that can run now. Ready tasks behind a running, dead-lettered, or -- suspended one of the same key (according to lane_blocking) cannot, so taking their shard -- would win nothing and only fence the node that is working on it. OR ($7::boolean AND ss.node_id <> $8 AND EXISTS ( SELECT $22 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = $23 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT $24 FROM varde.run_queue a WHERE a.topic_id = q.topic_id AND a.lane_shard = q.lane_shard AND a.state = $25 AND a.lane_shard IS NOT NULL AND a.identifier = q.identifier ) AND NOT EXISTS ( SELECT $26 FROM varde.dead_letter d WHERE t.lane_blocking >= $27 AND d.topic_id = q.topic_id AND d.identifier = q.identifier ) AND NOT EXISTS ( SELECT $28 FROM varde.run_queue s WHERE t.lane_blocking >= $29 AND s.topic_id = q.topic_id AND s.lane_shard = q.lane_shard AND s.state = $30 AND s.lane_shard IS NOT NULL AND s.identifier = q.identifier ) LIMIT $31 )) ) ORDER BY (ss.node_id IS NOT NULL AND ss.lease_until > ts.wall_now) ASC, (NOT EXISTS ( SELECT $32 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = $33 AND q.lane_shard IS NOT NULL LIMIT $34 )) ASC, ((ss.lane_shard - $9 + $35) & $36) ASC LIMIT GREATEST( CASE WHEN $10::boolean THEN $37 ELSE $38 END, (SELECT tg.share FROM target tg) - (SELECT count(*)::int FROM renewed) ) FOR UPDATE OF ss SKIP LOCKED ), claimed AS ( UPDATE varde.singular_shard ss SET node_id = $11, lease_until = (SELECT ts.wall_now FROM ts) + ($12::int * interval $39), epoch = ss.epoch + $40 FROM candidates c WHERE ss.topic_id = c.topic_id AND ss.lane_shard = c.lane_shard RETURNING ss.lane_shard, ss.epoch ), all_owned AS ( SELECT lane_shard, epoch FROM renewed UNION ALL SELECT lane_shard, epoch FROM claimed ) SELECT COALESCE((SELECT array_agg(ao.lane_shard ORDER BY ao.lane_shard) FROM all_owned ao), $41::smallint[]) AS shards, COALESCE((SELECT array_agg(ao.epoch ORDER BY ao.lane_shard) FROM all_owned ao), $42::bigint[]) AS epochs, (SELECT count(*)::int FROM varde.singular_shard WHERE topic_id = $13) AS total_shards",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 914,
+        "claim" : false
+      }, {
+        "query" : "INSERT INTO varde.singular_shard (topic_id, lane_shard) SELECT $1, g::smallint FROM generate_series($2, $3) AS g ON CONFLICT DO NOTHING",
+        "calls" : 1,
+        "rows" : 64,
+        "sharedBuffers" : 577,
+        "claim" : false
+      }, {
+        "query" : "WITH clk AS MATERIALIZED ( SELECT (now() + ($1::bigint * interval $10)) AS tx_now, (clock_timestamp() + ($2::bigint * interval $11)) AS clock_now ), due AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state = $12 AND q.run_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.run_at ASC LIMIT $3 FOR UPDATE OF q SKIP LOCKED ), ttl AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state IN ($13, $14) AND q.expires_at IS NOT NULL AND q.expires_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.expires_at ASC LIMIT $4 FOR UPDATE OF q SKIP LOCKED ), promoted AS ( UPDATE varde.run_queue q SET state = $15, lane_shard = CASE WHEN t.ordering = $16 THEN (hashtext(q.identifier) & $17)::smallint ELSE $18::smallint END FROM varde.topic t WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d)) AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x)) AND t.id = q.topic_id RETURNING q.task_id, q.topic_id ), expired AS ( DELETE FROM varde.run_queue q WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x)) AND q.state IN ($19, $20) RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), expired_out AS ( INSERT INTO varde.task_outcome ( task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id ) SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, $21, e.claims, e.failures, e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id FROM expired e JOIN varde.topic t ON t.id = e.topic_id WHERE t.expired_retention_days > $22 RETURNING topic_id ), stopped AS ( UPDATE varde.node n SET stopped_at = c.clock_now FROM clk c WHERE n.stopped_at IS NULL AND n.expires_at <= c.clock_now AND NOT EXISTS ( SELECT $23 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = $24 ) ), misaligned_singular AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $25 AND q.lane_shard IS NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.priority DESC, q.task_id ASC LIMIT $5 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $26 LIMIT $6 ), misaligned_fifo AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $27 AND q.lane_shard IS NOT NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC LIMIT $7 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $28 LIMIT $8 ), repaired_singular AS ( UPDATE varde.run_queue q SET lane_shard = (hashtext(q.identifier) & $29)::smallint WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m)) AND q.state = $30 AND q.lane_shard IS NULL RETURNING q.topic_id ), repaired_fifo AS ( UPDATE varde.run_queue q SET lane_shard = $31 WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m)) AND q.state = $32 AND q.lane_shard IS NOT NULL RETURNING q.topic_id ), live_nodes AS MATERIALIZED ( SELECT n.id FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c.clock_now FROM clk c) ), dead_q AS ( SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues FROM varde.run_queue q WHERE q.state = $33 AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln))) LIMIT $9 ), dead AS ( SELECT q.task_id, q.claims, (q.lease_requeues >= GREATEST($34, t.retry_max_attempts)) AS crash_loop FROM dead_q q JOIN varde.topic t ON t.id = q.topic_id ), dead_agg AS ( SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash FROM dead d ) SELECT ((SELECT count(*) FROM promoted) + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int AS promoted, (SELECT count(*) FROM expired)::int AS expired, ARRAY( SELECT p.topic_id FROM promoted p UNION SELECT e.topic_id FROM expired e UNION SELECT r.topic_id FROM repaired_singular r UNION SELECT r.topic_id FROM repaired_fifo r ) AS woken, da.ids AS dead_ids, da.claims AS dead_claims, da.crash AS dead_crash, LEAST( (SELECT min(q.run_at) FROM varde.run_queue q WHERE q.state = $35 AND q.task_id <> ALL (ARRAY( SELECT p.task_id FROM promoted p UNION ALL SELECT e.task_id FROM expired e ))), (SELECT min(q.expires_at) FROM varde.run_queue q WHERE q.state IN ($36, $37) AND q.expires_at IS NOT NULL AND q.task_id <> ALL (ARRAY(SELECT e.task_id FROM expired e))), (SELECT min(n.expires_at) FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2)) ) AS next_wake_at, c.clock_now AS server_now FROM clk c, dead_agg da",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 219,
+        "claim" : false
+      }, {
+        "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $8)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days > $9) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $10 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $11)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT c.can_claim AND c.ordering = $12 FROM ctx c) AND q.topic_id = $5 AND q.state = $13 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $6 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $7::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $14, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $15 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $16, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $17 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $18::timestamptz AS tx_now, $19::smallint AS redirect_ordering, $20::boolean AS record_succeeded FROM claimed c UNION ALL SELECT $21::bigint, $22::timestamptz, $23::text, $24::int, $25::int, $26::text, $27::bytea, $28::jsonb, $29::jsonb, $30::bigint, $31::bigint, ts.tx_now, ctx.ordering, ctx.record_succeeded FROM ctx, ts WHERE ctx.can_claim AND (ctx.ordering <> $32 OR ctx.record_succeeded)",
+        "calls" : 4,
+        "rows" : 4,
+        "sharedBuffers" : 16,
+        "claim" : true
+      }, {
+        "query" : "UPDATE varde.topic SET ordering = $1, retry_initial_ms = $2, retry_multiplier = $3, retry_max_ms = $4, retry_jitter = $5, retry_max_attempts = $6, retry_budget_ms = $7, succeeded_retention_days = $8, filtered_retention_days = $9, cancelled_retention_days = $10, expired_retention_days = $11, discarded_retention_days = $12, dead_letter_retention_days = $13, replaceable = $14, dead_letter_auto_revive_ms = $15, dead_letter_max_revives = $16, lane_blocking = $17, settings_version = $18 WHERE id = $19",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 5,
+        "claim" : false
+      }, {
+        "query" : "WITH clk AS ( SELECT (clock_timestamp() + ($1::bigint * interval $4)) AS ts ) INSERT INTO varde.node (name, started_at, heartbeat_at, expires_at) SELECT $2, clk.ts, clk.ts, clk.ts + ($3::bigint * interval $5) FROM clk RETURNING id",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 4,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, ordering, retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter, retry_max_attempts, retry_budget_ms, settings_version, succeeded_retention_days, filtered_retention_days, cancelled_retention_days, expired_retention_days, discarded_retention_days, dead_letter_retention_days, replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking FROM varde.topic WHERE name = $1 FOR UPDATE",
+        "calls" : 1,
+        "rows" : 1,
+        "sharedBuffers" : 3,
+        "claim" : false
+      }, {
+        "query" : "SELECT id, dead_letter_auto_revive_ms, dead_letter_max_revives FROM varde.topic WHERE dead_letter_auto_revive_ms IS NOT NULL AND paused_at IS NULL ORDER BY id",
+        "calls" : 1,
+        "rows" : 0,
+        "sharedBuffers" : 1,
+        "claim" : false
+      }, {
+        "query" : "BEGIN",
+        "calls" : 2,
+        "rows" : 0,
+        "sharedBuffers" : 0,
+        "claim" : false
+      } ]
+    }
+  } ],
+  "notes" : [ ]
+}

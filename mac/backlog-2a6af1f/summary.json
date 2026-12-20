@@ -1,0 +1,589 @@
+{
+  "scenario" : "backlog",
+  "role" : "all",
+  "runId" : "backlog-20261220-010631",
+  "server" : "PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1)",
+  "settings" : {
+    "autovacuum" : "on",
+    "autovacuum_naptime" : "60s",
+    "fsync" : "on",
+    "full_page_writes" : "on",
+    "max_wal_size" : "8192MB",
+    "shared_buffers" : "655368kB",
+    "synchronous_commit" : "on",
+    "track_functions" : "pl"
+  },
+  "options" : {
+    "duration" : "PT6H",
+    "rate" : 0,
+    "nodes" : 4,
+    "singularShare" : 0.3,
+    "singularKeys" : 1000,
+    "retryShare" : 0.02,
+    "payloadBytes" : 256,
+    "warmup" : "PT0S",
+    "seedReady" : 1000000,
+    "role" : "ALL",
+    "runId" : "backlog-20261220-010631",
+    "sampleInterval" : "PT10S",
+    "statementsInterval" : "PT5M",
+    "concurrency" : 64,
+    "batchSize" : 16,
+    "drainTimeout" : "PT10M",
+    "deadLetterShare" : 0.0,
+    "listen" : true,
+    "keepSucceededDays" : 0,
+    "handlerTime" : "PT0S",
+    "batchHandler" : false
+  },
+  "seedSeconds" : 3.172665042,
+  "seedPerSec" : 315192.4286875286,
+  "warmupSeconds" : 0.0,
+  "seconds" : 68.708398292,
+  "pushed" : 1000000,
+  "executed" : 1000000,
+  "retried" : 20003,
+  "deadLettered" : 0,
+  "drainSecondsAfterStop" : 68.707299209,
+  "p50Ms" : 0.0,
+  "p95Ms" : 0.0,
+  "p99Ms" : 0.0,
+  "p999Ms" : 0.0,
+  "maxMs" : 0.0,
+  "latencyHistogram" : null,
+  "maxReady" : 998912,
+  "maxRunQueueBytes" : 898490368,
+  "singularOverlaps" : 0,
+  "transactions" : 113220,
+  "walBytes" : 836510620,
+  "walRecords" : 8036595,
+  "walFpi" : 19599,
+  "roundTrips" : 155030,
+  "purgedOutcomeRows" : 0,
+  "tables" : [ {
+    "table" : "dead_letter",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "maintenance_lock",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "node",
+    "inserted" : 3,
+    "updated" : 56,
+    "hotUpdated" : 52,
+    "deleted" : 0,
+    "deadTuplesEnd" : 12,
+    "autovacuums" : 0,
+    "autoanalyzes" : 1
+  }, {
+    "table" : "rate_limit_bucket",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "run_queue",
+    "inserted" : 14000,
+    "updated" : 1059704,
+    "hotUpdated" : 0,
+    "deleted" : 999873,
+    "deadTuplesEnd" : 1941785,
+    "autovacuums" : 1,
+    "autoanalyzes" : 1
+  }, {
+    "table" : "schema_version",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "singular_shard",
+    "inserted" : 64,
+    "updated" : 2668,
+    "hotUpdated" : 2550,
+    "deleted" : 0,
+    "deadTuplesEnd" : 4,
+    "autovacuums" : 2,
+    "autoanalyzes" : 2
+  }, {
+    "table" : "task_attempt_error",
+    "inserted" : 20002,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 1,
+    "autoanalyzes" : 1
+  }, {
+    "table" : "task_outcome",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "topic",
+    "inserted" : 1,
+    "updated" : 1,
+    "hotUpdated" : 1,
+    "deleted" : 0,
+    "deadTuplesEnd" : 1,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "topic_rate_limit",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  } ],
+  "indexes" : [ {
+    "index" : "run_queue_active_node_idx",
+    "scans" : 242683,
+    "tuplesRead" : 18081506,
+    "bytesEnd" : 4825088,
+    "bytesPeak" : 4825088
+  }, {
+    "index" : "run_queue_pkey",
+    "scans" : 93720,
+    "tuplesRead" : 1903425,
+    "bytesEnd" : 44408832,
+    "bytesPeak" : 44408832
+  }, {
+    "index" : "run_queue_fifo_ready_idx",
+    "scans" : 70376,
+    "tuplesRead" : 41804542,
+    "bytesEnd" : 31268864,
+    "bytesPeak" : 31268864
+  }, {
+    "index" : "run_queue_shard_ready_idx",
+    "scans" : 19740,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_sched_idx",
+    "scans" : 12828,
+    "tuplesRead" : 264475,
+    "bytesEnd" : 212992,
+    "bytesPeak" : 212992
+  }, {
+    "index" : "run_queue_ttl_idx",
+    "scans" : 12828,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_active_ident_idx",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_coalesce_uq",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_dedup_uq",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_lane_wait_idx",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_suspended_ident_idx",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_suspended_idx",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_waiting_ident_idx",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  } ],
+  "functions" : [ ],
+  "statements" : [ {
+    "query" : "SELECT set_config($1, $2, $3), set_config($4, $5, $6), set_config($7, $8, $9)",
+    "calls" : 70736,
+    "rows" : 70736,
+    "meanMs" : 0.004991712126781286
+  }, {
+    "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $13)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days = $14) AS no_outcome, (t.paused_at IS NULL AND EXISTS ( SELECT $15 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $16)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($5::bigint[], $6::int4[]) AS u(id, claims) ), locked AS MATERIALIZED ( SELECT q.task_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $7 AND q.state = $17 ORDER BY q.task_id ASC FOR UPDATE OF q ), lean_check AS ( SELECT COALESCE((SELECT c.no_outcome FROM ctx c), $18) AS lean_ok ), gate AS ( SELECT ((SELECT count(*) FROM locked) = $8 AND (SELECT lc.lean_ok FROM lean_check lc)) AS ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l)) AND q.node_id = $9 AND q.state = $19 RETURNING q.task_id ), del_stats AS ( SELECT count(*)::int AS done_count FROM del ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND (SELECT c.can_claim AND c.ordering = $20 FROM ctx c) AND q.topic_id = $10 AND q.state = $21 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $11 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $12::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $22, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $23 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $24, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $25 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT $26::bigint AS task_id, $27::timestamptz AS created_at, $28::text AS identifier, $29::int AS claims, $30::int AS failures, $31::text AS content_type, $32::bytea AS payload, $33::jsonb AS headers, $34::jsonb AS system_meta, $35::bigint AS parent_id, $36::bigint AS root_id, ds.done_count, c.ordering, c.can_claim, ts.tx_now, lc.lean_ok, COALESCE(NOT c.no_outcome, $37) AS record_succeeded FROM del_stats ds CROSS JOIN lean_check lc CROSS JOIN ts LEFT JOIN ctx c ON $38 UNION ALL SELECT cl.task_id, cl.created_at, cl.identifier, cl.claims, cl.failures, cl.content_type, cl.payload, cl.headers, cl.system_meta, cl.parent_id, cl.root_id, $39::int, $40::smallint, $41::boolean, $42::timestamptz, $43::boolean, $44::boolean FROM claimed cl",
+    "calls" : 43744,
+    "rows" : 742980,
+    "meanMs" : 9.65162359226413
+  }, {
+    "query" : "SELECT set_config($1, coalesce(nullif(current_setting($2, $3), $4), current_setting($5)), $6), set_config($7, coalesce(nullif(current_setting($8, $9), $10), current_setting($11)), $12), set_config($13, coalesce(nullif(current_setting($14, $15), $16), current_setting($17)), $18)",
+    "calls" : 39940,
+    "rows" : 39940,
+    "meanMs" : 0.006377624636955394
+  }, {
+    "query" : "WITH saved AS MATERIALIZED (SELECT set_config($1, current_setting($2), $3), set_config($4, current_setting($5), $6), set_config($7, current_setting($8), $9)) SELECT set_config($10, $11, $12), set_config($13, $14, $15), set_config($16, $17, $18) FROM saved",
+    "calls" : 39937,
+    "rows" : 39937,
+    "meanMs" : 0.011880543080351596
+  }, {
+    "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $8)) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days > $9) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT $10 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval $11)) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT c.can_claim AND c.ordering = $12 FROM ctx c) AND q.topic_id = $5 AND q.state = $13 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $6 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $7::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = $14, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $15 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = $16, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + $17 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, $18::timestamptz AS tx_now, $19::smallint AS redirect_ordering, $20::boolean AS record_succeeded FROM claimed c UNION ALL SELECT $21::bigint, $22::timestamptz, $23::text, $24::int, $25::int, $26::text, $27::bytea, $28::jsonb, $29::jsonb, $30::bigint, $31::bigint, ts.tx_now, ctx.ordering, ctx.record_succeeded FROM ctx, ts WHERE ctx.can_claim AND (ctx.ordering <> $32 OR ctx.record_succeeded)",
+    "calls" : 20166,
+    "rows" : 319631,
+    "meanMs" : 5.575466727114923
+  }, {
+    "query" : "BEGIN",
+    "calls" : 19979,
+    "rows" : 0,
+    "meanMs" : 4.18556183993193E-4
+  }, {
+    "query" : "WITH uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($1::bigint[], $2::int4[]) AS u(id, claims) ), locked AS MATERIALIZED ( SELECT q.task_id, q.topic_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $3 AND q.state = 1 ORDER BY q.task_id ASC FOR UPDATE OF q ), lean_check AS ( SELECT NOT EXISTS ( SELECT 1 FROM locked l LEFT JOIN varde.topic t ON t.id = l.topic_id WHERE COALESCE(t.succeeded_retention_days > 0, true) ) AS lean_ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT lc.lean_ok FROM lean_check lc) AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l)) RETURNING q.task_id ) SELECT (SELECT lc.lean_ok FROM lean_check lc) AS lean_ok, (SELECT count(*)::int FROM del) AS done_count",
+    "calls" : 19970,
+    "rows" : 19970,
+    "meanMs" : 3.3851366307961857
+  }, {
+    "query" : "WITH err_in AS ( SELECT e.id, e.attempt, e.topic_id, e.kind, e.err FROM unnest($1::bigint[], $2::int4[], $3::int4[], $4::int2[], $5::text[]) AS e(id, attempt, topic_id, kind, err) ), ins_err AS ( INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error) SELECT e.id, e.attempt, e.topic_id, $6::timestamptz, $7::bigint, e.kind, e.err FROM err_in e ON CONFLICT (task_id, attempt) DO NOTHING ), trim_err AS ( DELETE FROM varde.task_attempt_error x USING err_in e WHERE x.task_id = e.id AND e.attempt > $13 AND x.attempt <= e.attempt - $14 ) UPDATE varde.run_queue q SET state = r.next_state, node_id = $15, failures = r.new_failures, first_failed_at = r.first_failed_at, run_at = r.next_run, cancel_requested_at = $16 FROM unnest($8::bigint[], $9::int2[], $10::int4[], $11::timestamptz[], $12::timestamptz[]) AS r(id, next_state, new_failures, first_failed_at, next_run) WHERE q.task_id = r.id",
+    "calls" : 19970,
+    "rows" : 19985,
+    "meanMs" : 0.14012232914371608
+  }, {
+    "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $5)) AS tx_now ) SELECT q.task_id, q.failures, q.first_failed_at, (q.cancel_requested_at IS NOT NULL) AS cancel_requested, t.retry_initial_ms, t.retry_multiplier, t.retry_max_ms, t.retry_jitter, t.retry_max_attempts, t.retry_budget_ms, ts.tx_now, q.topic_id FROM unnest($2::bigint[], $3::int4[]) AS u(id, claims) JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims AND q.node_id = $4 AND q.state = $6 JOIN varde.topic t ON t.id = q.topic_id CROSS JOIN ts ORDER BY q.task_id ASC FOR UPDATE OF q",
+    "calls" : 19970,
+    "rows" : 19985,
+    "meanMs" : 1.7094494262393582
+  }, {
+    "query" : "WITH clk AS MATERIALIZED ( SELECT (now() + ($1::bigint * interval $10)) AS tx_now, (clock_timestamp() + ($2::bigint * interval $11)) AS clock_now ), due AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state = $12 AND q.run_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.run_at ASC LIMIT $3 FOR UPDATE OF q SKIP LOCKED ), ttl AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state IN ($13, $14) AND q.expires_at IS NOT NULL AND q.expires_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.expires_at ASC LIMIT $4 FOR UPDATE OF q SKIP LOCKED ), promoted AS ( UPDATE varde.run_queue q SET state = $15, lane_shard = CASE WHEN t.ordering = $16 THEN (hashtext(q.identifier) & $17)::smallint ELSE $18::smallint END FROM varde.topic t WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d)) AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x)) AND t.id = q.topic_id RETURNING q.task_id, q.topic_id ), expired AS ( DELETE FROM varde.run_queue q WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x)) AND q.state IN ($19, $20) RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), expired_out AS ( INSERT INTO varde.task_outcome ( task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id ) SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, $21, e.claims, e.failures, e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id FROM expired e JOIN varde.topic t ON t.id = e.topic_id WHERE t.expired_retention_days > $22 RETURNING topic_id ), stopped AS ( UPDATE varde.node n SET stopped_at = c.clock_now FROM clk c WHERE n.stopped_at IS NULL AND n.expires_at <= c.clock_now AND NOT EXISTS ( SELECT $23 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = $24 ) ), misaligned_singular AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $25 AND q.lane_shard IS NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.priority DESC, q.task_id ASC LIMIT $5 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $26 LIMIT $6 ), misaligned_fifo AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = $27 AND q.lane_shard IS NOT NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC LIMIT $7 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = $28 LIMIT $8 ), repaired_singular AS ( UPDATE varde.run_queue q SET lane_shard = (hashtext(q.identifier) & $29)::smallint WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m)) AND q.state = $30 AND q.lane_shard IS NULL RETURNING q.topic_id ), repaired_fifo AS ( UPDATE varde.run_queue q SET lane_shard = $31 WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m)) AND q.state = $32 AND q.lane_shard IS NOT NULL RETURNING q.topic_id ), live_nodes AS MATERIALIZED ( SELECT n.id FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c.clock_now FROM clk c) ), dead_q AS ( SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues FROM varde.run_queue q WHERE q.state = $33 AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln))) LIMIT $9 ), dead AS ( SELECT q.task_id, q.claims, (q.lease_requeues >= GREATEST($34, t.retry_max_attempts)) AS crash_loop FROM dead_q q JOIN varde.topic t ON t.id = q.topic_id ), dead_agg AS ( SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash FROM dead d ) SELECT ((SELECT count(*) FROM promoted) + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int AS promoted, (SELECT count(*) FROM expired)::int AS expired, ARRAY( SELECT p.topic_id FROM promoted p UNION SELECT e.topic_id FROM expired e UNION SELECT r.topic_id FROM repaired_singular r UNION SELECT r.topic_id FROM repaired_fifo r ) AS woken, da.ids AS dead_ids, da.claims AS dead_claims, da.crash AS dead_crash, LEAST( (SELECT min(q.run_at) FROM varde.run_queue q WHERE q.state = $35 AND q.task_id <> ALL (ARRAY( SELECT p.task_id FROM promoted p UNION ALL SELECT e.task_id FROM expired e ))), (SELECT min(q.expires_at) FROM varde.run_queue q WHERE q.state IN ($36, $37) AND q.expires_at IS NOT NULL AND q.task_id <> ALL (ARRAY(SELECT e.task_id FROM expired e))), (SELECT min(n.expires_at) FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2)) ) AS next_wake_at, c.clock_now AS server_now FROM clk c, dead_agg da",
+    "calls" : 6407,
+    "rows" : 6407,
+    "meanMs" : 1.7587621367254573
+  }, {
+    "query" : "SELECT pg_notify($1, $2)",
+    "calls" : 4383,
+    "rows" : 4383,
+    "meanMs" : 0.0030147748117727597
+  }, {
+    "query" : "WITH ts AS MATERIALIZED ( SELECT (clock_timestamp() + ($1::bigint * interval $14)) AS wall_now ), live AS ( SELECT GREATEST($15, count(*)::int) AS node_count FROM varde.node n, ts WHERE n.stopped_at IS NULL AND n.expires_at > ts.wall_now ), target AS ( SELECT (($16 + l.node_count - $17) / l.node_count)::int AS share FROM live l ), renew_lock AS MATERIALIZED ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss, ts WHERE ss.topic_id = $2 AND ss.node_id = $3 AND ss.lease_until > ts.wall_now ORDER BY ss.lane_shard ASC FOR UPDATE OF ss ), renewed AS ( UPDATE varde.singular_shard ss SET lease_until = (SELECT ts.wall_now FROM ts) + ($4::int * interval $18), -- The caller passes the epoch it trusts per shard (-1 for none). Extending such a lease activates -- nothing, so it keeps the epoch and the node's own in-flight claims stay valid. Any other shard -- may have a statement still running on it, which the new epoch fences. epoch = ss.epoch + CASE WHEN ss.epoch = ($5::bigint[])[ss.lane_shard + $19] THEN $20 ELSE $21 END FROM renew_lock rl WHERE ss.topic_id = rl.topic_id AND ss.lane_shard = rl.lane_shard RETURNING ss.lane_shard, ss.epoch ), candidates AS ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss JOIN varde.topic t ON t.id = ss.topic_id CROSS JOIN ts WHERE ss.topic_id = $6 AND ss.lane_shard <> ALL (ARRAY(SELECT rl.lane_shard FROM renew_lock rl)) AND ( ss.node_id IS NULL OR ss.lease_until <= ts.wall_now -- Steal only for a key that can run now. Ready tasks behind a running, dead-lettered, or -- suspended one of the same key (according to lane_blocking) cannot, so taking their shard -- would win nothing and only fence the node that is working on it. OR ($7::boolean AND ss.node_id <> $8 AND EXISTS ( SELECT $22 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = $23 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT $24 FROM varde.run_queue a WHERE a.topic_id = q.topic_id AND a.lane_shard = q.lane_shard AND a.state = $25 AND a.lane_shard IS NOT NULL AND a.identifier = q.identifier ) AND NOT EXISTS ( SELECT $26 FROM varde.dead_letter d WHERE t.lane_blocking >= $27 AND d.topic_id = q.topic_id AND d.identifier = q.identifier ) AND NOT EXISTS ( SELECT $28 FROM varde.run_queue s WHERE t.lane_blocking >= $29 AND s.topic_id = q.topic_id AND s.lane_shard = q.lane_shard AND s.state = $30 AND s.lane_shard IS NOT NULL AND s.identifier = q.identifier ) LIMIT $31 )) ) ORDER BY (ss.node_id IS NOT NULL AND ss.lease_until > ts.wall_now) ASC, (NOT EXISTS ( SELECT $32 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = $33 AND q.lane_shard IS NOT NULL LIMIT $34 )) ASC, ((ss.lane_shard - $9 + $35) & $36) ASC LIMIT GREATEST( CASE WHEN $10::boolean THEN $37 ELSE $38 END, (SELECT tg.share FROM target tg) - (SELECT count(*)::int FROM renewed) ) FOR UPDATE OF ss SKIP LOCKED ), claimed AS ( UPDATE varde.singular_shard ss SET node_id = $11, lease_until = (SELECT ts.wall_now FROM ts) + ($12::int * interval $39), epoch = ss.epoch + $40 FROM candidates c WHERE ss.topic_id = c.topic_id AND ss.lane_shard = c.lane_shard RETURNING ss.lane_shard, ss.epoch ), all_owned AS ( SELECT lane_shard, epoch FROM renewed UNION ALL SELECT lane_shard, epoch FROM claimed ) SELECT COALESCE((SELECT array_agg(ao.lane_shard ORDER BY ao.lane_shard) FROM all_owned ao), $41::smallint[]) AS shards, COALESCE((SELECT array_agg(ao.epoch ORDER BY ao.lane_shard) FROM all_owned ao), $42::bigint[]) AS epochs, (SELECT count(*)::int FROM varde.singular_shard WHERE topic_id = $13) AS total_shards",
+    "calls" : 193,
+    "rows" : 193,
+    "meanMs" : 0.48899945595854855
+  }, {
+    "query" : "WITH ts AS ( SELECT (clock_timestamp() + ($1::bigint * interval '1 microsecond')) AS wall_now ), ctx AS ( SELECT t.ordering, t.lane_blocking, (t.succeeded_retention_days > 0) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT 1 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (SELECT ts.wall_now FROM ts) )) AS can_claim FROM varde.topic t WHERE t.id = $3 ), owned AS MATERIALIZED ( SELECT ss.lane_shard FROM unnest($4::smallint[], $5::bigint[]) AS u(shard, epoch) JOIN varde.singular_shard ss ON ss.topic_id = $6 AND ss.lane_shard = u.shard WHERE ss.node_id = $7 AND ss.epoch = u.epoch AND ss.lease_until > (SELECT ts.wall_now FROM ts) AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.lane_blocking = 0 FROM ctx c), false) ORDER BY ss.lane_shard ASC FOR SHARE OF ss ), active_idents AS MATERIALIZED ( SELECT a.identifier FROM varde.run_queue a WHERE a.topic_id = $8 AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o)) AND a.state = 1 AND a.lane_shard IS NOT NULL ), has_waiting AS ( SELECT EXISTS ( SELECT 1 FROM varde.run_queue r WHERE r.topic_id = $9 AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL ) AS any_waiting ), shard_candidates AS MATERIALIZED ( SELECT sc.tid, sc.task_id, sc.identifier, sc.priority FROM owned o CROSS JOIN LATERAL ( SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority FROM varde.run_queue q WHERE q.topic_id = $10 AND q.lane_shard = o.lane_shard AND q.state = 0 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM active_idents ai WHERE ai.identifier = q.identifier ) AND ( NOT (SELECT hw.any_waiting FROM has_waiting hw) OR NOT EXISTS ( SELECT 1 FROM varde.run_queue r WHERE r.topic_id = $11 AND r.identifier = q.identifier AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id)) ) ) ORDER BY q.priority DESC, q.task_id ASC LIMIT $12 ) sc ), heads AS MATERIALIZED ( SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority FROM shard_candidates sc ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC ), claimer AS ( SELECT $13::int AS max_rows, $14::bigint AS node_id ), picked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM heads h JOIN varde.run_queue q ON q.ctid = h.tid WHERE q.state = 0 ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) FOR UPDATE OF q SKIP LOCKED ), picked_moved AS MATERIALIZED ( SELECT q.task_id FROM heads h JOIN varde.run_queue q ON q.task_id = h.task_id WHERE q.state = 0 AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p)) ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked) FOR UPDATE OF q SKIP LOCKED ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed_moved AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) UNION ALL SELECT pm.task_id FROM picked_moved pm )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, 0::bigint AS owned_mask, false AS can_claim, 0::smallint AS actual_ordering, false AS record_succeeded, 0::smallint AS actual_lane_blocking FROM claimed c UNION ALL SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int, NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint, COALESCE((SELECT bit_or(1::bigint << o.lane_shard) FROM owned o), 0::bigint), COALESCE((SELECT cx.can_claim FROM ctx cx), false), COALESCE((SELECT cx.ordering FROM ctx cx), -1::smallint), COALESCE((SELECT cx.record_succeeded FROM ctx cx), false), COALESCE((SELECT cx.lane_blocking FROM ctx cx), 0::smallint)",
+    "calls" : 184,
+    "rows" : 184,
+    "meanMs" : 0.6697339728260869
+  }, {
+    "query" : "WITH clk AS ( SELECT (clock_timestamp() + ($1::bigint * interval $4)) AS ts ), renew AS ( UPDATE varde.node n SET heartbeat_at = clk.ts, expires_at = clk.ts + ($2::bigint * interval $5) FROM clk WHERE n.id = $3 AND n.stopped_at IS NULL AND n.expires_at > clk.ts RETURNING n.id ), active AS ( SELECT q.task_id, q.claims, q.cancel_requested_at IS NOT NULL AS cancel_requested FROM varde.run_queue q WHERE q.node_id = (SELECT r.id FROM renew r) AND q.state = $6 ) SELECT (SELECT r.id FROM renew r) IS NOT NULL AS alive, clk.ts, a.task_id, a.claims, a.cancel_requested FROM clk LEFT JOIN active a ON $7",
+    "calls" : 52,
+    "rows" : 2481,
+    "meanMs" : 0.34116411538461544
+  }, {
+    "query" : "SET application_name = 'PostgreSQL JDBC Driver'",
+    "calls" : 32,
+    "rows" : 0,
+    "meanMs" : 0.00968334375
+  } ],
+  "walWindowTasks" : 0,
+  "walWindow" : [ ],
+  "walByRelation" : [ ],
+  "notes" : [ "Seeded 1,000,000 ready FIFO tasks before the run." ],
+  "samples" : [ {
+    "t" : 0.011006459,
+    "phase" : "seed",
+    "ready" : 0,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 114688,
+    "indexBytes" : 106496,
+    "deadTuples" : 0,
+    "autovacuums" : 0,
+    "walBytes" : 4241080,
+    "checkpoints" : 0,
+    "loadAverage" : 0.648046875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : { }
+  }, {
+    "t" : 3.677028917,
+    "phase" : "drain",
+    "ready" : 998912,
+    "active" : 224,
+    "scheduled" : 18,
+    "completedPerSec" : 1561.0924552606764,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 568164352,
+    "indexBytes" : 54075392,
+    "deadTuples" : 432,
+    "autovacuums" : 0,
+    "walBytes" : 534391168,
+    "checkpoints" : 0,
+    "loadAverage" : 0.692236328125,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:BufferContent" : 1,
+      "LWLock:WALWrite" : 5,
+      "Lock:transactionid" : 8,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.008396,
+    "indexReads" : {
+      "active_node_idx" : 608,
+      "fifo_ready_idx" : 3168,
+      "pkey" : 32,
+      "sched_idx" : 2
+    }
+  }, {
+    "t" : 13.665001292,
+    "phase" : "drain",
+    "ready" : 747961,
+    "active" : 240,
+    "scheduled" : 500,
+    "completedPerSec" : 25025.39961220107,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 627859456,
+    "indexBytes" : 63094784,
+    "deadTuples" : 396761,
+    "autovacuums" : 3,
+    "walBytes" : 721705632,
+    "checkpoints" : 0,
+    "loadAverage" : 0.69208984375,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:BufferContent" : 2,
+      "LWLock:WALWrite" : 3,
+      "Lock:transactionid" : 8,
+      "running" : 3
+    },
+    "oldestXactSeconds" : 0.020792,
+    "indexReads" : {
+      "active_node_idx" : 3383382,
+      "fifo_ready_idx" : 17363135,
+      "pkey" : 309082,
+      "sched_idx" : 93357
+    }
+  }, {
+    "t" : 23.606627709,
+    "phase" : "drain",
+    "ready" : 547942,
+    "active" : 176,
+    "scheduled" : 362,
+    "completedPerSec" : 19970.77657841747,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 700096512,
+    "indexBytes" : 67756032,
+    "deadTuples" : 811630,
+    "autovacuums" : 3,
+    "walBytes" : 866056952,
+    "checkpoints" : 0,
+    "loadAverage" : 0.66123046875,
+    "waits" : {
+      "Client:ClientRead" : 2,
+      "IO:WalWrite" : 1,
+      "LWLock:WALWrite" : 4,
+      "Lock:transactionid" : 4,
+      "running" : 6
+    },
+    "oldestXactSeconds" : 0.028624,
+    "indexReads" : {
+      "active_node_idx" : 3378227,
+      "fifo_ready_idx" : 6078925,
+      "pkey" : 427544,
+      "sched_idx" : 34938
+    }
+  }, {
+    "t" : 33.865833417,
+    "phase" : "drain",
+    "ready" : 395636,
+    "active" : 192,
+    "scheduled" : 306,
+    "completedPerSec" : 14914.02008643689,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 755499008,
+    "indexBytes" : 71335936,
+    "deadTuples" : 1126915,
+    "autovacuums" : 3,
+    "walBytes" : 976762816,
+    "checkpoints" : 0,
+    "loadAverage" : 0.64248046875,
+    "waits" : {
+      "LWLock:BufferMapping" : 5,
+      "Lock:transactionid" : 6,
+      "running" : 8
+    },
+    "oldestXactSeconds" : 0.184294,
+    "indexReads" : {
+      "active_node_idx" : 2610127,
+      "fifo_ready_idx" : 4467828,
+      "pkey" : 324955,
+      "sched_idx" : 28637
+    }
+  }, {
+    "t" : 44.185085459,
+    "phase" : "drain",
+    "ready" : 275919,
+    "active" : 176,
+    "scheduled" : 239,
+    "completedPerSec" : 12009.397531488261,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 800645120,
+    "indexBytes" : 74432512,
+    "deadTuples" : 1377092,
+    "autovacuums" : 3,
+    "walBytes" : 1072235648,
+    "checkpoints" : 1,
+    "loadAverage" : 0.62119140625,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:BufferContent" : 4,
+      "LWLock:LockManager" : 1,
+      "LWLock:WALWrite" : 4,
+      "Lock:transactionid" : 2,
+      "running" : 6
+    },
+    "oldestXactSeconds" : 0.039189,
+    "indexReads" : {
+      "active_node_idx" : 2610084,
+      "fifo_ready_idx" : 3985143,
+      "pkey" : 258570,
+      "sched_idx" : 39372
+    }
+  }, {
+    "t" : 53.886826959,
+    "phase" : "drain",
+    "ready" : 164808,
+    "active" : 224,
+    "scheduled" : 192,
+    "completedPerSec" : 11086.978559467905,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 840040448,
+    "indexBytes" : 77053952,
+    "deadTuples" : 1605570,
+    "autovacuums" : 3,
+    "walBytes" : 1194162920,
+    "checkpoints" : 1,
+    "loadAverage" : 0.57978515625,
+    "waits" : {
+      "Client:ClientRead" : 2,
+      "LWLock:BufferMapping" : 1,
+      "LWLock:WALWrite" : 5,
+      "Lock:transactionid" : 2,
+      "running" : 7
+    },
+    "oldestXactSeconds" : 0.19379,
+    "indexReads" : {
+      "active_node_idx" : 2600516,
+      "fifo_ready_idx" : 4788445,
+      "pkey" : 235602,
+      "sched_idx" : 26844
+    }
+  }, {
+    "t" : 63.913838584,
+    "phase" : "drain",
+    "ready" : 72458,
+    "active" : 208,
+    "scheduled" : 183,
+    "completedPerSec" : 9190.574764093784,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 873373696,
+    "indexBytes" : 79249408,
+    "deadTuples" : 1789813,
+    "autovacuums" : 3,
+    "walBytes" : 1298449672,
+    "checkpoints" : 1,
+    "loadAverage" : 0.552734375,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 2,
+      "Lock:transactionid" : 3,
+      "running" : 10
+    },
+    "oldestXactSeconds" : 0.033076,
+    "indexReads" : {
+      "active_node_idx" : 1867258,
+      "fifo_ready_idx" : 2996639,
+      "pkey" : 194381,
+      "sched_idx" : 23317
+    }
+  }, {
+    "t" : 72.173021084,
+    "phase" : "drain",
+    "ready" : 0,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 8370.198866534309,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 898490368,
+    "indexBytes" : 80789504,
+    "deadTuples" : 1941425,
+    "autovacuums" : 4,
+    "walBytes" : 1383809080,
+    "checkpoints" : 1,
+    "loadAverage" : 0.5580078125,
+    "waits" : {
+      "autovacuum/Timeout:VacuumDelay" : 1
+    },
+    "oldestXactSeconds" : 7.300693,
+    "indexReads" : {
+      "active_node_idx" : 1631638,
+      "fifo_ready_idx" : 2123238,
+      "pkey" : 152729,
+      "sched_idx" : 17555
+    }
+  } ],
+  "steps" : [ ],
+  "kneeRate" : null,
+  "rampStop" : null
+}

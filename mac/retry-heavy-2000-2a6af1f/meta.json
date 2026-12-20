@@ -1,0 +1,24 @@
+{
+  "runId": "retry-heavy-20261220-012634",
+  "scenario": "retry-heavy",
+  "role": "all",
+  "args": [
+    "--duration=1h",
+    "--warmup=2m",
+    "--rate=500",
+    "--nodes=2",
+    "--retry-share=0.19",
+    "--dead-letter-share=0.01",
+    "--scenario=retry-heavy",
+    "--duration=15m",
+    "--rate=2000",
+    "--jdbc-url=jdbc:postgresql://127.0.0.1:32787/varde_bench",
+    "--user=postgres",
+    "--password=***",
+    "--out=mac/retry-heavy-2000-2a6af1f"
+  ],
+  "gitCommit": "2a6af1f442c46382ea2caa26861f38c40683897e",
+  "vardeCore": "varde-bench/target/lib/varde-core-0.2.0-SNAPSHOT.jar",
+  "startedAt": "2026-12-20T01:26:34.441419Z",
+  "endedAt": "2026-12-20T01:43:38.741413Z"
+}

@@ -1,0 +1,26 @@
+{
+  "runId": "ramp-20261219-233359",
+  "scenario": "ramp",
+  "role": "all",
+  "args": [
+    "--rate=250",
+    "--ramp-step=250",
+    "--ramp-every=5m",
+    "--duration=3h",
+    "--warmup=1m",
+    "--nodes=2",
+    "--scenario=ramp",
+    "--rate=1000",
+    "--ramp-step=500",
+    "--ramp-every=2m",
+    "--duration=1h",
+    "--jdbc-url=jdbc:postgresql://127.0.0.1:32787/varde_bench",
+    "--user=postgres",
+    "--password=***",
+    "--out=mac/ramp-2a6af1f"
+  ],
+  "gitCommit": "2a6af1f442c46382ea2caa26861f38c40683897e",
+  "vardeCore": "varde-bench/target/lib/varde-core-0.2.0-SNAPSHOT.jar",
+  "startedAt": "2026-12-19T23:33:59.247404Z",
+  "endedAt": "2026-12-20T00:11:02.993440Z"
+}

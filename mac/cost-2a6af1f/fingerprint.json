@@ -1,0 +1,13 @@
+{
+  "environment" : "local",
+  "cpuModel" : "Apple M4",
+  "cpus" : 10,
+  "memoryBytes" : 17179869184,
+  "os" : "Mac OS X 27.0.1 aarch64",
+  "kernel" : null,
+  "java" : "Eclipse Adoptium 25.0.3+9-LTS",
+  "jvmArgs" : [ ],
+  "postgres" : null,
+  "postgresSettings" : { },
+  "extras" : { }
+}

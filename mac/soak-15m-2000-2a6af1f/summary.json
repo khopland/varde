@@ -1,0 +1,3709 @@
+{
+  "scenario" : "soak-1h",
+  "role" : "all",
+  "runId" : "soak-1h-20261220-010754",
+  "server" : "PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1)",
+  "settings" : {
+    "autovacuum" : "on",
+    "autovacuum_naptime" : "60s",
+    "fsync" : "on",
+    "full_page_writes" : "on",
+    "max_wal_size" : "8192MB",
+    "shared_buffers" : "655368kB",
+    "synchronous_commit" : "on",
+    "track_functions" : "pl"
+  },
+  "options" : {
+    "duration" : "PT15M",
+    "rate" : 2000,
+    "nodes" : 2,
+    "singularShare" : 0.3,
+    "singularKeys" : 1000,
+    "retryShare" : 0.02,
+    "payloadBytes" : 256,
+    "warmup" : "PT2M",
+    "seedReady" : 0,
+    "role" : "ALL",
+    "runId" : "soak-1h-20261220-010754",
+    "sampleInterval" : "PT10S",
+    "statementsInterval" : "PT5M",
+    "concurrency" : 64,
+    "batchSize" : 16,
+    "drainTimeout" : "PT10M",
+    "deadLetterShare" : 0.0,
+    "listen" : true,
+    "keepSucceededDays" : 0,
+    "handlerTime" : "PT0S",
+    "batchHandler" : false
+  },
+  "seedSeconds" : 0.0,
+  "seedPerSec" : 0.0,
+  "warmupSeconds" : 120.007462125,
+  "seconds" : 899.971577,
+  "pushed" : 1799999,
+  "executed" : 1799999,
+  "retried" : 35999,
+  "deadLettered" : 0,
+  "drainSecondsAfterStop" : 1.256939083,
+  "p50Ms" : 5.883,
+  "p95Ms" : 25.199,
+  "p99Ms" : 98.879,
+  "p999Ms" : 555.007,
+  "maxMs" : 1763.327,
+  "latencyHistogram" : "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",
+  "maxReady" : 133,
+  "maxRunQueueBytes" : 106840064,
+  "singularOverlaps" : 0,
+  "transactions" : 2861093,
+  "walBytes" : 3208325285,
+  "walRecords" : 40940116,
+  "walFpi" : 7199,
+  "roundTrips" : 2763751,
+  "purgedOutcomeRows" : 0,
+  "tables" : [ {
+    "table" : "dead_letter",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "maintenance_lock",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "node",
+    "inserted" : 0,
+    "updated" : 364,
+    "hotUpdated" : 362,
+    "deleted" : 0,
+    "deadTuplesEnd" : 34,
+    "autovacuums" : 0,
+    "autoanalyzes" : 5
+  }, {
+    "table" : "rate_limit_bucket",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "run_queue",
+    "inserted" : 1801397,
+    "updated" : 1908979,
+    "hotUpdated" : 0,
+    "deleted" : 1801033,
+    "deadTuplesEnd" : 79714,
+    "autovacuums" : 15,
+    "autoanalyzes" : 15
+  }, {
+    "table" : "schema_version",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "singular_shard",
+    "inserted" : 0,
+    "updated" : 5481013,
+    "hotUpdated" : 5479485,
+    "deleted" : 0,
+    "deadTuplesEnd" : 964,
+    "autovacuums" : 15,
+    "autoanalyzes" : 15
+  }, {
+    "table" : "task_attempt_error",
+    "inserted" : 35999,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 8,
+    "autoanalyzes" : 13
+  }, {
+    "table" : "task_outcome",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "topic",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  }, {
+    "table" : "topic_rate_limit",
+    "inserted" : 0,
+    "updated" : 0,
+    "hotUpdated" : 0,
+    "deleted" : 0,
+    "deadTuplesEnd" : 0,
+    "autovacuums" : 0,
+    "autoanalyzes" : 0
+  } ],
+  "indexes" : [ {
+    "index" : "run_queue_shard_ready_idx",
+    "scans" : 13019838,
+    "tuplesRead" : 4067657,
+    "bytesEnd" : 40960,
+    "bytesPeak" : 40960
+  }, {
+    "index" : "run_queue_lane_wait_idx",
+    "scans" : 2207133,
+    "tuplesRead" : 1662434,
+    "bytesEnd" : 40960,
+    "bytesPeak" : 40960
+  }, {
+    "index" : "run_queue_active_ident_idx",
+    "scans" : 838906,
+    "tuplesRead" : 666793,
+    "bytesEnd" : 16384,
+    "bytesPeak" : 16384
+  }, {
+    "index" : "run_queue_active_node_idx",
+    "scans" : 814965,
+    "tuplesRead" : 8339200,
+    "bytesEnd" : 139264,
+    "bytesPeak" : 139264
+  }, {
+    "index" : "run_queue_suspended_ident_idx",
+    "scans" : 565757,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_fifo_ready_idx",
+    "scans" : 467331,
+    "tuplesRead" : 5559288,
+    "bytesEnd" : 106496,
+    "bytesPeak" : 106496
+  }, {
+    "index" : "run_queue_sched_idx",
+    "scans" : 111060,
+    "tuplesRead" : 1518814,
+    "bytesEnd" : 16384,
+    "bytesPeak" : 16384
+  }, {
+    "index" : "run_queue_pkey",
+    "scans" : 89358,
+    "tuplesRead" : 759974,
+    "bytesEnd" : 6234112,
+    "bytesPeak" : 6234112
+  }, {
+    "index" : "run_queue_ttl_idx",
+    "scans" : 68409,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_coalesce_uq",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_dedup_uq",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_suspended_idx",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  }, {
+    "index" : "run_queue_waiting_ident_idx",
+    "scans" : 0,
+    "tuplesRead" : 0,
+    "bytesEnd" : 8192,
+    "bytesPeak" : 8192
+  } ],
+  "functions" : [ ],
+  "statements" : [ {
+    "query" : "SELECT set_config('enable_bitmapscan', 'off', true), set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)",
+    "calls" : 1439458,
+    "rows" : 1439458,
+    "meanMs" : 0.0019390047170531521
+  }, {
+    "query" : "WITH ctx AS ( -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again SELECT (now() + ($1::bigint * interval '1 microsecond')) AS ts_now, (t.ordering = 1) AS is_singular, t.replaceable FROM varde.topic t WHERE t.id = $2 ) INSERT INTO varde.run_queue ( task_id, created_at, run_at, topic_id, state, priority, lane_shard, replaceable, expires_at, parent_id, root_id, identifier, content_type, payload, headers, system_meta, suspend_reason ) SELECT nextval('varde.task_id_seq'), ctx.ts_now, v.run_at, $3, CASE WHEN v.suspended THEN 3::smallint WHEN v.run_at <= ctx.ts_now THEN 0::smallint ELSE 2::smallint END, COALESCE(v.prio, 0::smallint), CASE WHEN ctx.is_singular THEN (hashtext(v.ident) & 63)::smallint ELSE NULL::smallint END, ctx.replaceable, v.expires_at, v.parent_id, v.root_id, v.ident, COALESCE(v.ctype, 'bin'), v.payload, v.hdrs, v.smeta, CASE WHEN v.suspended THEN v.suspend_reason ELSE NULL END FROM ctx, LATERAL ( SELECT p.ident, p.ctype, p.payload, p.hdrs, p.smeta, p.prio, p.parent_id, p.root_id, COALESCE(p.suspended, false) AS suspended, p.suspend_reason, COALESCE( p.rat, CASE WHEN p.delay_us IS NOT NULL AND p.delay_us > 0 THEN ctx.ts_now + (p.delay_us * interval '1 microsecond') ELSE ctx.ts_now END ) AS run_at, COALESCE( p.eat, CASE WHEN p.ttl_us IS NOT NULL THEN ctx.ts_now + (p.ttl_us * interval '1 microsecond') ELSE NULL::timestamptz END ) AS expires_at FROM ( SELECT $4::text AS ident, $5::text AS ctype, $6::bytea AS payload, $7::jsonb AS hdrs, $8::jsonb AS smeta, $9::bigint AS parent_id, $10::bigint AS root_id, $11::smallint AS prio, $12::timestamptz AS rat, $13::bigint AS delay_us, $14::timestamptz AS eat, $15::bigint AS ttl_us, $16::boolean AS suspended, $17::text AS suspend_reason ) p ) v RETURNING task_id",
+    "calls" : 732867,
+    "rows" : 732867,
+    "meanMs" : 0.022386047300533243
+  }, {
+    "query" : "WITH ts AS ( SELECT (clock_timestamp() + ($1::bigint * interval '1 microsecond')) AS wall_now ), ctx AS ( SELECT t.ordering, t.lane_blocking, (t.succeeded_retention_days > 0) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT 1 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (SELECT ts.wall_now FROM ts) )) AS can_claim FROM varde.topic t WHERE t.id = $3 ), owned AS MATERIALIZED ( SELECT ss.lane_shard FROM unnest($4::smallint[], $5::bigint[]) AS u(shard, epoch) JOIN varde.singular_shard ss ON ss.topic_id = $6 AND ss.lane_shard = u.shard WHERE ss.node_id = $7 AND ss.epoch = u.epoch AND ss.lease_until > (SELECT ts.wall_now FROM ts) AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.lane_blocking = 0 FROM ctx c), false) ORDER BY ss.lane_shard ASC FOR SHARE OF ss ), active_idents AS MATERIALIZED ( SELECT a.identifier FROM varde.run_queue a WHERE a.topic_id = $8 AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o)) AND a.state = 1 AND a.lane_shard IS NOT NULL ), has_waiting AS ( SELECT EXISTS ( SELECT 1 FROM varde.run_queue r WHERE r.topic_id = $9 AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL ) AS any_waiting ), shard_candidates AS MATERIALIZED ( SELECT sc.tid, sc.task_id, sc.identifier, sc.priority FROM owned o CROSS JOIN LATERAL ( SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority FROM varde.run_queue q WHERE q.topic_id = $10 AND q.lane_shard = o.lane_shard AND q.state = 0 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM active_idents ai WHERE ai.identifier = q.identifier ) AND ( NOT (SELECT hw.any_waiting FROM has_waiting hw) OR NOT EXISTS ( SELECT 1 FROM varde.run_queue r WHERE r.topic_id = $11 AND r.identifier = q.identifier AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id)) ) ) ORDER BY q.priority DESC, q.task_id ASC LIMIT $12 ) sc ), heads AS MATERIALIZED ( SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority FROM shard_candidates sc ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC ), claimer AS ( SELECT $13::int AS max_rows, $14::bigint AS node_id ), picked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM heads h JOIN varde.run_queue q ON q.ctid = h.tid WHERE q.state = 0 ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) FOR UPDATE OF q SKIP LOCKED ), picked_moved AS MATERIALIZED ( SELECT q.task_id FROM heads h JOIN varde.run_queue q ON q.task_id = h.task_id WHERE q.state = 0 AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p)) ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked) FOR UPDATE OF q SKIP LOCKED ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed_moved AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) UNION ALL SELECT pm.task_id FROM picked_moved pm )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, 0::bigint AS owned_mask, false AS can_claim, 0::smallint AS actual_ordering, false AS record_succeeded, 0::smallint AS actual_lane_blocking FROM claimed c UNION ALL SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int, NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint, COALESCE((SELECT bit_or(1::bigint << o.lane_shard) FROM owned o), 0::bigint), COALESCE((SELECT cx.can_claim FROM ctx cx), false), COALESCE((SELECT cx.ordering FROM ctx cx), -1::smallint), COALESCE((SELECT cx.record_succeeded FROM ctx cx), false), COALESCE((SELECT cx.lane_blocking FROM ctx cx), 0::smallint)",
+    "calls" : 544752,
+    "rows" : 835917,
+    "meanMs" : 0.13606592248215743
+  }, {
+    "query" : "WITH ctx AS ( -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again SELECT (now() + ($1::bigint * interval '1 microsecond')) AS ts_now, (t.ordering = 1) AS is_singular, t.replaceable FROM varde.topic t WHERE t.id = $2 ) INSERT INTO varde.run_queue ( task_id, created_at, run_at, topic_id, state, lane_shard, replaceable, identifier, content_type, payload ) SELECT nextval('varde.task_id_seq'), ctx.ts_now, ctx.ts_now, $3, 0::smallint, CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END, ctx.replaceable, u.ident, COALESCE(u.ctype, 'bin'), u.payload FROM ctx, unnest($4::text[], $5::text[], $6::bytea[]) AS u(ident, ctype, payload) RETURNING task_id",
+    "calls" : 361157,
+    "rows" : 1067132,
+    "meanMs" : 0.03182564826100615
+  }, {
+    "query" : "WITH ts AS ( SELECT (clock_timestamp() + ($1::bigint * interval '1 microsecond')) AS wall_now ), ctx AS ( SELECT t.ordering, t.lane_blocking, (t.succeeded_retention_days > 0) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT 1 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (SELECT ts.wall_now FROM ts) )) AS can_claim FROM varde.topic t WHERE t.id = $3 ), uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($4::bigint[], $5::int4[]) AS u(id, claims) ), done_locked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $6 AND q.state = 1 ORDER BY q.task_id ASC FOR UPDATE OF q ), gate AS MATERIALIZED ( SELECT (SELECT count(*)::int FROM done_locked) AS matched, $7::int AS expected, COALESCE((SELECT NOT c.record_succeeded FROM ctx c), false) AS lean_ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND q.ctid = ANY (ARRAY(SELECT dl.tid FROM done_locked dl)) RETURNING q.task_id ), -- Rows updated after this statement's snapshot (a cancel request, say) have a ctid it cannot see del_moved AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND q.task_id = ANY (ARRAY( SELECT dl.task_id FROM done_locked dl WHERE dl.task_id <> ALL (ARRAY(SELECT d.task_id FROM del d)) )) ), owned AS MATERIALIZED ( SELECT ss.lane_shard FROM unnest($8::smallint[], $9::bigint[]) AS u(shard, epoch) JOIN varde.singular_shard ss ON ss.topic_id = $10 AND ss.lane_shard = u.shard WHERE ss.node_id = $11 AND ss.epoch = u.epoch AND ss.lease_until > (SELECT ts.wall_now FROM ts) AND (SELECT g.matched = g.expected AND g.lean_ok FROM gate g) AND COALESCE((SELECT c.can_claim AND c.ordering = 1 AND c.lane_blocking = 0 FROM ctx c), false) ORDER BY ss.lane_shard ASC FOR SHARE OF ss ), active_idents AS MATERIALIZED ( SELECT a.identifier FROM varde.run_queue a WHERE a.topic_id = $12 AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o)) AND a.state = 1 AND a.lane_shard IS NOT NULL AND NOT EXISTS (SELECT 1 FROM del d WHERE d.task_id = a.task_id) ), has_waiting AS ( SELECT EXISTS ( SELECT 1 FROM varde.run_queue r WHERE r.topic_id = $13 AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL ) AS any_waiting ), shard_candidates AS MATERIALIZED ( SELECT sc.tid, sc.task_id, sc.identifier, sc.priority FROM owned o CROSS JOIN LATERAL ( SELECT q.ctid AS tid, q.task_id, q.identifier, q.priority FROM varde.run_queue q WHERE q.topic_id = $14 AND q.lane_shard = o.lane_shard AND q.state = 0 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM active_idents ai WHERE ai.identifier = q.identifier ) AND ( NOT (SELECT hw.any_waiting FROM has_waiting hw) OR NOT EXISTS ( SELECT 1 FROM varde.run_queue r WHERE r.topic_id = $15 AND r.identifier = q.identifier AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id)) ) ) ORDER BY q.priority DESC, q.task_id ASC LIMIT $16 ) sc ), heads AS MATERIALIZED ( SELECT DISTINCT ON (sc.identifier) sc.tid, sc.task_id, sc.priority FROM shard_candidates sc ORDER BY sc.identifier, sc.priority DESC, sc.task_id ASC ), claimer AS ( SELECT $17::int AS max_rows, $18::bigint AS node_id ), picked AS MATERIALIZED ( SELECT q.ctid AS tid, q.task_id FROM heads h JOIN varde.run_queue q ON q.ctid = h.tid WHERE q.state = 0 ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) FOR UPDATE OF q SKIP LOCKED ), picked_moved AS MATERIALIZED ( SELECT q.task_id FROM heads h JOIN varde.run_queue q ON q.task_id = h.task_id WHERE q.state = 0 AND h.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p)) ORDER BY h.priority DESC, h.task_id ASC LIMIT (SELECT cr.max_rows FROM claimer cr) - (SELECT count(*) FROM picked) FOR UPDATE OF q SKIP LOCKED ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed_moved AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) UNION ALL SELECT pm.task_id FROM picked_moved pm )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, 0::bigint AS owned_mask, false AS can_claim, 0::smallint AS actual_ordering, false AS record_succeeded, 0::int AS done_count, false AS lean_ok, 0::smallint AS actual_lane_blocking FROM claimed c UNION ALL SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int, NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint, COALESCE((SELECT bit_or(1::bigint << o.lane_shard) FROM owned o), 0::bigint), COALESCE((SELECT cx.can_claim FROM ctx cx), false), COALESCE((SELECT cx.ordering FROM ctx cx), -1::smallint), COALESCE((SELECT cx.record_succeeded FROM ctx cx), false), (SELECT g.matched FROM gate g), (SELECT g.lean_ok FROM gate g), COALESCE((SELECT cx.lane_blocking FROM ctx cx), 0::smallint)",
+    "calls" : 261230,
+    "rows" : 520846,
+    "meanMs" : 0.9053040335259811
+  }, {
+    "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval '1 microsecond')) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days > 0) AS record_succeeded, (t.paused_at IS NULL AND EXISTS ( SELECT 1 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval '1 microsecond')) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT c.can_claim AND c.ordering = 0 FROM ctx c) AND q.topic_id = $5 AND q.state = 0 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $6 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $7::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures, c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id, NULL::timestamptz AS tx_now, NULL::smallint AS redirect_ordering, NULL::boolean AS record_succeeded FROM claimed c UNION ALL SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int, NULL::text, NULL::bytea, NULL::jsonb, NULL::jsonb, NULL::bigint, NULL::bigint, ts.tx_now, ctx.ordering, ctx.record_succeeded FROM ctx, ts WHERE ctx.can_claim AND (ctx.ordering <> 0 OR ctx.record_succeeded)",
+    "calls" : 225375,
+    "rows" : 1105223,
+    "meanMs" : 0.4703602961730612
+  }, {
+    "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval '1 microsecond')) AS tx_now ), ctx AS ( SELECT t.ordering, (t.succeeded_retention_days = 0) AS no_outcome, (t.paused_at IS NULL AND EXISTS ( SELECT 1 FROM varde.node n WHERE n.id = $2 AND n.stopped_at IS NULL AND n.expires_at > (clock_timestamp() + ($3::bigint * interval '1 microsecond')) )) AS can_claim FROM varde.topic t WHERE t.id = $4 ), uniq AS ( SELECT DISTINCT u.id, u.claims FROM unnest($5::bigint[], $6::int4[]) AS u(id, claims) ), locked AS MATERIALIZED ( SELECT q.task_id FROM uniq u JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims WHERE q.node_id = $7 AND q.state = 1 ORDER BY q.task_id ASC FOR UPDATE OF q ), lean_check AS ( SELECT COALESCE((SELECT c.no_outcome FROM ctx c), false) AS lean_ok ), gate AS ( SELECT ((SELECT count(*) FROM locked) = $8 AND (SELECT lc.lean_ok FROM lean_check lc)) AS ok ), del AS ( DELETE FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l)) AND q.node_id = $9 AND q.state = 1 RETURNING q.task_id ), del_stats AS ( SELECT count(*)::int AS done_count FROM del ), picked AS ( SELECT q.ctid AS tid, q.task_id FROM varde.run_queue q WHERE (SELECT g.ok FROM gate g) AND (SELECT c.can_claim AND c.ordering = 0 FROM ctx c) AND q.topic_id = $10 AND q.state = 0 AND q.lane_shard IS NULL ORDER BY q.priority DESC, q.task_id ASC LIMIT $11 FOR UPDATE SKIP LOCKED ), claimer AS ( SELECT $12::bigint AS node_id ), claimed_in_place AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.ctid = ANY (ARRAY(SELECT p.tid FROM picked p)) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), -- A row updated between this statement's snapshot and its lock has a ctid the snapshot cannot see claimed_moved AS ( UPDATE varde.run_queue q SET state = 1, node_id = (SELECT cr.node_id FROM claimer cr), claims = q.claims + 1 WHERE q.task_id = ANY (ARRAY( SELECT p.task_id FROM picked p WHERE p.task_id <> ALL (ARRAY(SELECT cp.task_id FROM claimed_in_place cp)) )) RETURNING q.task_id, q.created_at, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), claimed AS ( SELECT * FROM claimed_in_place UNION ALL SELECT * FROM claimed_moved ) SELECT NULL::bigint AS task_id, NULL::timestamptz AS created_at, NULL::text AS identifier, NULL::int AS claims, NULL::int AS failures, NULL::text AS content_type, NULL::bytea AS payload, NULL::jsonb AS headers, NULL::jsonb AS system_meta, NULL::bigint AS parent_id, NULL::bigint AS root_id, ds.done_count, c.ordering, c.can_claim, ts.tx_now, lc.lean_ok, COALESCE(NOT c.no_outcome, false) AS record_succeeded FROM del_stats ds CROSS JOIN lean_check lc CROSS JOIN ts LEFT JOIN ctx c ON true UNION ALL SELECT cl.task_id, cl.created_at, cl.identifier, cl.claims, cl.failures, cl.content_type, cl.payload, cl.headers, cl.system_meta, cl.parent_id, cl.root_id, NULL::int, NULL::smallint, NULL::boolean, NULL::timestamptz, NULL::boolean, NULL::boolean FROM claimed cl",
+    "calls" : 207494,
+    "rows" : 387488,
+    "meanMs" : 0.48955979111204156
+  }, {
+    "query" : "WITH ts AS MATERIALIZED ( SELECT (clock_timestamp() + ($1::bigint * interval '1 microsecond')) AS wall_now ), live AS ( SELECT GREATEST(1, count(*)::int) AS node_count FROM varde.node n, ts WHERE n.stopped_at IS NULL AND n.expires_at > ts.wall_now ), target AS ( SELECT ((64 + l.node_count - 1) / l.node_count)::int AS share FROM live l ), renew_lock AS MATERIALIZED ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss, ts WHERE ss.topic_id = $2 AND ss.node_id = $3 AND ss.lease_until > ts.wall_now ORDER BY ss.lane_shard ASC FOR UPDATE OF ss ), renewed AS ( UPDATE varde.singular_shard ss SET lease_until = (SELECT ts.wall_now FROM ts) + ($4::int * interval '1 second'), -- The caller passes the epoch it trusts per shard (-1 for none). Extending such a lease activates -- nothing, so it keeps the epoch and the node's own in-flight claims stay valid. Any other shard -- may have a statement still running on it, which the new epoch fences. epoch = ss.epoch + CASE WHEN ss.epoch = ($5::bigint[])[ss.lane_shard + 1] THEN 0 ELSE 1 END FROM renew_lock rl WHERE ss.topic_id = rl.topic_id AND ss.lane_shard = rl.lane_shard RETURNING ss.lane_shard, ss.epoch ), candidates AS ( SELECT ss.topic_id, ss.lane_shard FROM varde.singular_shard ss JOIN varde.topic t ON t.id = ss.topic_id CROSS JOIN ts WHERE ss.topic_id = $6 AND ss.lane_shard <> ALL (ARRAY(SELECT rl.lane_shard FROM renew_lock rl)) AND ( ss.node_id IS NULL OR ss.lease_until <= ts.wall_now -- Steal only for a key that can run now. Ready tasks behind a running, dead-lettered, or -- suspended one of the same key (according to lane_blocking) cannot, so taking their shard -- would win nothing and only fence the node that is working on it. OR ($7::boolean AND ss.node_id <> $8 AND EXISTS ( SELECT 1 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = 0 AND q.lane_shard IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM varde.run_queue a WHERE a.topic_id = q.topic_id AND a.lane_shard = q.lane_shard AND a.state = 1 AND a.lane_shard IS NOT NULL AND a.identifier = q.identifier ) AND NOT EXISTS ( SELECT 1 FROM varde.dead_letter d WHERE t.lane_blocking >= 1 AND d.topic_id = q.topic_id AND d.identifier = q.identifier ) AND NOT EXISTS ( SELECT 1 FROM varde.run_queue s WHERE t.lane_blocking >= 2 AND s.topic_id = q.topic_id AND s.lane_shard = q.lane_shard AND s.state = 3 AND s.lane_shard IS NOT NULL AND s.identifier = q.identifier ) LIMIT 1 )) ) ORDER BY (ss.node_id IS NOT NULL AND ss.lease_until > ts.wall_now) ASC, (NOT EXISTS ( SELECT 1 FROM varde.run_queue q WHERE q.topic_id = ss.topic_id AND q.lane_shard = ss.lane_shard AND q.state = 0 AND q.lane_shard IS NOT NULL LIMIT 1 )) ASC, ((ss.lane_shard - $9 + 64) & 63) ASC LIMIT GREATEST( CASE WHEN $10::boolean THEN 4 ELSE 0 END, (SELECT tg.share FROM target tg) - (SELECT count(*)::int FROM renewed) ) FOR UPDATE OF ss SKIP LOCKED ), claimed AS ( UPDATE varde.singular_shard ss SET node_id = $11, lease_until = (SELECT ts.wall_now FROM ts) + ($12::int * interval '1 second'), epoch = ss.epoch + 1 FROM candidates c WHERE ss.topic_id = c.topic_id AND ss.lane_shard = c.lane_shard RETURNING ss.lane_shard, ss.epoch ), all_owned AS ( SELECT lane_shard, epoch FROM renewed UNION ALL SELECT lane_shard, epoch FROM claimed ) SELECT COALESCE((SELECT array_agg(ao.lane_shard ORDER BY ao.lane_shard) FROM all_owned ao), '{}'::smallint[]) AS shards, COALESCE((SELECT array_agg(ao.epoch ORDER BY ao.lane_shard) FROM all_owned ao), '{}'::bigint[]) AS epochs, (SELECT count(*)::int FROM varde.singular_shard WHERE topic_id = $13) AS total_shards",
+    "calls" : 166053,
+    "rows" : 166053,
+    "meanMs" : 0.3136377530969104
+  }, {
+    "query" : "SELECT pg_notify($1, $2)",
+    "calls" : 89979,
+    "rows" : 89979,
+    "meanMs" : 0.0011953743540159374
+  }, {
+    "query" : "WITH saved AS MATERIALIZED (SELECT set_config($1, current_setting($2), $3), set_config($4, current_setting($5), $6), set_config($7, current_setting($8), $9)) SELECT set_config($10, $11, $12), set_config($13, $14, $15), set_config($16, $17, $18) FROM saved",
+    "calls" : 68066,
+    "rows" : 68066,
+    "meanMs" : 0.005355484485646323
+  }, {
+    "query" : "SELECT set_config($1, coalesce(nullif(current_setting($2, $3), $4), current_setting($5)), $6), set_config($7, coalesce(nullif(current_setting($8, $9), $10), current_setting($11)), $12), set_config($13, coalesce(nullif(current_setting($14, $15), $16), current_setting($17)), $18)",
+    "calls" : 68066,
+    "rows" : 68066,
+    "meanMs" : 0.0022516143595921736
+  }, {
+    "query" : "BEGIN",
+    "calls" : 36051,
+    "rows" : 0,
+    "meanMs" : 4.560385010124599E-4
+  }, {
+    "query" : "WITH err_in AS ( SELECT e.id, e.attempt, e.topic_id, e.kind, e.err FROM unnest($1::bigint[], $2::int4[], $3::int4[], $4::int2[], $5::text[]) AS e(id, attempt, topic_id, kind, err) ), ins_err AS ( INSERT INTO varde.task_attempt_error (task_id, attempt, topic_id, failed_at, node_id, kind, error) SELECT e.id, e.attempt, e.topic_id, $6::timestamptz, $7::bigint, e.kind, e.err FROM err_in e ON CONFLICT (task_id, attempt) DO NOTHING ), trim_err AS ( DELETE FROM varde.task_attempt_error x USING err_in e WHERE x.task_id = e.id AND e.attempt > $13 AND x.attempt <= e.attempt - $14 ) UPDATE varde.run_queue q SET state = r.next_state, node_id = $15, failures = r.new_failures, first_failed_at = r.first_failed_at, run_at = r.next_run, cancel_requested_at = $16 FROM unnest($8::bigint[], $9::int2[], $10::int4[], $11::timestamptz[], $12::timestamptz[]) AS r(id, next_state, new_failures, first_failed_at, next_run) WHERE q.task_id = r.id",
+    "calls" : 35988,
+    "rows" : 35999,
+    "meanMs" : 0.05058773068800706
+  }, {
+    "query" : "WITH ts AS ( SELECT (now() + ($1::bigint * interval $5)) AS tx_now ) SELECT q.task_id, q.failures, q.first_failed_at, (q.cancel_requested_at IS NOT NULL) AS cancel_requested, t.retry_initial_ms, t.retry_multiplier, t.retry_max_ms, t.retry_jitter, t.retry_max_attempts, t.retry_budget_ms, ts.tx_now, q.topic_id FROM unnest($2::bigint[], $3::int4[]) AS u(id, claims) JOIN varde.run_queue q ON q.task_id = u.id AND q.claims = u.claims AND q.node_id = $4 AND q.state = $6 JOIN varde.topic t ON t.id = q.topic_id CROSS JOIN ts ORDER BY q.task_id ASC FOR UPDATE OF q",
+    "calls" : 35988,
+    "rows" : 35999,
+    "meanMs" : 0.050595113704568394
+  }, {
+    "query" : "WITH clk AS MATERIALIZED ( SELECT (now() + ($1::bigint * interval '1 microsecond')) AS tx_now, (clock_timestamp() + ($2::bigint * interval '1 microsecond')) AS clock_now ), due AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state = 2 AND q.run_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.run_at ASC LIMIT $3 FOR UPDATE OF q SKIP LOCKED ), ttl AS ( SELECT q.task_id FROM varde.run_queue q WHERE q.state IN (0, 2) AND q.expires_at IS NOT NULL AND q.expires_at <= (SELECT c.tx_now FROM clk c) ORDER BY q.expires_at ASC LIMIT $4 FOR UPDATE OF q SKIP LOCKED ), promoted AS ( UPDATE varde.run_queue q SET state = 0, lane_shard = CASE WHEN t.ordering = 1 THEN (hashtext(q.identifier) & 63)::smallint ELSE NULL::smallint END FROM varde.topic t WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d)) AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x)) AND t.id = q.topic_id RETURNING q.task_id, q.topic_id ), expired AS ( DELETE FROM varde.run_queue q WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x)) AND q.state IN (0, 2) RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures, q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id ), expired_out AS ( INSERT INTO varde.task_outcome ( task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload, headers, system_meta, parent_id, root_id ) SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, 3, e.claims, e.failures, e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id FROM expired e JOIN varde.topic t ON t.id = e.topic_id WHERE t.expired_retention_days > 0 RETURNING topic_id ), stopped AS ( UPDATE varde.node n SET stopped_at = c.clock_now FROM clk c WHERE n.stopped_at IS NULL AND n.expires_at <= c.clock_now AND NOT EXISTS ( SELECT 1 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = 1 ) ), misaligned_singular AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = 0 AND q.lane_shard IS NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.priority DESC, q.task_id ASC LIMIT $5 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = 1 LIMIT $6 ), misaligned_fifo AS ( SELECT m.task_id FROM varde.topic t CROSS JOIN LATERAL ( SELECT q.task_id FROM varde.run_queue q WHERE q.topic_id = t.id AND q.state = 0 AND q.lane_shard IS NOT NULL AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c)) ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC LIMIT $7 FOR UPDATE SKIP LOCKED ) m WHERE t.ordering = 0 LIMIT $8 ), repaired_singular AS ( UPDATE varde.run_queue q SET lane_shard = (hashtext(q.identifier) & 63)::smallint WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m)) AND q.state = 0 AND q.lane_shard IS NULL RETURNING q.topic_id ), repaired_fifo AS ( UPDATE varde.run_queue q SET lane_shard = NULL WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m)) AND q.state = 0 AND q.lane_shard IS NOT NULL RETURNING q.topic_id ), live_nodes AS MATERIALIZED ( SELECT n.id FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c.clock_now FROM clk c) ), dead_q AS ( SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues FROM varde.run_queue q WHERE q.state = 1 AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln))) LIMIT $9 ), dead AS ( SELECT q.task_id, q.claims, (q.lease_requeues >= GREATEST(5, t.retry_max_attempts)) AS crash_loop FROM dead_q q JOIN varde.topic t ON t.id = q.topic_id ), dead_agg AS ( SELECT array_agg(d.task_id) AS ids, array_agg(d.claims) AS claims, array_agg(d.crash_loop) AS crash FROM dead d ) SELECT ((SELECT count(*) FROM promoted) + (SELECT count(*) FROM due d WHERE d.task_id = ANY (ARRAY(SELECT e.task_id FROM expired e))))::int AS promoted, (SELECT count(*) FROM expired)::int AS expired, ARRAY( SELECT p.topic_id FROM promoted p UNION SELECT e.topic_id FROM expired e UNION SELECT r.topic_id FROM repaired_singular r UNION SELECT r.topic_id FROM repaired_fifo r ) AS woken, da.ids AS dead_ids, da.claims AS dead_claims, da.crash AS dead_crash, LEAST( (SELECT min(q.run_at) FROM varde.run_queue q WHERE q.state = 2 AND q.task_id <> ALL (ARRAY( SELECT p.task_id FROM promoted p UNION ALL SELECT e.task_id FROM expired e ))), (SELECT min(q.expires_at) FROM varde.run_queue q WHERE q.state IN (0, 2) AND q.expires_at IS NOT NULL AND q.task_id <> ALL (ARRAY(SELECT e.task_id FROM expired e))), (SELECT min(n.expires_at) FROM varde.node n WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2)) ) AS next_wake_at, c.clock_now AS server_now FROM clk c, dead_agg da",
+    "calls" : 34205,
+    "rows" : 34205,
+    "meanMs" : 1.3814038510451714
+  } ],
+  "walWindowTasks" : 120001,
+  "walWindow" : [ {
+    "recordType" : "Heap/LOCK",
+    "count" : 1250309,
+    "bytes" : 67516686
+  }, {
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 537755,
+    "bytes" : 36993072
+  }, {
+    "recordType" : "Heap/HOT_UPDATE",
+    "count" : 382376,
+    "bytes" : 27958263
+  }, {
+    "recordType" : "Transaction/COMMIT",
+    "count" : 176312,
+    "bytes" : 5995942
+  }, {
+    "recordType" : "Heap/UPDATE",
+    "count" : 125871,
+    "bytes" : 17241991
+  }, {
+    "recordType" : "Heap/DELETE",
+    "count" : 120001,
+    "bytes" : 6480054
+  }, {
+    "recordType" : "Heap/INSERT",
+    "count" : 112875,
+    "bytes" : 42786378
+  }, {
+    "recordType" : "Heap2/PRUNE_ON_ACCESS",
+    "count" : 21736,
+    "bytes" : 2448078
+  }, {
+    "recordType" : "Heap2/PRUNE_VACUUM_CLEANUP",
+    "count" : 10894,
+    "bytes" : 1039258
+  }, {
+    "recordType" : "Heap2/PRUNE_VACUUM_SCAN",
+    "count" : 10840,
+    "bytes" : 760068
+  }, {
+    "recordType" : "Heap2/VISIBLE",
+    "count" : 10801,
+    "bytes" : 637259
+  }, {
+    "recordType" : "Heap/INSERT+INIT",
+    "count" : 9525,
+    "bytes" : 3723925
+  }, {
+    "recordType" : "Heap2/LOCK_UPDATED",
+    "count" : 3917,
+    "bytes" : 211518
+  }, {
+    "recordType" : "Sequence/LOG",
+    "count" : 3637,
+    "bytes" : 360063
+  }, {
+    "recordType" : "Btree/DELETE",
+    "count" : 2689,
+    "bytes" : 931865
+  }, {
+    "recordType" : "Heap/HEAP_CONFIRM",
+    "count" : 2403,
+    "bytes" : 115344
+  }, {
+    "recordType" : "Heap/UPDATE+INIT",
+    "count" : 1337,
+    "bytes" : 559030
+  }, {
+    "recordType" : "Btree/INSERT_POST",
+    "count" : 934,
+    "bytes" : 61644
+  }, {
+    "recordType" : "MultiXact/CREATE_ID",
+    "count" : 498,
+    "bytes" : 26892
+  }, {
+    "recordType" : "Btree/INSERT_UPPER",
+    "count" : 383,
+    "bytes" : 27592
+  }, {
+    "recordType" : "Btree/SPLIT_R",
+    "count" : 383,
+    "bytes" : 294016
+  }, {
+    "recordType" : "Btree/VACUUM",
+    "count" : 382,
+    "bytes" : 298016
+  }, {
+    "recordType" : "Btree/REUSE_PAGE",
+    "count" : 366,
+    "bytes" : 18666
+  }, {
+    "recordType" : "Btree/MARK_PAGE_HALFDEAD",
+    "count" : 364,
+    "bytes" : 26936
+  }, {
+    "recordType" : "Btree/UNLINK_PAGE",
+    "count" : 364,
+    "bytes" : 35608
+  }, {
+    "recordType" : "Btree/DEDUP",
+    "count" : 28,
+    "bytes" : 2300
+  }, {
+    "recordType" : "Heap/INPLACE",
+    "count" : 21,
+    "bytes" : 4457
+  }, {
+    "recordType" : "CLOG/ZEROPAGE",
+    "count" : 5,
+    "bytes" : 170
+  }, {
+    "recordType" : "Standby/RUNNING_XACTS",
+    "count" : 4,
+    "bytes" : 216
+  }, {
+    "recordType" : "Standby/INVALIDATIONS",
+    "count" : 2,
+    "bytes" : 519
+  }, {
+    "recordType" : "MultiXact/ZERO_MEM_PAGE",
+    "count" : 1,
+    "bytes" : 34
+  }, {
+    "recordType" : "MultiXact/ZERO_OFF_PAGE",
+    "count" : 1,
+    "bytes" : 34
+  } ],
+  "walByRelation" : [ {
+    "relation" : "singular_shard",
+    "recordType" : "Heap/LOCK",
+    "count" : 970392
+  }, {
+    "relation" : "singular_shard",
+    "recordType" : "Heap/HOT_UPDATE",
+    "count" : 382322
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap/LOCK",
+    "count" : 272850
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 246841
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap/UPDATE",
+    "count" : 144560
+  }, {
+    "relation" : "run_queue_active_node_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 122404
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap/DELETE",
+    "count" : 120001
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap/INSERT",
+    "count" : 110518
+  }, {
+    "relation" : "run_queue_fifo_ready_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 85675
+  }, {
+    "relation" : "run_queue_active_ident_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 36727
+  }, {
+    "relation" : "run_queue_shard_ready_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 36725
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap2/VISIBLE",
+    "count" : 21574
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap/INSERT+INIT",
+    "count" : 18958
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap2/PRUNE_ON_ACCESS",
+    "count" : 15171
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap2/PRUNE_VACUUM_CLEANUP",
+    "count" : 10892
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap2/PRUNE_VACUUM_SCAN",
+    "count" : 10827
+  }, {
+    "relation" : "node",
+    "recordType" : "Heap/LOCK",
+    "count" : 7066
+  }, {
+    "relation" : "singular_shard",
+    "recordType" : "Heap2/PRUNE_ON_ACCESS",
+    "count" : 6555
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap/UPDATE+INIT",
+    "count" : 4011
+  }, {
+    "relation" : "singular_shard",
+    "recordType" : "Heap2/LOCK_UPDATED",
+    "count" : 3910
+  }, {
+    "relation" : "task_id_seq",
+    "recordType" : "Sequence/LOG",
+    "count" : 3637
+  }, {
+    "relation" : "run_queue_sched_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 2403
+  }, {
+    "relation" : "task_attempt_error",
+    "recordType" : "Heap/HEAP_CONFIRM",
+    "count" : 2403
+  }, {
+    "relation" : "task_attempt_error_failed_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 2397
+  }, {
+    "relation" : "task_attempt_error_pkey",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 2394
+  }, {
+    "relation" : "task_attempt_error",
+    "recordType" : "Heap/INSERT",
+    "count" : 2357
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/DELETE",
+    "count" : 1649
+  }, {
+    "relation" : "task_attempt_error_topic_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 1467
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/UNLINK_PAGE",
+    "count" : 1084
+  }, {
+    "relation" : "task_attempt_error_topic_idx",
+    "recordType" : "Btree/INSERT_POST",
+    "count" : 934
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/INSERT_UPPER",
+    "count" : 732
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/SPLIT_R",
+    "count" : 732
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/MARK_PAGE_HALFDEAD",
+    "count" : 728
+  }, {
+    "relation" : "run_queue_lane_wait_idx",
+    "recordType" : "Btree/INSERT_LEAF",
+    "count" : 722
+  }, {
+    "relation" : "run_queue_active_node_idx",
+    "recordType" : "Btree/DELETE",
+    "count" : 432
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/VACUUM",
+    "count" : 372
+  }, {
+    "relation" : "run_queue_fifo_ready_idx",
+    "recordType" : "Btree/DELETE",
+    "count" : 300
+  }, {
+    "relation" : "run_queue_shard_ready_idx",
+    "recordType" : "Btree/DELETE",
+    "count" : 171
+  }, {
+    "relation" : "run_queue_active_ident_idx",
+    "recordType" : "Btree/DELETE",
+    "count" : 129
+  }, {
+    "relation" : "task_attempt_error",
+    "recordType" : "Heap/INSERT+INIT",
+    "count" : 46
+  }, {
+    "relation" : "singular_shard",
+    "recordType" : "Heap2/VISIBLE",
+    "count" : 28
+  }, {
+    "relation" : "task_attempt_error_topic_idx",
+    "recordType" : "Btree/DEDUP",
+    "count" : 25
+  }, {
+    "relation" : "node",
+    "recordType" : "Heap/HOT_UPDATE",
+    "count" : 24
+  }, {
+    "relation" : "task_attempt_error_pkey",
+    "recordType" : "Btree/INSERT_UPPER",
+    "count" : 18
+  }, {
+    "relation" : "task_attempt_error_pkey",
+    "recordType" : "Btree/SPLIT_R",
+    "count" : 18
+  }, {
+    "relation" : "singular_shard",
+    "recordType" : "Heap2/PRUNE_VACUUM_SCAN",
+    "count" : 13
+  }, {
+    "relation" : "task_attempt_error_failed_idx",
+    "recordType" : "Btree/INSERT_UPPER",
+    "count" : 12
+  }, {
+    "relation" : "task_attempt_error_failed_idx",
+    "recordType" : "Btree/SPLIT_R",
+    "count" : 12
+  }, {
+    "relation" : "run_queue",
+    "recordType" : "Heap2/LOCK_UPDATED",
+    "count" : 7
+  }, {
+    "relation" : "run_queue_sched_idx",
+    "recordType" : "Btree/DELETE",
+    "count" : 6
+  }, {
+    "relation" : "task_attempt_error_topic_idx",
+    "recordType" : "Btree/SPLIT_R",
+    "count" : 6
+  }, {
+    "relation" : "task_attempt_error_topic_idx",
+    "recordType" : "Btree/INSERT_UPPER",
+    "count" : 4
+  }, {
+    "relation" : "run_queue_lane_wait_idx",
+    "recordType" : "Btree/VACUUM",
+    "count" : 3
+  }, {
+    "relation" : "run_queue_lane_wait_idx",
+    "recordType" : "Btree/DELETE",
+    "count" : 2
+  }, {
+    "relation" : "run_queue_shard_ready_idx",
+    "recordType" : "Btree/VACUUM",
+    "count" : 2
+  }, {
+    "relation" : "singular_shard",
+    "recordType" : "Heap2/PRUNE_VACUUM_CLEANUP",
+    "count" : 2
+  }, {
+    "relation" : "task_attempt_error_failed_idx",
+    "recordType" : "Btree/DEDUP",
+    "count" : 2
+  }, {
+    "relation" : "run_queue_active_ident_idx",
+    "recordType" : "Btree/VACUUM",
+    "count" : 1
+  }, {
+    "relation" : "run_queue_active_node_idx",
+    "recordType" : "Btree/VACUUM",
+    "count" : 1
+  }, {
+    "relation" : "run_queue_fifo_ready_idx",
+    "recordType" : "Btree/VACUUM",
+    "count" : 1
+  }, {
+    "relation" : "run_queue_pkey",
+    "recordType" : "Btree/DEDUP",
+    "count" : 1
+  }, {
+    "relation" : "run_queue_sched_idx",
+    "recordType" : "Btree/VACUUM",
+    "count" : 1
+  }, {
+    "relation" : "singular_shard_pkey",
+    "recordType" : "Btree/VACUUM",
+    "count" : 1
+  } ],
+  "notes" : [ ],
+  "samples" : [ {
+    "t" : 0.094612625,
+    "phase" : "warmup",
+    "ready" : 1,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 139264,
+    "indexBytes" : 139264,
+    "deadTuples" : 0,
+    "autovacuums" : 0,
+    "walBytes" : 201040,
+    "checkpoints" : 0,
+    "loadAverage" : 0.534912109375,
+    "waits" : {
+      "Client:ClientRead" : 1,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : { }
+  }, {
+    "t" : 10.066515083,
+    "phase" : "warmup",
+    "ready" : 0,
+    "active" : 3,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 16113664,
+    "indexBytes" : 933888,
+    "deadTuples" : 38534,
+    "autovacuums" : 0,
+    "walBytes" : 31890416,
+    "checkpoints" : 0,
+    "loadAverage" : 0.483984375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 5875,
+      "active_node_idx" : 54329,
+      "fifo_ready_idx" : 40573,
+      "shard_ready_idx" : 13170
+    }
+  }, {
+    "t" : 20.072001375,
+    "phase" : "warmup",
+    "ready" : 13,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 31997952,
+    "indexBytes" : 1753088,
+    "deadTuples" : 77275,
+    "autovacuums" : 0,
+    "walBytes" : 63338552,
+    "checkpoints" : 0,
+    "loadAverage" : 0.509130859375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 5855,
+      "active_node_idx" : 53587,
+      "fifo_ready_idx" : 39776,
+      "shard_ready_idx" : 13054
+    }
+  }, {
+    "t" : 30.076467916,
+    "phase" : "warmup",
+    "ready" : 10,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 47833088,
+    "indexBytes" : 2547712,
+    "deadTuples" : 117704,
+    "autovacuums" : 0,
+    "walBytes" : 94951648,
+    "checkpoints" : 0,
+    "loadAverage" : 0.45419921875,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 1,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 8.3E-5,
+    "indexReads" : {
+      "active_ident_idx" : 5983,
+      "active_node_idx" : 56172,
+      "fifo_ready_idx" : 41489,
+      "shard_ready_idx" : 13428
+    }
+  }, {
+    "t" : 40.073750916,
+    "phase" : "warmup",
+    "ready" : 9,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 63610880,
+    "indexBytes" : 3358720,
+    "deadTuples" : 157668,
+    "autovacuums" : 0,
+    "walBytes" : 127158272,
+    "checkpoints" : 0,
+    "loadAverage" : 0.4224609375,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 1,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 2.02E-4,
+    "indexReads" : {
+      "active_ident_idx" : 6071,
+      "active_node_idx" : 55784,
+      "fifo_ready_idx" : 41412,
+      "shard_ready_idx" : 13572
+    }
+  }, {
+    "t" : 50.072379458,
+    "phase" : "warmup",
+    "ready" : 18,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 65077248,
+    "indexBytes" : 3416064,
+    "deadTuples" : 37784,
+    "autovacuums" : 2,
+    "walBytes" : 161105472,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3728515625,
+    "waits" : {
+      "LWLock:WALWrite" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6333,
+      "active_node_idx" : 58862,
+      "fifo_ready_idx" : 44247,
+      "shard_ready_idx" : 14555
+    }
+  }, {
+    "t" : 60.073187625,
+    "phase" : "warmup",
+    "ready" : 16,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 65077248,
+    "indexBytes" : 3416064,
+    "deadTuples" : 77740,
+    "autovacuums" : 2,
+    "walBytes" : 192793840,
+    "checkpoints" : 0,
+    "loadAverage" : 0.39169921875,
+    "waits" : {
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6035,
+      "active_node_idx" : 55538,
+      "fifo_ready_idx" : 41267,
+      "shard_ready_idx" : 13528
+    }
+  }, {
+    "t" : 70.06926325,
+    "phase" : "warmup",
+    "ready" : 0,
+    "active" : 1,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 65077248,
+    "indexBytes" : 3416064,
+    "deadTuples" : 117586,
+    "autovacuums" : 2,
+    "walBytes" : 224539768,
+    "checkpoints" : 0,
+    "loadAverage" : 0.36953125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 5976,
+      "active_node_idx" : 55300,
+      "fifo_ready_idx" : 40579,
+      "shard_ready_idx" : 13533
+    }
+  }, {
+    "t" : 80.069033083,
+    "phase" : "warmup",
+    "ready" : 2,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 65077248,
+    "indexBytes" : 3416064,
+    "deadTuples" : 157344,
+    "autovacuums" : 2,
+    "walBytes" : 256512088,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3888671875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6220,
+      "active_node_idx" : 55341,
+      "fifo_ready_idx" : 40496,
+      "shard_ready_idx" : 13938
+    }
+  }, {
+    "t" : 90.070705416,
+    "phase" : "warmup",
+    "ready" : 4,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 78020608,
+    "indexBytes" : 4096000,
+    "deadTuples" : 197026,
+    "autovacuums" : 2,
+    "walBytes" : 288940064,
+    "checkpoints" : 0,
+    "loadAverage" : 0.343798828125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6052,
+      "active_node_idx" : 55181,
+      "fifo_ready_idx" : 40572,
+      "shard_ready_idx" : 13744
+    }
+  }, {
+    "t" : 100.079929333,
+    "phase" : "warmup",
+    "ready" : 20,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 93839360,
+    "indexBytes" : 4907008,
+    "deadTuples" : 237337,
+    "autovacuums" : 2,
+    "walBytes" : 320868768,
+    "checkpoints" : 0,
+    "loadAverage" : 0.313671875,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 4
+    },
+    "oldestXactSeconds" : 0.001365,
+    "indexReads" : {
+      "active_ident_idx" : 6029,
+      "active_node_idx" : 55817,
+      "fifo_ready_idx" : 41219,
+      "shard_ready_idx" : 13549
+    }
+  }, {
+    "t" : 110.075150875,
+    "phase" : "warmup",
+    "ready" : 27,
+    "active" : 7,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 95510528,
+    "indexBytes" : 4972544,
+    "deadTuples" : 36327,
+    "autovacuums" : 4,
+    "walBytes" : 353635992,
+    "checkpoints" : 0,
+    "loadAverage" : 0.31279296875,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 7,
+      "Lock:transactionid" : 2,
+      "running" : 2
+    },
+    "oldestXactSeconds" : 0.028102,
+    "indexReads" : {
+      "active_ident_idx" : 13535,
+      "active_node_idx" : 168605,
+      "fifo_ready_idx" : 192664,
+      "pkey" : 3763,
+      "shard_ready_idx" : 46157
+    }
+  }, {
+    "t" : 120.082249416,
+    "phase" : "warmup",
+    "ready" : 20,
+    "active" : 39,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 95526912,
+    "indexBytes" : 4988928,
+    "deadTuples" : 76254,
+    "autovacuums" : 4,
+    "walBytes" : 380171664,
+    "checkpoints" : 0,
+    "loadAverage" : 0.31142578125,
+    "waits" : {
+      "LWLock:WALWrite" : 2,
+      "running" : 8
+    },
+    "oldestXactSeconds" : 0.025677,
+    "indexReads" : {
+      "active_ident_idx" : 15202,
+      "active_node_idx" : 240684,
+      "fifo_ready_idx" : 302806,
+      "shard_ready_idx" : 41364
+    }
+  }, {
+    "t" : 120.108588416,
+    "phase" : "run",
+    "ready" : 0,
+    "active" : 3,
+    "scheduled" : 0,
+    "completedPerSec" : 0.0,
+    "p50Ms" : 0.0,
+    "p99Ms" : 0.0,
+    "maxMs" : 0.0,
+    "runQueueBytes" : 95526912,
+    "indexBytes" : 4988928,
+    "deadTuples" : 76397,
+    "autovacuums" : 4,
+    "walBytes" : 380245136,
+    "checkpoints" : 0,
+    "loadAverage" : 0.31142578125,
+    "waits" : {
+      "Client:ClientRead" : 1,
+      "Lock:transactionid" : 2,
+      "running" : 5
+    },
+    "oldestXactSeconds" : 0.013942,
+    "indexReads" : {
+      "active_ident_idx" : 138,
+      "active_node_idx" : 1402,
+      "shard_ready_idx" : 375
+    }
+  }, {
+    "t" : 130.137045916,
+    "phase" : "run",
+    "ready" : 79,
+    "active" : 103,
+    "scheduled" : 42,
+    "completedPerSec" : 1992.2306097423257,
+    "p50Ms" : 30.335,
+    "p99Ms" : 195.711,
+    "maxMs" : 890.367,
+    "runQueueBytes" : 95559680,
+    "indexBytes" : 5021696,
+    "deadTuples" : 117012,
+    "autovacuums" : 4,
+    "walBytes" : 404929040,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3169921875,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 1,
+      "running" : 15
+    },
+    "oldestXactSeconds" : 0.039603,
+    "indexReads" : {
+      "active_ident_idx" : 18496,
+      "active_node_idx" : 495805,
+      "fifo_ready_idx" : 421894,
+      "pkey" : 1062,
+      "sched_idx" : 285788,
+      "shard_ready_idx" : 30967
+    }
+  }, {
+    "t" : 140.149629041,
+    "phase" : "run",
+    "ready" : 108,
+    "active" : 81,
+    "scheduled" : 40,
+    "completedPerSec" : 1995.4890511832828,
+    "p50Ms" : 38.495,
+    "p99Ms" : 289.023,
+    "maxMs" : 1367.039,
+    "runQueueBytes" : 95559680,
+    "indexBytes" : 5021696,
+    "deadTuples" : 158378,
+    "autovacuums" : 4,
+    "walBytes" : 429424200,
+    "checkpoints" : 0,
+    "loadAverage" : 0.454931640625,
+    "waits" : {
+      "LWLock:WALWrite" : 5,
+      "running" : 9
+    },
+    "oldestXactSeconds" : 0.036981,
+    "indexReads" : {
+      "active_ident_idx" : 18908,
+      "active_node_idx" : 554856,
+      "fifo_ready_idx" : 408929,
+      "pkey" : 830,
+      "sched_idx" : 327886,
+      "shard_ready_idx" : 26079
+    }
+  }, {
+    "t" : 150.141713791,
+    "phase" : "run",
+    "ready" : 110,
+    "active" : 112,
+    "scheduled" : 43,
+    "completedPerSec" : 2001.5843040162365,
+    "p50Ms" : 44.639,
+    "p99Ms" : 360.959,
+    "maxMs" : 1763.327,
+    "runQueueBytes" : 95608832,
+    "indexBytes" : 5070848,
+    "deadTuples" : 199681,
+    "autovacuums" : 4,
+    "walBytes" : 453731392,
+    "checkpoints" : 0,
+    "loadAverage" : 0.494482421875,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 3,
+      "running" : 14
+    },
+    "oldestXactSeconds" : 0.045946,
+    "indexReads" : {
+      "active_ident_idx" : 19408,
+      "active_node_idx" : 603187,
+      "fifo_ready_idx" : 399348,
+      "pkey" : 831,
+      "sched_idx" : 333706,
+      "shard_ready_idx" : 24403
+    }
+  }, {
+    "t" : 160.12391375,
+    "phase" : "run",
+    "ready" : 133,
+    "active" : 108,
+    "scheduled" : 40,
+    "completedPerSec" : 1998.5574404380652,
+    "p50Ms" : 52.479,
+    "p99Ms" : 404.223,
+    "maxMs" : 1471.487,
+    "runQueueBytes" : 103243776,
+    "indexBytes" : 5242880,
+    "deadTuples" : 241612,
+    "autovacuums" : 4,
+    "walBytes" : 478078008,
+    "checkpoints" : 0,
+    "loadAverage" : 0.463916015625,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 6,
+      "Lock:transactionid" : 2,
+      "running" : 9
+    },
+    "oldestXactSeconds" : 0.081065,
+    "indexReads" : {
+      "active_ident_idx" : 20323,
+      "active_node_idx" : 662220,
+      "fifo_ready_idx" : 374353,
+      "pkey" : 865,
+      "sched_idx" : 339207,
+      "shard_ready_idx" : 24147
+    }
+  }, {
+    "t" : 170.108288875,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 6,
+    "scheduled" : 40,
+    "completedPerSec" : 2013.8466101552851,
+    "p50Ms" : 6.055,
+    "p99Ms" : 193.919,
+    "maxMs" : 1002.495,
+    "runQueueBytes" : 105701376,
+    "indexBytes" : 5373952,
+    "deadTuples" : 39572,
+    "autovacuums" : 7,
+    "walBytes" : 516958632,
+    "checkpoints" : 0,
+    "loadAverage" : 0.430029296875,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 1,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 2.0E-6,
+    "indexReads" : {
+      "active_ident_idx" : 10298,
+      "active_node_idx" : 182843,
+      "fifo_ready_idx" : 121077,
+      "lane_wait_idx" : 16049,
+      "pkey" : 10207,
+      "sched_idx" : 80791,
+      "shard_ready_idx" : 47920
+    }
+  }, {
+    "t" : 180.105306541,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 2000.5966447393894,
+    "p50Ms" : 5.107,
+    "p99Ms" : 20.335,
+    "maxMs" : 541.695,
+    "runQueueBytes" : 105701376,
+    "indexBytes" : 5373952,
+    "deadTuples" : 80926,
+    "autovacuums" : 7,
+    "walBytes" : 553809616,
+    "checkpoints" : 0,
+    "loadAverage" : 0.395263671875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6547,
+      "active_node_idx" : 62627,
+      "fifo_ready_idx" : 40374,
+      "lane_wait_idx" : 19464,
+      "pkey" : 7361,
+      "sched_idx" : 1554,
+      "shard_ready_idx" : 44499
+    }
+  }, {
+    "t" : 190.1061145,
+    "phase" : "run",
+    "ready" : 12,
+    "active" : 0,
+    "scheduled" : 43,
+    "completedPerSec" : 1998.5385262810846,
+    "p50Ms" : 5.003,
+    "p99Ms" : 25.151,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 105701376,
+    "indexBytes" : 5373952,
+    "deadTuples" : 121647,
+    "autovacuums" : 7,
+    "walBytes" : 590761184,
+    "checkpoints" : 0,
+    "loadAverage" : 0.341796875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6471,
+      "active_node_idx" : 60989,
+      "fifo_ready_idx" : 40296,
+      "lane_wait_idx" : 19217,
+      "pkey" : 7114,
+      "sched_idx" : 1691,
+      "shard_ready_idx" : 43091
+    }
+  }, {
+    "t" : 200.109791666,
+    "phase" : "run",
+    "ready" : 14,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2001.2641019687221,
+    "p50Ms" : 4.951,
+    "p99Ms" : 28.047,
+    "maxMs" : 568.319,
+    "runQueueBytes" : 105807872,
+    "indexBytes" : 5480448,
+    "deadTuples" : 162954,
+    "autovacuums" : 7,
+    "walBytes" : 628442664,
+    "checkpoints" : 0,
+    "loadAverage" : 0.32666015625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6720,
+      "active_node_idx" : 62228,
+      "fifo_ready_idx" : 40257,
+      "lane_wait_idx" : 20691,
+      "pkey" : 7477,
+      "sched_idx" : 1621,
+      "shard_ready_idx" : 47038
+    }
+  }, {
+    "t" : 210.10960525,
+    "phase" : "run",
+    "ready" : 7,
+    "active" : 15,
+    "scheduled" : 43,
+    "completedPerSec" : 1999.7372783024473,
+    "p50Ms" : 4.799,
+    "p99Ms" : 25.839,
+    "maxMs" : 561.151,
+    "runQueueBytes" : 106323968,
+    "indexBytes" : 5996544,
+    "deadTuples" : 204796,
+    "autovacuums" : 7,
+    "walBytes" : 666329176,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3298828125,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6581,
+      "active_node_idx" : 64087,
+      "fifo_ready_idx" : 41345,
+      "lane_wait_idx" : 21610,
+      "pkey" : 7589,
+      "sched_idx" : 1791,
+      "shard_ready_idx" : 48431
+    }
+  }, {
+    "t" : 220.107613083,
+    "phase" : "run",
+    "ready" : 17,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 2000.798592492961,
+    "p50Ms" : 4.983,
+    "p99Ms" : 21.535,
+    "maxMs" : 564.735,
+    "runQueueBytes" : 106840064,
+    "indexBytes" : 6512640,
+    "deadTuples" : 245383,
+    "autovacuums" : 7,
+    "walBytes" : 703626248,
+    "checkpoints" : 0,
+    "loadAverage" : 0.354052734375,
+    "waits" : {
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6607,
+      "active_node_idx" : 61975,
+      "fifo_ready_idx" : 39972,
+      "lane_wait_idx" : 19648,
+      "pkey" : 7572,
+      "sched_idx" : 1735,
+      "shard_ready_idx" : 44277
+    }
+  }, {
+    "t" : 230.1087345,
+    "phase" : "run",
+    "ready" : 35,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1999.5757641745265,
+    "p50Ms" : 4.959,
+    "p99Ms" : 22.175,
+    "maxMs" : 565.759,
+    "runQueueBytes" : 96272384,
+    "indexBytes" : 6561792,
+    "deadTuples" : 36850,
+    "autovacuums" : 10,
+    "walBytes" : 743628824,
+    "checkpoints" : 0,
+    "loadAverage" : 0.338330078125,
+    "waits" : {
+      "Client:ClientRead" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6601,
+      "active_node_idx" : 73517,
+      "fifo_ready_idx" : 47861,
+      "lane_wait_idx" : 20008,
+      "pkey" : 10204,
+      "sched_idx" : 1661,
+      "shard_ready_idx" : 47189
+    }
+  }, {
+    "t" : 240.106292916,
+    "phase" : "run",
+    "ready" : 6,
+    "active" : 26,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.388411633963,
+    "p50Ms" : 4.915,
+    "p99Ms" : 29.567,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 96272384,
+    "indexBytes" : 6561792,
+    "deadTuples" : 77875,
+    "autovacuums" : 10,
+    "walBytes" : 781110960,
+    "checkpoints" : 0,
+    "loadAverage" : 0.333056640625,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 3,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 2.42E-4,
+    "indexReads" : {
+      "active_ident_idx" : 6257,
+      "active_node_idx" : 69893,
+      "fifo_ready_idx" : 40992,
+      "lane_wait_idx" : 20142,
+      "pkey" : 7413,
+      "sched_idx" : 1807,
+      "shard_ready_idx" : 45556
+    }
+  }, {
+    "t" : 250.106106833,
+    "phase" : "run",
+    "ready" : 7,
+    "active" : 1,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.3372228751443,
+    "p50Ms" : 5.059,
+    "p99Ms" : 26.847,
+    "maxMs" : 560.127,
+    "runQueueBytes" : 96272384,
+    "indexBytes" : 6561792,
+    "deadTuples" : 119572,
+    "autovacuums" : 10,
+    "walBytes" : 818093248,
+    "checkpoints" : 0,
+    "loadAverage" : 0.350634765625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6522,
+      "active_node_idx" : 70483,
+      "fifo_ready_idx" : 41039,
+      "lane_wait_idx" : 20564,
+      "pkey" : 7467,
+      "sched_idx" : 1689,
+      "shard_ready_idx" : 47123
+    }
+  }, {
+    "t" : 260.106403208,
+    "phase" : "run",
+    "ready" : 13,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 1999.5407386113595,
+    "p50Ms" : 4.955,
+    "p99Ms" : 22.015,
+    "maxMs" : 563.199,
+    "runQueueBytes" : 96272384,
+    "indexBytes" : 6561792,
+    "deadTuples" : 160560,
+    "autovacuums" : 10,
+    "walBytes" : 855267032,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3046875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6343,
+      "active_node_idx" : 68948,
+      "fifo_ready_idx" : 40380,
+      "lane_wait_idx" : 20261,
+      "pkey" : 7392,
+      "sched_idx" : 1586,
+      "shard_ready_idx" : 45549
+    }
+  }, {
+    "t" : 270.205662958,
+    "phase" : "run",
+    "ready" : 26,
+    "active" : 7,
+    "scheduled" : 38,
+    "completedPerSec" : 1998.6613375302086,
+    "p50Ms" : 4.923,
+    "p99Ms" : 32.111,
+    "maxMs" : 566.271,
+    "runQueueBytes" : 96272384,
+    "indexBytes" : 6561792,
+    "deadTuples" : 202585,
+    "autovacuums" : 10,
+    "walBytes" : 892680904,
+    "checkpoints" : 0,
+    "loadAverage" : 0.29658203125,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "Lock:transactionid" : 5,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.004124,
+    "indexReads" : {
+      "active_ident_idx" : 6366,
+      "active_node_idx" : 71107,
+      "fifo_ready_idx" : 41956,
+      "lane_wait_idx" : 20572,
+      "pkey" : 7476,
+      "sched_idx" : 1806,
+      "shard_ready_idx" : 46481
+    }
+  }, {
+    "t" : 280.12363125,
+    "phase" : "run",
+    "ready" : 24,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 2000.308875357312,
+    "p50Ms" : 5.019,
+    "p99Ms" : 33.599,
+    "maxMs" : 580.095,
+    "runQueueBytes" : 96272384,
+    "indexBytes" : 6561792,
+    "deadTuples" : 243626,
+    "autovacuums" : 10,
+    "walBytes" : 930540056,
+    "checkpoints" : 0,
+    "loadAverage" : 0.280419921875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6692,
+      "active_node_idx" : 75699,
+      "fifo_ready_idx" : 48130,
+      "lane_wait_idx" : 20551,
+      "pkey" : 6747,
+      "sched_idx" : 1628,
+      "shard_ready_idx" : 51571
+    }
+  }, {
+    "t" : 290.103855083,
+    "phase" : "run",
+    "ready" : 5,
+    "active" : 19,
+    "scheduled" : 41,
+    "completedPerSec" : 2000.7567299217305,
+    "p50Ms" : 4.927,
+    "p99Ms" : 23.903,
+    "maxMs" : 565.247,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 37366,
+    "autovacuums" : 13,
+    "walBytes" : 970915160,
+    "checkpoints" : 0,
+    "loadAverage" : 0.290771484375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6848,
+      "active_node_idx" : 71187,
+      "fifo_ready_idx" : 45482,
+      "lane_wait_idx" : 20273,
+      "pkey" : 11575,
+      "sched_idx" : 1762,
+      "shard_ready_idx" : 47197
+    }
+  }, {
+    "t" : 300.114491083,
+    "phase" : "run",
+    "ready" : 100,
+    "active" : 153,
+    "scheduled" : 35,
+    "completedPerSec" : 1993.5796287069074,
+    "p50Ms" : 5.115,
+    "p99Ms" : 98.559,
+    "maxMs" : 617.983,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 78813,
+    "autovacuums" : 13,
+    "walBytes" : 1007587856,
+    "checkpoints" : 0,
+    "loadAverage" : 0.268798828125,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:BufferContent" : 2,
+      "LWLock:WALWrite" : 4,
+      "Lock:transactionid" : 2,
+      "running" : 3
+    },
+    "oldestXactSeconds" : 0.011032,
+    "indexReads" : {
+      "active_ident_idx" : 6466,
+      "active_node_idx" : 62551,
+      "fifo_ready_idx" : 41625,
+      "lane_wait_idx" : 19430,
+      "pkey" : 7508,
+      "sched_idx" : 1737,
+      "shard_ready_idx" : 43835
+    }
+  }, {
+    "t" : 310.1145485,
+    "phase" : "run",
+    "ready" : 20,
+    "active" : 0,
+    "scheduled" : 39,
+    "completedPerSec" : 2004.6884896800987,
+    "p50Ms" : 5.567,
+    "p99Ms" : 35.359,
+    "maxMs" : 679.935,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 120241,
+    "autovacuums" : 13,
+    "walBytes" : 1044202864,
+    "checkpoints" : 0,
+    "loadAverage" : 0.351708984375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6956,
+      "active_node_idx" : 66748,
+      "fifo_ready_idx" : 44176,
+      "lane_wait_idx" : 19642,
+      "pkey" : 7677,
+      "sched_idx" : 1580,
+      "shard_ready_idx" : 45813
+    }
+  }, {
+    "t" : 320.110939833,
+    "phase" : "run",
+    "ready" : 20,
+    "active" : 0,
+    "scheduled" : 43,
+    "completedPerSec" : 1999.9217051459943,
+    "p50Ms" : 5.475,
+    "p99Ms" : 24.015,
+    "maxMs" : 570.367,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 161515,
+    "autovacuums" : 13,
+    "walBytes" : 1081738712,
+    "checkpoints" : 0,
+    "loadAverage" : 0.360400390625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6653,
+      "active_node_idx" : 64703,
+      "fifo_ready_idx" : 41456,
+      "lane_wait_idx" : 20247,
+      "pkey" : 7485,
+      "sched_idx" : 1816,
+      "shard_ready_idx" : 46285
+    }
+  }, {
+    "t" : 330.111477916,
+    "phase" : "run",
+    "ready" : 16,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.6923461460308,
+    "p50Ms" : 5.443,
+    "p99Ms" : 26.511,
+    "maxMs" : 568.831,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 202783,
+    "autovacuums" : 13,
+    "walBytes" : 1118181816,
+    "checkpoints" : 0,
+    "loadAverage" : 0.388525390625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6548,
+      "active_node_idx" : 64406,
+      "fifo_ready_idx" : 40619,
+      "lane_wait_idx" : 19539,
+      "pkey" : 7493,
+      "sched_idx" : 1859,
+      "shard_ready_idx" : 43538
+    }
+  }, {
+    "t" : 340.110805,
+    "phase" : "run",
+    "ready" : 9,
+    "active" : 21,
+    "scheduled" : 44,
+    "completedPerSec" : 2001.7346999307338,
+    "p50Ms" : 5.627,
+    "p99Ms" : 28.911,
+    "maxMs" : 570.367,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 243808,
+    "autovacuums" : 13,
+    "walBytes" : 1154831784,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3662109375,
+    "waits" : {
+      "IO:WalSync" : 2,
+      "LWLock:WALWrite" : 1
+    },
+    "oldestXactSeconds" : 1.07E-4,
+    "indexReads" : {
+      "active_ident_idx" : 6585,
+      "active_node_idx" : 63296,
+      "fifo_ready_idx" : 39847,
+      "lane_wait_idx" : 19765,
+      "pkey" : 7278,
+      "sched_idx" : 1690,
+      "shard_ready_idx" : 44885
+    }
+  }, {
+    "t" : 350.110755791,
+    "phase" : "run",
+    "ready" : 27,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 1999.6098398800611,
+    "p50Ms" : 5.519,
+    "p99Ms" : 29.391,
+    "maxMs" : 573.439,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 37392,
+    "autovacuums" : 16,
+    "walBytes" : 1194305256,
+    "checkpoints" : 0,
+    "loadAverage" : 0.340625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 7451,
+      "active_node_idx" : 71860,
+      "fifo_ready_idx" : 45374,
+      "lane_wait_idx" : 19296,
+      "pkey" : 11764,
+      "sched_idx" : 1880,
+      "shard_ready_idx" : 48203
+    }
+  }, {
+    "t" : 360.109575166,
+    "phase" : "run",
+    "ready" : 12,
+    "active" : 1,
+    "scheduled" : 43,
+    "completedPerSec" : 1999.9361174578673,
+    "p50Ms" : 5.659,
+    "p99Ms" : 25.263,
+    "maxMs" : 571.903,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 77676,
+    "autovacuums" : 16,
+    "walBytes" : 1230996592,
+    "checkpoints" : 0,
+    "loadAverage" : 0.32763671875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6335,
+      "active_node_idx" : 61887,
+      "fifo_ready_idx" : 39724,
+      "lane_wait_idx" : 18888,
+      "pkey" : 7438,
+      "sched_idx" : 1875,
+      "shard_ready_idx" : 42799
+    }
+  }, {
+    "t" : 370.106266333,
+    "phase" : "run",
+    "ready" : 15,
+    "active" : 0,
+    "scheduled" : 43,
+    "completedPerSec" : 2000.261853242865,
+    "p50Ms" : 5.611,
+    "p99Ms" : 28.927,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 119930,
+    "autovacuums" : 16,
+    "walBytes" : 1267718904,
+    "checkpoints" : 0,
+    "loadAverage" : 0.346728515625,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 2,
+      "running" : 1
+    },
+    "oldestXactSeconds" : 7.1E-5,
+    "indexReads" : {
+      "active_ident_idx" : 6696,
+      "active_node_idx" : 65176,
+      "fifo_ready_idx" : 41512,
+      "lane_wait_idx" : 20072,
+      "pkey" : 8107,
+      "sched_idx" : 1654,
+      "shard_ready_idx" : 45750
+    }
+  }, {
+    "t" : 380.111344833,
+    "phase" : "run",
+    "ready" : 7,
+    "active" : 1,
+    "scheduled" : 41,
+    "completedPerSec" : 1999.1847140429734,
+    "p50Ms" : 5.503,
+    "p99Ms" : 24.319,
+    "maxMs" : 570.879,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 161616,
+    "autovacuums" : 16,
+    "walBytes" : 1304819248,
+    "checkpoints" : 0,
+    "loadAverage" : 0.308740234375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6622,
+      "active_node_idx" : 64352,
+      "fifo_ready_idx" : 41187,
+      "lane_wait_idx" : 20051,
+      "pkey" : 7829,
+      "sched_idx" : 1755,
+      "shard_ready_idx" : 46079
+    }
+  }, {
+    "t" : 390.108308541,
+    "phase" : "run",
+    "ready" : 17,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 2000.607442837383,
+    "p50Ms" : 5.451,
+    "p99Ms" : 26.335,
+    "maxMs" : 565.247,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 202339,
+    "autovacuums" : 16,
+    "walBytes" : 1341645144,
+    "checkpoints" : 0,
+    "loadAverage" : 0.314697265625,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 4.7E-5,
+    "indexReads" : {
+      "active_ident_idx" : 6709,
+      "active_node_idx" : 63393,
+      "fifo_ready_idx" : 39672,
+      "lane_wait_idx" : 20282,
+      "pkey" : 7498,
+      "sched_idx" : 1925,
+      "shard_ready_idx" : 46056
+    }
+  }, {
+    "t" : 400.107420875,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 25,
+    "scheduled" : 40,
+    "completedPerSec" : 1998.8774335535934,
+    "p50Ms" : 5.559,
+    "p99Ms" : 27.039,
+    "maxMs" : 566.783,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 242182,
+    "autovacuums" : 16,
+    "walBytes" : 1378227216,
+    "checkpoints" : 0,
+    "loadAverage" : 0.282275390625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6378,
+      "active_node_idx" : 61149,
+      "fifo_ready_idx" : 38954,
+      "lane_wait_idx" : 19032,
+      "pkey" : 7167,
+      "sched_idx" : 1635,
+      "shard_ready_idx" : 43243
+    }
+  }, {
+    "t" : 410.109374,
+    "phase" : "run",
+    "ready" : 24,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2001.4090997851981,
+    "p50Ms" : 5.539,
+    "p99Ms" : 22.159,
+    "maxMs" : 573.951,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 36722,
+    "autovacuums" : 18,
+    "walBytes" : 1418077712,
+    "checkpoints" : 0,
+    "loadAverage" : 0.277587890625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 7139,
+      "active_node_idx" : 71596,
+      "fifo_ready_idx" : 46547,
+      "lane_wait_idx" : 19414,
+      "pkey" : 10474,
+      "sched_idx" : 1791,
+      "shard_ready_idx" : 48120
+    }
+  }, {
+    "t" : 420.104864708,
+    "phase" : "run",
+    "ready" : 25,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 1997.300641180287,
+    "p50Ms" : 5.643,
+    "p99Ms" : 20.991,
+    "maxMs" : 554.495,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 78202,
+    "autovacuums" : 18,
+    "walBytes" : 1454151120,
+    "checkpoints" : 0,
+    "loadAverage" : 0.290283203125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6516,
+      "active_node_idx" : 64068,
+      "fifo_ready_idx" : 40662,
+      "lane_wait_idx" : 19159,
+      "pkey" : 7684,
+      "sched_idx" : 1652,
+      "shard_ready_idx" : 42884
+    }
+  }, {
+    "t" : 430.11250675,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 1,
+    "scheduled" : 39,
+    "completedPerSec" : 2002.7694751554543,
+    "p50Ms" : 5.583,
+    "p99Ms" : 24.239,
+    "maxMs" : 564.735,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 119811,
+    "autovacuums" : 18,
+    "walBytes" : 1490963264,
+    "checkpoints" : 0,
+    "loadAverage" : 0.276318359375,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6488,
+      "active_node_idx" : 64969,
+      "fifo_ready_idx" : 41604,
+      "lane_wait_idx" : 19532,
+      "pkey" : 7543,
+      "sched_idx" : 1479,
+      "shard_ready_idx" : 44906
+    }
+  }, {
+    "t" : 440.112775791,
+    "phase" : "run",
+    "ready" : 22,
+    "active" : 0,
+    "scheduled" : 39,
+    "completedPerSec" : 1999.6462013186353,
+    "p50Ms" : 5.591,
+    "p99Ms" : 28.687,
+    "maxMs" : 570.367,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 160929,
+    "autovacuums" : 18,
+    "walBytes" : 1528116448,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3173828125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6570,
+      "active_node_idx" : 62982,
+      "fifo_ready_idx" : 39693,
+      "lane_wait_idx" : 20249,
+      "pkey" : 7875,
+      "sched_idx" : 1823,
+      "shard_ready_idx" : 46951
+    }
+  }, {
+    "t" : 450.111825125,
+    "phase" : "run",
+    "ready" : 16,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 1998.4899896484499,
+    "p50Ms" : 5.715,
+    "p99Ms" : 33.823,
+    "maxMs" : 567.807,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 201682,
+    "autovacuums" : 18,
+    "walBytes" : 1565042936,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3146484375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6571,
+      "active_node_idx" : 63774,
+      "fifo_ready_idx" : 39325,
+      "lane_wait_idx" : 19365,
+      "pkey" : 7460,
+      "sched_idx" : 1841,
+      "shard_ready_idx" : 44687
+    }
+  }, {
+    "t" : 460.108223708,
+    "phase" : "run",
+    "ready" : 13,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.3203987889647,
+    "p50Ms" : 5.719,
+    "p99Ms" : 24.431,
+    "maxMs" : 575.999,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 242672,
+    "autovacuums" : 18,
+    "walBytes" : 1601127176,
+    "checkpoints" : 0,
+    "loadAverage" : 0.31298828125,
+    "waits" : {
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6566,
+      "active_node_idx" : 63168,
+      "fifo_ready_idx" : 40244,
+      "lane_wait_idx" : 19270,
+      "pkey" : 7207,
+      "sched_idx" : 1683,
+      "shard_ready_idx" : 44022
+    }
+  }, {
+    "t" : 470.117311208,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 1,
+    "scheduled" : 41,
+    "completedPerSec" : 2000.2822435112093,
+    "p50Ms" : 5.455,
+    "p99Ms" : 22.703,
+    "maxMs" : 571.903,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 37981,
+    "autovacuums" : 21,
+    "walBytes" : 1639966472,
+    "checkpoints" : 0,
+    "loadAverage" : 0.32021484375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6894,
+      "active_node_idx" : 69199,
+      "fifo_ready_idx" : 46678,
+      "lane_wait_idx" : 18790,
+      "pkey" : 10603,
+      "sched_idx" : 1809,
+      "shard_ready_idx" : 44597
+    }
+  }, {
+    "t" : 480.104575,
+    "phase" : "run",
+    "ready" : 17,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 2001.0485770895916,
+    "p50Ms" : 5.563,
+    "p99Ms" : 24.559,
+    "maxMs" : 564.735,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 79612,
+    "autovacuums" : 21,
+    "walBytes" : 1676360352,
+    "checkpoints" : 0,
+    "loadAverage" : 0.341064453125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6692,
+      "active_node_idx" : 64698,
+      "fifo_ready_idx" : 40437,
+      "lane_wait_idx" : 19663,
+      "pkey" : 7659,
+      "sched_idx" : 1839,
+      "shard_ready_idx" : 44490
+    }
+  }, {
+    "t" : 490.105789666,
+    "phase" : "run",
+    "ready" : 20,
+    "active" : 0,
+    "scheduled" : 43,
+    "completedPerSec" : 1998.0573027728271,
+    "p50Ms" : 5.679,
+    "p99Ms" : 30.111,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 120655,
+    "autovacuums" : 21,
+    "walBytes" : 1713160536,
+    "checkpoints" : 0,
+    "loadAverage" : 0.326708984375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6275,
+      "active_node_idx" : 63363,
+      "fifo_ready_idx" : 41401,
+      "lane_wait_idx" : 18794,
+      "pkey" : 7539,
+      "sched_idx" : 1693,
+      "shard_ready_idx" : 43640
+    }
+  }, {
+    "t" : 500.115625416,
+    "phase" : "run",
+    "ready" : 28,
+    "active" : 0,
+    "scheduled" : 39,
+    "completedPerSec" : 2002.4304594608357,
+    "p50Ms" : 5.579,
+    "p99Ms" : 31.295,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 161684,
+    "autovacuums" : 21,
+    "walBytes" : 1750060192,
+    "checkpoints" : 0,
+    "loadAverage" : 0.336669921875,
+    "waits" : {
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6699,
+      "active_node_idx" : 62877,
+      "fifo_ready_idx" : 39605,
+      "lane_wait_idx" : 20345,
+      "pkey" : 7418,
+      "sched_idx" : 1793,
+      "shard_ready_idx" : 46555
+    }
+  }, {
+    "t" : 510.108439625,
+    "phase" : "run",
+    "ready" : 5,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1998.736250095731,
+    "p50Ms" : 5.659,
+    "p99Ms" : 21.935,
+    "maxMs" : 561.151,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 202356,
+    "autovacuums" : 21,
+    "walBytes" : 1786226464,
+    "checkpoints" : 0,
+    "loadAverage" : 0.367138671875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6602,
+      "active_node_idx" : 62527,
+      "fifo_ready_idx" : 39260,
+      "lane_wait_idx" : 18806,
+      "pkey" : 7776,
+      "sched_idx" : 1650,
+      "shard_ready_idx" : 43156
+    }
+  }, {
+    "t" : 520.109857291,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 1,
+    "scheduled" : 41,
+    "completedPerSec" : 2000.1164502912382,
+    "p50Ms" : 5.571,
+    "p99Ms" : 20.879,
+    "maxMs" : 567.807,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 243619,
+    "autovacuums" : 21,
+    "walBytes" : 1822645704,
+    "checkpoints" : 0,
+    "loadAverage" : 0.34873046875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6412,
+      "active_node_idx" : 63713,
+      "fifo_ready_idx" : 40514,
+      "lane_wait_idx" : 18601,
+      "pkey" : 7943,
+      "sched_idx" : 1673,
+      "shard_ready_idx" : 42345
+    }
+  }, {
+    "t" : 530.108387416,
+    "phase" : "run",
+    "ready" : 27,
+    "active" : 0,
+    "scheduled" : 43,
+    "completedPerSec" : 1999.99397411427,
+    "p50Ms" : 5.587,
+    "p99Ms" : 24.879,
+    "maxMs" : 566.783,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 37994,
+    "autovacuums" : 23,
+    "walBytes" : 1862229752,
+    "checkpoints" : 0,
+    "loadAverage" : 0.36201171875,
+    "waits" : {
+      "Client:ClientRead" : 2,
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 7.89E-4,
+    "indexReads" : {
+      "active_ident_idx" : 7037,
+      "active_node_idx" : 70593,
+      "fifo_ready_idx" : 46415,
+      "lane_wait_idx" : 19444,
+      "pkey" : 12113,
+      "sched_idx" : 1794,
+      "shard_ready_idx" : 46973
+    }
+  }, {
+    "t" : 540.104668208,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.0438579116696,
+    "p50Ms" : 5.663,
+    "p99Ms" : 28.687,
+    "maxMs" : 574.463,
+    "runQueueBytes" : 97353728,
+    "indexBytes" : 6561792,
+    "deadTuples" : 79076,
+    "autovacuums" : 23,
+    "walBytes" : 1898607856,
+    "checkpoints" : 0,
+    "loadAverage" : 0.38447265625,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6693,
+      "active_node_idx" : 63727,
+      "fifo_ready_idx" : 40169,
+      "lane_wait_idx" : 19124,
+      "pkey" : 7870,
+      "sched_idx" : 1912,
+      "shard_ready_idx" : 44400
+    }
+  }, {
+    "t" : 550.111316291,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 2,
+    "scheduled" : 42,
+    "completedPerSec" : 2000.969738709657,
+    "p50Ms" : 5.755,
+    "p99Ms" : 26.255,
+    "maxMs" : 575.487,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 120182,
+    "autovacuums" : 23,
+    "walBytes" : 1934668304,
+    "checkpoints" : 0,
+    "loadAverage" : 0.347412109375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 22953,
+      "active_node_idx" : 379441,
+      "fifo_ready_idx" : 347024,
+      "lane_wait_idx" : 17936,
+      "pkey" : 7553,
+      "sched_idx" : 2944,
+      "shard_ready_idx" : 155326
+    }
+  }, {
+    "t" : 560.107798833,
+    "phase" : "run",
+    "ready" : 14,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 1999.1031761459758,
+    "p50Ms" : 5.631,
+    "p99Ms" : 28.927,
+    "maxMs" : 565.247,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 160574,
+    "autovacuums" : 23,
+    "walBytes" : 1970876256,
+    "checkpoints" : 0,
+    "loadAverage" : 0.3775390625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6580,
+      "active_node_idx" : 62281,
+      "fifo_ready_idx" : 39212,
+      "lane_wait_idx" : 19830,
+      "pkey" : 7329,
+      "sched_idx" : 1729,
+      "shard_ready_idx" : 45147
+    }
+  }, {
+    "t" : 570.108515541,
+    "phase" : "run",
+    "ready" : 6,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 1999.9566615061044,
+    "p50Ms" : 5.575,
+    "p99Ms" : 29.647,
+    "maxMs" : 575.999,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 202213,
+    "autovacuums" : 23,
+    "walBytes" : 2007335336,
+    "checkpoints" : 0,
+    "loadAverage" : 0.372900390625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6587,
+      "active_node_idx" : 64304,
+      "fifo_ready_idx" : 41187,
+      "lane_wait_idx" : 18833,
+      "pkey" : 8212,
+      "sched_idx" : 1854,
+      "shard_ready_idx" : 43548
+    }
+  }, {
+    "t" : 580.114426666,
+    "phase" : "run",
+    "ready" : 22,
+    "active" : 16,
+    "scheduled" : 39,
+    "completedPerSec" : 1999.6180008044994,
+    "p50Ms" : 5.607,
+    "p99Ms" : 29.071,
+    "maxMs" : 570.367,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 243338,
+    "autovacuums" : 23,
+    "walBytes" : 2043665848,
+    "checkpoints" : 0,
+    "loadAverage" : 0.353662109375,
+    "waits" : {
+      "LWLock:WALWrite" : 2
+    },
+    "oldestXactSeconds" : 0.002193,
+    "indexReads" : {
+      "active_ident_idx" : 6398,
+      "active_node_idx" : 63825,
+      "fifo_ready_idx" : 40508,
+      "lane_wait_idx" : 18859,
+      "pkey" : 7888,
+      "sched_idx" : 1790,
+      "shard_ready_idx" : 43545
+    }
+  }, {
+    "t" : 590.10577175,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 5,
+    "scheduled" : 42,
+    "completedPerSec" : 2001.2320495285176,
+    "p50Ms" : 5.627,
+    "p99Ms" : 23.471,
+    "maxMs" : 564.223,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 38261,
+    "autovacuums" : 26,
+    "walBytes" : 2082813000,
+    "checkpoints" : 0,
+    "loadAverage" : 0.35205078125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6975,
+      "active_node_idx" : 71099,
+      "fifo_ready_idx" : 45248,
+      "lane_wait_idx" : 19222,
+      "pkey" : 11994,
+      "sched_idx" : 1713,
+      "shard_ready_idx" : 46659
+    }
+  }, {
+    "t" : 600.107332583,
+    "phase" : "run",
+    "ready" : 22,
+    "active" : 16,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.0878196928127,
+    "p50Ms" : 5.611,
+    "p99Ms" : 21.375,
+    "maxMs" : 561.151,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 79436,
+    "autovacuums" : 26,
+    "walBytes" : 2119243112,
+    "checkpoints" : 0,
+    "loadAverage" : 0.361279296875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6436,
+      "active_node_idx" : 63059,
+      "fifo_ready_idx" : 39875,
+      "lane_wait_idx" : 18272,
+      "pkey" : 7971,
+      "sched_idx" : 1768,
+      "shard_ready_idx" : 41688
+    }
+  }, {
+    "t" : 610.112438666,
+    "phase" : "run",
+    "ready" : 11,
+    "active" : 27,
+    "scheduled" : 44,
+    "completedPerSec" : 1996.5805294100649,
+    "p50Ms" : 6.407,
+    "p99Ms" : 109.055,
+    "maxMs" : 1073.151,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 119535,
+    "autovacuums" : 26,
+    "walBytes" : 2155106392,
+    "checkpoints" : 0,
+    "loadAverage" : 0.34443359375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6953,
+      "active_node_idx" : 70604,
+      "fifo_ready_idx" : 47834,
+      "lane_wait_idx" : 17886,
+      "pkey" : 7392,
+      "sched_idx" : 1650,
+      "shard_ready_idx" : 46030
+    }
+  }, {
+    "t" : 620.109448083,
+    "phase" : "run",
+    "ready" : 30,
+    "active" : 0,
+    "scheduled" : 43,
+    "completedPerSec" : 2003.3991331389782,
+    "p50Ms" : 5.603,
+    "p99Ms" : 28.447,
+    "maxMs" : 639.999,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 161418,
+    "autovacuums" : 26,
+    "walBytes" : 2191906400,
+    "checkpoints" : 0,
+    "loadAverage" : 0.345556640625,
+    "waits" : {
+      "IO:WalSync" : 1,
+      "LWLock:WALWrite" : 1
+    },
+    "oldestXactSeconds" : 1.01E-4,
+    "indexReads" : {
+      "active_ident_idx" : 6715,
+      "active_node_idx" : 65236,
+      "fifo_ready_idx" : 41324,
+      "lane_wait_idx" : 19750,
+      "pkey" : 7557,
+      "sched_idx" : 1889,
+      "shard_ready_idx" : 45458
+    }
+  }, {
+    "t" : 630.112099041,
+    "phase" : "run",
+    "ready" : 16,
+    "active" : 0,
+    "scheduled" : 39,
+    "completedPerSec" : 2000.2697368938823,
+    "p50Ms" : 5.635,
+    "p99Ms" : 28.671,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 202909,
+    "autovacuums" : 26,
+    "walBytes" : 2228331736,
+    "checkpoints" : 0,
+    "loadAverage" : 0.31513671875,
+    "waits" : {
+      "LWLock:WALWrite" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6656,
+      "active_node_idx" : 63865,
+      "fifo_ready_idx" : 40110,
+      "lane_wait_idx" : 19557,
+      "pkey" : 7622,
+      "sched_idx" : 1834,
+      "shard_ready_idx" : 44346
+    }
+  }, {
+    "t" : 640.112149333,
+    "phase" : "run",
+    "ready" : 14,
+    "active" : 16,
+    "scheduled" : 39,
+    "completedPerSec" : 1999.7899426564206,
+    "p50Ms" : 5.627,
+    "p99Ms" : 25.023,
+    "maxMs" : 562.687,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 243678,
+    "autovacuums" : 26,
+    "walBytes" : 2265027656,
+    "checkpoints" : 0,
+    "loadAverage" : 0.289404296875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6470,
+      "active_node_idx" : 62614,
+      "fifo_ready_idx" : 40193,
+      "lane_wait_idx" : 19379,
+      "pkey" : 7547,
+      "sched_idx" : 1714,
+      "shard_ready_idx" : 43564
+    }
+  }, {
+    "t" : 650.102654416,
+    "phase" : "run",
+    "ready" : 15,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1998.4975568426923,
+    "p50Ms" : 5.691,
+    "p99Ms" : 23.391,
+    "maxMs" : 566.271,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 37032,
+    "autovacuums" : 28,
+    "walBytes" : 2304434112,
+    "checkpoints" : 0,
+    "loadAverage" : 0.323681640625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6924,
+      "active_node_idx" : 70777,
+      "fifo_ready_idx" : 47064,
+      "lane_wait_idx" : 19404,
+      "pkey" : 11602,
+      "sched_idx" : 1893,
+      "shard_ready_idx" : 46193
+    }
+  }, {
+    "t" : 660.113118625,
+    "phase" : "run",
+    "ready" : 12,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 2000.00715071734,
+    "p50Ms" : 5.811,
+    "p99Ms" : 23.023,
+    "maxMs" : 567.807,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 78891,
+    "autovacuums" : 28,
+    "walBytes" : 2340473192,
+    "checkpoints" : 0,
+    "loadAverage" : 0.31328125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6408,
+      "active_node_idx" : 64794,
+      "fifo_ready_idx" : 40948,
+      "lane_wait_idx" : 18526,
+      "pkey" : 7705,
+      "sched_idx" : 1837,
+      "shard_ready_idx" : 42137
+    }
+  }, {
+    "t" : 670.104588375,
+    "phase" : "run",
+    "ready" : 9,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.4063966665165,
+    "p50Ms" : 5.751,
+    "p99Ms" : 28.527,
+    "maxMs" : 568.831,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 119451,
+    "autovacuums" : 28,
+    "walBytes" : 2377035896,
+    "checkpoints" : 0,
+    "loadAverage" : 0.295849609375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6593,
+      "active_node_idx" : 63205,
+      "fifo_ready_idx" : 39250,
+      "lane_wait_idx" : 19521,
+      "pkey" : 7600,
+      "sched_idx" : 1766,
+      "shard_ready_idx" : 44477
+    }
+  }, {
+    "t" : 680.112455958,
+    "phase" : "run",
+    "ready" : 18,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1999.0272487201435,
+    "p50Ms" : 5.555,
+    "p99Ms" : 25.807,
+    "maxMs" : 568.831,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 160971,
+    "autovacuums" : 28,
+    "walBytes" : 2413474480,
+    "checkpoints" : 0,
+    "loadAverage" : 0.272412109375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6772,
+      "active_node_idx" : 63174,
+      "fifo_ready_idx" : 39724,
+      "lane_wait_idx" : 19967,
+      "pkey" : 7384,
+      "sched_idx" : 1817,
+      "shard_ready_idx" : 45623
+    }
+  }, {
+    "t" : 690.107274666,
+    "phase" : "run",
+    "ready" : 12,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.6365882349528,
+    "p50Ms" : 5.811,
+    "p99Ms" : 20.383,
+    "maxMs" : 573.439,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 202107,
+    "autovacuums" : 28,
+    "walBytes" : 2449437920,
+    "checkpoints" : 0,
+    "loadAverage" : 0.27724609375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6464,
+      "active_node_idx" : 63014,
+      "fifo_ready_idx" : 40025,
+      "lane_wait_idx" : 18028,
+      "pkey" : 7904,
+      "sched_idx" : 1739,
+      "shard_ready_idx" : 41545
+    }
+  }, {
+    "t" : 700.10529675,
+    "phase" : "run",
+    "ready" : 11,
+    "active" : 1,
+    "scheduled" : 43,
+    "completedPerSec" : 2000.2956416754398,
+    "p50Ms" : 5.627,
+    "p99Ms" : 27.983,
+    "maxMs" : 573.439,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 242699,
+    "autovacuums" : 28,
+    "walBytes" : 2486071920,
+    "checkpoints" : 0,
+    "loadAverage" : 0.287451171875,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6407,
+      "active_node_idx" : 62701,
+      "fifo_ready_idx" : 39661,
+      "lane_wait_idx" : 19000,
+      "pkey" : 7140,
+      "sched_idx" : 1661,
+      "shard_ready_idx" : 43208
+    }
+  }, {
+    "t" : 710.105583416,
+    "phase" : "run",
+    "ready" : 31,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 2000.8426426443004,
+    "p50Ms" : 5.823,
+    "p99Ms" : 29.343,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 36711,
+    "autovacuums" : 30,
+    "walBytes" : 2525454720,
+    "checkpoints" : 0,
+    "loadAverage" : 0.257958984375,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6843,
+      "active_node_idx" : 68522,
+      "fifo_ready_idx" : 46261,
+      "lane_wait_idx" : 19824,
+      "pkey" : 11710,
+      "sched_idx" : 1901,
+      "shard_ready_idx" : 46355
+    }
+  }, {
+    "t" : 720.102866041,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 0,
+    "scheduled" : 44,
+    "completedPerSec" : 1998.9431878245014,
+    "p50Ms" : 5.835,
+    "p99Ms" : 27.471,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 78675,
+    "autovacuums" : 30,
+    "walBytes" : 2561527752,
+    "checkpoints" : 0,
+    "loadAverage" : 0.248974609375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6552,
+      "active_node_idx" : 64640,
+      "fifo_ready_idx" : 40727,
+      "lane_wait_idx" : 18981,
+      "pkey" : 7900,
+      "sched_idx" : 1926,
+      "shard_ready_idx" : 43711
+    }
+  }, {
+    "t" : 730.113016875,
+    "phase" : "run",
+    "ready" : 27,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.1696609799558,
+    "p50Ms" : 5.787,
+    "p99Ms" : 25.519,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 119637,
+    "autovacuums" : 30,
+    "walBytes" : 2597815160,
+    "checkpoints" : 0,
+    "loadAverage" : 0.266064453125,
+    "waits" : {
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6340,
+      "active_node_idx" : 62958,
+      "fifo_ready_idx" : 40045,
+      "lane_wait_idx" : 18342,
+      "pkey" : 7715,
+      "sched_idx" : 1802,
+      "shard_ready_idx" : 42279
+    }
+  }, {
+    "t" : 740.104483583,
+    "phase" : "run",
+    "ready" : 14,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 1999.406151651864,
+    "p50Ms" : 5.647,
+    "p99Ms" : 24.303,
+    "maxMs" : 572.415,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 160965,
+    "autovacuums" : 30,
+    "walBytes" : 2634183472,
+    "checkpoints" : 0,
+    "loadAverage" : 0.2478515625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6823,
+      "active_node_idx" : 64054,
+      "fifo_ready_idx" : 39889,
+      "lane_wait_idx" : 19297,
+      "pkey" : 7534,
+      "sched_idx" : 1744,
+      "shard_ready_idx" : 44158
+    }
+  }, {
+    "t" : 750.106849791,
+    "phase" : "run",
+    "ready" : 12,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 2001.4264208791506,
+    "p50Ms" : 5.663,
+    "p99Ms" : 25.999,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 201553,
+    "autovacuums" : 30,
+    "walBytes" : 2670747856,
+    "checkpoints" : 0,
+    "loadAverage" : 0.25517578125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6256,
+      "active_node_idx" : 62784,
+      "fifo_ready_idx" : 39687,
+      "lane_wait_idx" : 18178,
+      "pkey" : 8130,
+      "sched_idx" : 1807,
+      "shard_ready_idx" : 41458
+    }
+  }, {
+    "t" : 760.111246125,
+    "phase" : "run",
+    "ready" : 12,
+    "active" : 0,
+    "scheduled" : 43,
+    "completedPerSec" : 1998.5213832493093,
+    "p50Ms" : 5.763,
+    "p99Ms" : 24.911,
+    "maxMs" : 572.927,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 242825,
+    "autovacuums" : 30,
+    "walBytes" : 2707160664,
+    "checkpoints" : 0,
+    "loadAverage" : 0.23193359375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6671,
+      "active_node_idx" : 63472,
+      "fifo_ready_idx" : 39783,
+      "lane_wait_idx" : 19972,
+      "pkey" : 7925,
+      "sched_idx" : 1804,
+      "shard_ready_idx" : 45525
+    }
+  }, {
+    "t" : 770.112415541,
+    "phase" : "run",
+    "ready" : 22,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 2001.96588690604,
+    "p50Ms" : 5.703,
+    "p99Ms" : 26.223,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 36450,
+    "autovacuums" : 33,
+    "walBytes" : 2746719272,
+    "checkpoints" : 0,
+    "loadAverage" : 0.26572265625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6799,
+      "active_node_idx" : 69404,
+      "fifo_ready_idx" : 46893,
+      "lane_wait_idx" : 19795,
+      "pkey" : 10395,
+      "sched_idx" : 1845,
+      "shard_ready_idx" : 46646
+    }
+  }, {
+    "t" : 780.112713083,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 0,
+    "scheduled" : 39,
+    "completedPerSec" : 1999.6405022965666,
+    "p50Ms" : 5.755,
+    "p99Ms" : 24.399,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 78086,
+    "autovacuums" : 33,
+    "walBytes" : 2782917128,
+    "checkpoints" : 0,
+    "loadAverage" : 0.25556640625,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 4.6E-5,
+    "indexReads" : {
+      "active_ident_idx" : 6542,
+      "active_node_idx" : 64782,
+      "fifo_ready_idx" : 40671,
+      "lane_wait_idx" : 18755,
+      "pkey" : 7582,
+      "sched_idx" : 1894,
+      "shard_ready_idx" : 42528
+    }
+  }, {
+    "t" : 790.10363,
+    "phase" : "run",
+    "ready" : 14,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1998.4151770921987,
+    "p50Ms" : 5.755,
+    "p99Ms" : 28.335,
+    "maxMs" : 577.535,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 118786,
+    "autovacuums" : 33,
+    "walBytes" : 2819012080,
+    "checkpoints" : 0,
+    "loadAverage" : 0.263623046875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6402,
+      "active_node_idx" : 63298,
+      "fifo_ready_idx" : 40143,
+      "lane_wait_idx" : 18326,
+      "pkey" : 7564,
+      "sched_idx" : 1816,
+      "shard_ready_idx" : 41676
+    }
+  }, {
+    "t" : 800.108412541,
+    "phase" : "run",
+    "ready" : 14,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 2000.143423207263,
+    "p50Ms" : 5.687,
+    "p99Ms" : 23.647,
+    "maxMs" : 568.831,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 160462,
+    "autovacuums" : 33,
+    "walBytes" : 2855429416,
+    "checkpoints" : 0,
+    "loadAverage" : 0.262451171875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6527,
+      "active_node_idx" : 64177,
+      "fifo_ready_idx" : 40378,
+      "lane_wait_idx" : 19115,
+      "pkey" : 7268,
+      "sched_idx" : 1742,
+      "shard_ready_idx" : 43658
+    }
+  }, {
+    "t" : 810.106218958,
+    "phase" : "run",
+    "ready" : 13,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1999.8386812133854,
+    "p50Ms" : 5.739,
+    "p99Ms" : 23.359,
+    "maxMs" : 570.879,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 201075,
+    "autovacuums" : 33,
+    "walBytes" : 2891600664,
+    "checkpoints" : 0,
+    "loadAverage" : 0.2541015625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6544,
+      "active_node_idx" : 63240,
+      "fifo_ready_idx" : 39477,
+      "lane_wait_idx" : 18451,
+      "pkey" : 8348,
+      "sched_idx" : 1787,
+      "shard_ready_idx" : 42829
+    }
+  }, {
+    "t" : 820.107137416,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 2,
+    "scheduled" : 39,
+    "completedPerSec" : 2002.0161232275493,
+    "p50Ms" : 5.787,
+    "p99Ms" : 33.375,
+    "maxMs" : 567.807,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 241610,
+    "autovacuums" : 33,
+    "walBytes" : 2927809624,
+    "checkpoints" : 0,
+    "loadAverage" : 0.245751953125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6523,
+      "active_node_idx" : 62551,
+      "fifo_ready_idx" : 38385,
+      "lane_wait_idx" : 19560,
+      "pkey" : 7583,
+      "sched_idx" : 1716,
+      "shard_ready_idx" : 44021
+    }
+  }, {
+    "t" : 830.103657375,
+    "phase" : "run",
+    "ready" : 23,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 1999.7959371853037,
+    "p50Ms" : 5.639,
+    "p99Ms" : 25.151,
+    "maxMs" : 578.559,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 36038,
+    "autovacuums" : 35,
+    "walBytes" : 2967723864,
+    "checkpoints" : 0,
+    "loadAverage" : 0.20791015625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 7260,
+      "active_node_idx" : 65839,
+      "fifo_ready_idx" : 47091,
+      "lane_wait_idx" : 19902,
+      "pkey" : 11659,
+      "sched_idx" : 1842,
+      "shard_ready_idx" : 49128
+    }
+  }, {
+    "t" : 840.110859083,
+    "phase" : "run",
+    "ready" : 22,
+    "active" : 0,
+    "scheduled" : 39,
+    "completedPerSec" : 2000.259471536176,
+    "p50Ms" : 5.647,
+    "p99Ms" : 22.111,
+    "maxMs" : 1028.095,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 77316,
+    "autovacuums" : 35,
+    "walBytes" : 3004541832,
+    "checkpoints" : 0,
+    "loadAverage" : 0.183935546875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6602,
+      "active_node_idx" : 63194,
+      "fifo_ready_idx" : 40114,
+      "lane_wait_idx" : 19972,
+      "pkey" : 8482,
+      "sched_idx" : 1741,
+      "shard_ready_idx" : 45297
+    }
+  }, {
+    "t" : 850.106819333,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 1999.4077107299422,
+    "p50Ms" : 5.759,
+    "p99Ms" : 21.775,
+    "maxMs" : 567.295,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 118305,
+    "autovacuums" : 35,
+    "walBytes" : 3041010496,
+    "checkpoints" : 0,
+    "loadAverage" : 0.25712890625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6568,
+      "active_node_idx" : 63965,
+      "fifo_ready_idx" : 39661,
+      "lane_wait_idx" : 19234,
+      "pkey" : 7671,
+      "sched_idx" : 1801,
+      "shard_ready_idx" : 43804
+    }
+  }, {
+    "t" : 860.105871541,
+    "phase" : "run",
+    "ready" : 10,
+    "active" : 11,
+    "scheduled" : 40,
+    "completedPerSec" : 1999.8895479314413,
+    "p50Ms" : 5.591,
+    "p99Ms" : 30.783,
+    "maxMs" : 568.831,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 159569,
+    "autovacuums" : 35,
+    "walBytes" : 3078367440,
+    "checkpoints" : 1,
+    "loadAverage" : 0.264306640625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6575,
+      "active_node_idx" : 63588,
+      "fifo_ready_idx" : 39968,
+      "lane_wait_idx" : 19895,
+      "pkey" : 7691,
+      "sched_idx" : 1660,
+      "shard_ready_idx" : 45143
+    }
+  }, {
+    "t" : 870.111038125,
+    "phase" : "run",
+    "ready" : 9,
+    "active" : 1,
+    "scheduled" : 40,
+    "completedPerSec" : 1998.9672167961178,
+    "p50Ms" : 5.547,
+    "p99Ms" : 28.127,
+    "maxMs" : 563.711,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 200319,
+    "autovacuums" : 35,
+    "walBytes" : 3114573968,
+    "checkpoints" : 1,
+    "loadAverage" : 0.247021484375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6531,
+      "active_node_idx" : 63420,
+      "fifo_ready_idx" : 39470,
+      "lane_wait_idx" : 19294,
+      "pkey" : 7655,
+      "sched_idx" : 1867,
+      "shard_ready_idx" : 44478
+    }
+  }, {
+    "t" : 880.107146083,
+    "phase" : "run",
+    "ready" : 5,
+    "active" : 10,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.2785167999084,
+    "p50Ms" : 5.799,
+    "p99Ms" : 27.407,
+    "maxMs" : 1055.743,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 241816,
+    "autovacuums" : 35,
+    "walBytes" : 3151181968,
+    "checkpoints" : 1,
+    "loadAverage" : 0.224365234375,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 9.2E-5,
+    "indexReads" : {
+      "active_ident_idx" : 6623,
+      "active_node_idx" : 63895,
+      "fifo_ready_idx" : 40309,
+      "lane_wait_idx" : 19621,
+      "pkey" : 7754,
+      "sched_idx" : 1792,
+      "shard_ready_idx" : 44644
+    }
+  }, {
+    "t" : 890.104860708,
+    "phase" : "run",
+    "ready" : 19,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 2000.6572252006042,
+    "p50Ms" : 5.683,
+    "p99Ms" : 24.447,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 37241,
+    "autovacuums" : 37,
+    "walBytes" : 3192894064,
+    "checkpoints" : 1,
+    "loadAverage" : 0.21259765625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6893,
+      "active_node_idx" : 68213,
+      "fifo_ready_idx" : 46511,
+      "lane_wait_idx" : 19480,
+      "pkey" : 11718,
+      "sched_idx" : 1722,
+      "shard_ready_idx" : 46137
+    }
+  }, {
+    "t" : 900.106034166,
+    "phase" : "run",
+    "ready" : 4,
+    "active" : 2,
+    "scheduled" : 39,
+    "completedPerSec" : 2000.1652890040295,
+    "p50Ms" : 5.751,
+    "p99Ms" : 23.327,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 78235,
+    "autovacuums" : 37,
+    "walBytes" : 3229293064,
+    "checkpoints" : 1,
+    "loadAverage" : 0.2955078125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6452,
+      "active_node_idx" : 63123,
+      "fifo_ready_idx" : 39805,
+      "lane_wait_idx" : 18715,
+      "pkey" : 7689,
+      "sched_idx" : 1712,
+      "shard_ready_idx" : 42933
+    }
+  }, {
+    "t" : 910.106386208,
+    "phase" : "run",
+    "ready" : 17,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 1998.4296468830253,
+    "p50Ms" : 5.823,
+    "p99Ms" : 20.815,
+    "maxMs" : 562.687,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 119023,
+    "autovacuums" : 37,
+    "walBytes" : 3265489792,
+    "checkpoints" : 1,
+    "loadAverage" : 0.288134765625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6340,
+      "active_node_idx" : 62930,
+      "fifo_ready_idx" : 39757,
+      "lane_wait_idx" : 18155,
+      "pkey" : 7688,
+      "sched_idx" : 1736,
+      "shard_ready_idx" : 41966
+    }
+  }, {
+    "t" : 920.105453625,
+    "phase" : "run",
+    "ready" : 20,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 2001.88669254974,
+    "p50Ms" : 5.899,
+    "p99Ms" : 27.615,
+    "maxMs" : 575.487,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 159894,
+    "autovacuums" : 37,
+    "walBytes" : 3301258760,
+    "checkpoints" : 1,
+    "loadAverage" : 0.267822265625,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6650,
+      "active_node_idx" : 63245,
+      "fifo_ready_idx" : 38766,
+      "lane_wait_idx" : 18642,
+      "pkey" : 7701,
+      "sched_idx" : 1826,
+      "shard_ready_idx" : 43314
+    }
+  }, {
+    "t" : 930.106463458,
+    "phase" : "run",
+    "ready" : 39,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 1999.2981042797462,
+    "p50Ms" : 5.851,
+    "p99Ms" : 25.199,
+    "maxMs" : 566.783,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 201119,
+    "autovacuums" : 37,
+    "walBytes" : 3337409792,
+    "checkpoints" : 1,
+    "loadAverage" : 0.24130859375,
+    "waits" : {
+      "Client:ClientRead" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6568,
+      "active_node_idx" : 63397,
+      "fifo_ready_idx" : 40198,
+      "lane_wait_idx" : 18547,
+      "pkey" : 8314,
+      "sched_idx" : 1711,
+      "shard_ready_idx" : 43261
+    }
+  }, {
+    "t" : 940.105746375,
+    "phase" : "run",
+    "ready" : 14,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1998.7433264860786,
+    "p50Ms" : 5.759,
+    "p99Ms" : 24.591,
+    "maxMs" : 1088.511,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 242851,
+    "autovacuums" : 37,
+    "walBytes" : 3374018216,
+    "checkpoints" : 1,
+    "loadAverage" : 0.241650390625,
+    "waits" : {
+      "IO:WalSync" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6621,
+      "active_node_idx" : 63937,
+      "fifo_ready_idx" : 40375,
+      "lane_wait_idx" : 19668,
+      "pkey" : 7567,
+      "sched_idx" : 1760,
+      "shard_ready_idx" : 45610
+    }
+  }, {
+    "t" : 950.112687708,
+    "phase" : "run",
+    "ready" : 22,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 1999.612002721831,
+    "p50Ms" : 5.783,
+    "p99Ms" : 25.327,
+    "maxMs" : 568.831,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 37284,
+    "autovacuums" : 40,
+    "walBytes" : 3413146336,
+    "checkpoints" : 1,
+    "loadAverage" : 0.2345703125,
+    "waits" : {
+      "running" : 1
+    },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6687,
+      "active_node_idx" : 70547,
+      "fifo_ready_idx" : 47430,
+      "lane_wait_idx" : 18461,
+      "pkey" : 12171,
+      "sched_idx" : 1792,
+      "shard_ready_idx" : 43549
+    }
+  }, {
+    "t" : 960.103726208,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 3,
+    "scheduled" : 42,
+    "completedPerSec" : 2001.4936385241633,
+    "p50Ms" : 5.735,
+    "p99Ms" : 24.255,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 77378,
+    "autovacuums" : 40,
+    "walBytes" : 3449680048,
+    "checkpoints" : 1,
+    "loadAverage" : 0.251953125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6690,
+      "active_node_idx" : 62324,
+      "fifo_ready_idx" : 38389,
+      "lane_wait_idx" : 19260,
+      "pkey" : 7625,
+      "sched_idx" : 1876,
+      "shard_ready_idx" : 43783
+    }
+  }, {
+    "t" : 970.105413,
+    "phase" : "run",
+    "ready" : 12,
+    "active" : 0,
+    "scheduled" : 41,
+    "completedPerSec" : 1999.5627153608232,
+    "p50Ms" : 5.775,
+    "p99Ms" : 25.551,
+    "maxMs" : 565.759,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 119238,
+    "autovacuums" : 40,
+    "walBytes" : 3485811496,
+    "checkpoints" : 1,
+    "loadAverage" : 0.242626953125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6681,
+      "active_node_idx" : 64543,
+      "fifo_ready_idx" : 40585,
+      "lane_wait_idx" : 19163,
+      "pkey" : 7779,
+      "sched_idx" : 1757,
+      "shard_ready_idx" : 44200
+    }
+  }, {
+    "t" : 980.103864208,
+    "phase" : "run",
+    "ready" : 13,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1999.909744421288,
+    "p50Ms" : 5.799,
+    "p99Ms" : 21.711,
+    "maxMs" : 566.271,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 159973,
+    "autovacuums" : 40,
+    "walBytes" : 3522183016,
+    "checkpoints" : 1,
+    "loadAverage" : 0.26552734375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6272,
+      "active_node_idx" : 63341,
+      "fifo_ready_idx" : 40190,
+      "lane_wait_idx" : 18277,
+      "pkey" : 8027,
+      "sched_idx" : 1829,
+      "shard_ready_idx" : 41086
+    }
+  }, {
+    "t" : 990.10497,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 16,
+    "scheduled" : 40,
+    "completedPerSec" : 2000.578777599236,
+    "p50Ms" : 5.879,
+    "p99Ms" : 30.607,
+    "maxMs" : 570.367,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 201578,
+    "autovacuums" : 40,
+    "walBytes" : 3558318888,
+    "checkpoints" : 1,
+    "loadAverage" : 0.247412109375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6678,
+      "active_node_idx" : 63675,
+      "fifo_ready_idx" : 40222,
+      "lane_wait_idx" : 19598,
+      "pkey" : 7909,
+      "sched_idx" : 1779,
+      "shard_ready_idx" : 44452
+    }
+  }, {
+    "t" : 1000.106163458,
+    "phase" : "run",
+    "ready" : 6,
+    "active" : 0,
+    "scheduled" : 42,
+    "completedPerSec" : 1999.5613607497523,
+    "p50Ms" : 5.763,
+    "p99Ms" : 22.831,
+    "maxMs" : 569.855,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 243138,
+    "autovacuums" : 40,
+    "walBytes" : 3594824144,
+    "checkpoints" : 1,
+    "loadAverage" : 0.238818359375,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6666,
+      "active_node_idx" : 64394,
+      "fifo_ready_idx" : 40200,
+      "lane_wait_idx" : 19598,
+      "pkey" : 7965,
+      "sched_idx" : 1686,
+      "shard_ready_idx" : 45068
+    }
+  }, {
+    "t" : 1010.107278791,
+    "phase" : "run",
+    "ready" : 8,
+    "active" : 0,
+    "scheduled" : 39,
+    "completedPerSec" : 2000.676857907804,
+    "p50Ms" : 5.855,
+    "p99Ms" : 25.727,
+    "maxMs" : 573.439,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 36237,
+    "autovacuums" : 42,
+    "walBytes" : 3634175992,
+    "checkpoints" : 1,
+    "loadAverage" : 0.248828125,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6901,
+      "active_node_idx" : 63045,
+      "fifo_ready_idx" : 46467,
+      "lane_wait_idx" : 18801,
+      "pkey" : 11906,
+      "sched_idx" : 1838,
+      "shard_ready_idx" : 45541
+    }
+  }, {
+    "t" : 1020.113020916,
+    "phase" : "drain",
+    "ready" : 4,
+    "active" : 0,
+    "scheduled" : 40,
+    "completedPerSec" : 1992.355964300849,
+    "p50Ms" : 5.847,
+    "p99Ms" : 24.415,
+    "maxMs" : 567.807,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 77505,
+    "autovacuums" : 42,
+    "walBytes" : 3670395424,
+    "checkpoints" : 1,
+    "loadAverage" : 0.23388671875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 6496,
+      "active_node_idx" : 55293,
+      "fifo_ready_idx" : 39483,
+      "lane_wait_idx" : 18815,
+      "pkey" : 8572,
+      "sched_idx" : 1864,
+      "shard_ready_idx" : 42968
+    }
+  }, {
+    "t" : 1021.357860958,
+    "phase" : "drain",
+    "ready" : 0,
+    "active" : 0,
+    "scheduled" : 0,
+    "completedPerSec" : 35.345906715298284,
+    "p50Ms" : 532.991,
+    "p99Ms" : 574.975,
+    "maxMs" : 574.975,
+    "runQueueBytes" : 97435648,
+    "indexBytes" : 6643712,
+    "deadTuples" : 79621,
+    "autovacuums" : 42,
+    "walBytes" : 3670581464,
+    "checkpoints" : 1,
+    "loadAverage" : 0.23388671875,
+    "waits" : { },
+    "oldestXactSeconds" : 0.0,
+    "indexReads" : {
+      "active_ident_idx" : 349,
+      "active_node_idx" : 2894,
+      "fifo_ready_idx" : 2356,
+      "lane_wait_idx" : 787,
+      "pkey" : 42138,
+      "sched_idx" : 199,
+      "shard_ready_idx" : 1962
+    }
+  } ],
+  "steps" : [ ],
+  "kneeRate" : null,
+  "rampStop" : null
+}

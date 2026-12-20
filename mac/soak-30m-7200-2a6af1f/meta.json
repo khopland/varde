@@ -1,0 +1,22 @@
+{
+  "runId": "soak-1h-20261220-001113",
+  "scenario": "soak-1h",
+  "role": "all",
+  "args": [
+    "--duration=1h",
+    "--warmup=2m",
+    "--rate=1000",
+    "--nodes=2",
+    "--scenario=soak-1h",
+    "--duration=30m",
+    "--rate=7200",
+    "--jdbc-url=jdbc:postgresql://127.0.0.1:32787/varde_bench",
+    "--user=postgres",
+    "--password=***",
+    "--out=mac/soak-30m-7200-2a6af1f"
+  ],
+  "gitCommit": "2a6af1f442c46382ea2caa26861f38c40683897e",
+  "vardeCore": "varde-bench/target/lib/varde-core-0.2.0-SNAPSHOT.jar",
+  "startedAt": "2026-12-20T00:11:13.158585Z",
+  "endedAt": "2026-12-20T00:43:17.145001Z"
+}

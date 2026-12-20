@@ -1,0 +1,20 @@
+{
+  "runId": "backlog-20261220-010631",
+  "scenario": "backlog",
+  "role": "all",
+  "args": [
+    "--seed-ready=1m",
+    "--rate=0",
+    "--nodes=4",
+    "--duration=6h",
+    "--scenario=backlog",
+    "--jdbc-url=jdbc:postgresql://127.0.0.1:32787/varde_bench",
+    "--user=postgres",
+    "--password=***",
+    "--out=mac/backlog-2a6af1f"
+  ],
+  "gitCommit": "2a6af1f442c46382ea2caa26861f38c40683897e",
+  "vardeCore": "varde-bench/target/lib/varde-core-0.2.0-SNAPSHOT.jar",
+  "startedAt": "2026-12-20T01:06:31.093482Z",
+  "endedAt": "2026-12-20T01:07:45.624992Z"
+}

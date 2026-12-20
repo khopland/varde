@@ -44,7 +44,6 @@ class VardeSchedulerControlsTest {
 
     @BeforeEach
     void setUp() {
-        VardeScheduler.migrate(ext.dataSource());
         SchedulerObserver observer = new SchedulerObserver() {
             @Override
             public void onFired(String scheduleName, String topicName, boolean manual, long durationNanos) {
@@ -57,7 +56,7 @@ class VardeSchedulerControlsTest {
             }
         };
         scheduler = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(),
-            ext::clockOffset, false, observer);
+            ext::clockOffset, observer);
     }
 
     @Test

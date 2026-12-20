@@ -76,9 +76,6 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | `varde.workflow.run-prune-interval` | `1h` | How often expired runs are deleted |
 | `varde.workflow.defaults.*`, `varde.workflow.workflows.<name>.*` | unset | `concurrency`, `batch-size`, `step-concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |
 
-`varde.recurring`, `varde.feed` and `varde.workflow` each have a `migrate-schema` that follows
-`varde.migrate-schema` unless you set it.
-
 Each module binds its own properties bean, which you can inject: `VardeProperties` (`varde.*`), `VardeFeedProperties`
 (`varde.feed.*`), `VardeWorkflowProperties` (`varde.workflow.*`), `VardeUiProperties` (`varde.ui.*`),
 `VardeRecurringProperties` (`varde.recurring.*`), `VardeAdminProperties` (`varde.admin.*`) and
@@ -87,36 +84,26 @@ types, so a misspelt value fails at startup and your IDE completes the values.
 
 ## Schema migration
 
-With `varde.migrate-schema=true` Varde creates its schema and tables on startup and records the version in
-`varde.schema_version`. To do it yourself, set it to `false` and use one of these for the core schema:
+With `varde.migrate-schema=true` Varde creates its schema and tables when it starts: the core's, and those of
+`varde-recurring`, `varde-feed` and `varde-workflow` when they are on the class path. Each script runs once, and its
+version is recorded in `varde.schema_version`. To do it yourself, set `varde.migrate-schema=false` (or
+`Varde.builder(ds).migrateSchema(false)`) and use one of these. Each covers every Varde module on the class path:
 
-- **Flyway:** add `SchemaMigrator.FLYWAY_LOCATION` to the locations.
-- **Liquibase:** include `SchemaMigrator.LIQUIBASE_CHANGELOG`.
-- **Other tools, or another schema name:** run the DDL from `SchemaMigrator.script(SqlSchema.of("orders_q"))`. The bundled
-  scripts name `varde` directly, so Flyway and Liquibase only work for the default schema.
+- **Flyway:** add `SchemaMigrator.FLYWAY_LOCATION` (`classpath:io/github/khopland/varde/db`) to the locations. Every
+  module's scripts are in that location, numbered across modules, so they share one history table:
 
-`varde-feed`, `varde-workflow` and `varde-recurring` package their tables the same way, on `VardeFeeds`, `VardeWorkflows` and
-`VardeScheduler`: `FLYWAY_LOCATION`, `LIQUIBASE_CHANGELOG`, `scriptNames()`, `script(SqlSchema)` and
-`migrate(DataSource, schema)`. Turn the module's own migration off with `varde.<module>.migrate-schema=false`.
+  ```java
+  Flyway.configure().dataSource(ds).locations(SchemaMigrator.FLYWAY_LOCATION).load().migrate();
+  ```
 
-| Module | Flyway location | Liquibase changelog |
-|---|---|---|
-| core | `classpath:io/github/khopland/varde/db` | `io/github/khopland/varde/db/liquibase/varde-changelog.xml` |
-| `varde-feed` | `classpath:io/github/khopland/varde/feed/db` | `io/github/khopland/varde/feed/db/liquibase/varde-feed-changelog.xml` |
-| `varde-workflow` | `classpath:io/github/khopland/varde/workflow/db` | `io/github/khopland/varde/workflow/db/liquibase/varde-workflow-changelog.xml` |
-| `varde-recurring` | `classpath:io/github/khopland/varde/recurring/db` | `io/github/khopland/varde/recurring/db/liquibase/varde-recurring-changelog.xml` |
-
-Include the module changelogs after the core's in Liquibase. Every module's scripts start at `V001`, so in Flyway give
-each module an instance of its own with its own history table, after the core's:
-
-```java
-Flyway.configure().dataSource(ds).locations(SchemaMigrator.FLYWAY_LOCATION).load().migrate();
-Flyway.configure().dataSource(ds).locations(VardeFeeds.FLYWAY_LOCATION)
-    .table("varde_feed_schema_history").load().migrate();
-```
-
-As with the core, the bundled scripts name `varde`. For another schema, use `script(SqlSchema)` or
-`migrate(dataSource, "orders_q")`, for example `VardeScheduler.migrate(dataSource, "orders_q")`.
+  Add a module to a database Flyway has already migrated further, and its script has a lower version than the last one
+  applied. Set `outOfOrder(true)` so Flyway applies it.
+- **Liquibase:** include `SchemaMigrator.LIQUIBASE_CHANGELOG`
+  (`io/github/khopland/varde/db/liquibase/varde-changelog.xml`). It includes one changelog per script from each
+  module's jar.
+- **Other tools, or another schema name:** run the DDL from `SchemaMigrator.script(SqlSchema.of("orders_q"))`, or call
+  `SchemaMigrator.migrate(dataSource, "orders_q")`. The bundled scripts name `varde` directly, so Flyway and Liquibase
+  only work for the default schema.
 
 Once the tables exist, the engine needs no DDL rights. Set `varde.reindex-interval=0` if its role doesn't own the indexes.
 

@@ -44,14 +44,12 @@ public class VardeFeedAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public VardeFeeds vardeFeeds(
-        VardeProperties properties,
         VardeFeedProperties cfg,
         ObjectProvider<FeedObserver> observers,
         ObjectProvider<VardeFeedConfigurer> configurers
     ) {
         VardeFeeds.Builder builder = VardeFeeds.builder()
             .autoStart(cfg.isAutoStart())
-            .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
             .keeperInterval(cfg.getKeeperInterval())
             .startNewFeedsPaused(cfg.isStartNewFeedsPaused());
         observers.orderedStream().forEach(builder::observer);

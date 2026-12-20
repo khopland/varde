@@ -142,10 +142,10 @@ final class FeedImprovementsTest {
             assertThat(processed).containsExactly("p1:6", "p2:5");
             assertThat(filterPageCalls.get()).isGreaterThanOrEqualTo(3);
 
-            // Verify zero rows written to varde.feed_seen_key
+            // Verify zero persistent keys written to varde.feed_seen_key
             try (Connection conn = ext.dataSource().getConnection();
                  PreparedStatement ps = conn.prepareStatement(
-                     "SELECT count(*) FROM " + ext.varde().schema() + ".feed_seen_key WHERE feed_name = 'run-dedup'");
+                     "SELECT count(*) FROM " + ext.varde().schema() + ".feed_seen_key WHERE NOT run_scoped AND feed_name = 'run-dedup'");
                  ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 assertThat(rs.getInt(1)).isZero();

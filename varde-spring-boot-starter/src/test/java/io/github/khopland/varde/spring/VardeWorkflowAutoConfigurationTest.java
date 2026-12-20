@@ -52,7 +52,6 @@ class VardeWorkflowAutoConfigurationTest {
 
             VardeWorkflowProperties props = ctx.getBean(VardeWorkflowProperties.class);
             assertThat(props.isEnabled()).isTrue();
-            assertThat(props.resolveMigrateSchema(true)).isTrue();
             assertThat(props.getRunPruneInterval()).isEqualTo(Duration.ofHours(1));
         });
     }
@@ -81,26 +80,10 @@ class VardeWorkflowAutoConfigurationTest {
     }
 
     @Test
-    void bindsFlowPropertiesAndResolvesMigrateSchema() {
-        runner.withPropertyValues(
-            "varde.migrate-schema=false",
-            "varde.workflow.run-prune-interval=15m"
-        ).run(ctx -> {
+    void bindsWorkflowProperties() {
+        runner.withPropertyValues("varde.workflow.run-prune-interval=15m").run(ctx -> {
             assertThat(ctx).hasNotFailed();
-            VardeProperties properties = ctx.getBean(VardeProperties.class);
-            VardeWorkflowProperties flow = ctx.getBean(VardeWorkflowProperties.class);
-            assertThat(flow.getMigrateSchema()).isNull();
-            assertThat(flow.resolveMigrateSchema(properties.isMigrateSchema())).isFalse();
-            assertThat(flow.getRunPruneInterval()).isEqualTo(Duration.ofMinutes(15));
-        });
-
-        runner.withPropertyValues(
-            "varde.migrate-schema=false",
-            "varde.workflow.migrate-schema=true"
-        ).run(ctx -> {
-            assertThat(ctx).hasNotFailed();
-            VardeProperties properties = ctx.getBean(VardeProperties.class);
-            assertThat(ctx.getBean(VardeWorkflowProperties.class).resolveMigrateSchema(properties.isMigrateSchema())).isTrue();
+            assertThat(ctx.getBean(VardeWorkflowProperties.class).getRunPruneInterval()).isEqualTo(Duration.ofMinutes(15));
         });
     }
 

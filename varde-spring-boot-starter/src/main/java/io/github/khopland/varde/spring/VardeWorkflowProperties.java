@@ -12,7 +12,6 @@ import org.springframework.boot.context.properties.NestedConfigurationProperty;
 @ConfigurationProperties(prefix = "varde.workflow")
 public class VardeWorkflowProperties {
     private boolean enabled = true;
-    private @Nullable Boolean migrateSchema;
     private Duration runPruneInterval = Duration.ofHours(1);
     private final WorkflowOverride defaults = new WorkflowOverride();
     private final Map<String, WorkflowOverride> workflows = new LinkedHashMap<>();
@@ -23,18 +22,6 @@ public class VardeWorkflowProperties {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
-    }
-
-    public @Nullable Boolean getMigrateSchema() {
-        return migrateSchema;
-    }
-
-    public void setMigrateSchema(@Nullable Boolean migrateSchema) {
-        this.migrateSchema = migrateSchema;
-    }
-
-    public boolean resolveMigrateSchema(boolean fallback) {
-        return migrateSchema != null ? migrateSchema : fallback;
     }
 
     public Duration getRunPruneInterval() {

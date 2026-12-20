@@ -257,7 +257,7 @@ final class FeedPoller {
             runScopedDedup);
         if (plan.emptyPoll()) {
             if (runScopedDedup) {
-                store.clearRunSeenKeys(feed.name(), partition);
+                store.clearSeenKeys(feed.name(), partition, false);
             }
             store.recordEmptyPoll(feed.name(), partition, row.version(), clock.instant());
             observer.onPollCompleted(feed.name(), partition, false, FeedObserver.PollOutcome.EMPTY,
@@ -370,7 +370,7 @@ final class FeedPoller {
             throw new FeedChangedException("Partition changed concurrently: " + feed.name() + "/" + partition);
         }
         if (plan.clearRunKeysAfterCommit()) {
-            store.clearRunSeenKeys(conn, feed.name(), partition);
+            store.clearSeenKeys(conn, feed.name(), partition, false);
         }
         tally.commit(conn);
     }

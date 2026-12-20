@@ -1,4 +1,4 @@
--- Varde Workflow schema V001: batch-capable durable workflow runs.
+-- Varde schema V004 (varde-workflow): batch-capable durable workflow runs.
 -- Pure DDL (zero PL/pgSQL functions); rewritten to the engine's schema by SqlSchema.
 --
 -- Every bytea payload column is written through Varde's PayloadCodecs, so a custom codec can transform or encrypt it.
@@ -118,3 +118,7 @@ CREATE TABLE IF NOT EXISTS varde.workflow_state (
     updated_at          timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (run_id, state_key)
 );
+
+INSERT INTO varde.schema_version (version, description)
+VALUES (4, 'varde-workflow tables')
+ON CONFLICT (version) DO NOTHING;

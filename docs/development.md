@@ -27,6 +27,15 @@ Main code compiles with `-Werror`, Error Prone and NullAway. Packages are `@Null
 A new statement goes in a file under `engine/sql/<family>`. `SqlResourcesTest` fails if a file is unused, and a hot
 statement belongs in `HotStatementPlanTest`.
 
+## Schema changes
+
+Every module's DDL lives in `src/main/resources/io/github/khopland/varde/db/`, so one Flyway location holds all of them.
+Versions are numbered across all modules: a new script takes the next version no module uses yet, whichever module it
+belongs to, ends by inserting its row into `varde.schema_version`, and gets a Liquibase changelog of the same name in
+`db/liquibase/changes/`. A module lists its scripts in its `SchemaScripts` implementation, registered in
+`META-INF/services`. `VardeSchemaMigrationTest` in the starter checks that the built-in migrator, Flyway and Liquibase
+create the same schema, and lists every table.
+
 ## Flaky tests
 
 Test JVMs are sized for two CPUs (`-Dvarde.test.cpus=N` to change it), like the CI runners. Pull requests also repeat

@@ -17,7 +17,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
-import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.SpecResolver;
@@ -40,18 +39,12 @@ import org.slf4j.LoggerFactory;
  */
 public final class VardeWorkflows implements Consumer<Varde.Builder>, AutoCloseable {
 
-    public static final String FLYWAY_LOCATION = "classpath:io/github/khopland/varde/workflow/db";
-
-    public static final String LIQUIBASE_CHANGELOG =
-        "classpath:io/github/khopland/varde/workflow/db/liquibase/varde-workflow-changelog.xml";
-
     static final Duration DEFAULT_RUN_PRUNE_INTERVAL = Duration.ofHours(1);
     private static final int PRUNE_BATCH = 1_000;
     private static final Duration FIRST_RUN_PRUNE = Duration.ofMinutes(1);
 
     private static final Logger log = LoggerFactory.getLogger(VardeWorkflows.class);
 
-    private final boolean migrateSchema;
     private final CheckpointValues values;
     private final Duration runPruneInterval;
     private final WorkflowOptions defaultWorkflowOptions;
@@ -68,7 +61,6 @@ public final class VardeWorkflows implements Consumer<Varde.Builder>, AutoClosea
     private volatile @Nullable Thread pruner;
 
     private VardeWorkflows(Builder builder) {
-        this.migrateSchema = builder.migrateSchema;
         this.values = new CheckpointValues(builder.typeAliases);
         this.runPruneInterval = builder.runPruneInterval;
         this.defaultWorkflowOptions = builder.defaultWorkflowOptions;
@@ -81,26 +73,6 @@ public final class VardeWorkflows implements Consumer<Varde.Builder>, AutoClosea
         for (WorkflowHandler<?, ?> handler : builder.handlers) {
             register(handler);
         }
-    }
-
-    public static List<String> scriptNames() {
-        return WorkflowStore.SCRIPT_NAMES;
-    }
-
-    public static List<String> script(SqlSchema schema) {
-        return WorkflowStore.script(Objects.requireNonNull(schema, "schema"));
-    }
-
-    public static void migrate(DataSource dataSource) {
-        migrate(dataSource, SqlSchema.DEFAULT);
-    }
-
-    public static void migrate(DataSource dataSource, SqlSchema schema) {
-        WorkflowStore.migrate(Objects.requireNonNull(dataSource, "dataSource"), Objects.requireNonNull(schema, "schema"));
-    }
-
-    public static void migrate(DataSource dataSource, String schema) {
-        migrate(dataSource, SqlSchema.of(schema));
     }
 
     public static Builder builder() {
@@ -676,9 +648,6 @@ public final class VardeWorkflows implements Consumer<Varde.Builder>, AutoClosea
         @Override
         public void onStart(ExtensionContext context) {
             SqlSchema sqlSchema = SqlSchema.of(context.schema());
-            if (migrateSchema) {
-                WorkflowStore.migrate(context.dataSource(), sqlSchema);
-            }
             WorkflowRuntime rt = new WorkflowRuntime(
                 context.varde(),
                 context.dataSource(),
@@ -798,7 +767,6 @@ public final class VardeWorkflows implements Consumer<Varde.Builder>, AutoClosea
     }
 
     public static final class Builder {
-        private boolean migrateSchema = true;
         private Duration runPruneInterval = DEFAULT_RUN_PRUNE_INTERVAL;
         private WorkflowOptions defaultWorkflowOptions = WorkflowOptions.defaults();
         private final Map<String, List<Consumer<WorkflowOptions.Builder>>> workflowOverrides = new LinkedHashMap<>();
@@ -807,11 +775,6 @@ public final class VardeWorkflows implements Consumer<Varde.Builder>, AutoClosea
         private final List<WorkflowObserver> observers = new ArrayList<>();
 
         private Builder() {}
-
-        public Builder migrateSchema(boolean migrateSchema) {
-            this.migrateSchema = migrateSchema;
-            return this;
-        }
 
         public Builder runPruneInterval(Duration interval) {
             Objects.requireNonNull(interval, "interval");

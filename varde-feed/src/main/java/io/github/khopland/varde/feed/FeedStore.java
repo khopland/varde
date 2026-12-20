@@ -32,7 +32,6 @@ import org.jspecify.annotations.Nullable;
  */
 final class FeedStore {
 
-    private static final String SCHEMA_RESOURCE = "/io/github/khopland/varde/feed/db/V001__varde_feed.sql";
     private static final String SQL_DIR = "/io/github/khopland/varde/feed/sql/";
 
     private static final String ENSURE_FEED = sql("ensure_feed");
@@ -46,8 +45,6 @@ final class FeedStore {
     private static final String LIST_PARTITIONS = sql("list_partitions");
     private static final String ADVANCE_PARTITION = sql("advance_partition");
     private static final String CLAIM_RUN_UNSEEN_KEYS = sql("claim_run_unseen_keys");
-    private static final String CLEAR_RUN_SEEN_KEYS = sql("clear_run_seen_keys");
-    private static final String CLEAR_PARTITION_RUN_SEEN_KEYS = sql("clear_partition_run_seen_keys");
     /** {@code xmax} is 0 only for a row the statement inserted. */
     private static final String CLAIM_UNSEEN_KEYS = sql("claim_unseen_keys");
     private static final String PRUNE_SEEN_KEYS = sql("prune_seen_keys");
@@ -93,20 +90,6 @@ final class FeedStore {
     /** This store, whose statements fail once they have run for {@code timeout}, rounded up to seconds. */
     FeedStore withQueryTimeout(Duration timeout) {
         return new FeedStore(QueryTimeouts.wrap(dataSource, timeout), schema);
-    }
-
-    /** The versioned schema scripts under {@code db/}, in order. */
-    static final List<String> SCRIPT_NAMES = List.of(SCHEMA_RESOURCE.substring(SCHEMA_RESOURCE.lastIndexOf('/') + 1));
-
-    /** Runs the schema scripts on {@code dataSource}, which renders each statement for its schema itself. */
-    static void migrate(DataSource dataSource) {
-        ExtensionJdbc.migrateSchema(dataSource, 20, ExtensionJdbc.loadSqlResource(FeedStore.class, SCHEMA_RESOURCE),
-            "Failed to migrate varde feed tables");
-    }
-
-    /** The schema scripts rendered for {@code schema}, in order. */
-    static List<String> script(SqlSchema schema) {
-        return List.of(schema.render(ExtensionJdbc.loadSqlResource(FeedStore.class, SCHEMA_RESOURCE)));
     }
 
     /** Creates the {@code varde.feed} row of each configured feed that has none yet. */
@@ -325,19 +308,6 @@ final class FeedStore {
         }
     }
 
-    /** Deletes persisted {@link DedupScope#RUN} keys for {@code feed} (or one {@code partition} if non-null). */
-    int clearRunSeenKeys(String feed, @Nullable String partition) {
-        try (Connection conn = dataSource.getConnection()) {
-            return clearRunSeenKeys(conn, feed, partition);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to clear run deduplication keys for " + feed, e);
-        }
-    }
-
-    int clearRunSeenKeys(Connection conn, String feed, @Nullable String partition) throws SQLException {
-        return deleteKeys(conn, partition == null ? CLEAR_RUN_SEEN_KEYS : CLEAR_PARTITION_RUN_SEEN_KEYS, feed, partition);
-    }
-
     /**
      * Inserts unseen deduplication keys into {@code varde.feed_seen_key} inside {@code conn}'s open
      * transaction and returns the subset of keys newly claimed. Those seen already, but not since
@@ -390,24 +360,26 @@ final class FeedStore {
         }
     }
 
-    /** Deletes persisted deduplication keys for {@code feed} (or one {@code partition} if non-null). */
-    int clearSeenKeys(String feed, @Nullable String partition) {
+    /**
+     * Deletes the {@link DedupScope#RUN} deduplication keys of {@code feed} (or of one {@code partition} if non-null),
+     * and its persistent ones too when {@code persistentToo}.
+     */
+    int clearSeenKeys(String feed, @Nullable String partition, boolean persistentToo) {
         try (Connection conn = dataSource.getConnection()) {
-            return clearSeenKeys(conn, feed, partition);
+            return clearSeenKeys(conn, feed, partition, persistentToo);
         } catch (SQLException e) {
             throw new VardeException("Failed to clear deduplication keys for " + feed, e);
         }
     }
 
-    int clearSeenKeys(Connection conn, String feed, @Nullable String partition) throws SQLException {
-        return deleteKeys(conn, partition == null ? CLEAR_SEEN_KEYS : CLEAR_PARTITION_SEEN_KEYS, feed, partition);
-    }
-
-    private int deleteKeys(Connection conn, String sql, String feed, @Nullable String partition) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(schema.render(sql))) {
+    int clearSeenKeys(Connection conn, String feed, @Nullable String partition, boolean persistentToo)
+        throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                 schema.render(partition == null ? CLEAR_SEEN_KEYS : CLEAR_PARTITION_SEEN_KEYS))) {
             ps.setString(1, feed);
+            ps.setBoolean(2, !persistentToo); // run_scoped IN (true, ?)
             if (partition != null) {
-                ps.setString(2, partition);
+                ps.setString(3, partition);
             }
             return ps.executeUpdate();
         }
@@ -585,10 +557,7 @@ final class FeedStore {
     ) {
         ExtensionJdbc.inTransactionVoid(dataSource, "Failed to seek " + feed + "/" + partition, conn -> {
             upsertSeek(conn, feed, partition, cursor, forwardCursor, lowerCursor, upperCursor, initialScanDone, now);
-            clearRunSeenKeys(conn, feed, partition);
-            if (clearDedupKeys) {
-                clearSeenKeys(conn, feed, partition);
-            }
+            clearSeenKeys(conn, feed, partition, clearDedupKeys);
             insertHistory(conn, feed, partition, action, cursor, now);
         });
     }
@@ -606,10 +575,7 @@ final class FeedStore {
                 upsertSeek(conn, feed, s.partition(), s.cursor(), s.forwardCursor(),
                     s.lowerCursor(), s.upperCursor(), s.initialScanDone(), now);
             }
-            clearRunSeenKeys(conn, feed, null);
-            if (clearDedupKeys) {
-                clearSeenKeys(conn, feed, null);
-            }
+            clearSeenKeys(conn, feed, null, clearDedupKeys);
             insertHistory(conn, feed, null, action, detail, now);
         });
     }

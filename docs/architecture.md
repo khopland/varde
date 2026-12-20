@@ -2,8 +2,10 @@
 
 ## Tables
 
-The schema is [one DDL script](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
-tables, indexes, constraints, a sequence and a view, with no functions.
+The core's schema is [one DDL script](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
+tables, indexes, constraints, a sequence and a view, with no functions. `varde-recurring`, `varde-feed` and
+`varde-workflow` each add a script of their own (`V002` to `V004`) to the same schema, which `SchemaMigrator` applies
+with the core's when the module is on the class path.
 
 | Table | Holds |
 |---|---|
@@ -16,7 +18,7 @@ tables, indexes, constraints, a sequence and a view, with no functions.
 | `node` | One row per worker node, with its lease |
 | `singular_shard` | Leases on the 64 shards of each `SINGULAR` topic |
 | `maintenance_lock` | Which node runs periodic maintenance |
-| `schema_version` | Which schema migrations have run |
+| `schema_version` | Which schema scripts have run, the modules' included |
 
 ## Engine
 

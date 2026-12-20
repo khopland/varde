@@ -103,6 +103,7 @@ class UiServerLimitsTest {
 
     @Test
     void remembersWhichModulesAreInstalled() throws Exception {
+        UiTestSupport.dropModuleTables(ext);
         AtomicInteger checkouts = new AtomicInteger();
         DataSource counting = (DataSource) Proxy.newProxyInstance(
             getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, method, args) -> {

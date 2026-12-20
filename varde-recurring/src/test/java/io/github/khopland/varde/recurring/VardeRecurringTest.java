@@ -100,11 +100,9 @@ class VardeRecurringTest {
 
     @Test
     void schedulerPreservesHeadersIsolatesBadRowsWithSavepointRacesThreeNodesAndPrunes() throws Exception {
-        VardeScheduler.migrate(ext.dataSource());
-
-        try (VardeScheduler s1 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset, false);
-             VardeScheduler s2 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset, false);
-             VardeScheduler s3 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset, false)) {
+        try (VardeScheduler s1 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset);
+             VardeScheduler s2 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset);
+             VardeScheduler s3 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset)) {
 
             // H-E: Register schedule with custom headers
             s1.register(RecurringSchedule.fixedRate("hourly-report", DailyDigestTopic.class, "report-key", "run-digest", Duration.ofHours(1))

@@ -562,7 +562,7 @@ class RateLimitTest {
                 second.start();
                 await(() -> node2Ran.get() == 1, "second node handles the single task");
                 await(() -> limit.available(topicName) == 3, "unused 3 permits are refunded to Postgres");
-                assertThat(secondLimit.available(topicName)).isEqualTo(3);
+                await(() -> secondLimit.available(topicName) == 3, "second node sees the 3 refunded permits");
 
                 // Push 5 more tasks: total burst remaining across the cluster is 3, so at most 3 run immediately
                 for (int i = 0; i < 5; i++) {

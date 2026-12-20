@@ -136,12 +136,13 @@ class PlanAuditTest {
                 WITH active_idents AS MATERIALIZED (
                     SELECT a.identifier
                     FROM varde.run_queue a
-                    WHERE a.topic_id = ? AND a.state = 1 AND a.lane_shard IS NOT NULL
+                    WHERE a.topic_id = ? AND a.state = 1 AND a.lane_shard IS NOT NULL AND a.fairness_key IS NULL
                 ),
                 has_waiting AS (
                     SELECT EXISTS (
                         SELECT 1 FROM varde.run_queue r
                         WHERE r.topic_id = ? AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL
+                          AND r.fairness_key IS NULL
                     ) AS any_waiting
                 )
                 SELECT ls.ord, q.task_id
@@ -158,6 +159,7 @@ class PlanAuditTest {
                               SELECT 1 FROM varde.run_queue r
                               WHERE r.topic_id = ? AND r.identifier = q.identifier
                                 AND r.state = 2 AND r.claims > 0 AND r.lane_shard IS NOT NULL
+                                AND r.fairness_key IS NULL
                                 AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
                           )
                       )

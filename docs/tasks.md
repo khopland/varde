@@ -66,6 +66,21 @@ Changing `replaceable` is a stored-settings change: bump `settingsVersion` with 
 A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
 or running) and `suspended(reason)`. `pushAll` sends many in one transaction.
 
+**Deduplicating for a time window.** `dedupKey(key, window)` drops every push of the key for `window` after the one that
+went through, even once its task has finished, so at most one task per key and window is enqueued:
+
+```java
+varde.topic(ReportsHandler.class).draft("customer-7", request)
+    .dedupKey("daily-report:customer-7", Duration.ofHours(24))
+    .push();
+```
+
+A dropped push returns `DEDUPLICATED` with the id of the task that took the window. The window is claimed in the push's
+transaction, so a push that rolls back leaves the key free. While that task is still queued or running it keeps
+deduplicating the key after its window has ended, as `dedupKey(key)` does. Windows follow Varde's database clock (and
+`VardeTester.advanceClock`), and housekeeping deletes ended windows from `varde.dedup_window`. Only pushes that ask for a
+window write there: `dedupKey(key)` and plain pushes cost the same as before.
+
 With the Spring starter, a push joins the active `@Transactional`. Elsewhere, use `varde.on(connection)` and call
 `afterCommit()` on it once you have committed. Without that call, workers find the tasks on their next poll.
 

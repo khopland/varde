@@ -56,6 +56,15 @@ final class TaskPusher {
     private static final HotPlan.AsyncSql ASYNC_PUSH_DEDUP_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_DEDUP_BATCH);
 
     /**
+     * Single-RTT batched {@code dedupKey(key, window)} push CTE: claims each key's window in
+     * {@code varde.dedup_window} ({@code ON CONFLICT DO UPDATE ... WHERE} the window has ended) and inserts a task
+     * only for the keys it claimed. Only pushes that ask for a window run it.
+     */
+    static final String SQL_PUSH_DEDUP_WINDOW_BATCH = Sql.load("push/push_dedup_window_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_DEDUP_WINDOW_BATCH =
+        HotPlan.AsyncSql.of(SQL_PUSH_DEDUP_WINDOW_BATCH);
+
+    /**
      * Single-RTT batched {@code COALESCE} upsert CTE (input identifiers are pre-collapsed in Java).
      * Upserts {@code run_queue} in canonical ascending {@code identifier} order to avoid cross-transaction
      * deadlocks, updating inline payload/headers on coalesced rows.
@@ -86,6 +95,7 @@ final class TaskPusher {
     private static final int KIND_COALESCE = 2;
     private static final int KIND_REPLACE = 3;
     private static final int KIND_SUPERSEDE = 4;
+    private static final int KIND_DEDUP_WINDOW = 5;
 
     private final DbClock clock;
 
@@ -114,7 +124,7 @@ final class TaskPusher {
 
     private static int kindOf(EncodedPush item) {
         if (item.dedupKey() != null) {
-            return KIND_DEDUP;
+            return item.dedupWindowMicros() != null ? KIND_DEDUP_WINDOW : KIND_DEDUP;
         }
         return switch (item.insertion()) {
             case APPEND -> KIND_APPEND;
@@ -225,7 +235,8 @@ final class TaskPusher {
         List<IndexedItem> coalesces = null;
         List<IndexedItem> replaces = null;
         List<IndexedItem> supersedes = null;
-        int[] kindOrder = new int[5];
+        List<IndexedItem> windowed = null;
+        int[] kindOrder = new int[6];
         int kindCount = 0;
 
         for (int i = from; i < to; i++) {
@@ -237,6 +248,13 @@ final class TaskPusher {
                         kindOrder[kindCount++] = KIND_DEDUP;
                     }
                     dedups.add(new IndexedItem(i, item));
+                }
+                case KIND_DEDUP_WINDOW -> {
+                    if (windowed == null) {
+                        windowed = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_DEDUP_WINDOW;
+                    }
+                    windowed.add(new IndexedItem(i, item));
                 }
                 case KIND_COALESCE -> {
                     if (coalesces == null) {
@@ -271,7 +289,7 @@ final class TaskPusher {
 
         for (int k = 0; k < kindCount; k++) {
             try {
-                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces, supersedes,
+                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces, supersedes, windowed,
                     offsetMicros, synchronousCommit, results);
             } catch (MissingTopicException e) {
                 if (from > 0 || k > 0) {
@@ -292,6 +310,7 @@ final class TaskPusher {
         @Nullable List<IndexedItem> coalesces,
         @Nullable List<IndexedItem> replaces,
         @Nullable List<IndexedItem> supersedes,
+        @Nullable List<IndexedItem> windowed,
         long offsetMicros,
         boolean synchronousCommit,
         PushResult[] results
@@ -321,7 +340,11 @@ final class TaskPusher {
                 }
             }
             case KIND_DEDUP -> pushDedupBatch(
-                conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, results);
+                conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, false,
+                results);
+            case KIND_DEDUP_WINDOW -> pushDedupBatch(
+                conn, topicId, java.util.Objects.requireNonNull(windowed), offsetMicros, synchronousCommit, true,
+                results);
             case KIND_COALESCE -> pushCoalesceBatch(
                 conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, synchronousCommit, results);
             case KIND_REPLACE -> pushReplaceOrSupersedeBatch(
@@ -441,13 +464,17 @@ final class TaskPusher {
         }
     }
 
-    /** Batched {@code dedupKey} push with deterministic in-batch deduplication (1 RTT in the common case). */
+    /**
+     * Batched {@code dedupKey} push with deterministic in-batch deduplication (1 RTT in the common case). With
+     * {@code windowed}, every item carries a {@code dedupWindowMicros} and the push claims each key's window too.
+     */
     private static void pushDedupBatch(
         Connection conn,
         int topicId,
         List<IndexedItem> items,
         long offsetMicros,
         boolean synchronousCommit,
+        boolean windowed,
         PushResult[] results
     ) throws SQLException {
         Map<String, DedupGroup> byKey = new LinkedHashMap<>();
@@ -476,12 +503,26 @@ final class TaskPusher {
         List<Integer> missingLookupIndices = null;
         boolean any = false;
 
-        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_DEDUP_BATCH, synchronousCommit)) {
+        HotPlan.AsyncSql sql = windowed ? ASYNC_PUSH_DEDUP_WINDOW_BATCH : ASYNC_PUSH_DEDUP_BATCH;
+        try (PreparedStatement ps = HotPlan.prepare(conn, sql, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setInt(2, topicId);
             int p = columns.bind(conn, ps, 3, dedupKeys);
-            ps.setInt(p++, topicId);
-            ps.setInt(p, topicId);
+            if (windowed) {
+                Long[] windows = new Long[n];
+                for (int i = 0; i < n; i++) {
+                    windows[i] = java.util.Objects.requireNonNull(groups.get(i).winner.dedupWindowMicros());
+                }
+                ps.setArray(p++, conn.createArrayOf("bigint", windows));
+                ps.setInt(p++, topicId); // dedup_window insert
+                ps.setInt(p++, topicId); // queued-task check
+                ps.setInt(p++, topicId); // run_queue insert
+                ps.setInt(p++, topicId); // existing task lookup
+                ps.setInt(p, topicId);   // window lookup
+            } else {
+                ps.setInt(p++, topicId);
+                ps.setInt(p, topicId);
+            }
 
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
@@ -511,10 +552,18 @@ final class TaskPusher {
                 lookupKeys[i] = dedupKeys[missingLookupIndices.get(i)];
             }
             Map<String, Long> found = new HashMap<>();
-            String lookupSql = Sql.load("push/push_dedup_batch_lookup");
+            String lookupSql = windowed
+                ? Sql.load("push/push_dedup_window_lookup")
+                : Sql.load("push/push_dedup_batch_lookup");
             try (PreparedStatement ps = conn.prepareStatement(lookupSql)) {
-                ps.setInt(1, topicId);
-                ps.setArray(2, conn.createArrayOf("text", lookupKeys));
+                if (windowed) {
+                    ps.setArray(1, conn.createArrayOf("text", lookupKeys));
+                    ps.setInt(2, topicId);
+                    ps.setInt(3, topicId);
+                } else {
+                    ps.setInt(1, topicId);
+                    ps.setArray(2, conn.createArrayOf("text", lookupKeys));
+                }
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         found.put(rs.getString(1), rs.getLong(2));

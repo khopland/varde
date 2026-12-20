@@ -7,6 +7,19 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- `TaskDraft.Builder.dedupKey(key, window)` deduplicates pushes of a key for a time window, even after the first task
+  has finished: at most one task per key and window is enqueued, and a dropped push returns `DEDUPLICATED` with the id of
+  the task that took the window. Works with `push`, `pushAll` and `varde.on(conn)`; a push that rolls back leaves the key
+  free. Windows live in the new `varde.dedup_window` table, and maintenance deletes ended ones. `dedupKey(key)` is
+  unchanged and never writes there. See [tasks](docs/tasks.md#pushing).
+
+### Schema
+
+- `V005__varde_dedup_window.sql` adds `varde.dedup_window`. `varde.migrate-schema`, the Flyway location and the
+  Liquibase changelog apply it; it does not touch existing tables.
+
 ## [0.2.0] - 2026-12-20
 
 A breaking release. Topics and feeds are defined by handler classes, `varde-workflow` replaces `varde-flow`, and one

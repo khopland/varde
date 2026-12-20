@@ -49,8 +49,8 @@ and so is a range whose lower bound is past its upper one.
 
 ### Deleting a topic
 
-`deleteTopic` removes the topic, its dead letters, its outcomes, its rate-limit override and the cluster-wide rate-limit
-buckets kept for it. It throws `TopicInUseException` while this node
+`deleteTopic` removes the topic, its dead letters, its outcomes, its `dedupKey(key, window)` windows, its rate-limit
+override and the cluster-wide rate-limit buckets kept for it. It throws `TopicInUseException` while this node
 registers the topic, while tasks are queued, or while a schedule targets it. Postgres does not know which topics other
 nodes use, so redeploy every node without the topic first: one that still has it cached keeps pushing to the deleted id.
 Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker loop and 64 shard rows if `SINGULAR`.

@@ -278,6 +278,10 @@ final class PushPath {
         if (draft.delay() != null && !draft.delay().isZero()) {
             delayMicros = durationToMicros(EngineSupport.clampDelay(draft.delay()));
         }
+        Long dedupWindowMicros = null;
+        if (draft.dedupWindow() != null) {
+            dedupWindowMicros = durationToMicros(EngineSupport.clampDelay(draft.dedupWindow()));
+        }
         Long ttlMicros = null;
         if (draft.ttl() != null) {
             ttlMicros = durationToMicros(EngineSupport.clampDelay(draft.ttl()));
@@ -312,7 +316,8 @@ final class PushPath {
             delayMicros,
             ttlMicros,
             suspended,
-            suspendReason
+            suspendReason,
+            dedupWindowMicros
         );
         return new EncodedDraft(encoded, ready, due);
     }

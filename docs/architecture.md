@@ -5,7 +5,8 @@
 The core's schema is [one DDL script](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
 tables, indexes, constraints, a sequence and a view, with no functions. `varde-recurring`, `varde-feed` and
 `varde-workflow` each add a script of their own (`V002` to `V004`) to the same schema, which `SchemaMigrator` applies
-with the core's when the module is on the class path.
+with the core's when the module is on the class path. Later core scripts take the next free number: `V005` adds
+`dedup_window`.
 
 | Table | Holds |
 |---|---|
@@ -13,6 +14,7 @@ with the core's when the module is on the class path.
 | `dead_letter` | Tasks that gave up, kept out of the hot table |
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay |
 | `task_attempt_error` | The latest 20 errors of each task |
+| `dedup_window` | Keys taken by `dedupKey(key, window)` pushes, until their window ends |
 | `topic`, `topic_rate_limit` | Stored topic settings and live rate limits |
 | `rate_limit_bucket` | Token buckets of rate limits shared across nodes (`varde-resilience`) |
 | `node` | One row per worker node, with its lease |
@@ -37,7 +39,9 @@ the statements in [`engine/sql`](../varde-core/src/main/resources/io/github/khop
 | `TopicWorker`, `WakeUpBus` | Run handlers, and wake workers across nodes |
 
 **Push.** An append is a plain `INSERT` that takes no locks, so pushes never deadlock each other or hold up completions,
-however slow your transaction is.
+however slow your transaction is. A `dedupKey(key, window)` push also claims its key in `dedup_window` with
+`INSERT ... ON CONFLICT DO UPDATE ... WHERE` the window has ended, in the same statement, and inserts its task only if
+the claim succeeded.
 
 **Claim.** `FIFO` workers take ready rows with `SKIP LOCKED`. For `SINGULAR`, identifiers hash to 64 shards that nodes
 lease, and a claim takes the first task of each free key. An `epoch` on each lease rejects claims that were working from

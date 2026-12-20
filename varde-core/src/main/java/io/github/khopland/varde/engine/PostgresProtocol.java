@@ -344,6 +344,10 @@ public final class PostgresProtocol {
         return housekeepingStore.pruneAttemptErrors(conn, limit);
     }
 
+    public int pruneDedupWindows(Connection conn, int limit) throws SQLException {
+        return housekeepingStore.pruneDedupWindows(conn, limit);
+    }
+
     public int pruneStoppedNodes(Connection conn, Duration retention, int limit) throws SQLException {
         return nodeLeaseStore.pruneStoppedNodes(conn, retention, limit);
     }
@@ -513,10 +517,36 @@ public final class PostgresProtocol {
         @Nullable Long delayMicros,
         @Nullable Long ttlMicros,
         boolean suspended,
-        @Nullable String suspendReason
+        @Nullable String suspendReason,
+        @Nullable Long dedupWindowMicros
     ) {
         public EncodedPush {
             java.util.Objects.requireNonNull(insertion, "insertion");
+            if (dedupWindowMicros != null && dedupKey == null) {
+                throw new IllegalArgumentException("dedupWindowMicros requires a dedupKey");
+            }
+        }
+
+        public EncodedPush(
+            String identifier,
+            String contentType,
+            byte @Nullable [] payload,
+            @Nullable String headersJson,
+            @Nullable String systemMetaJson,
+            Insertion insertion,
+            short priority,
+            @Nullable String dedupKey,
+            @Nullable Instant runAt,
+            @Nullable Instant expiresAt,
+            @Nullable Long parentId,
+            @Nullable Long rootId,
+            @Nullable Long delayMicros,
+            @Nullable Long ttlMicros,
+            boolean suspended,
+            @Nullable String suspendReason
+        ) {
+            this(identifier, contentType, payload, headersJson, systemMetaJson, insertion, priority, dedupKey, runAt,
+                expiresAt, parentId, rootId, delayMicros, ttlMicros, suspended, suspendReason, null);
         }
 
         public EncodedPush(
@@ -536,7 +566,7 @@ public final class PostgresProtocol {
             @Nullable Long ttlMicros
         ) {
             this(identifier, contentType, payload, headersJson, systemMetaJson,
-                insertion, priority, dedupKey, runAt, expiresAt, parentId, rootId, delayMicros, ttlMicros, false, null);
+                insertion, priority, dedupKey, runAt, expiresAt, parentId, rootId, delayMicros, ttlMicros, false, null, null);
         }
 
         public EncodedPush(
@@ -555,7 +585,7 @@ public final class PostgresProtocol {
         ) {
             this(identifier, contentType, payload, headersJson, systemMetaJson,
                 coalescable ? Insertion.COALESCE : Insertion.APPEND,
-                priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null, false, null);
+                priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null, false, null, null);
         }
     }
 

@@ -765,6 +765,11 @@ public final class VardeEngine implements Varde {
         return housekeeper.pruneAttemptErrorsOnce();
     }
 
+    /** Deletes ended {@code dedupKey(key, window)} windows. Returns the number deleted. */
+    public int pruneDedupWindowsOnce() {
+        return housekeeper.pruneDedupWindowsOnce();
+    }
+
     /** Current simulated DB clock offset (zero unless a test clock is attached). */
     public Duration clockOffset() {
         return currentClockOffset();

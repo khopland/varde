@@ -350,6 +350,11 @@ final class Housekeeper {
         return inBatches(conn -> engine.protocol.pruneAttemptErrors(conn, VardeEngine.PURGE_BATCH));
     }
 
+    /** Deletes ended {@code dedupKey(key, window)} windows. Returns the rows deleted. */
+    public int pruneDedupWindowsOnce() {
+        return inBatches(conn -> engine.protocol.pruneDedupWindows(conn, VardeEngine.PURGE_BATCH));
+    }
+
     /**
      * Runs {@code batch} in its own transaction until it deletes fewer than {@link VardeEngine#PURGE_BATCH} rows or
      * the engine stops. Returns the rows deleted.
@@ -453,6 +458,11 @@ final class Housekeeper {
             pruneAttemptErrorsOnce();
         } catch (RuntimeException e) {
             VardeEngine.log.warn("Attempt-error prune failed: {}", e.getMessage());
+        }
+        try {
+            pruneDedupWindowsOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Dedup window prune failed: {}", e.getMessage());
         }
     }
 }

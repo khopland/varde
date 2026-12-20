@@ -322,6 +322,18 @@ final class HousekeepingStore {
     }
 
     /**
+     * Deletes up to {@code limit} ended {@code dedupKey(key, window)} windows, oldest first. Rows another transaction
+     * holds (a push claiming the key again) are skipped, so nodes may prune concurrently. Returns the rows deleted.
+     */
+    int pruneDedupWindows(Connection conn, int limit) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(Sql.load("housekeeping/prune_dedup_windows"))) {
+            ps.setLong(1, clock.offsetMicros());
+            ps.setInt(2, limit);
+            return ps.executeUpdate();
+        }
+    }
+
+    /**
      * Automatically revives up to {@code limit} due dead letters across unpaused topics configured with a
      * dead-letter auto-revive policy. One node revives at a time; others find the advisory lock taken.
      */

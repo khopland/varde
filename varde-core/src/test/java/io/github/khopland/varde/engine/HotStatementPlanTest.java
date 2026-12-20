@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * also fail on a bitmap scan of {@code run_queue}.
  *
  * <p>The seed is 1M ready FIFO rows (half with dedup keys), 250k ready SINGULAR rows over 10k keys, 10k active and
- * 20k waiting-retry rows, plus 100k outcomes. {@code -Dvarde.planSeedReady=N} resizes it.
+ * 20k waiting-retry rows, plus 100k outcomes and 100k dedup windows. {@code -Dvarde.planSeedReady=N} resizes it.
  */
 class HotStatementPlanTest {
 
@@ -48,6 +48,7 @@ class HotStatementPlanTest {
     private static final int DEDUP_KEYS = READY / 2;
     private static final int CANCEL_REQUESTED = 1_000;
     private static final int OUTCOMES = 100_000;
+    private static final int DEDUP_WINDOWS = 100_000;
 
     /** Tables holding at least 1000 rows after the seed. A seq scan on an empty partition costs nothing. */
     private static final TreeSet<String> POPULATED = new TreeSet<>();
@@ -126,10 +127,13 @@ class HotStatementPlanTest {
             plain("push: lean batch append", TaskPusher.SQL_PUSH_LEAN_BATCH),
             plain("push: batch append", TaskPusher.SQL_PUSH_SIMPLE_BATCH),
             plain("push: dedup batch", TaskPusher.SQL_PUSH_DEDUP_BATCH),
+            plain("push: dedup window batch", TaskPusher.SQL_PUSH_DEDUP_WINDOW_BATCH,
+                "run_queue_dedup_uq", "dedup_window_pkey"),
             plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH),
             byKey("push: replace batch", TaskPusher.SQL_PUSH_REPLACE_BATCH, "dead_letter_topic_ident_idx"),
             byKey("push: supersede batch", TaskPusher.SQL_PUSH_SUPERSEDE_BATCH),
             byKey("cancel pending", Sql.load("admin/cancel_pending")),
+            plain("prune dedup windows", Sql.load("housekeeping/prune_dedup_windows"), "dedup_window_expires_idx"),
             plain("purge outcomes", Sql.load("housekeeping/purge_short_retention_delete_outcomes"),
                 "task_outcome_topic_outcome_idx")
         );
@@ -233,6 +237,12 @@ class HotStatementPlanTest {
                        'k-' || (g %% 10000), CASE WHEN g %% 1000 = 0 THEN 2 ELSE 1 END, 1, 0, 'bin'
                 FROM generate_series(1, %d) g
                 """.formatted(fifo, OUTCOMES));
+            // Windows of dedupKey(key, window) pushes, nearly all still open
+            st.execute("""
+                INSERT INTO varde.dedup_window (topic_id, dedup_key, expires_at, task_id)
+                SELECT %d, 'w-' || g, now() + (g - 100) * interval '1 second', g
+                FROM generate_series(1, %d) g
+                """.formatted(fifo, DEDUP_WINDOWS));
             st.execute("UPDATE varde.run_queue SET cancel_requested_at = now() WHERE state = 1 AND task_id <= "
                 + (READY + SINGULAR_READY + CANCEL_REQUESTED));
             st.execute("SELECT setval('varde.task_id_seq', " + (total + DEAD_LETTERS) + ")");
@@ -242,6 +252,7 @@ class HotStatementPlanTest {
             st.execute("VACUUM ANALYZE varde.dead_letter");
             st.execute("ANALYZE varde.task_attempt_error");
             st.execute("VACUUM ANALYZE varde.task_outcome");
+            st.execute("VACUUM ANALYZE varde.dedup_window");
             st.execute("ANALYZE varde.singular_shard");
             try (ResultSet rs = st.executeQuery("""
                 SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -252,7 +263,7 @@ class HotStatementPlanTest {
                 }
             }
         }
-        assertThat(POPULATED).contains("run_queue", "dead_letter", "task_attempt_error", "task_outcome");
+        assertThat(POPULATED).contains("run_queue", "dead_letter", "task_attempt_error", "task_outcome", "dedup_window");
     }
 
     @AfterAll

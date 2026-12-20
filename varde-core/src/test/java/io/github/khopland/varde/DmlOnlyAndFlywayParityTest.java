@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.github.khopland.varde.engine.SchemaMigrator;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -62,7 +63,8 @@ class DmlOnlyAndFlywayParityTest {
                 .createSchemas(true)
                 .load()
                 .migrate();
-            assertThat(result.migrationsExecuted).isEqualTo(1); // V001 initial (zero PL/pgSQL functions)
+            // The core's scripts (zero PL/pgSQL functions)
+            assertThat(result.migrationsExecuted).isEqualTo(SchemaMigrator.scriptNames().size());
 
             // 2) Grant strictly DML privileges (NO CREATE on schema, NO superuser)
             try (Connection conn = adminDs.getConnection(); Statement st = conn.createStatement()) {

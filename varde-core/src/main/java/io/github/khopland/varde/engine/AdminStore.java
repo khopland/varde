@@ -495,6 +495,10 @@ final class AdminStore {
             }
         }
 
+        try (PreparedStatement ps = conn.prepareStatement(Sql.load("admin/drop_topic_delete_dedup_windows"))) {
+            ps.setInt(1, topicId);
+            ps.executeUpdate();
+        }
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.topic WHERE id = ?")) {
             ps.setInt(1, topicId);
             ps.executeUpdate();

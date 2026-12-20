@@ -23,6 +23,7 @@ public final class TaskDraft<T> {
     private final Insertion insertion;
     private final short priority;
     private final @Nullable String dedupKey;
+    private final @Nullable Duration dedupWindow;
     private final @Nullable Duration delay;
     private final @Nullable Instant runAt;
     private final @Nullable Duration ttl;
@@ -38,6 +39,7 @@ public final class TaskDraft<T> {
         this.insertion = b.insertion;
         this.priority = b.priority;
         this.dedupKey = b.dedupKey;
+        this.dedupWindow = b.dedupWindow;
         this.delay = b.delay;
         this.runAt = b.runAt;
         this.ttl = b.ttl;
@@ -107,6 +109,15 @@ public final class TaskDraft<T> {
         return dedupKey;
     }
 
+    /**
+     * How long {@link #dedupKey()} stays taken after this task's push, whether or not the task has finished by then;
+     * {@code null} when the key only deduplicates against queued and running tasks. See
+     * {@link Builder#dedupKey(String, Duration)}.
+     */
+    public @Nullable Duration dedupWindow() {
+        return dedupWindow;
+    }
+
     public @Nullable Duration delay() {
         return delay;
     }
@@ -143,6 +154,7 @@ public final class TaskDraft<T> {
         b.insertion = insertion;
         b.priority = priority;
         b.dedupKey = dedupKey;
+        b.dedupWindow = dedupWindow;
         b.delay = delay;
         b.runAt = runAt;
         b.ttl = ttl;
@@ -160,6 +172,7 @@ public final class TaskDraft<T> {
         private Insertion insertion = Insertion.APPEND;
         private short priority = 0;
         private @Nullable String dedupKey;
+        private @Nullable Duration dedupWindow;
         private @Nullable Duration delay;
         private @Nullable Instant runAt;
         private @Nullable Duration ttl;
@@ -224,8 +237,40 @@ public final class TaskDraft<T> {
             return this;
         }
 
+        /**
+         * Drops this push while a task with the same key is queued or running on the topic: the push then returns
+         * {@link PushResult.Status#DEDUPLICATED} with that task's id. Once the task has finished, the key is free
+         * again. {@code null} clears the key (and any {@link #dedupKey(String, Duration) window}).
+         */
         public Builder<T> dedupKey(@Nullable String dedupKey) {
             this.dedupKey = dedupKey;
+            this.dedupWindow = null;
+            return this;
+        }
+
+        /**
+         * Drops every push of the same key on the topic for {@code window} after this one, even once its task has
+         * finished: at most one task per key and window is enqueued. A deduplicated push returns
+         * {@link PushResult.Status#DEDUPLICATED} with the id of the task that took the window. While that task is
+         * still queued or running, it also deduplicates pushes after its window has ended, as {@link #dedupKey(String)}
+         * does.
+         *
+         * <p>The window is claimed in the push's transaction: a push that rolls back leaves the key free. Windows
+         * follow Varde's database clock, and housekeeping deletes ended ones.
+         *
+         * @throws IllegalArgumentException if {@code key} is blank or {@code window} is not positive
+         */
+        public Builder<T> dedupKey(String key, Duration window) {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(window, "window");
+            if (key.isBlank()) {
+                throw new IllegalArgumentException("dedupKey must not be blank");
+            }
+            if (window.isZero() || window.isNegative()) {
+                throw new IllegalArgumentException("dedupKey window must be > 0");
+            }
+            this.dedupKey = key;
+            this.dedupWindow = window;
             return this;
         }
 

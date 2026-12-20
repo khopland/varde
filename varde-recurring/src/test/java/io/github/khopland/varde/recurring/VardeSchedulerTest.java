@@ -49,24 +49,12 @@ class VardeSchedulerTest {
     private VardeScheduler scheduler;
 
     @BeforeEach
-    void migrate() {
-        VardeScheduler.migrate(ext.dataSource());
+    void setUp() {
         scheduler = scheduler(ext.dataSource());
     }
 
     private VardeScheduler scheduler(DataSource dataSource) {
-        return new VardeScheduler(dataSource, ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset, false);
-    }
-
-    @Test
-    void migrateAddsThePhaseColumnToATableFromAnEarlierRelease() throws Exception {
-        execute("ALTER TABLE varde.schedule DROP COLUMN phase_at");
-        VardeScheduler.migrate(ext.dataSource());
-        VardeScheduler.migrate(ext.dataSource());
-
-        registerHourly("hourly");
-        ext.advanceClock(Duration.ofHours(1));
-        assertThat(scheduler.fireDueOnce()).isEqualTo(1);
+        return new VardeScheduler(dataSource, ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset);
     }
 
     @Test

@@ -1,10 +1,4 @@
--- Varde Recurring schema: real SQL table indexed by next_fire_at for FOR UPDATE SKIP LOCKED firing.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'varde') THEN
-        CREATE SCHEMA varde;
-    END IF;
-END $$;
+-- Varde schema V002 (varde-recurring): schedules, indexed by next_fire_at for FOR UPDATE SKIP LOCKED firing.
 
 CREATE TABLE IF NOT EXISTS varde.schedule (
     name           text PRIMARY KEY,
@@ -28,17 +22,10 @@ CREATE TABLE IF NOT EXISTS varde.schedule (
     )
 );
 
--- Added after 0.1.0. Checked first: ALTER TABLE locks out running schedulers even when the column is there.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_attribute
-         WHERE attrelid = 'varde.schedule'::regclass AND attname = 'phase_at' AND NOT attisdropped
-    ) THEN
-        ALTER TABLE varde.schedule ADD COLUMN phase_at timestamptz;
-    END IF;
-END $$;
-
 CREATE INDEX IF NOT EXISTS schedule_due_idx
     ON varde.schedule (next_fire_at ASC)
     WHERE NOT paused;
+
+INSERT INTO varde.schema_version (version, description)
+VALUES (2, 'varde-recurring tables')
+ON CONFLICT (version) DO NOTHING;

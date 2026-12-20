@@ -260,8 +260,7 @@ public final class FeedAdmin {
             s.seekAllPartitions(feed.name(), seeks, true, "RESET_RESTART",
                 feed.direction().startsBackward() ? "latest" : "beginning", now);
         } else {
-            s.clearRunSeenKeys(feed.name(), null);
-            s.clearSeenKeys(feed.name(), null);
+            s.clearSeenKeys(feed.name(), null, true);
         }
         runResetHooks(feed, partitions);
         Optional<FeedStore.FeedRow> feedRow = s.findFeed(feed.name());
@@ -298,15 +297,13 @@ public final class FeedAdmin {
 
     public int clearDeduplicationKeys(String feedName) {
         Feed<?> feed = feeds.requireFeed(feedName);
-        FeedStore s = store();
-        return s.clearSeenKeys(feed.name(), null) + s.clearRunSeenKeys(feed.name(), null);
+        return store().clearSeenKeys(feed.name(), null, true);
     }
 
     public int clearDeduplicationKeys(String feedName, String partition) {
         Feed<?> feed = feeds.requireFeed(feedName);
         Feed.checkPartition(partition);
-        FeedStore s = store();
-        return s.clearSeenKeys(feed.name(), partition) + s.clearRunSeenKeys(feed.name(), partition);
+        return store().clearSeenKeys(feed.name(), partition, true);
     }
 
     // -------------------------------------------------------------------------

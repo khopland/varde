@@ -370,11 +370,6 @@ public final class ExtensionHarness implements AutoCloseable {
             return Duration.ZERO;
         }
 
-        @Override
-        public boolean migrateSchema() {
-            return false;
-        }
-
         /** Answers {@code nodes()} with {@link ExtensionHarness#liveNodes(int)} alive nodes; every other method throws. */
         @SuppressWarnings("ReferenceEquality") // a proxy is equal only to itself
         @Override

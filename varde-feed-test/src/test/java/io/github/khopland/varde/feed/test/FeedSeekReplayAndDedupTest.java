@@ -240,7 +240,7 @@ final class FeedSeekReplayAndDedupTest {
 
     private List<String> seenKeys() {
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT dedup_key FROM " + ext.varde().schema() + ".feed_seen_key ORDER BY dedup_key")) {
+             ResultSet rs = st.executeQuery("SELECT dedup_key FROM " + ext.varde().schema() + ".feed_seen_key WHERE NOT run_scoped ORDER BY dedup_key")) {
             List<String> keys = new ArrayList<>();
             while (rs.next()) {
                 keys.add(rs.getString(1));

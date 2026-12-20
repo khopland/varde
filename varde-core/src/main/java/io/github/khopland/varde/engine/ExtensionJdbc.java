@@ -5,7 +5,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.Map;
 import javax.sql.DataSource;
 
@@ -115,19 +114,6 @@ public final class ExtensionJdbc {
                 }
             }
         }
-    }
-
-    /**
-     * Runs a module's schema script in one transaction that first takes advisory lock {@code (1003, lockKey)}, so
-     * nodes starting together migrate one at a time.
-     */
-    public static void migrateSchema(DataSource dataSource, int lockKey, String sql, String failure) {
-        inTransactionVoid(dataSource, failure, conn -> {
-            try (Statement st = conn.createStatement()) {
-                st.execute("SELECT pg_advisory_xact_lock(1003, " + lockKey + ")");
-                st.execute(sql);
-            }
-        });
     }
 
     /** Reads a UTF-8 resource on {@code owner}'s class path, such as a schema script. */

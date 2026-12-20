@@ -34,8 +34,6 @@ import org.jspecify.annotations.Nullable;
 final class WorkflowStore {
 
     static final String OPEN_STATUSES = "(0, 1, 2, 7, 8)";
-    static final List<String> SCRIPT_NAMES = List.of("V001__varde_workflow.sql");
-    private static final String SCRIPT_DIR = "/io/github/khopland/varde/workflow/db/";
     private static final String SQL_DIR = "/io/github/khopland/varde/workflow/sql/";
 
     static String sql(String name) {
@@ -52,24 +50,6 @@ final class WorkflowStore {
 
     static String fragment(String name) {
         return ExtensionJdbc.loadSqlResource(WorkflowStore.class, SQL_DIR + "fragment_" + name + ".sql").strip();
-    }
-
-    static List<String> script(SqlSchema schema) {
-        List<String> out = new ArrayList<>(SCRIPT_NAMES.size());
-        for (String name : SCRIPT_NAMES) {
-            out.add(schema.render(ExtensionJdbc.loadSqlResource(WorkflowStore.class, SCRIPT_DIR + name)));
-        }
-        return List.copyOf(out);
-    }
-
-    static void migrate(DataSource dataSource, SqlSchema schema) {
-        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to migrate Varde Workflow schema", conn -> {
-            try (java.sql.Statement st = conn.createStatement()) {
-                for (String ddl : script(schema)) {
-                    st.execute(ddl);
-                }
-            }
-        });
     }
 
     // ---- Statements ----

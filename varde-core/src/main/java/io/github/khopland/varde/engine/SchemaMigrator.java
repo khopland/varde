@@ -1,48 +1,67 @@
 package io.github.khopland.varde.engine;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
 
 /**
- * Applies Varde's versioned DDL schema scripts (each at most once, tracked in {@code varde.schema_version}).
+ * Applies Varde's versioned DDL schema scripts (each at most once, tracked in {@code varde.schema_version}): the
+ * core's, and those of every companion module on the class path that registers {@link SchemaScripts}, such as
+ * {@code varde-feed}, {@code varde-workflow} and {@code varde-recurring}.
  *
- * <p>The scripts are the same files Flyway or Liquibase would apply, so both paths produce the same schema.
+ * <p>Every module keeps its scripts in {@code io/github/khopland/varde/db/}, numbered across all modules, so one
+ * Flyway location ({@link #FLYWAY_LOCATION}) and one Liquibase changelog ({@link #LIQUIBASE_CHANGELOG}) apply the same
+ * files to the same schema.
  */
 public final class SchemaMigrator {
 
-    /** Classpath location to pass to Flyway's {@code locations(...)} when managing Varde's schema externally. */
+    /**
+     * Classpath location to pass to Flyway's {@code locations(...)} when managing Varde's schema externally. It holds
+     * the scripts of every Varde module on the class path.
+     */
     public static final String FLYWAY_LOCATION = "classpath:io/github/khopland/varde/db";
 
-    /** Classpath master changelog to include from Liquibase when managing Varde's schema externally. */
+    /** The directory, in every module's jar, of its scripts. */
+    private static final String SCRIPT_DIR = "/io/github/khopland/varde/db/";
+
+    /**
+     * Classpath master changelog to include from Liquibase when managing Varde's schema externally. It includes the
+     * changelogs of every Varde module on the class path.
+     */
     public static final String LIQUIBASE_CHANGELOG = "classpath:io/github/khopland/varde/db/liquibase/varde-changelog.xml";
 
-    private static final String DB_DIR = "/io/github/khopland/varde/db/";
-
-    /** Versioned scripts in order; each records its own row in {@code varde.schema_version}. */
-    private static final List<Versioned> VERSIONED = List.of(
-        new Versioned(1, "V001__varde_schema.sql")
-    );
+    private static final Pattern SCRIPT_NAME = Pattern.compile("V(\\d+)__[a-z0-9_]+\\.sql");
 
     private SchemaMigrator() {}
 
-    /** Ordered list of versioned SQL script filenames under {@code /io/github/khopland/varde/db/}. */
+    /**
+     * File names of the scripts in {@code io/github/khopland/varde/db/}, the core's and those of the modules on the
+     * class path, in version order.
+     */
     public static List<String> scriptNames() {
-        return VERSIONED.stream().map(Versioned::resource).toList();
+        return scripts().stream().map(Versioned::resource).toList();
     }
 
     public static void migrate(DataSource dataSource) {
         migrate(dataSource, SqlSchema.DEFAULT);
+    }
+
+    /** Applies the scripts to {@code schema} (created if missing). */
+    public static void migrate(DataSource dataSource, String schema) {
+        migrate(dataSource, SqlSchema.of(schema));
     }
 
     /** Applies the scripts to {@code schema} (created if missing). */
@@ -55,9 +74,9 @@ public final class SchemaMigrator {
                 // Serialize concurrent node startups migrating the same DB
                 stmt.execute("SELECT pg_advisory_xact_lock(1003, 0)");
                 Set<Integer> applied = appliedVersions(stmt);
-                for (Versioned v : VERSIONED) {
+                for (Versioned v : scripts()) {
                     if (!applied.contains(v.version())) {
-                        stmt.execute(loadResource(DB_DIR + v.resource()));
+                        stmt.execute(v.load());
                     }
                 }
                 conn.commit();
@@ -88,9 +107,9 @@ public final class SchemaMigrator {
      * tooling. Flyway can also apply the bundled scripts as they are, for the default schema only.
      */
     public static List<String> script(SqlSchema schema) {
-        List<String> out = new java.util.ArrayList<>(VERSIONED.size());
-        for (Versioned v : VERSIONED) {
-            out.add(schema.render(loadResource(DB_DIR + v.resource())));
+        List<String> out = new ArrayList<>();
+        for (Versioned v : scripts()) {
+            out.add(schema.render(v.load()));
         }
         return List.copyOf(out);
     }
@@ -111,16 +130,35 @@ public final class SchemaMigrator {
         return applied;
     }
 
-    private static String loadResource(String path) {
-        try (InputStream in = SchemaMigrator.class.getResourceAsStream(path)) {
-            if (in == null) {
-                throw new VardeException("Missing SQL resource: " + path);
+    /** The scripts of every {@link SchemaScripts} on the class path, the core's included, in version order. */
+    private static List<Versioned> scripts() {
+        Map<Integer, Versioned> byVersion = new TreeMap<>();
+        for (SchemaScripts module : ServiceLoader.load(SchemaScripts.class, SchemaMigrator.class.getClassLoader())) {
+            for (String name : module.scriptNames()) {
+                Versioned script = new Versioned(version(name), name, module.getClass());
+                Versioned clash = byVersion.putIfAbsent(script.version(), script);
+                if (clash != null && !clash.resource().equals(name)) {
+                    throw new VardeException("Schema scripts " + clash.resource() + " and " + name
+                        + " have the same version");
+                }
             }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new VardeException("Failed to read SQL resource: " + path, e);
         }
+        return List.copyOf(byVersion.values());
     }
 
-    private record Versioned(int version, String resource) {}
+    private static int version(String name) {
+        Matcher m = SCRIPT_NAME.matcher(name);
+        if (!m.matches()) {
+            throw new VardeException("Schema script name must look like V001__name.sql: " + name);
+        }
+        return Integer.parseInt(m.group(1));
+    }
+
+    /** One script: its version, its file name, and the class whose jar holds it. */
+    private record Versioned(int version, String resource, Class<?> owner) {
+
+        String load() {
+            return ExtensionJdbc.loadSqlResource(owner, SCRIPT_DIR + resource);
+        }
+    }
 }

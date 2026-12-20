@@ -1,0 +1,166 @@
+package io.github.khopland.varde.spring;
+
+import java.io.InputStream;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import javax.sql.DataSource;
+import javax.xml.parsers.DocumentBuilderFactory;
+
+import io.github.khopland.varde.engine.SchemaMigrator;
+import io.github.khopland.varde.engine.SqlSchema;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+
+import liquibase.Scope;
+import liquibase.command.CommandScope;
+import liquibase.command.core.UpdateCommandStep;
+import liquibase.command.core.helpers.DbUrlConnectionArgumentsCommandStep;
+import liquibase.database.Database;
+import liquibase.database.DatabaseFactory;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * With every Varde module on the class path, the built-in migrator, one Flyway location and one Liquibase changelog
+ * create the same tables, and record the same versions. The modules have no schema tests of their own.
+ */
+class VardeSchemaMigrationTest {
+
+    @Test
+    void schemaMigratorAppliesEveryModuleInVersionOrder() throws Exception {
+        assertThat(SchemaMigrator.scriptNames()).containsExactly(
+            "V001__varde_schema.sql",
+            "V002__varde_recurring.sql",
+            "V003__varde_feed.sql",
+            "V004__varde_workflow.sql");
+        try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
+            SchemaMigrator.migrate(db.dataSource());
+            SchemaMigrator.migrate(db.dataSource()); // nothing left to apply
+            assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
+                .containsExactly("1", "2", "3", "4");
+            assertThat(rows(db.dataSource(), """
+                SELECT table_name FROM information_schema.tables
+                 WHERE table_schema = 'varde' AND table_type = 'BASE TABLE'
+                 ORDER BY table_name""")).containsExactly(
+                "dead_letter", "feed", "feed_history", "feed_log", "feed_log_event", "feed_partition", "feed_replay",
+                "feed_seen_key", "maintenance_lock", "node", "rate_limit_bucket", "run_queue", "schedule",
+                "schema_version", "singular_shard", "task_attempt_error", "task_outcome", "topic", "topic_rate_limit",
+                "workflow_event", "workflow_run", "workflow_signal", "workflow_state");
+        }
+    }
+
+    @Test
+    void everyScriptHasALiquibaseChangelogOfTheSameName() throws Exception {
+        for (String script : SchemaMigrator.scriptNames()) {
+            String changelog = "/io/github/khopland/varde/db/liquibase/changes/" + script.replace(".sql", ".xml");
+            try (InputStream in = SchemaMigrator.class.getResourceAsStream(changelog)) {
+                assertThat(in).as("Liquibase changelog at %s", changelog).isNotNull();
+                NodeList sqlFiles = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in)
+                    .getElementsByTagName("sqlFile");
+                assertThat(sqlFiles.getLength()).isEqualTo(1);
+                Element sqlFile = (Element) sqlFiles.item(0);
+                assertThat(sqlFile.getAttribute("path")).isEqualTo("../../" + script);
+                assertThat(sqlFile.getAttribute("relativeToChangelogFile")).isEqualTo("true");
+                assertThat(sqlFile.getAttribute("splitStatements")).isEqualTo("false");
+            }
+        }
+    }
+
+    @Test
+    void migratesEveryModuleIntoAnotherSchema() throws Exception {
+        assertThat(String.join("\n", SchemaMigrator.script(SqlSchema.of("varde_alt"))))
+            .contains("varde_alt.feed_seen_key", "varde_alt.schedule", "varde_alt.workflow_run")
+            .doesNotContain("varde.");
+        try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
+            SchemaMigrator.migrate(db.dataSource(), "varde_alt");
+            SchemaMigrator.migrate(db.dataSource(), SqlSchema.of("varde_alt")); // nothing left to apply
+            assertThat(rows(db.dataSource(), "SELECT version FROM varde_alt.schema_version ORDER BY version"))
+                .containsExactly("1", "2", "3", "4");
+            assertThat(rows(db.dataSource(), "SELECT to_regclass('varde.run_queue') IS NULL")).containsExactly("t");
+        }
+    }
+
+    @Test
+    void oneFlywayLocationAndHistoryTableCreateTheSameSchema() throws Exception {
+        List<String> expected = builtInSchema();
+        try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
+            var result = Flyway.configure()
+                .dataSource(db.dataSource())
+                .locations(SchemaMigrator.FLYWAY_LOCATION)
+                .load()
+                .migrate();
+            assertThat(result.migrationsExecuted).isEqualTo(SchemaMigrator.scriptNames().size());
+            assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
+            assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
+                .containsExactly("1", "2", "3", "4");
+            // Varde's own migrator then has nothing left to do
+            SchemaMigrator.migrate(db.dataSource());
+            assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
+        }
+    }
+
+    @Test
+    void oneLiquibaseChangelogCreatesTheSameSchema() throws Exception {
+        List<String> expected = builtInSchema();
+        try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase();
+             Connection conn = db.dataSource().getConnection()) {
+            Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(conn));
+            Scope.child(Scope.Attr.resourceAccessor.name(), new ClassLoaderResourceAccessor(), () ->
+                new CommandScope(UpdateCommandStep.COMMAND_NAME)
+                    .addArgumentValue(DbUrlConnectionArgumentsCommandStep.DATABASE_ARG, database)
+                    .addArgumentValue(UpdateCommandStep.CHANGELOG_FILE_ARG,
+                        SchemaMigrator.LIQUIBASE_CHANGELOG.substring("classpath:".length()))
+                    .execute());
+            assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
+            assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
+                .containsExactly("1", "2", "3", "4");
+        }
+    }
+
+    /** A database without Varde's schema (the test kit's databases come migrated). */
+    private static EmbeddedVardePostgres.TestDatabase emptyDatabase() throws Exception {
+        EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+        try (Connection conn = db.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            st.execute("DROP SCHEMA varde CASCADE");
+        }
+        return db;
+    }
+
+    private static List<String> builtInSchema() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
+            SchemaMigrator.migrate(db.dataSource());
+            return describe(db.dataSource());
+        }
+    }
+
+    /** Every column and index in the {@code varde} schema. */
+    private static List<String> describe(DataSource dataSource) throws Exception {
+        List<String> out = new ArrayList<>(rows(dataSource, """
+            SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable
+              FROM information_schema.columns
+             WHERE table_schema = 'varde'
+             ORDER BY table_name, column_name"""));
+        out.addAll(rows(dataSource, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'varde' ORDER BY indexname"));
+        return out;
+    }
+
+    private static List<String> rows(DataSource dataSource, String sql) throws Exception {
+        List<String> out = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                out.add(rs.getString(1));
+            }
+        }
+        return out;
+    }
+}

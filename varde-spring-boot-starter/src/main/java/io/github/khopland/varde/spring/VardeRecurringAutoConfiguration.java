@@ -54,7 +54,6 @@ public class VardeRecurringAutoConfiguration {
             PayloadCodecs.chain(all),
             // Share the engine's (possibly simulated) DB clock so test clock moves also fire schedules
             varde instanceof VardeEngine engine ? engine::clockOffset : () -> Duration.ZERO,
-            recurring.resolveMigrateSchema(properties.isMigrateSchema()),
             SchedulerObserver.composite(observers.orderedStream().toList())
         );
     }

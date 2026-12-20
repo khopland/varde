@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v4-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           lookup-only: true
       - name: Set up Maven
         if: steps.check-cache.outputs.cache-hit != 'true'
@@ -46,8 +46,12 @@ jobs:
         run: |
           .github/scripts/mvn-with-fallback.sh -B -T 1C test-compile install -DskipTests -DskipFrontend=true
           # Match a real test class with a non-existent method so Surefire resolves and caches
-          # surefire-junit-platform without executing test bodies.
+          # surefire-junit-platform without executing test bodies. Also warm the Postgres 15
+          # embedded binaries used by the test-pg15 job.
           .github/scripts/mvn-with-fallback.sh -B -pl varde-core surefire:test \
+            -Dtest='RetryPolicyTest#nonExistentMethod' -Dsurefire.failIfNoSpecifiedTests=false
+          .github/scripts/mvn-with-fallback.sh -B -pl varde-core surefire:test \
+            -Dembedded-postgres-binaries.version=15.20.0 \
             -Dtest='RetryPolicyTest#nonExistentMethod' -Dsurefire.failIfNoSpecifiedTests=false
           # Warm plugins invoked only by downstream jobs (javadoc, help:evaluate).
           .github/scripts/mvn-with-fallback.sh -B -pl varde-core -q -Ddoclint=all,-missing javadoc:jar
@@ -67,7 +71,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.m2/repository
-          key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: varde-maven-v4-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
       - name: Find changed and affected test classes
         if: github.event_name == 'pull_request'
         id: changed
@@ -189,16 +193,38 @@ jobs:
             echo "::endgroup::"
           done
 
+  test-pg15:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-maven
+      - name: Compile and test core and junit on Postgres 15
+        run: |
+          mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
+          mvn -B -ntp -pl varde-core,varde-junit surefire:test \
+            -Dembedded-postgres-binaries.version=15.20.0 -Dvarde.test.forks=2
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-pg15
+          path: |
+            varde-core/target/surefire-reports/
+            varde-junit/target/surefire-reports/
+          retention-days: 7
+
   # Required status check aggregator for branch protection on main.
   build:
-    needs: [test-core, test-junit, test-modules, test-bench, javadoc-and-examples]
+    needs: [test-core, test-junit, test-modules, test-bench, test-pg15, javadoc-and-examples]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify all build jobs succeeded
         run: |
-          results="${{ needs.test-core.result }} ${{ needs.test-junit.result }} ${{ needs.test-modules.result }} ${{ needs.test-bench.result }} ${{ needs.javadoc-and-examples.result }}"
+          results="${{ needs.test-core.result }} ${{ needs.test-junit.result }} ${{ needs.test-modules.result }} ${{ needs.test-bench.result }} ${{ needs.test-pg15.result }} ${{ needs.javadoc-and-examples.result }}"
           echo "Job results: $results"
           for r in $results; do
             if [ "$r" != "success" ]; then

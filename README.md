@@ -5,7 +5,7 @@
 A durable task queue for Java that lives in your Postgres database. Push a task in the same transaction as your
 domain write, and a handler runs it on a virtual thread, with retries, ordering, dead letters and an admin UI.
 
-Requires **Java 25**, **Postgres 17+** and, for the optional modules that use them, **Spring Boot 4** and
+Requires **Java 25**, **Postgres 15+** and, for the optional modules that use them, **Spring Boot 4** and
 **Jackson 3**.
 
 - **Transactional.** A push is a plain `INSERT` in your transaction. `task.onCommit(conn -> ...)` commits your writes

@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.TreeSet;
 
@@ -29,9 +30,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Plan regression tests for the hot statements, run against the exact SQL the engine sends (the same
  * {@code sql/*.sql} resources, not a copy), on a seeded queue with realistic proportions.
  *
- * <p>Each statement is planned with {@code EXPLAIN (GENERIC_PLAN, FORMAT JSON)}, the plan a pooled prepared
- * statement settles on after its fifth execution. The test fails if any plan sequentially scans a populated
- * table ({@code run_queue}, {@code task_attempt_error}, {@code task_outcome}), or stops using the index
+ * <p>Each statement is planned with {@code EXPLAIN (GENERIC_PLAN, FORMAT JSON)} on Postgres 16+ (or
+ * {@code PREPARE} + {@code plan_cache_mode = force_generic_plan} + {@code EXPLAIN EXECUTE} on Postgres 15), the plan
+ * a pooled prepared statement settles on after its fifth execution. The test fails if any plan sequentially scans a
+ * populated table ({@code run_queue}, {@code task_attempt_error}, {@code task_outcome}), or stops using the index
  * the statement was written for. Statements the engine pins with {@link HotPlan} are planned with its settings and
  * also fail on a bitmap scan of {@code run_queue}.
  *
@@ -417,11 +419,44 @@ class HotStatementPlanTest {
             for (var setting : HotPlan.SETTINGS.entrySet()) {
                 st.execute("SET " + setting.getKey() + " = " + (pinned ? setting.getValue() : "DEFAULT"));
             }
-            try (ResultSet rs = st.executeQuery("EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + numberParameters(sql))) {
-                assertThat(rs.next()).isTrue();
-                return JSON.readTree(rs.getString(1)).get(0).get("Plan");
+            String numbered = numberParameters(sql);
+            if (conn.getMetaData().getDatabaseMajorVersion() >= 16) {
+                try (ResultSet rs = st.executeQuery("EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + numbered)) {
+                    assertThat(rs.next()).isTrue();
+                    return JSON.readTree(rs.getString(1)).get(0).get("Plan");
+                }
+            }
+            st.execute("SET plan_cache_mode = force_generic_plan");
+            st.execute("PREPARE plan_check AS " + numbered);
+            try {
+                int paramCount = countParameters(sql);
+                String args = paramCount == 0
+                    ? ""
+                    : "(" + String.join(", ", Collections.nCopies(paramCount, "NULL")) + ")";
+                try (ResultSet rs = st.executeQuery("EXPLAIN (FORMAT JSON) EXECUTE plan_check" + args)) {
+                    assertThat(rs.next()).isTrue();
+                    return JSON.readTree(rs.getString(1)).get(0).get("Plan");
+                }
+            } finally {
+                st.execute("DEALLOCATE plan_check");
             }
         }
+    }
+
+    private static int countParameters(String sql) {
+        int n = 0;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\'') {
+                i = sql.indexOf('\'', i + 1);
+            } else if (c == '-' && i + 1 < sql.length() && sql.charAt(i + 1) == '-') {
+                int end = sql.indexOf('\n', i);
+                i = end < 0 ? sql.length() - 1 : end - 1;
+            } else if (c == '?') {
+                n++;
+            }
+        }
+        return n;
     }
 
     private static void walk(

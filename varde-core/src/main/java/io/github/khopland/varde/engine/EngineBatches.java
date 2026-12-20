@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import javax.sql.DataSource;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -35,12 +36,19 @@ final class EngineBatches implements Batches {
     private static final int CANCEL_CHUNK = 1_000;
 
     private final VardeEngine engine;
+    private final DataSource dataSource;
     private final @Nullable Connection connection;
     private final @Nullable Consumer<Runnable> afterCallerCommit;
 
     /** Batches that join the active transaction binding, or run in a transaction of their own. */
     EngineBatches(VardeEngine engine) {
+        this(engine, engine.dataSource);
+    }
+
+    /** Batches using a specific {@link DataSource} (for example, a query-timeout-wrapped admin one). */
+    EngineBatches(VardeEngine engine, DataSource dataSource) {
         this.engine = engine;
+        this.dataSource = dataSource;
         this.connection = null;
         this.afterCallerCommit = null;
     }
@@ -51,6 +59,7 @@ final class EngineBatches implements Batches {
      */
     EngineBatches(VardeEngine engine, Connection connection, Consumer<Runnable> afterCallerCommit) {
         this.engine = engine;
+        this.dataSource = engine.dataSource;
         this.connection = connection;
         this.afterCallerCommit = afterCallerCommit;
     }
@@ -92,6 +101,27 @@ final class EngineBatches implements Batches {
 
     @Override
     public boolean cancel(long batchId) {
+        // When we own the transactions (no caller connection or active TransactionBinding), commit markCancelled first
+        // and cancel members in separate chunked transactions. That keeps lock order consistent with worker commits
+        // (run_queue before task_batch) and avoids AB-BA deadlocks or long-held locks on large batches.
+        if (connection == null && engine.transactionBinding.current().isEmpty()) {
+            boolean marked = engine.tx.inTransaction(dataSource,
+                conn -> engine.protocol.batchStore().markCancelled(conn, batchId));
+            if (!marked) {
+                return false;
+            }
+            while (true) {
+                PostgresProtocol.TopicEffect effect = engine.tx.inTransaction(dataSource,
+                    conn -> engine.protocol.adminStore().cancelBatchMembers(conn, batchId, CANCEL_CHUNK));
+                if (!effect.topicIds().isEmpty()) {
+                    engine.announceTopics(effect.topicIds());
+                }
+                if (effect.affected() == 0) {
+                    break;
+                }
+            }
+            return true;
+        }
         return run(conn -> {
             if (!engine.protocol.batchStore().markCancelled(conn, batchId)) {
                 return new Result<>(false, List.of());
@@ -114,22 +144,25 @@ final class EngineBatches implements Batches {
         Objects.requireNonNull(drafts, "drafts");
         TaskDraft<?> callback = validateOnComplete(onComplete);
         validateName(name);
+        // Validate every draft before opening the batch so a bad draft fails without writing an orphan batch on
+        // auto-commit connections.
+        Map<String, List<Integer>> byTopic = new LinkedHashMap<>();
+        for (int i = 0; i < drafts.size(); i++) {
+            TaskDraft<T> draft = Objects.requireNonNull(drafts.get(i), "draft");
+            draft.toBuilder().batch(1L).build();
+            byTopic.computeIfAbsent(draft.topicName(), _ -> new ArrayList<>()).add(i);
+        }
         return run(conn -> {
             long batchId = createBatch(conn, name, callback);
             List<Runnable> afterCommit = new ArrayList<>();
             PushResult[] results = new PushResult[drafts.size()];
             // One push per topic, in the order topics first appear; results go back to the drafts' positions
-            Map<String, List<Integer>> byTopic = new LinkedHashMap<>();
-            for (int i = 0; i < drafts.size(); i++) {
-                TaskDraft<T> draft = Objects.requireNonNull(drafts.get(i), "draft");
-                byTopic.computeIfAbsent(draft.topicName(), _ -> new ArrayList<>()).add(i);
-            }
             for (Map.Entry<String, List<Integer>> entry : byTopic.entrySet()) {
                 List<TaskDraft<T>> group = new ArrayList<>(entry.getValue().size());
                 for (int idx : entry.getValue()) {
                     group.add(drafts.get(idx).toBuilder().batch(batchId).build());
                 }
-                List<PushResult> pushed = pushOn(conn, entry.getKey(), group, afterCommit);
+                List<PushResult> pushed = pushOn(conn, entry.getKey(), batchId, group, afterCommit);
                 for (int j = 0; j < pushed.size(); j++) {
                     results[entry.getValue().get(j)] = pushed.get(j);
                 }
@@ -144,13 +177,13 @@ final class EngineBatches implements Batches {
 
     /** Pushes {@code drafts} (all on {@code topic}) on {@code conn} through the interceptors and observers. */
     private <T> List<PushResult> pushOn(
-        Connection conn, String topic, List<TaskDraft<T>> drafts, List<Runnable> afterCommit
+        Connection conn, String topic, long expectedBatchId, List<TaskDraft<T>> drafts, List<Runnable> afterCommit
     ) {
         List<TaskDraft<T>> intercepted = engine.pushes.interceptPush(drafts, PushInterceptor.PushContext.producer());
         for (TaskDraft<T> draft : intercepted) {
-            if (draft.batchId() == null) {
-                throw new IllegalStateException("A PushInterceptor took a draft of topic '" + topic
-                    + "' out of its batch");
+            if (!Long.valueOf(expectedBatchId).equals(draft.batchId())) {
+                throw new IllegalStateException("A PushInterceptor changed the batch of a draft on topic '" + topic
+                    + "' (expected " + expectedBatchId + ", got " + draft.batchId() + ")");
             }
         }
         VardeObserver.PushScope pushScope = engine.safeOpenPushScope(topic);
@@ -174,9 +207,9 @@ final class EngineBatches implements Batches {
         PayloadCodec<C> codec = engine.pushes.resolveCodec(draft.payloadType());
         PostgresProtocol.EncodedPush e = engine.pushes.encodeDraft(draft.topicName(), codec, draft, null, null, null)
             .encoded();
-        Integer cached = engine.topicIds.get(draft.topicName());
-        // Not cached here: the transaction may still roll back the topic row it creates
-        int topicId = cached != null ? cached : engine.protocol.getOrCreateTopic(conn, draft.topicName());
+        // Always resolve against varde.topic rather than trusting engine.topicIds, so a dropped-and-recreated topic
+        // never stores a stale id that would silently drop the onComplete task when the batch finishes.
+        int topicId = engine.protocol.getOrCreateTopic(conn, draft.topicName());
         return new BatchStore.OnComplete(topicId, e.identifier(), e.contentType(), e.payload(), e.headersJson());
     }
 
@@ -192,7 +225,7 @@ final class EngineBatches implements Batches {
         Objects.requireNonNull(draft, "onComplete");
         if (draft.insertion() != Insertion.APPEND || draft.dedupKey() != null || draft.delay() != null
             || draft.runAt() != null || draft.ttl() != null || draft.priority() != 0 || draft.suspended()
-            || draft.batchId() != null) {
+            || draft.batchId() != null || draft.fairnessKey() != null) {
             throw new IllegalArgumentException("An onComplete task takes an identifier, payload and headers only "
                 + "(topic '" + draft.topicName() + "', identifier '" + draft.identifier() + "')");
         }
@@ -236,7 +269,7 @@ final class EngineBatches implements Batches {
             }
             return result.value();
         }
-        Result<R> result = engine.tx.inTransaction(engine.dataSource, work);
+        Result<R> result = engine.tx.inTransaction(dataSource, work);
         for (Runnable r : result.afterCommit()) {
             r.run();
         }

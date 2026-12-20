@@ -140,10 +140,14 @@ final class Housekeeper {
                 cls[i] = toRequeueClaims.get(i);
             }
             try {
-                int requeued = engine.tx.inTransactionDirect(engine.heartbeatDataSource, conn -> engine.protocol.requeueOrphans(conn, myNodeId, ids, cls));
-                if (requeued > 0) {
-                    VardeEngine.log.warn("Reconciled {} orphaned active task(s) on node {}", requeued, myNodeId);
+                PostgresProtocol.TopicEffect effect = engine.tx.inTransactionDirect(
+                    engine.heartbeatDataSource, conn -> engine.protocol.requeueOrphansWithWoken(conn, myNodeId, ids, cls));
+                if (effect.affected() > 0) {
+                    VardeEngine.log.warn("Reconciled {} orphaned active task(s) on node {}", effect.affected(), myNodeId);
                     engine.wakeAllTopics();
+                }
+                if (!effect.topicIds().isEmpty()) {
+                    engine.announceTopics(effect.topicIds());
                 }
             } catch (RuntimeException e) {
                 VardeEngine.log.debug("Failed to requeue orphaned tasks on node {}: {}", myNodeId, e.getMessage());
@@ -420,9 +424,10 @@ final class Housekeeper {
                 break;
             }
             List<Long> ids = ready;
-            engine.announceTopics(engine.tx.inAutoCommit(engine.dataSource,
-                conn -> engine.protocol.batchStore().completeReady(conn, ids)));
-            total += ready.size();
+            BatchStore.Completed completed = engine.tx.inAutoCommit(engine.dataSource,
+                conn -> engine.protocol.batchStore().completeReadyCounted(conn, ids));
+            engine.announceTopics(completed.wokenTopics());
+            total += completed.count();
         } while (ready.size() >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
         return total;
     }

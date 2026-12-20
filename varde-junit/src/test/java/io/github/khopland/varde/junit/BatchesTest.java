@@ -18,6 +18,7 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
 
@@ -38,6 +39,9 @@ class BatchesTest {
 
     @VardeName("batch-done")
     interface DoneTopic extends TopicHandler<String> {}
+
+    @VardeName("batch-ephemeral")
+    interface EphemeralTopic extends TopicSpec<String> {}
 
     private final List<Task<String>> completions = new CopyOnWriteArrayList<>();
     private final List<String> memberRuns = new CopyOnWriteArrayList<>();
@@ -373,6 +377,42 @@ class BatchesTest {
         assertThat(info.onCompleteTopic()).isEqualTo("batch-done");
         assertThat(info.onCompleteIdentifier()).isEqualTo("second-done");
         assertThat(ext.varde().admin().cancelBatch(second)).isTrue();
+    }
+
+    @Test
+    void onCompleteRejectsFairnessKeyAndPushAllValidatesBeforeCreatingBatch() throws SQLException {
+        assertThatThrownBy(() -> batches().create("bad-fk")
+            .onComplete(TaskDraft.builder(DoneTopic.class, "d").fairnessKey("tenant-1").build()))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        long before = count("SELECT count(*) FROM varde.task_batch");
+        assertThatThrownBy(() -> batches().pushAll("bad-member",
+            List.of(
+                TaskDraft.of(MemberTopic.class, "ok", "ok"),
+                TaskDraft.builder(MemberTopic.class, "dup").payload("ok").dedupKey("k").build()
+            ),
+            TaskDraft.of(DoneTopic.class, "done", "p")))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(count("SELECT count(*) FROM varde.task_batch")).isEqualTo(before);
+    }
+
+    @Test
+    void onCompleteDeliveredAfterTargetTopicDeletedAndRecreated() throws SQLException {
+        // Cache EphemeralTopic's id, then delete it so the cached id is stale before creating the batch
+        ext.varde().push(TaskDraft.of(EphemeralTopic.class, "prime", "p"));
+        assertThat(ext.varde().cancelPending(EphemeralTopic.class, "prime")).isEqualTo(1);
+        assertThat(ext.varde().admin().deleteTopic(EphemeralTopic.class)).isPresent();
+
+        long batchId = batches().create("recreated-target")
+            .onComplete(TaskDraft.of(EphemeralTopic.class, "recreated-done", "p"))
+            .open();
+        ext.varde().push(member(batchId, "m1", "ok"));
+        assertThat(batches().seal(batchId)).isTrue();
+        ext.tester().drain(MemberTopic.class);
+
+        assertThat(batches().get(batchId).orElseThrow().state()).isEqualTo(BatchInfo.State.COMPLETED);
+        assertThat(count("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id"
+            + " WHERE t.name = 'batch-ephemeral' AND q.identifier = 'recreated-done'")).isEqualTo(1);
     }
 
     private List<String> identifiersOf(List<PushResult> results) {

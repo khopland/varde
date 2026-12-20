@@ -17,12 +17,22 @@ del AS (
 ),
 -- A revived dead letter rejoins its batch while the batch still runs (open or sealed): it is pending again.
 -- Otherwise the new task runs on its own.
+batch_lock AS (
+    SELECT b.batch_id
+    FROM varde.task_batch b
+    WHERE b.batch_id IN (SELECT y.batch_id FROM del y WHERE y.batch_id IS NOT NULL)
+      AND b.state IN (0, 1)
+    ORDER BY b.batch_id
+    FOR UPDATE
+),
 rejoined AS (
     UPDATE varde.task_batch b
     SET dead_letter_count = b.dead_letter_count - x.n,
         pending_count     = b.pending_count + x.n
-    FROM (SELECT y.batch_id, count(*)::int AS n FROM del y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
-    WHERE b.batch_id = x.batch_id
+    FROM batch_lock bl
+    JOIN (SELECT y.batch_id, count(*)::int AS n FROM del y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
+      ON x.batch_id = bl.batch_id
+    WHERE b.batch_id = bl.batch_id
       AND b.state IN (0, 1)
     RETURNING b.batch_id
 ),

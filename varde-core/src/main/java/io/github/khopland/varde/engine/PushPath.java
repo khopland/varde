@@ -5,10 +5,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
@@ -33,14 +35,13 @@ final class PushPath {
         this.engine = engine;
     }
 
-    int cancelPendingOnConnection(Connection conn, String topicName, String identifier) {
+    PostgresProtocol.TopicEffect cancelPendingOnConnection(Connection conn, String topicName, String identifier) {
         try {
-            // No wake-up needed: removing never-claimed tasks never makes other work claimable
             Integer cached = engine.topicIds.get(topicName);
             if (cached != null) {
-                int cancelled = engine.protocol.cancelPending(conn, cached, identifier);
-                if (cancelled > 0) {
-                    return cancelled;
+                PostgresProtocol.TopicEffect effect = engine.protocol.cancelPendingWithWoken(conn, cached, identifier);
+                if (effect.affected() > 0) {
+                    return effect;
                 }
             }
             // Read-only lookup: a topic that was never pushed to has nothing to cancel
@@ -50,9 +51,9 @@ final class PushPath {
                 engine.topicIds.remove(topicName, cached);
             }
             if (topicId == null || topicId.equals(cached)) {
-                return 0;
+                return new PostgresProtocol.TopicEffect(0, Set.of());
             }
-            return engine.protocol.cancelPending(conn, topicId, identifier);
+            return engine.protocol.cancelPendingWithWoken(conn, topicId, identifier);
         } catch (SQLException e) {
             throw new VardeException("Failed to cancel pending tasks on topic " + topicName, e);
         }
@@ -204,7 +205,7 @@ final class PushPath {
             emitPushed(topicName, encoded, pushed.results());
             return new PushOutcome(
                 topicName, pushed.topicId(), List.copyOf(prepared.drafts()), pushed.results(),
-                prepared.hasReady(), prepared.nextDue()
+                prepared.hasReady(), prepared.nextDue(), pushed.extraWokenTopics()
             );
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topicName, e);
@@ -237,10 +238,12 @@ final class PushPath {
         Connection conn, int topicId, List<PostgresProtocol.EncodedPush> encoded, boolean synchronousCommit
     ) throws SQLException {
         List<PushResult> results = new ArrayList<>(encoded.size());
+        Set<Integer> wokenTopics = new HashSet<>();
         for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
             int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
             try {
-                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), synchronousCommit));
+                results.addAll(engine.protocol.pushBatch(
+                    conn, topicId, encoded.subList(from, to), synchronousCommit, wokenTopics));
             } catch (TaskPusher.MissingTopicException e) {
                 if (from > 0) {
                     // Earlier chunks already wrote to the topic: only a rollback can undo them
@@ -249,7 +252,7 @@ final class PushPath {
                 throw e;
             }
         }
-        return new EncodedPushResult(topicId, results);
+        return new EncodedPushResult(topicId, results, wokenTopics.isEmpty() ? Set.of() : Set.copyOf(wokenTopics));
     }
 
     <T> EncodedDraft encodeDraft(
@@ -427,7 +430,8 @@ final class PushPath {
             EncodedPushResult pushed = pushEncoded(conn, topicName, encoded, true);
             emitPushed(topicName, encoded, pushed.results());
             committedPushes.add(new PushOutcome(
-                topicName, pushed.topicId(), List.copyOf(allDrafts), pushed.results(), hasReady, nextDue
+                topicName, pushed.topicId(), List.copyOf(allDrafts), pushed.results(), hasReady, nextDue,
+                pushed.extraWokenTopics()
             ));
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topicName, e);
@@ -478,6 +482,9 @@ final class PushPath {
         } else if (outcome.hasReady()) {
             engine.wakeTopic(outcome.topicId());
         }
+        if (!outcome.extraWokenTopics().isEmpty()) {
+            engine.announceTopics(outcome.extraWokenTopics());
+        }
         if (outcome.nextDue() != null) {
             engine.wakeHousekeeperFor(outcome.nextDue());
         }
@@ -506,7 +513,7 @@ final class PushPath {
     record StagedWork(boolean ready, Housekeeper.@Nullable NextDue nextDue) {}
 
     /** The topic id the tasks were written under, which may differ from the cached one, and their results. */
-    record EncodedPushResult(int topicId, List<PushResult> results) {}
+    record EncodedPushResult(int topicId, List<PushResult> results, Set<Integer> extraWokenTopics) {}
 
     record PushOutcome(
         String topicName,
@@ -514,7 +521,8 @@ final class PushPath {
         List<? extends TaskDraft<?>> drafts,
         List<PushResult> results,
         boolean hasReady,
-        Housekeeper.@Nullable NextDue nextDue
+        Housekeeper.@Nullable NextDue nextDue,
+        Set<Integer> extraWokenTopics
     ) {}
 
     static final class StagedPush<C> {

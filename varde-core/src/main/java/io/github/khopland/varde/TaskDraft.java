@@ -270,11 +270,11 @@ public final class TaskDraft<T> {
         }
 
         /**
-         * Drops every push of the same key on the topic for {@code window} after this one, even once its task has
-         * finished: at most one task per key and window is enqueued. A deduplicated push returns
+         * Drops every windowed push of the same key on the topic for {@code window} after this one, even once its task
+         * has finished: at most one task per key and window is enqueued. A deduplicated push returns
          * {@link PushResult.Status#DEDUPLICATED} with the id of the task that took the window. While that task is
-         * still queued or running, it also deduplicates pushes after its window has ended, as {@link #dedupKey(String)}
-         * does.
+         * still queued or running, it also deduplicates pushes (windowed or plain {@link #dedupKey(String)}) after its
+         * window has ended.
          *
          * <p>The window is claimed in the push's transaction: a push that rolls back leaves the key free. Windows
          * follow Varde's database clock, and housekeeping deletes ended ones.

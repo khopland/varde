@@ -41,6 +41,10 @@ final class NodeLeaseStore {
     }
 
     int unregisterNode(Connection conn, long nodeId) throws SQLException {
+        return unregisterNodeWithWoken(conn, nodeId).affected();
+    }
+
+    PostgresProtocol.TopicEffect unregisterNodeWithWoken(Connection conn, long nodeId) throws SQLException {
         long offsetMicros = clock.offsetMicros();
         String sql = Sql.load("node/unregister_node");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -53,8 +57,8 @@ final class NodeLeaseStore {
                 rs.next();
                 int requeued = rs.getInt(1);
                 // Cancelled tasks of batches: complete the batches they were the last pending members of
-                batches.completeReady(conn, rs, 2);
-                return requeued;
+                Set<Integer> woken = batches.completeReady(conn, rs, 2);
+                return new PostgresProtocol.TopicEffect(requeued, woken);
             }
         }
     }
@@ -111,8 +115,14 @@ final class NodeLeaseStore {
     }
 
     int requeueOrphans(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
+        return requeueOrphansWithWoken(conn, nodeId, taskIds, claims).affected();
+    }
+
+    PostgresProtocol.TopicEffect requeueOrphansWithWoken(
+        Connection conn, long nodeId, long[] taskIds, int[] claims
+    ) throws SQLException {
         if (taskIds.length == 0) {
-            return 0;
+            return new PostgresProtocol.TopicEffect(0, Set.of());
         }
         long offsetMicros = clock.offsetMicros();
         String sql = Sql.load("node/requeue_orphans");
@@ -125,8 +135,8 @@ final class NodeLeaseStore {
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 int requeued = rs.getInt(1);
-                batches.completeReady(conn, rs, 2);
-                return requeued;
+                Set<Integer> woken = batches.completeReady(conn, rs, 2);
+                return new PostgresProtocol.TopicEffect(requeued, woken);
             }
         }
     }

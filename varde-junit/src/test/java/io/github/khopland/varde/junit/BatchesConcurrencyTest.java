@@ -116,4 +116,23 @@ class BatchesConcurrencyTest {
         assertThat(completions.getFirst().batchSummary())
             .isEqualTo(new BatchSummary(batchId, "burst", 400, 400, 0, 0, 0, 0));
     }
+
+    @Test
+    void cancelRacingWithActiveWorkersDoesNotDeadlock() {
+        Varde varde = ext.varde();
+        for (int round = 0; round < 5; round++) {
+            long batchId = varde.batches().create("cancel-race-" + round)
+                .onComplete(DoneTopic.class, "cancel-done-" + round, "p").open();
+            varde.pushAll(chunk(batchId, "cr-" + round, 300));
+            varde.batches().seal(batchId);
+            // Cancel while workers are actively completing members of this batch
+            varde.batches().cancel(batchId);
+            ext.tester().awaitIdle();
+
+            BatchInfo info = varde.batches().get(batchId).orElseThrow();
+            assertThat(info.state()).isIn(BatchInfo.State.CANCELLED, BatchInfo.State.COMPLETED);
+            assertThat(info.pending()).isZero();
+            assertThat(info.succeeded() + info.cancelled()).isEqualTo(info.total());
+        }
+    }
 }

@@ -13,6 +13,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
@@ -125,6 +127,11 @@ final class TaskPusher {
         }
         EncodedPush first = items.getFirst();
         int kind = kindOf(first);
+        if (kind == KIND_DEDUP_WINDOW) {
+            // A concurrent plain dedupKey push can beat ins_queue after claimed took dedup_window;
+            // running in a transaction lets us delete the phantom window row atomically before commit.
+            return false;
+        }
         for (int i = 1; i < items.size(); i++) {
             EncodedPush item = items.get(i);
             if (kindOf(item) != kind) {
@@ -180,6 +187,13 @@ final class TaskPusher {
     List<PushResult> pushBatch(
         Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit
     ) throws SQLException {
+        return pushBatch(conn, topicId, items, synchronousCommit, null);
+    }
+
+    List<PushResult> pushBatch(
+        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit,
+        @Nullable Set<Integer> wokenTopics
+    ) throws SQLException {
         if (items.isEmpty()) {
             return List.of();
         }
@@ -222,7 +236,10 @@ final class TaskPusher {
         }
         if (!readyBatches.isEmpty()) {
             // A REPLACE or SUPERSEDE cancelled the last pending members of sealed batches
-            batches.completeReady(conn, readyBatches);
+            Set<Integer> woken = batches.completeReady(conn, readyBatches);
+            if (wokenTopics != null) {
+                wokenTopics.addAll(woken);
+            }
         }
         return Arrays.asList(results);
     }
@@ -235,12 +252,23 @@ final class TaskPusher {
      */
     private static int segmentEnd(List<EncodedPush> items, int from) {
         Map<String, Integer> kindByIdentifier = new HashMap<>();
+        Map<String, Integer> kindByDedupKey = null;
         for (int i = from; i < items.size(); i++) {
             EncodedPush item = items.get(i);
             int kind = kindOf(item);
             Integer earlier = kindByIdentifier.putIfAbsent(item.identifier(), kind);
             if (earlier != null && earlier != kind) {
                 return i;
+            }
+            String dedupKey = item.dedupKey();
+            if (dedupKey != null) {
+                if (kindByDedupKey == null) {
+                    kindByDedupKey = new HashMap<>();
+                }
+                Integer earlierDedup = kindByDedupKey.putIfAbsent(dedupKey, kind);
+                if (earlierDedup != null && earlierDedup != kind) {
+                    return i;
+                }
             }
         }
         return items.size();
@@ -541,6 +569,8 @@ final class TaskPusher {
         long[] resolvedIds = new long[n];
         boolean[] insertedFlags = new boolean[n];
         List<Integer> missingLookupIndices = null;
+        List<String> phantomKeys = null;
+        List<Long> phantomTaskIds = null;
         boolean any = false;
 
         HotPlan.AsyncSql sql = windowed ? ASYNC_PUSH_DEDUP_WINDOW_BATCH : ASYNC_PUSH_DEDUP_BATCH;
@@ -578,11 +608,33 @@ final class TaskPusher {
                         }
                         missingLookupIndices.add(idx);
                     }
+                    if (windowed) {
+                        long phantomTaskId = rs.getLong(4);
+                        if (phantomTaskId != 0L) {
+                            if (phantomKeys == null || phantomTaskIds == null) {
+                                phantomKeys = new ArrayList<>();
+                                phantomTaskIds = new ArrayList<>();
+                            }
+                            phantomKeys.add(dedupKeys[idx]);
+                            phantomTaskIds.add(phantomTaskId);
+                        }
+                    }
                 }
             }
         }
 
         requireTopic(topicId, any);
+
+        // Rare concurrent race with a plain dedupKey push: claimed took dedup_window, then ins_queue conflicted on
+        // run_queue_dedup_uq. Remove the uncommitted phantom window row before commit so the key stays clean.
+        if (phantomKeys != null && phantomTaskIds != null) {
+            try (PreparedStatement ps = conn.prepareStatement(Sql.load("push/push_dedup_window_release"))) {
+                ps.setArray(1, conn.createArrayOf("text", phantomKeys.toArray(String[]::new)));
+                ps.setArray(2, conn.createArrayOf("bigint", phantomTaskIds.toArray(Long[]::new)));
+                ps.setInt(3, topicId);
+                ps.executeUpdate();
+            }
+        }
 
         // Rare concurrent race fallback: a peer tx committed the same dedupKey after our statement snapshot started.
         // Re-read those specific keys in a fresh READ COMMITTED snapshot.
@@ -765,7 +817,8 @@ final class TaskPusher {
         boolean synchronousCommit,
         PushResult[] results
     ) throws SQLException {
-        Map<BatchTarget, List<IndexedItem>> byBatch = new LinkedHashMap<>();
+        // Sort by batchId so multi-batch pushes lock varde.task_batch in canonical ascending batch_id order
+        Map<BatchTarget, List<IndexedItem>> byBatch = new TreeMap<>();
         for (IndexedItem ii : items) {
             EncodedPush e = ii.item();
             byBatch.computeIfAbsent(
@@ -818,7 +871,13 @@ final class TaskPusher {
         }
     }
 
-    private record BatchTarget(long batchId, boolean sealedOk) {}
+    private record BatchTarget(long batchId, boolean sealedOk) implements Comparable<BatchTarget> {
+        @Override
+        public int compareTo(BatchTarget other) {
+            int cmp = Long.compare(this.batchId, other.batchId);
+            return cmp != 0 ? cmp : Boolean.compare(this.sealedOk, other.sealedOk);
+        }
+    }
 
     /** Every push statement returns a row per input row, or none at all when {@code varde.topic} has no such id. */
     private static void requireTopic(int topicId, boolean wroteAny) throws MissingTopicException {

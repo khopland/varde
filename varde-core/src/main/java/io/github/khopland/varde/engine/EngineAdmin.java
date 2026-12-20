@@ -565,7 +565,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public boolean cancelBatch(long batchId) {
-        return new EngineBatches(engine).cancel(batchId);
+        return new EngineBatches(engine, dataSource).cancel(batchId);
     }
 
     @Override

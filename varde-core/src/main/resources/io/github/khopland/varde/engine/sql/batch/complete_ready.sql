@@ -4,12 +4,21 @@
 WITH ctx AS (
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now
 ),
+locked AS (
+    SELECT b.batch_id
+    FROM varde.task_batch b
+    WHERE b.batch_id = ANY (?::bigint[])
+      AND b.state = 1
+      AND b.pending_count = 0
+    ORDER BY b.batch_id
+    FOR UPDATE
+),
 done AS (
     UPDATE varde.task_batch b
     SET state        = 2,
         completed_at = ctx.ts_now
-    FROM ctx
-    WHERE b.batch_id = ANY (?::bigint[])
+    FROM ctx, locked l
+    WHERE b.batch_id = l.batch_id
       AND b.state = 1
       AND b.pending_count = 0
     RETURNING b.batch_id, b.name, b.total_count, b.succeeded_count, b.dead_letter_count, b.cancelled_count,

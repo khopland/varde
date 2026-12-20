@@ -569,15 +569,25 @@ public final class VardeEngine implements Varde {
             Optional<Connection> boundConn = active.connection();
             if (boundConn.isPresent()) {
                 Connection conn = boundConn.get();
+                PostgresProtocol.TopicEffect effect;
                 try {
-                    return pushes.cancelPendingOnConnection(SchemaJdbc.wrap(conn, schema), topicName, identifier);
+                    effect = pushes.cancelPendingOnConnection(SchemaJdbc.wrap(conn, schema), topicName, identifier);
                 } finally {
                     active.release(conn);
                 }
+                if (!effect.topicIds().isEmpty()) {
+                    active.afterCommit(() -> announceTopics(effect.topicIds()));
+                }
+                return effect.affected();
             }
             throw new VardeException("Active transaction is not bound to Varde's DataSource");
         }
-        return tx.inTransaction(dataSource, conn -> pushes.cancelPendingOnConnection(conn, topicName, identifier));
+        PostgresProtocol.TopicEffect effect = tx.inTransaction(
+            dataSource, conn -> pushes.cancelPendingOnConnection(conn, topicName, identifier));
+        if (!effect.topicIds().isEmpty()) {
+            announceTopics(effect.topicIds());
+        }
+        return effect.affected();
     }
 
     @Override
@@ -624,7 +634,16 @@ public final class VardeEngine implements Varde {
             public int cancelPending(String topicName, String identifier) {
                 Objects.requireNonNull(topicName, "topicName");
                 Objects.requireNonNull(identifier, "identifier");
-                return pushes.cancelPendingOnConnection(connection, topicName, identifier);
+                PostgresProtocol.TopicEffect effect = pushes.cancelPendingOnConnection(connection, topicName, identifier);
+                if (!effect.topicIds().isEmpty()) {
+                    Runnable wakeUp = () -> announceTopics(effect.topicIds());
+                    if (PushPath.isAutoCommit(connection)) {
+                        wakeUp.run();
+                    } else {
+                        pendingWakeUps.add(wakeUp);
+                    }
+                }
+                return effect.affected();
             }
 
             @Override

@@ -85,12 +85,16 @@ ins_queue AS (
     ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
     RETURNING task_id, dedup_key
 )
--- A deduplicated push reports the task holding its key: the queued or running one, else the window's
+-- A deduplicated push reports the task holding its key: the queued or running one, else an open window's.
+-- phantom_task_id is non-zero only on the rare race where claimed took the window while a concurrent plain
+-- dedupKey(key) push beat ins_queue into run_queue; the caller deletes that uncommitted window row before commit.
 SELECT
     i.idx,
     COALESCE(iq.task_id, existing.task_id, w.task_id, 0::bigint) AS task_id,
-    (iq.task_id IS NOT NULL) AS inserted
+    (iq.task_id IS NOT NULL) AS inserted,
+    CASE WHEN c.dedup_key IS NOT NULL AND iq.task_id IS NULL THEN i.id ELSE 0::bigint END AS phantom_task_id
 FROM items i
+LEFT JOIN claimed c ON c.dedup_key = i.dedup_key
 LEFT JOIN ins_queue iq ON iq.task_id = i.id
 LEFT JOIN varde.run_queue existing
        ON iq.task_id IS NULL
@@ -101,4 +105,5 @@ LEFT JOIN varde.dedup_window w
        ON iq.task_id IS NULL
       AND w.topic_id = ?
       AND w.dedup_key = i.dedup_key
+      AND w.expires_at > (SELECT ctx.ts_now FROM ctx)
 ORDER BY i.idx

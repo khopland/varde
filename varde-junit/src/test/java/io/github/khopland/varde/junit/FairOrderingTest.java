@@ -458,4 +458,65 @@ class FairOrderingTest {
             assertThat(handled).containsExactly("order-1");
         }
     }
+
+    /**
+     * When the first {@code keys_per_shard} keys after the FAIR cursor on a shard are all at
+     * {@code maxConcurrencyPerKey} with queued follow-ups, the cursor must still advance past them so idle keys
+     * later on the same shard are not starved.
+     */
+    @Test
+    void saturatedKeysAheadOfCursorDoNotStarveIdleKeysOnSameShard() throws Exception {
+        CountDownLatch saturatedStarted = new CountDownLatch(4);
+        CountDownLatch releaseSaturated = new CountDownLatch(1);
+        CountDownLatch idleRan = new CountDownLatch(1);
+
+        try (Node node = Node.start(false, new TenantTopic() {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.ordering(Ordering.FAIR).maxConcurrencyPerKey(1).concurrency(8).batchSize(2);
+            }
+
+            @Override
+            public Decision handle(Task<String> t) throws Exception {
+                if ("idle-task".equals(t.identifier())) {
+                    idleRan.countDown();
+                    return Decision.success();
+                }
+                saturatedStarted.countDown();
+                releaseSaturated.await(30, TimeUnit.SECONDS);
+                return Decision.success();
+            }
+        })) {
+            // Find 5 keys that hash to the same shard (0), sorted ascending so the first 4 precede the 5th
+            List<String> sameShard = new ArrayList<>();
+            try (Connection c = node.dataSource().getConnection();
+                 PreparedStatement ps = c.prepareStatement(
+                     "SELECT k FROM generate_series(1, 2000) AS g(i),"
+                         + " LATERAL (SELECT 'k-' || lpad(g.i::text, 4, '0')) AS s(k)"
+                         + " WHERE (hashtext(k) & 63) = 0 ORDER BY k LIMIT 5");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    sameShard.add(rs.getString(1));
+                }
+            }
+            assertThat(sameShard).hasSize(5);
+
+            Varde varde = node.varde();
+            // Push 2 tasks for each of the first 4 keys: 1 runs (saturating maxConcurrencyPerKey=1), 1 stays READY
+            List<TaskDraft<String>> saturated = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                saturated.add(task("sat-" + i + "-a", sameShard.get(i)));
+                saturated.add(task("sat-" + i + "-b", sameShard.get(i)));
+            }
+            varde.pushAll(saturated);
+            assertThat(saturatedStarted.await(15, TimeUnit.SECONDS)).isTrue();
+
+            // Now push a task for the 5th key on the same shard; it must run while the first 4 are still blocked
+            varde.push(task("idle-task", sameShard.get(4)));
+            assertThat(idleRan.await(15, TimeUnit.SECONDS)).isTrue();
+
+            releaseSaturated.countDown();
+            node.tester().awaitIdle();
+        }
+    }
 }

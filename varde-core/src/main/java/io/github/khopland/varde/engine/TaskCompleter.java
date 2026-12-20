@@ -486,6 +486,7 @@ final class TaskCompleter {
             int doneCount = 0;
             boolean leanOk = false;
             short actualLaneBlocking = 0;
+            String lastScannedKey = null;
 
             HotPlan.Pinned statement = fair
                 ? COMPLETE_AND_CLAIM_FAIR_OWNED_LEAN
@@ -527,6 +528,9 @@ final class TaskCompleter {
                             doneCount = rs.getInt(16);
                             leanOk = rs.getBoolean(17);
                             actualLaneBlocking = rs.getShort(18);
+                            if (fair) {
+                                lastScannedKey = rs.getString(19);
+                            }
                         } else {
                             rows.add(PostgresProtocol.readClaimedRow(rs));
                         }
@@ -540,7 +544,7 @@ final class TaskCompleter {
             if (actualOrdering >= 0 && actualOrdering <= 2) {
                 claimer.recordOrderingHint(topicId, actualOrdering);
             }
-            if (actualOrdering == 1) {
+            if (!fair && actualOrdering == 1) {
                 claimer.recordLaneBlockingHint(topicId, LaneBlocking.fromCode(actualLaneBlocking));
             }
             if (doneCount < expected) {
@@ -555,7 +559,7 @@ final class TaskCompleter {
                 reclaimAfterHintUpdate = true;
             } else if (canClaim && fair && actualOrdering == 2) {
                 confirmedMask = ownedMask;
-                claimer.advanceFairCursor(topicId, cursor, rows);
+                claimer.advanceFairCursor(topicId, cursor, rows, lastScannedKey);
             } else if (canClaim && !fair && actualOrdering == 1) {
                 if (actualLaneBlocking != hint.code()) {
                     // Done tasks were committed, but owned was gated out due to stale laneBlocking hint.

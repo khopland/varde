@@ -5,7 +5,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
@@ -194,6 +200,101 @@ class DedupWindowTest {
         TaskDraft<String> cleared = b.dedupKey("k", WINDOW).dedupKey("k").build();
         assertThat(cleared.dedupWindow()).isNull();
         assertThat(b.dedupKey("k", WINDOW).build().toBuilder().build().dedupWindow()).isEqualTo(WINDOW);
+    }
+
+    @Test
+    void pushAllPreservesOrderAcrossPlainAndWindowedDedupForSameKey() {
+        Varde varde = ext.varde();
+        List<PushResult> results = varde.pushAll(List.of(
+            TaskDraft.builder(WorkedTopic.class, "id1").payload("a").dedupKey("k1").build(),
+            TaskDraft.builder(WorkedTopic.class, "id2").payload("b").dedupKey("k2", WINDOW).build(),
+            TaskDraft.builder(WorkedTopic.class, "id3").payload("c").dedupKey("k1", WINDOW).build(),
+            TaskDraft.builder(WorkedTopic.class, "id4").payload("d").dedupKey("k2").build()
+        ));
+        assertThat(results.get(0).status()).isEqualTo(PushResult.Status.ENQUEUED);
+        assertThat(results.get(1).status()).isEqualTo(PushResult.Status.ENQUEUED);
+        assertThat(results.get(2)).isEqualTo(new PushResult(results.get(0).taskId(), PushResult.Status.DEDUPLICATED));
+        assertThat(results.get(3)).isEqualTo(new PushResult(results.get(1).taskId(), PushResult.Status.DEDUPLICATED));
+
+        ext.tester().drain(WorkedTopic.class);
+        // k2's window was claimed by id2, so another windowed push for k2 is deduplicated against id2
+        PushResult after = varde.push(windowed("id5", "k2"));
+        assertThat(after).isEqualTo(new PushResult(results.get(1).taskId(), PushResult.Status.DEDUPLICATED));
+    }
+
+    @Test
+    void concurrentReclaimOfExpiredWindowReturnsNewWinnersTaskId() throws Exception {
+        Varde varde = ext.varde();
+        PushResult first = varde.push(windowed("initial", "race-expired"));
+        assertThat(first.status()).isEqualTo(PushResult.Status.ENQUEUED);
+        ext.tester().drain(WorkedTopic.class);
+        ext.tester().advanceClock(WINDOW);
+
+        int threads = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            CyclicBarrier start = new CyclicBarrier(threads);
+            List<Future<PushResult>> futures = new ArrayList<>(threads);
+            for (int i = 0; i < threads; i++) {
+                String ident = "reclaim-" + i;
+                futures.add(pool.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return varde.push(windowed(ident, "race-expired"));
+                }));
+            }
+            List<PushResult> results = new ArrayList<>(threads);
+            for (Future<PushResult> f : futures) {
+                results.add(f.get(30, TimeUnit.SECONDS));
+            }
+            List<PushResult> enqueued = results.stream()
+                .filter(r -> r.status() == PushResult.Status.ENQUEUED).toList();
+            assertThat(enqueued).hasSize(1);
+            long winnerId = enqueued.getFirst().taskId();
+            assertThat(winnerId).isNotEqualTo(first.taskId());
+            for (PushResult r : results) {
+                assertThat(r.taskId()).isEqualTo(winnerId);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentPlainAndWindowedDedupNeverLeavesPhantomWindow() throws Exception {
+        Varde varde = ext.varde();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 20; round++) {
+                String key = "race-plain-win-" + round;
+                CyclicBarrier start = new CyclicBarrier(2);
+                Future<PushResult> plainFuture = pool.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return varde.push(TaskDraft.builder(WorkedTopic.class, "plain-" + key)
+                        .payload("p").dedupKey(key).build());
+                });
+                Future<PushResult> winFuture = pool.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return varde.push(windowed("win-" + key, key));
+                });
+                PushResult plainRes = plainFuture.get(30, TimeUnit.SECONDS);
+                PushResult winRes = winFuture.get(30, TimeUnit.SECONDS);
+                assertThat(List.of(plainRes.status(), winRes.status()))
+                    .containsExactlyInAnyOrder(PushResult.Status.ENQUEUED, PushResult.Status.DEDUPLICATED);
+
+                ext.tester().drain(WorkedTopic.class);
+                if (plainRes.status() == PushResult.Status.ENQUEUED) {
+                    // Plain push won: no phantom window row may remain for the dropped windowed push
+                    assertThat(winRes.taskId()).isEqualTo(plainRes.taskId());
+                    PushResult next = varde.push(windowed("after-" + key, key));
+                    assertThat(next.status()).isEqualTo(PushResult.Status.ENQUEUED);
+                    ext.tester().drain(WorkedTopic.class);
+                } else {
+                    assertThat(plainRes.taskId()).isEqualTo(winRes.taskId());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private int windowRows() {

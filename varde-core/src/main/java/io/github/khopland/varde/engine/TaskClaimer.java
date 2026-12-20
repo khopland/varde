@@ -202,9 +202,17 @@ final class TaskClaimer {
 
     /**
      * Moves the FAIR cursor past the keys a claim from {@code cursor} served: to the last of them in walk order,
-     * which is the greatest key at or before the cursor if the walk wrapped around, else the greatest key.
+     * which is the greatest key at or before the cursor if the walk wrapped around, else the greatest key. When a
+     * claim returned no rows because every scanned key was at {@code maxConcurrencyPerKey}, advances past
+     * {@code lastScannedKey} so subsequent scans reach the remaining keys on the shard.
      */
-    void advanceFairCursor(int topicId, String cursor, List<ClaimedRow> rows) {
+    void advanceFairCursor(int topicId, String cursor, List<ClaimedRow> rows, @Nullable String lastScannedKey) {
+        if (rows.isEmpty()) {
+            if (lastScannedKey != null) {
+                fairCursor.put(topicId, lastScannedKey);
+            }
+            return;
+        }
         String after = null;
         String wrapped = null;
         for (ClaimedRow row : rows) {
@@ -574,13 +582,16 @@ final class TaskClaimer {
             int perShardLimit = ownedPerShardLimit(limit, checkout.shards().length);
             LaneBlocking hint = laneBlockingHint(topicId);
 
-            for (int attempt = 0; attempt < 3; attempt++) {
+            int hintRetries = 0;
+            int fairSaturatedRetries = 0;
+            while (hintRetries < 3) {
                 List<ClaimedRow> rows = new ArrayList<>();
                 long ownedMask = 0L;
                 boolean canClaim = false;
                 short actualOrdering = -1;
                 boolean recordSucceeded = false;
                 short actualLaneBlocking = 0;
+                String lastScannedKey = null;
                 boolean fair = orderingHint(topicId) == 2;
                 String cursor = fair ? fairCursor(topicId) : "";
 
@@ -615,6 +626,9 @@ final class TaskClaimer {
                                 actualOrdering = rs.getShort(14);
                                 recordSucceeded = rs.getBoolean(15);
                                 actualLaneBlocking = rs.getShort(16);
+                                if (fair) {
+                                    lastScannedKey = rs.getString(17);
+                                }
                             } else {
                                 rows.add(PostgresProtocol.readClaimedRow(rs));
                             }
@@ -632,6 +646,7 @@ final class TaskClaimer {
                 if ((actualOrdering == 1 || actualOrdering == 2) && actualOrdering != (fair ? 2 : 1)) {
                     // The other sharded ordering: both use the same shard leases, so claim again on this checkout
                     recordOrderingHint(topicId, actualOrdering);
+                    hintRetries++;
                     continue;
                 }
                 if (actualOrdering < 1 || !canClaim) {
@@ -641,11 +656,18 @@ final class TaskClaimer {
                     LaneBlocking actual = LaneBlocking.fromCode(actualLaneBlocking);
                     recordLaneBlockingHint(topicId, actual);
                     hint = actual;
+                    hintRetries++;
                     continue;
                 }
                 confirmedMask = ownedMask;
                 if (fair) {
-                    advanceFairCursor(topicId, cursor, rows);
+                    advanceFairCursor(topicId, cursor, rows, lastScannedKey);
+                    if (rows.isEmpty() && ownedMask != 0L && lastScannedKey != null
+                            && !lastScannedKey.equals(cursor) && fairSaturatedRetries < 4) {
+                        // Every scanned key was at maxConcurrencyPerKey; continue past them on this checkout
+                        fairSaturatedRetries++;
+                        continue;
+                    }
                 }
                 rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
                 return new OwnedClaimRes(rows, true, false, ownedMask);

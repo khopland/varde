@@ -33,7 +33,8 @@ SELECT c.task_id, c.created_at, c.identifier, c.claims, c.failures,
        c.content_type, c.payload, c.headers, c.system_meta, c.parent_id, c.root_id,
        0::bigint AS owned_mask, false AS can_claim,
        0::smallint AS actual_ordering, false AS record_succeeded,
-       0::smallint AS actual_lane_blocking
+       0::smallint AS actual_lane_blocking,
+       NULL::text AS last_scanned_key
 FROM claimed c
 UNION ALL
 SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int,
@@ -42,4 +43,5 @@ SELECT NULL::bigint, NULL::timestamptz, NULL::text, NULL::int, NULL::int,
        COALESCE((SELECT cx.can_claim FROM ctx cx), false),
        COALESCE((SELECT cx.ordering FROM ctx cx), -1::smallint),
        COALESCE((SELECT cx.record_succeeded FROM ctx cx), false),
-       0::smallint
+       0::smallint,
+       (SELECT fk.fairness_key FROM fair_keys fk ORDER BY fk.wrapped DESC, fk.fairness_key DESC LIMIT 1)

@@ -100,6 +100,12 @@ final class AdminStore {
      * waiting to retry, are left alone, so no node's fencing token is ever invalidated.
      */
     int cancelPending(Connection conn, int topicId, String identifier) throws SQLException {
+        return cancelPendingWithWoken(conn, topicId, identifier).affected();
+    }
+
+    PostgresProtocol.TopicEffect cancelPendingWithWoken(
+        Connection conn, int topicId, String identifier
+    ) throws SQLException {
         Instant now = clock.txNow(conn);
         String sql = Sql.load("admin/cancel_pending");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -112,8 +118,8 @@ final class AdminStore {
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 int cancelled = rs.getInt(1);
-                batches.completeReady(conn, rs, 2);
-                return cancelled;
+                Set<Integer> woken = batches.completeReady(conn, rs, 2);
+                return new PostgresProtocol.TopicEffect(cancelled, woken);
             }
         }
     }

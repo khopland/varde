@@ -5,7 +5,7 @@ fair_claimer AS (
 -- per key, however many tasks a key has waiting. Keys after the cursor come first, then the scan wraps around, so
 -- shards with more ready keys than keys_per_shard still serve every key in turn.
 fair_keys AS MATERIALIZED (
-    SELECT o.lane_shard, k.fairness_key
+    SELECT o.lane_shard, k.fairness_key, k.wrapped
     FROM owned o
     CROSS JOIN LATERAL (
         WITH RECURSIVE after_cursor(fairness_key) AS (
@@ -38,6 +38,7 @@ fair_keys AS MATERIALIZED (
                AND q.lane_shard = o.lane_shard
                AND q.state = 0
                AND q.fairness_key IS NOT NULL
+               AND q.fairness_key <= (SELECT fc.cursor FROM fair_claimer fc)
              ORDER BY q.fairness_key
              LIMIT 1)
             UNION ALL
@@ -48,17 +49,17 @@ fair_keys AS MATERIALIZED (
                       AND q.state = 0
                       AND q.fairness_key IS NOT NULL
                       AND q.fairness_key > fs.fairness_key
+                      AND q.fairness_key <= (SELECT fc.cursor FROM fair_claimer fc)
                     ORDER BY q.fairness_key
                     LIMIT 1)
             FROM from_start fs
-            WHERE fs.fairness_key <= (SELECT fc.cursor FROM fair_claimer fc)
+            WHERE fs.fairness_key IS NOT NULL
         )
-        SELECT w.fairness_key
+        SELECT w.fairness_key, w.wrapped
         FROM (
-            SELECT ac.fairness_key FROM after_cursor ac WHERE ac.fairness_key IS NOT NULL
+            SELECT ac.fairness_key, 0::smallint AS wrapped FROM after_cursor ac WHERE ac.fairness_key IS NOT NULL
             UNION ALL
-            SELECT fs.fairness_key FROM from_start fs
-            WHERE fs.fairness_key <= (SELECT fc.cursor FROM fair_claimer fc)
+            SELECT fs.fairness_key, 1::smallint AS wrapped FROM from_start fs WHERE fs.fairness_key IS NOT NULL
         ) w
         LIMIT (SELECT fc.keys_per_shard FROM fair_claimer fc)
     ) k
@@ -79,7 +80,7 @@ fair_load AS MATERIALIZED (
 -- Each key's first tasks, as many as its limit leaves room for. A task's load is the number of its key's tasks that
 -- would run with it, so taking the lowest loads first gives idle keys a turn before busy ones get another.
 fair_candidates AS MATERIALIZED (
-    SELECT c.tid, c.task_id, c.priority, fl.active + c.rn AS load
+    SELECT c.tid, c.task_id, c.priority, fl.lane_shard, fl.fairness_key, fl.active + c.rn AS load
     FROM fair_load fl
     CROSS JOIN LATERAL (
         SELECT q.ctid AS tid, q.task_id, q.priority,
@@ -101,6 +102,8 @@ picked AS MATERIALIZED (
     FROM fair_candidates fcd
     JOIN varde.run_queue q ON q.ctid = fcd.tid
     WHERE q.state = 0
+      AND q.lane_shard = fcd.lane_shard
+      AND q.fairness_key = fcd.fairness_key
     ORDER BY fcd.load ASC, fcd.priority DESC, fcd.task_id ASC
     LIMIT (SELECT fc.max_rows FROM fair_claimer fc)
     FOR UPDATE OF q SKIP LOCKED
@@ -110,6 +113,8 @@ picked_moved AS MATERIALIZED (
     FROM fair_candidates fcd
     JOIN varde.run_queue q ON q.task_id = fcd.task_id
     WHERE q.state = 0
+      AND q.lane_shard = fcd.lane_shard
+      AND q.fairness_key = fcd.fairness_key
       AND fcd.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p))
     ORDER BY fcd.load ASC, fcd.priority DESC, fcd.task_id ASC
     LIMIT (SELECT fc.max_rows FROM fair_claimer fc) - (SELECT count(*) FROM picked)

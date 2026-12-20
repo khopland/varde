@@ -67,8 +67,8 @@ A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same 
 or running), `suspended(reason)` and, for `FAIR` topics, `fairnessKey` (see [fair ordering](#fair-ordering)). `pushAll`
 sends many in one transaction.
 
-**Deduplicating for a time window.** `dedupKey(key, window)` drops every push of the key for `window` after the one that
-went through, even once its task has finished, so at most one task per key and window is enqueued:
+**Deduplicating for a time window.** `dedupKey(key, window)` drops every windowed push of the key for `window` after the
+one that went through, even once its task has finished, so at most one task per key and window is enqueued:
 
 ```java
 varde.topic(ReportsHandler.class).draft("customer-7", request)

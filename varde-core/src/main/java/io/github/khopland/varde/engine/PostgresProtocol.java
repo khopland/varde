@@ -111,6 +111,10 @@ public final class PostgresProtocol {
         return nodeLeaseStore.unregisterNode(conn, nodeId);
     }
 
+    TopicEffect unregisterNodeWithWoken(Connection conn, long nodeId) throws SQLException {
+        return nodeLeaseStore.unregisterNodeWithWoken(conn, nodeId);
+    }
+
     public TickResult nodeTick(Connection conn, long nodeId, Duration lease)
             throws SQLException {
         return nodeLeaseStore.nodeTick(conn, nodeId, lease);
@@ -118,6 +122,12 @@ public final class PostgresProtocol {
 
     public int requeueOrphans(Connection conn, long nodeId, long[] taskIds, int[] claims) throws SQLException {
         return nodeLeaseStore.requeueOrphans(conn, nodeId, taskIds, claims);
+    }
+
+    TopicEffect requeueOrphansWithWoken(
+        Connection conn, long nodeId, long[] taskIds, int[] claims
+    ) throws SQLException {
+        return nodeLeaseStore.requeueOrphansWithWoken(conn, nodeId, taskIds, claims);
     }
 
     // --- Push / Claim / Complete / Fail ---
@@ -129,7 +139,14 @@ public final class PostgresProtocol {
     List<PushResult> pushBatch(
         Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit
     ) throws SQLException {
-        return pusher.pushBatch(conn, topicId, items, synchronousCommit);
+        return pusher.pushBatch(conn, topicId, items, synchronousCommit, null);
+    }
+
+    List<PushResult> pushBatch(
+        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit,
+        @Nullable Set<Integer> wokenTopics
+    ) throws SQLException {
+        return pusher.pushBatch(conn, topicId, items, synchronousCommit, wokenTopics);
     }
 
     public List<ClaimedRow> claim(Connection conn, int topicId, long nodeId, int limit, int startShard)
@@ -442,6 +459,10 @@ public final class PostgresProtocol {
 
     public int cancelPending(Connection conn, int topicId, String identifier) throws SQLException {
         return adminStore.cancelPending(conn, topicId, identifier);
+    }
+
+    TopicEffect cancelPendingWithWoken(Connection conn, int topicId, String identifier) throws SQLException {
+        return adminStore.cancelPendingWithWoken(conn, topicId, identifier);
     }
 
     public Optional<NewTask> replayOutcome(Connection conn, long taskId) throws SQLException {

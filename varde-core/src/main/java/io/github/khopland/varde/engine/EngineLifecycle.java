@@ -642,7 +642,11 @@ final class EngineLifecycle {
         }
         engine.heartbeatLock.lock();
         try {
-            engine.tx.inTransactionDirect(engine.heartbeatDataSource, conn -> engine.protocol.unregisterNode(conn, id));
+            PostgresProtocol.TopicEffect effect = engine.tx.inTransactionDirect(
+                engine.heartbeatDataSource, conn -> engine.protocol.unregisterNodeWithWoken(conn, id));
+            if (!effect.topicIds().isEmpty()) {
+                engine.announceTopics(effect.topicIds());
+            }
             return null;
         } catch (RuntimeException e) {
             return e;

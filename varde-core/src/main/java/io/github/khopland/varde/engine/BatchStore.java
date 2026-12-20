@@ -111,22 +111,31 @@ final class BatchStore {
      * the same statement. Idempotent: a batch that already completed is skipped. Returns the topics to wake.
      */
     Set<Integer> completeReady(Connection conn, Collection<Long> batchIds) throws SQLException {
+        return completeReadyCounted(conn, batchIds).wokenTopics();
+    }
+
+    /** Same as {@link #completeReady}, also returning how many batches actually transitioned to completed. */
+    Completed completeReadyCounted(Connection conn, Collection<Long> batchIds) throws SQLException {
         if (batchIds.isEmpty()) {
-            return Set.of();
+            return new Completed(0, Set.of());
         }
         try (PreparedStatement ps = conn.prepareStatement(SQL_COMPLETE_READY)) {
             ps.setLong(1, clock.offsetMicros());
             ps.setArray(2, conn.createArrayOf("bigint", batchIds.toArray(Long[]::new)));
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
+                int completed = rs.getInt(1);
                 Set<Integer> woken = new LinkedHashSet<>();
                 for (Long id : TaskClaimer.readLongArray(rs, 2)) {
                     woken.add(id.intValue());
                 }
-                return woken;
+                return new Completed(completed, woken);
             }
         }
     }
+
+    /** Result of {@link #completeReadyCounted}: how many batches completed and which onComplete topics to wake. */
+    record Completed(int count, Set<Integer> wokenTopics) {}
 
     /** {@link #completeReady} for the ids in a {@code ready_batches} column; nothing when it is empty. */
     Set<Integer> completeReady(Connection conn, ResultSet rs, int readyColumn) throws SQLException {

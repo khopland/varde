@@ -58,8 +58,8 @@ an old snapshot. `FAIR` topics use the same leases, hashing the fairness key ins
 distinct keys waiting in each leased shard with a loose index scan (a recursive query that seeks from key to key, so a
 key's backlog costs one index lookup however long it is), starting after a cursor that rotates between claims. It counts
 each key's running tasks, takes at most `maxConcurrencyPerKey` minus that from each key, and serves the least busy keys
-first. Leases serialize a shard's claims, which is what keeps the limit across nodes. Only `FAIR` rows have a
-`fairness_key`, and the `SINGULAR` indexes skip them, so other topics write nothing extra.
+first. Leases serialize a shard's claims, which is what keeps the limit across nodes. Only `FAIR` rows have a `fairness_key`, and the `SINGULAR` ready index skips them, so non-FAIR
+topics write nothing extra.
 
 **Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
 and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer

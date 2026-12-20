@@ -118,12 +118,21 @@ ins_superseded AS (
     WHERE (SELECT record_cancelled FROM ctx)
 ),
 -- Batch members only: plain tasks have no batch_id, so this updates nothing for them
+batch_lock AS (
+    SELECT b.batch_id
+    FROM varde.task_batch b
+    WHERE b.batch_id IN (SELECT y.batch_id FROM superseded y WHERE y.batch_id IS NOT NULL)
+    ORDER BY b.batch_id
+    FOR UPDATE
+),
 batch_counts AS (
     UPDATE varde.task_batch b
     SET cancelled_count = b.cancelled_count + x.n,
         pending_count = b.pending_count - x.n
-    FROM (SELECT y.batch_id, count(*)::int AS n FROM superseded y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
-    WHERE b.batch_id = x.batch_id
+    FROM batch_lock bl
+    JOIN (SELECT y.batch_id, count(*)::int AS n FROM superseded y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
+      ON x.batch_id = bl.batch_id
+    WHERE b.batch_id = bl.batch_id
     RETURNING b.batch_id, b.state, b.pending_count
 ),
 ins_queue AS (

@@ -133,6 +133,7 @@ final class TopicStore {
             if (existing.ordering() != options.ordering().code()) {
                 try (PreparedStatement ps = conn.prepareStatement(Sql.load("topic/realign_lanes"))) {
                     ps.setInt(1, existing.id());
+                    ps.setInt(2, existing.id());
                     ps.executeUpdate();
                 }
             }

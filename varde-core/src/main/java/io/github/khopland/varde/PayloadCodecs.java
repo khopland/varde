@@ -14,6 +14,14 @@ public interface PayloadCodecs {
 
     @Nullable PayloadCodec<?> codecFor(TypeRef<?> type);
 
+    /**
+     * Topic-aware variant of {@link #codecFor(TypeRef)}. Override to select codecs per topic
+     * (for example, encrypting or compressing only specific topics).
+     */
+    default @Nullable PayloadCodec<?> codecFor(String topic, TypeRef<?> type) {
+        return codecFor(type);
+    }
+
     static PayloadCodecs builtIn() {
         return type -> {
             if (type.type() == String.class) {
@@ -32,14 +40,28 @@ public interface PayloadCodecs {
     /** Chains multiple resolvers in order; the first non-null codec wins. */
     static PayloadCodecs chain(List<PayloadCodecs> resolvers) {
         List<PayloadCodecs> copy = List.copyOf(resolvers);
-        return type -> {
-            for (PayloadCodecs resolver : copy) {
-                PayloadCodec<?> codec = resolver.codecFor(type);
-                if (codec != null) {
-                    return codec;
+        return new PayloadCodecs() {
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
+                for (PayloadCodecs resolver : copy) {
+                    PayloadCodec<?> codec = resolver.codecFor(type);
+                    if (codec != null) {
+                        return codec;
+                    }
                 }
+                return null;
             }
-            return null;
+
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(String topic, TypeRef<?> type) {
+                for (PayloadCodecs resolver : copy) {
+                    PayloadCodec<?> codec = resolver.codecFor(topic, type);
+                    if (codec != null) {
+                        return codec;
+                    }
+                }
+                return null;
+            }
         };
     }
 

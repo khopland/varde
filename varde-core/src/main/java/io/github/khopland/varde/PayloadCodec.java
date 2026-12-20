@@ -15,4 +15,12 @@ public interface PayloadCodec<T> {
     byte[] encode(T payload);
 
     @Nullable T decode(byte[] bytes);
+
+    /**
+     * Decodes {@code bytes} written with the given persisted {@code contentType}.
+     * Override to handle format evolution, compression, or envelope encryption based on {@code contentType}.
+     */
+    default @Nullable T decode(byte[] bytes, String contentType) {
+        return decode(bytes);
+    }
 }

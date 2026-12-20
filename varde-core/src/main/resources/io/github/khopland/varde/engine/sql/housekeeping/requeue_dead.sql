@@ -15,10 +15,19 @@ cancel_in AS (
     UNION ALL
     SELECT id, claims FROM crashed_in
 ),
+locked AS MATERIALIZED (
+    SELECT q.task_id
+    FROM varde.run_queue q
+    JOIN cancel_in u ON q.task_id = u.id AND q.claims = u.claims
+    WHERE q.state = 1
+    ORDER BY q.task_id ASC
+    FOR UPDATE OF q
+),
 cancelled AS (
     DELETE FROM varde.run_queue q
-    USING cancel_in u
-    WHERE q.task_id = u.id
+    USING cancel_in u, locked l
+    WHERE q.task_id = l.task_id
+      AND q.task_id = u.id
       AND q.claims  = u.claims
       AND q.state   = 1
       AND q.cancel_requested_at IS NOT NULL
@@ -41,9 +50,10 @@ requeued AS (
     UPDATE varde.run_queue q
     SET state          = 0,
         node_id        = NULL,
-        lease_requeues = (q.lease_requeues + 1)::smallint
-    FROM requeue_in u
-    WHERE q.task_id = u.id
+        lease_requeues = LEAST(q.lease_requeues + 1, 32767)::smallint
+    FROM requeue_in u, locked l
+    WHERE q.task_id = l.task_id
+      AND q.task_id = u.id
       AND q.claims  = u.claims
       AND q.state   = 1
       AND q.cancel_requested_at IS NULL
@@ -51,8 +61,9 @@ requeued AS (
 ),
 crashed AS (
     DELETE FROM varde.run_queue q
-    USING crashed_in u
-    WHERE q.task_id = u.id
+    USING crashed_in u, locked l
+    WHERE q.task_id = l.task_id
+      AND q.task_id = u.id
       AND q.claims  = u.claims
       AND q.state   = 1
       AND q.cancel_requested_at IS NULL

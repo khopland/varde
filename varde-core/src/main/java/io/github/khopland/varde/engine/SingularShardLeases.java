@@ -17,6 +17,7 @@ import java.util.concurrent.locks.ReentrantLock;
 final class SingularShardLeases {
 
     static final long SHARD_RENEW_INTERVAL_NANOS = 5_000_000_000L;
+    static final long STEAL_COOLDOWN_NANOS = 200_000_000L;
 
     /** The shards one statement has checked out, with the epochs it must present. */
     @SuppressWarnings("ArrayRecordComponent")
@@ -34,8 +35,24 @@ final class SingularShardLeases {
     private long busyMask;
     private long renewAtNanos;
     private long leasedAtNanos;
+    private long stealCooldownUntilNanos;
     private long lastOffsetMicros;
     private int cursor;
+
+    synchronized boolean canSteal(long offsetMicros) {
+        return ownedMask != -1L
+            && (offsetMicros != lastOffsetMicros
+                || stealCooldownUntilNanos == 0L
+                || System.nanoTime() - stealCooldownUntilNanos >= 0L);
+    }
+
+    synchronized void recordEmptySteal() {
+        this.stealCooldownUntilNanos = System.nanoTime() + STEAL_COOLDOWN_NANOS;
+    }
+
+    synchronized void clearStealCooldown() {
+        this.stealCooldownUntilNanos = 0L;
+    }
 
     synchronized long snapshotOwned() {
         return ownedMask;

@@ -48,6 +48,15 @@ class CoreQuickWinsTest {
         assertThat(TransientSql.isTransient(new SQLTransientConnectionException("pool timeout"))).isTrue();
         assertThat(TransientSql.isTransient(new SQLTransactionRollbackException("tx rollback"))).isTrue();
         assertThat(TransientSql.isTransient(new SQLException("syntax error", "42601"))).isFalse();
+
+        // Ambiguous-commit connection/shutdown errors must not be retried once a write/COMMIT is sent
+        assertThat(TransientSql.isTransient(new SQLException("connection failure", "08006"))).isTrue();
+        assertThat(TransientSql.isGuaranteedRolledBack(new SQLException("connection failure", "08006"))).isFalse();
+        assertThat(TransientSql.isGuaranteedRolledBack(new SQLException("admin shutdown", "57P01"))).isFalse();
+        assertThat(TransientSql.isGuaranteedRolledBack(new SQLTransientConnectionException("pool timeout"))).isFalse();
+        assertThat(TransientSql.isGuaranteedRolledBack(new SQLException("serialization", "40001"))).isTrue();
+        assertThat(TransientSql.isGuaranteedRolledBack(new SQLException("deadlock", "40P01"))).isTrue();
+        assertThat(TransientSql.isGuaranteedRolledBack(new SQLTransactionRollbackException("tx rollback"))).isTrue();
     }
 
     @Test

@@ -185,7 +185,7 @@ public final class VardeScheduler implements AutoCloseable {
      */
     public int pruneExcept(Collection<String> activeScheduleNames) {
         Objects.requireNonNull(activeScheduleNames, "activeScheduleNames");
-        try (Connection conn = dataSource.getConnection()) {
+        return ExtensionJdbc.inAutoCommit(dataSource, "Failed to prune schedules", conn -> {
             if (activeScheduleNames.isEmpty()) {
                 try (Statement st = conn.createStatement()) {
                     return st.executeUpdate("DELETE FROM varde.schedule");
@@ -199,9 +199,7 @@ public final class VardeScheduler implements AutoCloseable {
             } finally {
                 arr.free();
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to prune schedules", e);
-        }
+        });
     }
 
     /** Returns every schedule in {@code varde.schedule}, ordered by name. */
@@ -330,7 +328,7 @@ public final class VardeScheduler implements AutoCloseable {
      */
     public boolean pause(String name) {
         Objects.requireNonNull(name, "name");
-        try (Connection conn = dataSource.getConnection()) {
+        return ExtensionJdbc.inAutoCommit(dataSource, "Failed to pause schedule " + name, conn -> {
             Instant now = protocol.dbNow(conn);
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.schedule SET paused = true, updated_at = ? WHERE name = ? AND NOT paused")) {
@@ -338,9 +336,7 @@ public final class VardeScheduler implements AutoCloseable {
                 ps.setString(2, name);
                 return ps.executeUpdate() > 0;
             }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to pause schedule " + name, e);
-        }
+        });
     }
 
     /**
@@ -403,13 +399,12 @@ public final class VardeScheduler implements AutoCloseable {
     /** Deletes {@code name}. Returns {@code true} if a schedule with that name existed. */
     public boolean delete(String name) {
         Objects.requireNonNull(name, "name");
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.schedule WHERE name = ?")) {
-            ps.setString(1, name);
-            return ps.executeUpdate() > 0;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to delete schedule " + name, e);
-        }
+        return ExtensionJdbc.inAutoCommit(dataSource, "Failed to delete schedule " + name, conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM varde.schedule WHERE name = ?")) {
+                ps.setString(1, name);
+                return ps.executeUpdate() > 0;
+            }
+        });
     }
 
     /**

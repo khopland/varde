@@ -532,10 +532,17 @@ final class TaskClaimer {
 
         // Work-steal if another node holds shards with ready work (or re-acquire evicted and expired shards).
         // Shards fenced before the claim reached them were not searched, so "empty" would be wrong: try again.
+        // Back off briefly after an empty steal probe so idle pollers in multi-node clusters do not hammer
+        // acquire_*_shards on every empty claim.
+        long offsetMicros = clock.offsetMicros();
+        if (!l.canSteal(offsetMicros)) {
+            return List.of();
+        }
         for (int attempt = 0; attempt < MAX_STEAL_ATTEMPTS && l.snapshotOwned() != -1L; attempt++) {
             acquireSingularShards(conn, topicId, nodeId, true, startShard);
             SingularShardLeases.Checkout stolen = l.tryCheckoutAllFree(triedMask);
             if (stolen.isEmpty()) {
+                l.recordEmptySteal();
                 break;
             }
             OwnedClaimRes afterSteal = runSingularOwnedClaim(
@@ -545,9 +552,13 @@ final class TaskClaimer {
                 return null;
             }
             if (!afterSteal.canClaim() || !afterSteal.rows().isEmpty()) {
+                if (!afterSteal.rows().isEmpty()) {
+                    l.clearStealCooldown();
+                }
                 return afterSteal.rows();
             }
             if (afterSteal.confirmedMask() == stolen.mask()) {
+                l.recordEmptySteal();
                 break;
             }
         }

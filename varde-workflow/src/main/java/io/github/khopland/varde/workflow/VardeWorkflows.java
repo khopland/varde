@@ -24,6 +24,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -537,23 +538,14 @@ public final class VardeWorkflows implements Consumer<Varde.Builder>, AutoClosea
                 }
             }
         }
-        Varde.Pusher pusher;
-        R result;
-        try (Connection conn = rt.dataSource().getConnection()) {
-            conn.setAutoCommit(false);
-            try {
-                pusher = rt.varde().on(conn);
-                result = op.run(rt, conn, pusher);
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to " + action, e);
-        }
-        pusher.afterCommit();
-        return result;
+        record TxOut<R>(R result, Varde.Pusher pusher) {}
+        TxOut<R> out = ExtensionJdbc.inTransaction(rt.dataSource(), "Failed to " + action, conn -> {
+            Varde.Pusher p = rt.varde().on(conn);
+            R r = op.run(rt, conn, p);
+            return new TxOut<>(r, p);
+        });
+        out.pusher().afterCommit();
+        return out.result();
     }
 
     @SuppressWarnings("unchecked")

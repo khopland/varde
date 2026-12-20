@@ -204,12 +204,17 @@ final class EngineBatches implements Batches {
     }
 
     private <C> BatchStore.OnComplete encode(Connection conn, TaskDraft<C> draft) throws SQLException {
-        PayloadCodec<C> codec = engine.pushes.resolveCodec(draft.payloadType());
-        PostgresProtocol.EncodedPush e = engine.pushes.encodeDraft(draft.topicName(), codec, draft, null, null, null)
+        TaskDraft<C> intercepted = engine.pushes
+            .interceptPush(List.of(draft), PushInterceptor.PushContext.producer())
+            .getFirst();
+        validateOnComplete(intercepted);
+        PayloadCodec<C> codec = engine.pushes.resolveCodec(intercepted.topicName(), intercepted.payloadType());
+        PostgresProtocol.EncodedPush e = engine.pushes
+            .encodeDraft(intercepted.topicName(), codec, intercepted, null, null, null)
             .encoded();
         // Always resolve against varde.topic rather than trusting engine.topicIds, so a dropped-and-recreated topic
         // never stores a stale id that would silently drop the onComplete task when the batch finishes.
-        int topicId = engine.protocol.getOrCreateTopic(conn, draft.topicName());
+        int topicId = engine.protocol.getOrCreateTopic(conn, intercepted.topicName());
         return new BatchStore.OnComplete(topicId, e.identifier(), e.contentType(), e.payload(), e.headersJson());
     }
 

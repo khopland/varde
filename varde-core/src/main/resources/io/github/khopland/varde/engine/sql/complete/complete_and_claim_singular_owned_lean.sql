@@ -69,6 +69,7 @@ active_idents AS MATERIALIZED (
       AND a.lane_shard = ANY (ARRAY(SELECT o.lane_shard FROM owned o))
       AND a.state = 1
       AND a.lane_shard IS NOT NULL
+      AND a.fairness_key IS NULL
       AND NOT EXISTS (SELECT 1 FROM del d WHERE d.task_id = a.task_id)
 ),
 has_waiting AS (
@@ -78,6 +79,7 @@ has_waiting AS (
           AND r.state = 2
           AND r.claims > 0
           AND r.lane_shard IS NOT NULL
+          AND r.fairness_key IS NULL
     ) AS any_waiting
 ),
 {{pick_and_claim}}

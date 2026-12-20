@@ -216,14 +216,8 @@ final class WakeUpBus implements AutoCloseable {
             return;
         }
         List<String> payloads = new ArrayList<>(2);
-        String ready = drain(pendingTopics, originNodeId + ":");
-        if (ready != null) {
-            payloads.add(ready);
-        }
-        String gate = drain(pendingGateTopics, originNodeId + ":" + GATE_MARKER);
-        if (gate != null) {
-            payloads.add(gate);
-        }
+        drain(pendingTopics, originNodeId + ":", payloads);
+        drain(pendingGateTopics, originNodeId + ":" + GATE_MARKER, payloads);
         if (payloads.isEmpty()) {
             return;
         }
@@ -252,20 +246,33 @@ final class WakeUpBus implements AutoCloseable {
         }
     }
 
-    /** Removes the topics from {@code pending} and joins them after {@code prefix}; null when there were none. */
-    private static @Nullable String drain(Set<Integer> pending, String prefix) {
+    /** PostgreSQL NOTIFY payloads are capped at 8,000 bytes; keep a comfortable margin below that limit. */
+    private static final int MAX_NOTIFY_PAYLOAD_BYTES = 7_500;
+
+    /** Removes the topics from {@code pending} and appends one or more chunked NOTIFY payloads under the 8 KB limit. */
+    private static void drain(Set<Integer> pending, String prefix, List<String> out) {
         StringBuilder payload = new StringBuilder(prefix);
         boolean any = false;
         for (Integer topicId : List.copyOf(pending)) {
-            if (pending.remove(topicId)) {
-                if (any) {
-                    payload.append(',');
-                }
-                payload.append(topicId);
-                any = true;
+            if (!pending.remove(topicId)) {
+                continue;
             }
+            String token = topicId.toString();
+            if (any && payload.length() + 1 + token.length() > MAX_NOTIFY_PAYLOAD_BYTES) {
+                out.add(payload.toString());
+                payload.setLength(0);
+                payload.append(prefix);
+                any = false;
+            }
+            if (any) {
+                payload.append(',');
+            }
+            payload.append(token);
+            any = true;
         }
-        return any ? payload.toString() : null;
+        if (any) {
+            out.add(payload.toString());
+        }
     }
 
     private Connection openListenConnection() throws SQLException {

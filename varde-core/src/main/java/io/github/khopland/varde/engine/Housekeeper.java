@@ -167,6 +167,7 @@ final class Housekeeper {
     private volatile @Nullable PlannedWake plannedWake;
     private volatile @Nullable Instant lastAutoReviveAt;
     private volatile @Nullable Instant lastBatchSweepAt;
+    private volatile long lastDedupPruneNanos = System.nanoTime();
 
     /**
      * When the earliest of some newly scheduled tasks is due: at a point in database time, a delay after a
@@ -244,6 +245,7 @@ final class Housekeeper {
                     if (res.promoted() < 500 && res.expiredTtl() < 500 && res.reclaimed() < 500) {
                         maybeAutoRevive(res.serverNow());
                         maybeSweepBatches(res.serverNow());
+                        maybePruneDedupWindows();
                     }
                 } finally {
                     engine.housekeepExecLock.unlock();
@@ -435,6 +437,21 @@ final class Housekeeper {
     /** Deletes batches that completed or were cancelled longer than the batch retention ago. Returns the rows deleted. */
     public int pruneFinishedBatchesOnce() {
         return inBatches(conn -> engine.protocol.batchStore().pruneFinished(conn, engine.batchRetention, VardeEngine.PURGE_BATCH));
+    }
+
+    private static final long DEDUP_PRUNE_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(2);
+
+    private void maybePruneDedupWindows() {
+        long now = System.nanoTime();
+        if (now - lastDedupPruneNanos < DEDUP_PRUNE_INTERVAL_NANOS) {
+            return;
+        }
+        lastDedupPruneNanos = now;
+        try {
+            pruneDedupWindowsOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Dedup window prune failed: {}", e.getMessage());
+        }
     }
 
     private void maybeAutoRevive(Instant serverNow) {

@@ -97,23 +97,22 @@ final class FeedStore {
         if (feedStartPaused.isEmpty()) {
             return;
         }
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(ENSURE_FEED)) {
-            Timestamp ts = Timestamp.from(now);
-            for (Map.Entry<String, Boolean> entry : feedStartPaused.entrySet()) {
-                boolean paused = Boolean.TRUE.equals(entry.getValue());
-                ps.setString(1, entry.getKey());
-                ps.setBoolean(2, paused);
-                ps.setTimestamp(3, paused ? ts : null);
-                ps.setString(4, paused ? "Started paused" : null);
-                ps.setTimestamp(5, ts);
-                ps.setTimestamp(6, ts);
-                ps.addBatch();
+        ExtensionJdbc.inTransactionVoid(dataSource, "Failed to register feeds " + feedStartPaused.keySet(), conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(ENSURE_FEED)) {
+                Timestamp ts = Timestamp.from(now);
+                for (Map.Entry<String, Boolean> entry : feedStartPaused.entrySet()) {
+                    boolean paused = Boolean.TRUE.equals(entry.getValue());
+                    ps.setString(1, entry.getKey());
+                    ps.setBoolean(2, paused);
+                    ps.setTimestamp(3, paused ? ts : null);
+                    ps.setString(4, paused ? "Started paused" : null);
+                    ps.setTimestamp(5, ts);
+                    ps.setTimestamp(6, ts);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
             }
-            ps.executeBatch();
-        } catch (SQLException e) {
-            throw new VardeException("Failed to register feeds " + feedStartPaused.keySet(), e);
-        }
+        });
     }
 
     /**
@@ -133,7 +132,7 @@ final class FeedStore {
     Instant databaseNow(Duration offset) {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(DATABASE_NOW)) {
-            ps.setLong(1, offset.toNanos() / 1_000L);
+            ps.setLong(1, offset.getSeconds() * 1_000_000L + offset.getNano() / 1_000L);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getTimestamp(1).toInstant();

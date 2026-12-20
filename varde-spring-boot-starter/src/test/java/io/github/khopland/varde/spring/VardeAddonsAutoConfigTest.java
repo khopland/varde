@@ -45,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class VardeAddonsAutoConfigTest {
 
     static final List<String> HANDLED = new CopyOnWriteArrayList<>();
+    static final java.util.concurrent.atomic.AtomicBoolean UI_CONFIGURED = new java.util.concurrent.atomic.AtomicBoolean();
 
     @VardeName("spring-tick")
     static final class TickHandler implements TopicHandler<String> {
@@ -157,6 +158,7 @@ class VardeAddonsAutoConfigTest {
         );
         assertThat(cancel.statusCode()).isEqualTo(200);
         assertThat(cancel.body()).contains("false");
+        assertThat(UI_CONFIGURED.get()).isTrue();
     }
 
     private static HttpRequest healthFrom(String base, String origin) {
@@ -186,6 +188,11 @@ class VardeAddonsAutoConfigTest {
         @Bean
         RecurringSchedule<String> fastSchedule() {
             return RecurringSchedule.fixedRate("fast-tick", TickHandler.class, "tick-1", "tick", Duration.ofMillis(80));
+        }
+
+        @Bean
+        VardeUiConfigurer uiConfigurer() {
+            return builder -> UI_CONFIGURED.set(true);
         }
     }
 }

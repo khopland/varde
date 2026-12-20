@@ -64,11 +64,17 @@ class SqlStateMachineRandomTest {
         long maxMs,
         int attempts,
         @Nullable Long budgetMs,
-        @Nullable Integer maxPerKey
+        @Nullable Integer maxPerKey,
+        int succeededRetentionDays
     ) {
         TopicConf(String name, Ordering ordering, LaneBlocking laneBlocking, boolean replaceable, long initialMs,
                   double multiplier, long maxMs, int attempts, @Nullable Long budgetMs) {
-            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null);
+            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null, 7);
+        }
+
+        TopicConf(String name, Ordering ordering, LaneBlocking laneBlocking, boolean replaceable, long initialMs,
+                  double multiplier, long maxMs, int attempts, @Nullable Long budgetMs, int succeededRetentionDays) {
+            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null, succeededRetentionDays);
         }
 
         boolean fair() {
@@ -89,7 +95,7 @@ class SqlStateMachineRandomTest {
                 .laneBlocking(laneBlocking)
                 .maxConcurrencyPerKey(maxPerKey)
                 .retryPolicy(rp)
-                .succeededRetentionDays(7)
+                .succeededRetentionDays(succeededRetentionDays)
                 .replaceable(replaceable)
                 .settingsVersion(0)
                 .build();
@@ -97,13 +103,13 @@ class SqlStateMachineRandomTest {
     }
 
     private static final List<TopicConf> TOPICS = List.of(
-        new TopicConf("rnd-fifo", Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE),
-        new TopicConf("rnd-budget", Ordering.FIFO, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE),
-        new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, null),
-        new TopicConf("rnd-sing-b", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED, true, MINUTE, 2.0, 4 * MINUTE, 2, null),
-        new TopicConf("rnd-sing", Ordering.SINGULAR, LaneBlocking.NONE, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null),
-        new TopicConf("rnd-fair", Ordering.FAIR, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 3, null, 1),
-        new TopicConf("rnd-fair-open", Ordering.FAIR, LaneBlocking.NONE, false, MINUTE, 1.0, MINUTE, 2, 2 * MINUTE, null)
+        new TopicConf("rnd-fifo", Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE, 0),
+        new TopicConf("rnd-budget", Ordering.FIFO, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE, 7),
+        new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, null, 7),
+        new TopicConf("rnd-sing-b", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED, true, MINUTE, 2.0, 4 * MINUTE, 2, null, 7),
+        new TopicConf("rnd-sing", Ordering.SINGULAR, LaneBlocking.NONE, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null, 0),
+        new TopicConf("rnd-fair", Ordering.FAIR, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 3, null, 1, 7),
+        new TopicConf("rnd-fair-open", Ordering.FAIR, LaneBlocking.NONE, false, MINUTE, 1.0, MINUTE, 2, 2 * MINUTE, null, 0)
     );
 
     /** The fairness key a push may name in place of its identifier; it puts several identifiers in one line. */
@@ -123,7 +129,7 @@ class SqlStateMachineRandomTest {
         "housekeep.promoted", "housekeep.expired", "housekeep.requeued", "housekeep.node-stopped",
         "unregister.requeued", "complete-and-claim.ok", "complete-and-claim.rolled-back",
         "push.fairness-key", "claim.fair", "claim.fair-at-limit", "claim.fair-same-key", "claim.fair-transactional",
-        "complete-and-claim.fair");
+        "complete-and-claim.fair", "complete-and-claim.fair-lean");
 
     private static final Map<String, Integer> COVERAGE = new TreeMap<>();
 
@@ -1185,6 +1191,7 @@ class SqlStateMachineRandomTest {
             hit("complete-and-claim.ok");
             hit("complete-and-claim.fair");
             if (lean) {
+                hit("complete-and-claim.fair-lean");
                 checkFairClaim(t, tok.node(), limit, got);
             } else {
                 expect("transactional FAIR complete_and_claim claims nothing", List.of(), claimedTokens(got));
@@ -1303,7 +1310,9 @@ class SqlStateMachineRandomTest {
 
         private void finish(Row r, int outcome) {
             queue.remove(r.id);
-            outcomes.put(r.id, new Outcome(outcome, r.topic, r.ident, r.fairnessKey));
+            if (outcome != 1 || TOPICS.get(r.topic).succeededRetentionDays() > 0) {
+                outcomes.put(r.id, new Outcome(outcome, r.topic, r.ident, r.fairnessKey));
+            }
         }
 
         private boolean isAlive(long nodeId) {

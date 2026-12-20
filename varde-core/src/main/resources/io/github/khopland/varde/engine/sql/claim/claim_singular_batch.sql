@@ -5,6 +5,7 @@ WITH active_idents AS MATERIALIZED (
       AND a.lane_shard = ANY(?::smallint[])
       AND a.state = 1
       AND a.lane_shard IS NOT NULL
+      AND a.fairness_key IS NULL
 ),
 has_waiting AS (
     SELECT EXISTS (
@@ -13,6 +14,7 @@ has_waiting AS (
           AND r.state = 2
           AND r.claims > 0
           AND r.lane_shard IS NOT NULL
+          AND r.fairness_key IS NULL
     ) AS any_waiting
 ),
 shard_candidates AS (
@@ -36,6 +38,7 @@ shard_candidates AS (
                     AND r.state = 2
                     AND r.claims > 0
                     AND r.lane_shard IS NOT NULL
+                    AND r.fairness_key IS NULL
                     AND (r.priority > q.priority OR (r.priority = q.priority AND r.task_id < q.task_id))
               )
           )

@@ -20,17 +20,13 @@ Requires **Java 25**, **Postgres 17+** and, for the optional modules that use th
 
 ## Quick start (Spring Boot)
 
-These docs describe `main`, which is `0.2.0-SNAPSHOT`. It is not on Maven Central, so run `mvn install` in this
-repository first. The latest release is `0.1.0`; its API is different, so use
-[its own README](https://github.com/khopland/varde/blob/v0.1.0/README.md) and the [changelog](CHANGELOG.md).
-
 ```xml
 <dependencyManagement>
   <dependencies>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-bom</artifactId>
-      <version>0.2.0-SNAPSHOT</version>
+      <version>0.2.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>

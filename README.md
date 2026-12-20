@@ -96,6 +96,7 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-workflow`) |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
+| [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |

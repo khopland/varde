@@ -9,6 +9,12 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `TopicExtension` ergonomics: `TaskInterceptor.Invocation.proceed(Task<?>)` and
+  `BatchInterceptor.Invocation.proceed(List<? extends Task<?>>)` let interceptors pass a decorated `Task` (such as a
+  `ForwardingTask`) to downstream interceptors and handlers while enforcing task identity; `TopicExtension.observer()`
+  and `TopicExtension.batchContext(topic, options)` let an extension contribute a `VardeObserver` and per-topic
+  `BatchContextRegistration` without separate registration; and `ExtensionHarness.push(...)` adds DB-free unit testing
+  for `PushInterceptor`s. See [extensions](docs/extensions.md).
 - `TaskDraft.Builder.dedupKey(key, window)` deduplicates pushes of a key for a time window, even after the first task
   has finished: at most one task per key and window is enqueued, and a dropped push returns `DEDUPLICATED` with the id of
   the task that took the window. Works with `push`, `pushAll` and `varde.on(conn)`; a push that rolls back leaves the key

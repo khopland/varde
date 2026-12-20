@@ -2,7 +2,9 @@ package io.github.khopland.varde.extension;
 
 import java.util.Map;
 
+import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -77,6 +79,32 @@ public interface TopicExtension {
      * register the topic.
      */
     default @Nullable PushInterceptor pushInterceptor(String topic, @Nullable TopicOptions options) {
+        return null;
+    }
+
+    /**
+     * Optional {@link BatchContextRegistration} exposed to handlers on {@code topic} via
+     * {@link io.github.khopland.varde.Task#context(Class)}, or {@code null} if none applies.
+     *
+     * <p>Evaluated once per worker topic after {@link #onStart(ExtensionContext)} when
+     * {@link #appliesTo(String, TopicOptions)} returns {@code true}, so the factory may use
+     * resources initialized during startup. Any filter on the returned registration is also honored.
+     */
+    default @Nullable BatchContextRegistration<?> batchContext(String topic, TopicOptions options) {
+        return null;
+    }
+
+    /**
+     * Optional {@link VardeObserver} contributed by this extension, or {@code null} if none.
+     *
+     * <p>Queried once when the engine is built and composed alongside observers registered via
+     * {@link io.github.khopland.varde.Varde.Builder#observer(VardeObserver)} (in extension
+     * registration order, after explicitly registered observers). This lets an extension observe
+     * post-commit outcomes (such as {@link io.github.khopland.varde.TaskEvent.LostClaim} and
+     * {@link io.github.khopland.varde.TaskEvent.DeadLettered}) or propagate {@code system_meta}
+     * without requiring callers to register a separate observer.
+     */
+    default @Nullable VardeObserver observer() {
         return null;
     }
 

@@ -722,6 +722,13 @@ public interface Varde extends AutoCloseable {
 
             List<PayloadCodecs> allCodecs = new ArrayList<>(codecResolvers);
             allCodecs.add(PayloadCodecs.builtIn());
+            List<VardeObserver> allObservers = new ArrayList<>(observers);
+            for (TopicExtension ext : extensions) {
+                VardeObserver extObserver = ext.observer();
+                if (extObserver != null) {
+                    allObservers.add(extObserver);
+                }
+            }
             VardeEngine engine = new VardeEngine(new EngineConfig(
                 dataSource,
                 heartbeatDataSource != null ? heartbeatDataSource : dataSource,
@@ -747,7 +754,7 @@ public interface Varde extends AutoCloseable {
                 maxTotalQueueSize,
                 transactionBinding,
                 clockOffsetSupplier,
-                VardeObserver.composite(observers),
+                VardeObserver.composite(allObservers),
                 List.copyOf(globalPurgeCallbacks),
                 topicPurgeCallbacks,
                 List.copyOf(extensions),

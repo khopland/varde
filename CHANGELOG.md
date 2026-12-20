@@ -7,6 +7,13 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+A breaking release. Topics and feeds are defined by handler classes, `varde-workflow` replaces `varde-flow`, and one
+`varde.migrate-schema` creates the tables of every module. There is no schema migration from 0.1.0: drain the queue, drop
+Varde's schema and let this version create it again (see **Schema**). Succeeded tasks no longer keep a `task_outcome` row
+by default.
+
 ### Changed
 
 - **Breaking:** `varde.migrate-schema` (or `Varde.Builder.migrateSchema`) now creates the tables of every Varde module
@@ -553,5 +560,6 @@ Spring Boot 4 and Jackson 3.
 - `varde-ui`: an admin HTTP API and web dashboard for every `VardeAdmin` action.
 - `varde-bom`: a BOM that aligns the module versions.
 
-[Unreleased]: https://github.com/khopland/varde/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/khopland/varde/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/khopland/varde/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khopland/varde/releases/tag/v0.1.0

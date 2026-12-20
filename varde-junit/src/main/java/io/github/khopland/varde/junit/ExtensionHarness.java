@@ -17,12 +17,14 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -65,6 +67,7 @@ public final class ExtensionHarness implements AutoCloseable {
     private final InstantSource clock = now::get;
     private final List<String> woken = new CopyOnWriteArrayList<>();
     private final Map<String, List<ClaimGate>> gates = new LinkedHashMap<>();
+    private final Map<String, List<PushInterceptor>> pushInterceptors = new LinkedHashMap<>();
     private final AtomicInteger liveNodes = new AtomicInteger(1);
     private @Nullable DataSource dataSource;
     private boolean started;
@@ -212,9 +215,42 @@ public final class ExtensionHarness implements AutoCloseable {
     }
 
     /**
+     * Runs a producer push draft through the extensions' {@link PushInterceptor}s for its topic, in
+     * registration order, returning the resulting draft.
+     */
+    public <T> TaskDraft<T> push(TaskDraft<T> draft) {
+        return push(draft, PushInterceptor.PushContext.producer());
+    }
+
+    /**
+     * Runs {@code draft} through the extensions' {@link PushInterceptor}s for its topic, in
+     * registration order, returning the resulting draft. Works for both registered topics and
+     * producer-only topics (where {@code pushInterceptor} receives {@code options == null}).
+     */
+    @SuppressWarnings("unchecked")
+    public <T> TaskDraft<T> push(TaskDraft<T> draft, PushInterceptor.PushContext context) {
+        requireStarted();
+        Objects.requireNonNull(draft, "draft");
+        Objects.requireNonNull(context, "context");
+        List<PushInterceptor> chain = pushInterceptors(draft.topicName());
+        TaskDraft<T> current = draft;
+        for (PushInterceptor interceptor : chain) {
+            TaskDraft<?> next = Objects.requireNonNull(
+                interceptor.beforePush(current, context), "PushInterceptor returned null");
+            if (!next.sameTopic(current)) {
+                throw new IllegalStateException("PushInterceptor must not change a draft's topic ("
+                    + current.topicName() + " -> " + next.topicName() + ")");
+            }
+            current = (TaskDraft<T>) next;
+        }
+        return current;
+    }
+
+    /**
      * Runs a single-task handler through {@code topic}'s task interceptors. An exception the chain
      * throws becomes {@link Decision#retry(Throwable)}, as the engine's default retry policy would make it.
      */
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public <T> Decision run(String topic, Task<T> task, TaskHandler<T> handler) {
         requireStarted();
         Objects.requireNonNull(task, "task");
@@ -229,11 +265,28 @@ public final class ExtensionHarness implements AutoCloseable {
                 }
             }
         }
-        TaskHandler<T> current = handler;
+        TaskHandler current = handler;
         for (int i = chain.size() - 1; i >= 0; i--) {
             TaskInterceptor interceptor = chain.get(i);
-            TaskHandler<T> next = current;
-            current = t -> interceptor.intercept(t, () -> next.handle(t));
+            TaskHandler next = current;
+            current = t -> interceptor.intercept(t, new TaskInterceptor.Invocation() {
+                @Override
+                public Decision proceed() throws Exception {
+                    return next.handle(t);
+                }
+
+                @Override
+                public Decision proceed(Task<?> replacement) throws Exception {
+                    Objects.requireNonNull(replacement, "replacement");
+                    if (replacement.id() != t.id() || !replacement.topic().equals(t.topic())) {
+                        throw new IllegalArgumentException(
+                            "TaskInterceptor must preserve task id and topic ("
+                                + t.topic() + "#" + t.id() + " -> "
+                                + replacement.topic() + "#" + replacement.id() + ")");
+                    }
+                    return next.handle(replacement);
+                }
+            });
         }
         try {
             return Objects.requireNonNull(current.handle(task), "handler returned null Decision");
@@ -243,6 +296,7 @@ public final class ExtensionHarness implements AutoCloseable {
     }
 
     /** Runs a batch handler through {@code topic}'s batch interceptors; a thrown exception retries every task. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public <T> Map<Long, Decision> runBatch(String topic, List<Task<T>> batch, BatchHandler<T> handler) {
         requireStarted();
         Objects.requireNonNull(batch, "batch");
@@ -257,11 +311,37 @@ public final class ExtensionHarness implements AutoCloseable {
                 }
             }
         }
-        BatchHandler<T> current = handler;
+        BatchHandler current = handler;
         for (int i = chain.size() - 1; i >= 0; i--) {
             BatchInterceptor interceptor = chain.get(i);
-            BatchHandler<T> next = current;
-            current = b -> interceptor.intercept(b, () -> next.handle(b));
+            BatchHandler next = current;
+            current = b -> interceptor.intercept(b, new BatchInterceptor.Invocation() {
+                @Override
+                public Map<Long, Decision> proceed() throws Exception {
+                    return next.handle(b);
+                }
+
+                @Override
+                public Map<Long, Decision> proceed(List<? extends Task<?>> replacement) throws Exception {
+                    Objects.requireNonNull(replacement, "replacement");
+                    if (replacement.size() != b.size()) {
+                        throw new IllegalArgumentException(
+                            "BatchInterceptor must preserve batch size ("
+                                + b.size() + " -> " + replacement.size() + ")");
+                    }
+                    for (int j = 0; j < b.size(); j++) {
+                        Task<?> orig = (Task<?>) b.get(j);
+                        Task<?> rep = Objects.requireNonNull(replacement.get(j), "replacement task at index " + j);
+                        if (rep.id() != orig.id() || !rep.topic().equals(orig.topic())) {
+                            throw new IllegalArgumentException(
+                                "BatchInterceptor must preserve task identity and order at index " + j + " ("
+                                    + orig.topic() + "#" + orig.id() + " -> "
+                                    + rep.topic() + "#" + rep.id() + ")");
+                        }
+                    }
+                    return next.handle(List.copyOf(replacement));
+                }
+            });
         }
         Map<Long, Decision> out = new LinkedHashMap<>();
         try {
@@ -307,6 +387,20 @@ public final class ExtensionHarness implements AutoCloseable {
         for (int i = extensions.size() - 1; i >= 0; i--) {
             extensions.get(i).onClose();
         }
+    }
+
+    private List<PushInterceptor> pushInterceptors(String topic) {
+        return pushInterceptors.computeIfAbsent(topic, t -> {
+            TopicOptions options = topics.get(t);
+            List<PushInterceptor> chain = new ArrayList<>();
+            for (TopicExtension ext : extensions) {
+                PushInterceptor interceptor = ext.pushInterceptor(t, options);
+                if (interceptor != null) {
+                    chain.add(interceptor);
+                }
+            }
+            return List.copyOf(chain);
+        });
     }
 
     private List<ClaimGate> gates(String topic) {

@@ -69,8 +69,8 @@ final class ContinuousBackwardFeedTest {
             assertThat(st.completed()).isFalse();
             assertThat(st.initialScanDone()).isTrue();
             assertThat(st.cursor()).isEqualTo("6");
-            assertThat(countRows("feed_seen_key", "cont-back")).isZero();
-            assertThat(countRows("feed_run_seen_key", "cont-back")).isZero();
+            assertThat(seenKeyCount(false, "cont-back")).isZero();
+            assertThat(seenKeyCount(true, "cont-back")).isZero();
 
             // Idle poll with no new entries: nothing processed
             drainFeedBurst(tester, feeds, "cont-back");
@@ -83,22 +83,22 @@ final class ContinuousBackwardFeedTest {
             // Process page 1 of burst 2 only; append p5:11 mid-burst!
             tester.step("feed.cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9");
-            assertThat(countRows("feed_run_seen_key", "cont-back")).isEqualTo(2);
+            assertThat(seenKeyCount(true, "cont-back")).isEqualTo(2);
             source.append("p5:11");
 
             // Finish page 2 of burst 2: p4:8 processed, p1:7 collapsed, burst 2 completes at cursor 10
             tester.step("feed.cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8");
             assertThat(feeds.admin().status("cont-back").getFirst().cursor()).isEqualTo("10");
-            assertThat(countRows("feed_run_seen_key", "cont-back")).isZero();
+            assertThat(seenKeyCount(true, "cont-back")).isZero();
 
             // Burst 3 (single-page fast path): picks up p5:11 and p5:12 (collapsed to p5:12)
             source.append("p5:12");
             drainFeedBurst(tester, feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8", "p5:12");
             assertThat(feeds.admin().status("cont-back").getFirst().cursor()).isEqualTo("12");
-            assertThat(countRows("feed_seen_key", "cont-back")).isZero();
-            assertThat(countRows("feed_run_seen_key", "cont-back")).isZero();
+            assertThat(seenKeyCount(false, "cont-back")).isZero();
+            assertThat(seenKeyCount(true, "cont-back")).isZero();
         }
     }
 
@@ -120,7 +120,7 @@ final class ContinuousBackwardFeedTest {
             v1.start();
             t1.step("feed.crash-back");
             assertThat(processed).containsExactly("p1:6", "p2:5");
-            assertThat(countRows("feed_run_seen_key", "crash-back")).isEqualTo(2);
+            assertThat(seenKeyCount(true, "crash-back")).isEqualTo(2);
         }
 
         // Pod 2 starts fresh against the same database (no in-memory state from Pod 1) and finishes the burst
@@ -137,7 +137,7 @@ final class ContinuousBackwardFeedTest {
             // Older p1:4, p2:2, p1:1 are still deduplicated; only unseen p3:3 is emitted!
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:3");
             assertThat(feeds2.admin().status("crash-back").getFirst().cursor()).isEqualTo("6");
-            assertThat(countRows("feed_run_seen_key", "crash-back")).isZero();
+            assertThat(seenKeyCount(true, "crash-back")).isZero();
 
             // Next burst after restart allows p1 again
             source.append(List.of("p1:7", "p1:8"));
@@ -243,15 +243,16 @@ final class ContinuousBackwardFeedTest {
             drainFeedBurst(tester, feeds, "poison-back");
             assertThat(dlq).containsExactly("p1:poison");
             assertThat(ok).containsExactly("p2:ok", "p1:older");
-            assertThat(countRows("feed_run_seen_key", "poison-back")).isZero();
+            assertThat(seenKeyCount(true, "poison-back")).isZero();
         }
     }
 
-    private int countRows(String table, String feedName) throws Exception {
+    private int seenKeyCount(boolean runScoped, String feedName) throws Exception {
         try (Connection conn = ext.dataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement(
-                 "SELECT count(*) FROM " + ext.varde().schema() + "." + table + " WHERE feed_name = ?")) {
-            ps.setString(1, feedName);
+             PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM " + ext.varde().schema()
+                 + ".feed_seen_key WHERE run_scoped = ? AND feed_name = ?")) {
+            ps.setBoolean(1, runScoped);
+            ps.setString(2, feedName);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getInt(1);

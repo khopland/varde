@@ -9,6 +9,14 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `varde.migrate-schema` (or `Varde.Builder.migrateSchema`) now creates the tables of every Varde module
+  on the class path, and the modules no longer migrate themselves. Removed: the `varde.feed.migrate-schema`,
+  `varde.workflow.migrate-schema` and `varde.recurring.migrate-schema` properties, `migrateSchema` on
+  `VardeFeeds.Builder` and `VardeWorkflows.Builder`, the `migrateSchema` argument of the `VardeScheduler` constructors,
+  and `FLYWAY_LOCATION`, `LIQUIBASE_CHANGELOG`, `scriptNames()`, `script(...)` and `migrate(...)` on `VardeFeeds`,
+  `VardeWorkflows` and `VardeScheduler`. Use the ones on `SchemaMigrator`. `ExtensionContext.migrateSchema()` is gone
+  too, so your own extension contexts no longer implement it. If you run Flyway, replace the module
+  instances and their history tables with the one location; with Liquibase, include only the core's changelog.
 - **Breaking:** `varde-workflow` replaces `varde-flow` with a batch-capable durable pipeline API mirroring `Pipeline` in
   `varde-core` (`Workflow.forSpec(...)`, `WorkflowHandler<I, O>`, `WorkflowHandlers.of(...)`, `Workflow.Context`,
   `Workflow.Run`, `stepBatch`, `transactBatch`, `prefetch`, `stepConcurrent`, `sleep`, `await`, `when`/`otherwise`,
@@ -196,11 +204,10 @@ schema; the release's section says what changed and what to do about it.
   `addStateChangeListener`); `RateLimit.deferredCount()` / `gatedTopics()`; `PrioritizingTaskLimiter.waitingTopicCount()`
   / `deferredCount()`; and `VardeResilienceMetrics` (`varde.resilience.circuit_breaker.*`,
   `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`), auto-bound by `VardeMetricsAutoConfiguration`.
-- `varde-feed`, `varde-flow`, `varde-recurring`: Flyway and Liquibase packaging like the core's. `VardeFeeds`,
-  `VardeFlows` and `VardeScheduler` have `FLYWAY_LOCATION`, `LIQUIBASE_CHANGELOG`, `scriptNames()`,
-  `script(SqlSchema)` and `migrate(DataSource, SqlSchema)` / `migrate(DataSource, String)`, and each module ships
-  `io/github/khopland/varde/<module>/db/liquibase/varde-<module>-changelog.xml`. See
-  [Schema migration](docs/configuration.md#schema-migration).
+- `varde-core`: one schema migration for every module. `SchemaMigrator` applies the scripts of `varde-recurring`,
+  `varde-feed` and `varde-workflow` with the core's when they are on the class path, and so do
+  `SchemaMigrator.FLYWAY_LOCATION` (one Flyway location and history table) and `SchemaMigrator.LIQUIBASE_CHANGELOG`
+  (one changelog). Also new: `SchemaMigrator.migrate(DataSource, String)`. See [Schema migration](docs/configuration.md#schema-migration).
 - `varde-core`: `VardeAdmin.replay(long taskId)`, without `completedAt`; topic-class overloads of
   `reviveDeadLetters`, `discardDeadLetters`, `runNow`, `cancel`, `suspend` and `resumeSuspended` on task ids;
   `suspend(Selector)` without a reason; and `completedAfter` / `completedBefore` on `Selector.Builder`.
@@ -374,6 +381,11 @@ schema; the release's section says what changed and what to do about it.
   Liquibase report a changed checksum. On such a database the engine fails, for example with
   `column "paused_reason" of relation "topic" does not exist` or `column ss.epoch does not exist`. Drain the queue,
   drop Varde's schema and let this version create it again.
+- **Breaking:** the module scripts moved into the core's directory and are numbered after it:
+  `V002__varde_recurring.sql`, `V003__varde_feed.sql` and `V004__varde_workflow.sql` in
+  `io/github/khopland/varde/db/`. Each records its version in `varde.schema_version`.
+- **Breaking:** `varde.feed_run_seen_key` is gone. Run-scoped deduplication keys (`DedupScope.RUN`) are rows of
+  `varde.feed_seen_key` with the new `run_scoped` column set, which is part of the primary key.
 - `varde.topic.id` and `topic_id` columns widened from `smallint` to `int`.
 - New columns `topic.replaceable` and `run_queue.replaceable`.
 - New indexes: `run_queue_waiting_ident_idx` on the waiting tasks of replaceable topics, so `REPLACE` pushes and

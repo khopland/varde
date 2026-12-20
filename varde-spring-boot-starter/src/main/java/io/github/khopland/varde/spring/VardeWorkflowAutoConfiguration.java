@@ -38,12 +38,11 @@ public class VardeWorkflowAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public VardeWorkflows vardeWorkflows(VardeProperties properties, VardeWorkflowProperties cfg,
+    public VardeWorkflows vardeWorkflows(VardeWorkflowProperties cfg,
                                  ObjectProvider<WorkflowObserver> observers,
                                  ObjectProvider<VardeWorkflowConfigurer> configurers,
                                  ObjectProvider<Consumer<VardeWorkflows.Builder>> customizers) {
         VardeWorkflows.Builder builder = VardeWorkflows.builder()
-            .migrateSchema(cfg.resolveMigrateSchema(properties.isMigrateSchema()))
             .runPruneInterval(cfg.getRunPruneInterval());
         observers.orderedStream().forEach(builder::observer);
         builder.defaultWorkflowOptions(opts -> applyOverride(cfg.getDefaults(), opts));

@@ -1,4 +1,4 @@
--- Varde Feed schema V001: durable partition cursors, range replays, and operator history.
+-- Varde schema V003 (varde-feed): durable partition cursors, range replays, and operator history.
 -- Pure DDL (zero PL/pgSQL functions); rewritten to the engine's schema by SqlSchema.
 
 -- One row per configured feed (created when the feeds start): operator intent for the whole feed.
@@ -43,25 +43,21 @@ CREATE TABLE IF NOT EXISTS varde.feed_partition (
     PRIMARY KEY (feed_name, partition_name)
 );
 
+-- Deduplication keys. Persistent keys (run_scoped = false) are kept for the feed's dedupRetention, refreshed in
+-- seen_at each time they are seen again. Run-scoped keys (DedupScope.RUN) live for one multi-page pass or burst:
+-- inserted inside each page transaction and deleted when the pass completes. The two never match each other.
 CREATE TABLE IF NOT EXISTS varde.feed_seen_key (
     feed_name       text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
     partition_name  text NOT NULL,
+    run_scoped      boolean NOT NULL,
     dedup_key       text NOT NULL,
     seen_at         timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (feed_name, partition_name, dedup_key)
+    PRIMARY KEY (feed_name, run_scoped, partition_name, dedup_key)
 );
 
 CREATE INDEX IF NOT EXISTS feed_seen_key_feed_seen_idx
-    ON varde.feed_seen_key (feed_name, partition_name, seen_at DESC);
-
--- Crash-safe run-scoped deduplication keys (DedupScope.RUN) for multi-page passes/bursts.
--- Rows are inserted inside each page transaction and deleted atomically when the pass completes.
-CREATE TABLE IF NOT EXISTS varde.feed_run_seen_key (
-    feed_name       text NOT NULL REFERENCES varde.feed (feed_name) ON DELETE CASCADE,
-    partition_name  text NOT NULL,
-    dedup_key       text NOT NULL,
-    PRIMARY KEY (feed_name, partition_name, dedup_key)
-);
+    ON varde.feed_seen_key (feed_name, partition_name, seen_at DESC)
+    WHERE NOT run_scoped;
 
 CREATE TABLE IF NOT EXISTS varde.feed_replay (
     id              text PRIMARY KEY,
@@ -126,3 +122,7 @@ CREATE INDEX IF NOT EXISTS feed_log_event_unnumbered_idx
 
 CREATE INDEX IF NOT EXISTS feed_log_event_published_idx
     ON varde.feed_log_event (log_name, published_at) WHERE log_position IS NOT NULL;
+
+INSERT INTO varde.schema_version (version, description)
+VALUES (3, 'varde-feed tables')
+ON CONFLICT (version) DO NOTHING;

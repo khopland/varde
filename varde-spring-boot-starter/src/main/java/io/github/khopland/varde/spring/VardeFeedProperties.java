@@ -17,7 +17,6 @@ import org.springframework.boot.context.properties.NestedConfigurationProperty;
 public class VardeFeedProperties {
     private boolean enabled = true;
     private boolean autoStart = true;
-    private @Nullable Boolean migrateSchema;
     private Duration keeperInterval = Duration.ofMinutes(1);
     private boolean startNewFeedsPaused = false;
     private final FeedOverride defaults = new FeedOverride();
@@ -37,18 +36,6 @@ public class VardeFeedProperties {
 
     public void setAutoStart(boolean autoStart) {
         this.autoStart = autoStart;
-    }
-
-    public @Nullable Boolean getMigrateSchema() {
-        return migrateSchema;
-    }
-
-    public void setMigrateSchema(@Nullable Boolean migrateSchema) {
-        this.migrateSchema = migrateSchema;
-    }
-
-    public boolean resolveMigrateSchema(boolean fallback) {
-        return migrateSchema != null ? migrateSchema : fallback;
     }
 
     public Duration getKeeperInterval() {

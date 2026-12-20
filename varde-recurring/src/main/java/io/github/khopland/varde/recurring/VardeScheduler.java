@@ -54,17 +54,7 @@ import org.slf4j.LoggerFactory;
 public final class VardeScheduler implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(VardeScheduler.class);
-    private static final String SCHEMA_RESOURCE = "/io/github/khopland/varde/recurring/db/V001__varde_recurring.sql";
 
-    /**
-     * Classpath location of the recurring scripts, for Flyway's {@code locations(...)}. They are numbered from
-     * {@code V001} like the core's, so give them a Flyway instance of their own with its own history {@code table}.
-     */
-    public static final String FLYWAY_LOCATION = "classpath:io/github/khopland/varde/recurring/db";
-
-    /** Classpath changelog to include from Liquibase when managing the recurring tables yourself. */
-    public static final String LIQUIBASE_CHANGELOG =
-        "classpath:io/github/khopland/varde/recurring/db/liquibase/varde-recurring-changelog.xml";
     private static final Duration ERROR_BACKOFF = Duration.ofSeconds(60);
     private static final int FIRE_LIMIT = 50;
     private static final long MIN_SLEEP_MS = 50L;
@@ -83,7 +73,6 @@ public final class VardeScheduler implements AutoCloseable {
     private final PayloadCodecs codecs;
     private final PostgresProtocol protocol;
     private final Supplier<Duration> clockOffset;
-    private final boolean migrateSchema;
     private final SchedulerObserver observer;
 
     private final AtomicBoolean started = new AtomicBoolean();
@@ -98,10 +87,9 @@ public final class VardeScheduler implements AutoCloseable {
         DataSource dataSource,
         Varde varde,
         PayloadCodecs codecs,
-        Supplier<Duration> clockOffsetSupplier,
-        boolean migrateSchema
+        Supplier<Duration> clockOffsetSupplier
     ) {
-        this(dataSource, varde, codecs, clockOffsetSupplier, migrateSchema, SchedulerObserver.NOOP);
+        this(dataSource, varde, codecs, clockOffsetSupplier, SchedulerObserver.NOOP);
     }
 
     public VardeScheduler(
@@ -109,7 +97,6 @@ public final class VardeScheduler implements AutoCloseable {
         Varde varde,
         PayloadCodecs codecs,
         Supplier<Duration> clockOffsetSupplier,
-        boolean migrateSchema,
         SchedulerObserver observer
     ) {
         this.varde = Objects.requireNonNull(varde, "varde");
@@ -118,42 +105,7 @@ public final class VardeScheduler implements AutoCloseable {
         this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
         this.clockOffset = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
         this.protocol = PostgresProtocol.create(clockOffsetSupplier);
-        this.migrateSchema = migrateSchema;
         this.observer = Objects.requireNonNull(observer, "observer");
-    }
-
-    /** Ordered names of the recurring schema scripts under {@code io/github/khopland/varde/recurring/db/}. */
-    public static List<String> scriptNames() {
-        return List.of(SCHEMA_RESOURCE.substring(SCHEMA_RESOURCE.lastIndexOf('/') + 1));
-    }
-
-    /**
-     * Every recurring schema script rendered for {@code schema}, in order, for applying the DDL with your own
-     * tooling. Flyway and Liquibase apply the bundled scripts as they are, which suits the default schema only.
-     */
-    public static List<String> script(SqlSchema schema) {
-        Objects.requireNonNull(schema, "schema");
-        return List.of(schema.render(ExtensionJdbc.loadSqlResource(VardeScheduler.class, SCHEMA_RESOURCE)));
-    }
-
-    /**
-     * Creates {@code varde.schedule} in the default schema, or in whatever schema {@code dataSource} already renders
-     * for (as a {@link SqlSchema#wrap wrapped} one does). Idempotent.
-     */
-    public static void migrate(DataSource dataSource) {
-        ExtensionJdbc.migrateSchema(Objects.requireNonNull(dataSource, "dataSource"), 10,
-            ExtensionJdbc.loadSqlResource(VardeScheduler.class, SCHEMA_RESOURCE),
-            "Failed to migrate varde.schedule table");
-    }
-
-    /** Creates the schedule table in {@code schema} (and the schema, if it is missing). Idempotent. */
-    public static void migrate(DataSource dataSource, SqlSchema schema) {
-        migrate(Objects.requireNonNull(schema, "schema").wrap(Objects.requireNonNull(dataSource, "dataSource")));
-    }
-
-    /** As {@link #migrate(DataSource, SqlSchema)}, for the schema called {@code schema}. */
-    public static void migrate(DataSource dataSource, String schema) {
-        migrate(dataSource, SqlSchema.of(schema));
     }
 
     public void start() {
@@ -161,9 +113,6 @@ public final class VardeScheduler implements AutoCloseable {
             return;
         }
         closed.set(false);
-        if (migrateSchema) {
-            migrate(dataSource);
-        }
         this.loopThread = Thread.ofVirtual().name("varde-scheduler").start(this::runLoop);
     }
 

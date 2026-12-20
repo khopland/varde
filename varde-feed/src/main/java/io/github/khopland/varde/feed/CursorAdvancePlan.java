@@ -18,8 +18,8 @@ import org.jspecify.annotations.Nullable;
  * @param nextCursor the cursor to store
  * @param lowerCursor the continuous-backward low-water mark to store
  * @param upperCursor the continuous-backward burst head to store; {@code null} once the burst ended
- * @param persistRunKeys run-scoped dedup keys go to {@code feed_run_seen_key}, rather than staying in memory for a
- *     burst that fits in one page
+ * @param persistRunKeys run-scoped dedup keys go to {@code feed_seen_key} as run-scoped rows, rather than staying in
+ *     memory for a burst that fits in one page
  * @param clearRunKeysAfterCommit the run ended, so its dedup keys are cleared in the same transaction
  * @param delayNextPoll the next poll waits for the poll interval rather than running at once
  */
@@ -101,7 +101,7 @@ record CursorAdvancePlan(
         boolean emptyPoll = !markCompleted && !transitionToForward && !continuousBackward
             && pageEmpty && readCursor.equals(currentCursor);
         // An idle-started continuous BACKWARD burst that fits in one page has no earlier rows in
-        // varde.feed_run_seen_key and needs none after commit.
+        // varde.feed_seen_key (run_scoped) and needs none after commit.
         boolean persistRunKeys = runScopedDedup && !(burstFirstPage && burstEnded);
         boolean clearRunKeysAfterCommit = persistRunKeys && (passEnded || markCompleted || transitionToForward);
         boolean delayNextPoll = burstEnded || (!continuousBackward && !more && !transitionToForward);

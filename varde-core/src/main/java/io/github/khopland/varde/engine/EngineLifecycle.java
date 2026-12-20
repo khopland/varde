@@ -346,11 +346,6 @@ final class EngineLifecycle {
             }
 
             @Override
-            public boolean migrateSchema() {
-                return engine.migrateSchema;
-            }
-
-            @Override
             public String schema() {
                 return engine.schema.name();
             }

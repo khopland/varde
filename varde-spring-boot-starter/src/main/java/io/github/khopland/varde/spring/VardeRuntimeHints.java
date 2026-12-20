@@ -95,10 +95,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             .registerPattern("io/github/khopland/varde/db/**")
             .registerPattern("io/github/khopland/varde/engine/sql/**")
             .registerPattern("io/github/khopland/varde/resilience/sql/*")
-            .registerPattern("io/github/khopland/varde/recurring/db/*")
-            .registerPattern("io/github/khopland/varde/feed/db/*")
             .registerPattern("io/github/khopland/varde/feed/sql/*")
-            .registerPattern("io/github/khopland/varde/workflow/db/*")
             .registerPattern("io/github/khopland/varde/workflow/sql/*")
             .registerPattern("io/github/khopland/varde/ui/**");
 

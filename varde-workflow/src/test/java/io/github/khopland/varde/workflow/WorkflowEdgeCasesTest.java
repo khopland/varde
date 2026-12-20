@@ -11,20 +11,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.feed.PublishedFeed;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Edge-case tests for batch fallback, prefetch across sleep, awaitAny, mapParallel, onError, compensation revival, PublishedFeed, and Flyway packaging. */
+/** Edge-case tests for batch fallback, prefetch across sleep, awaitAny, mapParallel, onError, compensation revival, and PublishedFeed. */
 final class WorkflowEdgeCasesTest {
 
     record Go(String label) {}
@@ -242,20 +240,5 @@ final class WorkflowEdgeCasesTest {
             ext.tester().awaitIdle();
         }
         assertThat(feedSent).containsExactly("emitted:ok");
-    }
-
-    @Test
-    void flywayLocationAppliesWorkflowSchemaCleanly() {
-        assertThat(VardeWorkflows.scriptNames()).containsExactly("V001__varde_workflow.sql");
-        assertThat(VardeWorkflows.script(SqlSchema.of("custom_wf"))).singleElement()
-            .asString().contains("custom_wf.workflow_run");
-
-        Flyway flyway = Flyway.configure()
-            .dataSource(ext.dataSource())
-            .locations(VardeWorkflows.FLYWAY_LOCATION)
-            .table("varde_workflow_flyway_history")
-            .baselineOnMigrate(false)
-            .load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
     }
 }

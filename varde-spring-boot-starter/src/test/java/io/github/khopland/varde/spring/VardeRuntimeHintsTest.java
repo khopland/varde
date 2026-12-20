@@ -71,10 +71,10 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/engine/sql/claim/claim_fifo_body.sql",
             "io/github/khopland/varde/engine/sql/push/push_simple_batch.sql",
             "io/github/khopland/varde/resilience/sql/rate_limit_take.sql",
-            "io/github/khopland/varde/recurring/db/V001__varde_recurring.sql",
-            "io/github/khopland/varde/feed/db/V001__varde_feed.sql",
+            "io/github/khopland/varde/db/V002__varde_recurring.sql",
+            "io/github/khopland/varde/db/V003__varde_feed.sql",
             "io/github/khopland/varde/feed/sql/advance_partition.sql",
-            "io/github/khopland/varde/workflow/db/V001__varde_flow.sql",
+            "io/github/khopland/varde/db/V004__varde_workflow.sql",
             "io/github/khopland/varde/ui/static/index.html");
 
         for (String path : representativePaths) {

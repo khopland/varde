@@ -354,6 +354,7 @@ class VardeUiTest {
 
     @Test
     void servesSpaFallbackAndNewAdminEndpoints() throws Exception {
+        UiTestSupport.dropModuleTables(ext);
         PushResult pushed = ext.varde().push(TaskDraft.builderInternal(UI_TOPIC, STRING_TYPE, "detail-key-1")
             .payload("detail-payload")
             .delay(Duration.ofHours(1))
@@ -377,7 +378,7 @@ class VardeUiTest {
             assertThat(spaRoute.headers().firstValue("Content-Security-Policy")).isPresent()
                 .get().asString().contains("script-src 'self'");
 
-            // Capabilities reflect core-only schema (no optional flow/feed/schedule tables installed)
+            // Capabilities reflect a core-only schema (no optional flow/feed/schedule tables installed)
             HttpResponse<String> caps = get(client, base + "/api/capabilities");
             assertThat(caps.statusCode()).isEqualTo(200);
             assertThat(caps.body())

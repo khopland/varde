@@ -31,9 +31,8 @@ class SchedulePauseTest {
 
     @Test
     void resumingFromTheDashboardSkipsTheTimesThatPassedWhilePaused() throws Exception {
-        VardeScheduler.migrate(ext.dataSource());
         try (VardeScheduler scheduler = new VardeScheduler(
-                 ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO, false);
+                 ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO);
              Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             scheduler.register(RecurringSchedule.fixedRate("hourly", TicksTopic.class, "hourly", "x", Duration.ofHours(1)));
             scheduler.register(RecurringSchedule.cron("yearly", TicksTopic.class, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC));

@@ -6,18 +6,14 @@
                         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
 
     <!--
-      Varde core PostgreSQL schema changelog.
+      Varde's PostgreSQL schema: the core's tables and those of every Varde module on the class path.
       Include this from your application's master Liquibase changelog with:
         <include file="io/github/khopland/varde/db/liquibase/varde-changelog.xml"/>
-      and disable Varde's built-in migrator (varde.migrate-schema=false).
-      References the exact same SQL files used by Flyway and SchemaMigrator.
+      and disable Varde's built-in migration (varde.migrate-schema=false).
+      Each module puts one changelog per script in changes/, named after the script, so they run in version order.
+      They reference the exact same SQL files used by Flyway and SchemaMigrator.
     -->
 
-    <changeSet id="varde-001-initial-schema" author="varde" dbms="postgresql">
-        <sqlFile path="../V001__varde_schema.sql"
-                 relativeToChangelogFile="true"
-                 splitStatements="false"
-                 stripComments="false"/>
-    </changeSet>
+    <includeAll path="changes/" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

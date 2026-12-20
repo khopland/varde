@@ -6,7 +6,8 @@ The core's schema is [one DDL script](../varde-core/src/main/resources/io/github
 tables, indexes, constraints, a sequence and a view, with no functions. `varde-recurring`, `varde-feed` and
 `varde-workflow` each add a script of their own (`V002` to `V004`) to the same schema, which `SchemaMigrator` applies
 with the core's when the module is on the class path. Later core scripts take the next free number: `V005` adds
-`dedup_window`, `V006` adds `task_batch`.
+`dedup_window`, `V006` adds `task_batch`, `V007` adds `FAIR` ordering (a `fairness_key` column and two partial indexes
+on `run_queue`, and `max_concurrency_per_key` on `topic`).
 
 | Table | Holds |
 |---|---|
@@ -19,7 +20,7 @@ with the core's when the module is on the class path. Later core scripts take th
 | `topic`, `topic_rate_limit` | Stored topic settings and live rate limits |
 | `rate_limit_bucket` | Token buckets of rate limits shared across nodes (`varde-resilience`) |
 | `node` | One row per worker node, with its lease |
-| `singular_shard` | Leases on the 64 shards of each `SINGULAR` topic |
+| `singular_shard` | Leases on the 64 shards of each `SINGULAR` or `FAIR` topic |
 | `maintenance_lock` | Which node runs periodic maintenance |
 | `schema_version` | Which schema scripts have run, the modules' included |
 
@@ -53,7 +54,12 @@ locking batch rows in id order. A batch whose `pending_count` reaches 0 after it
 
 **Claim.** `FIFO` workers take ready rows with `SKIP LOCKED`. For `SINGULAR`, identifiers hash to 64 shards that nodes
 lease, and a claim takes the first task of each free key. An `epoch` on each lease rejects claims that were working from
-an old snapshot.
+an old snapshot. `FAIR` topics use the same leases, hashing the fairness key instead of the identifier. A claim walks the
+distinct keys waiting in each leased shard with a loose index scan (a recursive query that seeks from key to key, so a
+key's backlog costs one index lookup however long it is), starting after a cursor that rotates between claims. It counts
+each key's running tasks, takes at most `maxConcurrencyPerKey` minus that from each key, and serves the least busy keys
+first. Leases serialize a shard's claims, which is what keeps the limit across nodes. Only `FAIR` rows have a
+`fairness_key`, and the `SINGULAR` indexes skip them, so other topics write nothing extra.
 
 **Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
 and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer
@@ -71,7 +77,8 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
 ## Correctness
 
 - `SqlStateMachineRandomTest` runs random operations and compares every row with a small in-memory model.
-- [`model/Shards.tla`](../model/README.md) is a TLA+ model of `SINGULAR` claims, which checks races between transactions.
+- [`model/Shards.tla`](../model/README.md) is a TLA+ model of `SINGULAR` and `FAIR` claims, which checks races between
+  transactions.
 
 ## Deliberate limits
 
@@ -79,6 +86,7 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
   happen once.
 - **No stored results.** Write results with `task.onCommit`, or push them to the next topic. For results across steps,
   use [`varde-workflow`](workflows.md).
-- **Two orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR` and a task's `priority`.
+- **Three orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR`, `FAIR` and a task's
+  `priority`.
   Traffic control is built on `TopicExtension` instead of on more SQL.
 - **Recent platforms only.** Nothing older than Java 25, Postgres 17, Spring Boot 4 or Jackson 3 is tested.

@@ -410,7 +410,9 @@ final class DecisionCommitter<T> {
     private CommitResult prefetched(List<PostgresProtocol.ClaimedRow> rows, Outcomes outcomes) {
         worker.trackClaimed(rows);
         worker.prefetchedClaims.addAndGet(rows.size());
-        return CommitResult.committed(new NextBatch(rows, rows.isEmpty()), outcomes);
+        // A transaction never claims FAIR tasks (see TaskClaimer#claim), so there empty says nothing about the queue
+        boolean drained = rows.isEmpty() && !engine.protocol.isFairHint(worker.topicId);
+        return CommitResult.committed(new NextBatch(rows, drained), outcomes);
     }
 
     /**

@@ -139,6 +139,7 @@ public class VardeProperties {
         private @Nullable Boolean startPaused;
         private @Nullable Boolean replaceable;
         private @Nullable LaneBlocking laneBlocking;
+        private @Nullable Integer maxConcurrencyPerKey;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
         private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
@@ -232,6 +233,15 @@ public class VardeProperties {
             this.laneBlocking = laneBlocking;
         }
 
+        /** For {@code FAIR} topics: the most tasks of one fairness key running at once across the cluster. */
+        public @Nullable Integer getMaxConcurrencyPerKey() {
+            return maxConcurrencyPerKey;
+        }
+
+        public void setMaxConcurrencyPerKey(@Nullable Integer maxConcurrencyPerKey) {
+            this.maxConcurrencyPerKey = maxConcurrencyPerKey;
+        }
+
         public RetryOverride getRetry() {
             return retry;
         }
@@ -307,6 +317,9 @@ public class VardeProperties {
             }
             if (laneBlocking != null) {
                 b.laneBlocking(laneBlocking);
+            }
+            if (maxConcurrencyPerKey != null) {
+                b.maxConcurrencyPerKey(maxConcurrencyPerKey);
             }
         }
     }

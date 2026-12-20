@@ -175,30 +175,27 @@ final class AdminStore {
             setNullableLong(ps, 1, row.batchId());
             ps.setTimestamp(2, ts);
             ps.setInt(3, row.topicId());
-            ps.setInt(4, row.topicId());
-            ps.setString(5, row.identifier());
-            ps.setString(6, row.identifier());
-            ps.setInt(7, row.topicId());
-            ps.setTimestamp(8, ts);
-            ps.setString(9, contentType);
+            ps.setString(4, row.identifier());
+            ps.setTimestamp(5, ts);
+            ps.setString(6, contentType);
             if (payload != null) {
-                ps.setBytes(10, payload);
+                ps.setBytes(7, payload);
             } else {
-                ps.setNull(10, Types.BINARY);
+                ps.setNull(7, Types.BINARY);
             }
             if (row.headersJson() != null) {
-                ps.setString(11, row.headersJson());
+                ps.setString(8, row.headersJson());
             } else {
-                ps.setNull(11, Types.VARCHAR);
+                ps.setNull(8, Types.VARCHAR);
             }
             if (row.systemMetaJson() != null) {
-                ps.setString(12, row.systemMetaJson());
+                ps.setString(9, row.systemMetaJson());
             } else {
-                ps.setNull(12, Types.VARCHAR);
+                ps.setNull(9, Types.VARCHAR);
             }
-            ps.setLong(13, row.taskId());
-            setNullableLong(ps, 14, row.parentId());
-            setNullableLong(ps, 15, row.rootId());
+            ps.setLong(10, row.taskId());
+            setNullableLong(ps, 11, row.parentId());
+            setNullableLong(ps, 12, row.rootId());
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);

@@ -2,6 +2,7 @@ WITH ctx AS (
     -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
            (t.ordering = 1) AS is_singular,
+           (t.ordering = 2) AS is_fair,
            t.replaceable
     FROM varde.topic t
     WHERE t.id = ?
@@ -12,7 +13,10 @@ items AS MATERIALIZED (
         nextval('varde.task_id_seq')                                                        AS id,
         ctx.ts_now                                                                          AS created_at,
         u.ident                                                                             AS identifier,
-        CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
+        CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint
+             WHEN ctx.is_fair THEN (hashtext(COALESCE(u.smeta ->> 'fairness_key', u.ident)) & 63)::smallint
+             ELSE NULL::smallint END                                                        AS lane_shard,
+        CASE WHEN ctx.is_fair THEN COALESCE(u.smeta ->> 'fairness_key', u.ident) END        AS fairness_key,
         COALESCE(u.ctype, 'bin')                                                            AS content_type,
         u.payload                                                                           AS payload,
         u.hdrs                                                                              AS headers,
@@ -42,12 +46,12 @@ items AS MATERIALIZED (
 ),
 upsert_queue AS (
     INSERT INTO varde.run_queue AS q (
-        task_id, created_at, topic_id, lane_shard, identifier,
+        task_id, created_at, topic_id, lane_shard, fairness_key, identifier,
         dedup_key, coalescable, replaceable, state, priority, run_at, expires_at,
         content_type, payload, headers, system_meta, parent_id, root_id
     )
     SELECT
-        i.id, i.created_at, ?, i.lane_shard, i.identifier,
+        i.id, i.created_at, ?, i.lane_shard, i.fairness_key, i.identifier,
         NULL, true, (SELECT replaceable FROM ctx),
         CASE WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
         i.priority, i.run_at, i.expires_at,
@@ -64,6 +68,8 @@ upsert_queue AS (
         payload      = EXCLUDED.payload,
         headers      = EXCLUDED.headers,
         system_meta  = EXCLUDED.system_meta,
+        lane_shard   = EXCLUDED.lane_shard,
+        fairness_key = EXCLUDED.fairness_key,
         parent_id    = COALESCE(EXCLUDED.parent_id, q.parent_id),
         root_id      = COALESCE(EXCLUDED.root_id, q.root_id)
     RETURNING q.task_id, q.identifier

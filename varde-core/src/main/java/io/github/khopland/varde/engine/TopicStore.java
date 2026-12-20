@@ -96,7 +96,7 @@ final class TopicStore {
             }
             Integer insertedId = tryInsertTopic(conn, name, options, rp, budgetMs, now);
             if (insertedId != null) {
-                if (options.ordering() == Ordering.SINGULAR) {
+                if (options.ordering() != Ordering.FIFO) {
                     ensureSingularShards(conn, insertedId);
                 }
                 return insertedId;
@@ -122,24 +122,18 @@ final class TopicStore {
                 ps.setBoolean(next++, options.replaceable());
                 next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
                 ps.setShort(next++, options.laneBlocking().code());
+                setNullableInt(ps, next++, options.maxConcurrencyPerKey());
                 ps.setInt(next, settingsVersion);
                 ps.setInt(next + 1, existing.id());
                 ps.executeUpdate();
             }
-            if (options.ordering() == Ordering.SINGULAR) {
+            if (options.ordering() != Ordering.FIFO) {
                 ensureSingularShards(conn, existing.id());
             }
             if (existing.ordering() != options.ordering().code()) {
-                boolean wasSingular = existing.ordering() == Ordering.SINGULAR.code();
-                boolean isSingular = options.ordering() == Ordering.SINGULAR;
-                if (wasSingular != isSingular) {
-                    String backfillSql = isSingular
-                        ? "UPDATE varde.run_queue SET lane_shard = (hashtext(identifier) & 63)::smallint WHERE topic_id = ? AND lane_shard IS NULL"
-                        : "UPDATE varde.run_queue SET lane_shard = NULL WHERE topic_id = ? AND lane_shard IS NOT NULL";
-                    try (PreparedStatement ps = conn.prepareStatement(backfillSql)) {
-                        ps.setInt(1, existing.id());
-                        ps.executeUpdate();
-                    }
+                try (PreparedStatement ps = conn.prepareStatement(Sql.load("topic/realign_lanes"))) {
+                    ps.setInt(1, existing.id());
+                    ps.executeUpdate();
                 }
             }
             if (existing.replaceable() != options.replaceable()) {
@@ -248,7 +242,8 @@ final class TopicStore {
                     readRetention(rs, 10),
                     rs.getBoolean(16),
                     readAutoRevive(rs, 17),
-                    rs.getShort(19)
+                    rs.getShort(19),
+                    rs.getObject(20, Integer.class)
                 );
             }
         }
@@ -268,7 +263,8 @@ final class TopicStore {
             readRetention(rs, 9),
             rs.getBoolean(15),
             readAutoRevive(rs, 16),
-            rs.getShort(18)
+            rs.getShort(18),
+            rs.getObject(19, Integer.class)
         );
     }
 
@@ -299,6 +295,7 @@ final class TopicStore {
             ps.setBoolean(next++, options.replaceable());
             next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
             ps.setShort(next++, options.laneBlocking().code());
+            setNullableInt(ps, next++, options.maxConcurrencyPerKey());
             ps.setInt(next, options.settingsVersion());
             ps.setTimestamp(next + 1, Timestamp.from(now));
             if (startPaused) {
@@ -350,6 +347,10 @@ final class TopicStore {
         if (db.laneBlocking() != opts.laneBlocking().code()) {
             LaneBlocking dbLb = LaneBlocking.fromCode(db.laneBlocking());
             diffs.add("lane_blocking (local=" + opts.laneBlocking() + ", db=" + dbLb + ")");
+        }
+        if (!Objects.equals(db.maxConcurrencyPerKey(), opts.maxConcurrencyPerKey())) {
+            diffs.add("max_concurrency_per_key (local=" + opts.maxConcurrencyPerKey()
+                + ", db=" + db.maxConcurrencyPerKey() + ")");
         }
         if (db.retryInitialMs() != rp.initialDelay().toMillis()) {
             diffs.add("retry_initial_ms (local=" + rp.initialDelay().toMillis() + ", db=" + db.retryInitialMs() + ")");
@@ -406,9 +407,20 @@ final class TopicStore {
     static final String RETENTION_COLUMNS = "succeeded_retention_days, filtered_retention_days, cancelled_retention_days, "
         + "expired_retention_days, discarded_retention_days, dead_letter_retention_days";
 
-    /** {@link #RETENTION_COLUMNS}, {@code replaceable}, dead-letter auto-revive, and {@code lane_blocking}. */
+    /**
+     * {@link #RETENTION_COLUMNS}, {@code replaceable}, dead-letter auto-revive, {@code lane_blocking} and
+     * {@code max_concurrency_per_key}.
+     */
     static final String SETTINGS_COLUMNS = RETENTION_COLUMNS
-        + ", replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking";
+        + ", replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking, max_concurrency_per_key";
+
+    private static void setNullableInt(PreparedStatement ps, int index, @Nullable Integer value) throws SQLException {
+        if (value != null) {
+            ps.setInt(index, value);
+        } else {
+            ps.setNull(index, Types.INTEGER);
+        }
+    }
 
     /** Binds the two dead-letter auto-revive columns from {@code index}; returns the next free parameter index. */
     static int bindAutoRevive(PreparedStatement ps, int index, @Nullable DeadLetterAutoRevive ar) throws SQLException {
@@ -473,6 +485,7 @@ final class TopicStore {
         Retention retention,
         boolean replaceable,
         @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
-        short laneBlocking
+        short laneBlocking,
+        @Nullable Integer maxConcurrencyPerKey
     ) {}
 }

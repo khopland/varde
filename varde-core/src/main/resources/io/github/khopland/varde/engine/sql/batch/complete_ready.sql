@@ -18,7 +18,7 @@ done AS (
 ),
 callbacks AS (
     INSERT INTO varde.run_queue (
-        task_id, created_at, run_at, topic_id, state, priority, lane_shard, replaceable,
+        task_id, created_at, run_at, topic_id, state, priority, lane_shard, fairness_key, replaceable,
         identifier, content_type, payload, headers, system_meta
     )
     SELECT
@@ -28,7 +28,8 @@ callbacks AS (
         d.on_complete_topic_id,
         0::smallint,
         0::smallint,
-        CASE WHEN t.ordering = 1 THEN (hashtext(d.on_complete_identifier) & 63)::smallint ELSE NULL::smallint END,
+        CASE WHEN t.ordering IN (1, 2) THEN (hashtext(d.on_complete_identifier) & 63)::smallint END,
+        CASE WHEN t.ordering = 2 THEN d.on_complete_identifier END,
         t.replaceable,
         d.on_complete_identifier,
         COALESCE(d.on_complete_content_type, 'bin'),

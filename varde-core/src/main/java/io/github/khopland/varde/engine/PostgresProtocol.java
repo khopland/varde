@@ -142,6 +142,11 @@ public final class PostgresProtocol {
         return claimer.isFifoHint(topicId);
     }
 
+    /** True when the (non-authoritative) ordering hint says the topic is FAIR. */
+    boolean isFairHint(int topicId) {
+        return claimer.orderingHint(topicId) == 2;
+    }
+
     boolean recordSucceededHint(int topicId) {
         return claimer.recordSucceededHint(topicId);
     }
@@ -157,21 +162,22 @@ public final class PostgresProtocol {
     }
 
     /**
-     * Single-statement SINGULAR claim for {@code autoCommit = true} connections using leased shards in
-     * {@code varde.singular_shard}; {@code null} means fallback to transactional claim is needed.
+     * Single-statement SINGULAR or FAIR claim for {@code autoCommit = true} connections using leased shards in
+     * {@code varde.singular_shard}; {@code null} means fallback to transactional claim is needed. FAIR topics
+     * claim only here: the transactional {@link #claim} claims nothing for them.
      */
-    @Nullable List<ClaimedRow> claimSingularSingleStatement(
+    public @Nullable List<ClaimedRow> claimSingularSingleStatement(
         Connection conn, int topicId, long nodeId, int limit, int startShard, boolean synchronousCommit
     ) throws SQLException {
         return claimer.claimSingularSingleStatement(conn, topicId, nodeId, limit, startShard, synchronousCommit);
     }
 
     /**
-     * Single-statement SINGULAR E1 {@code completeAndClaim} for {@code autoCommit = true} connections;
+     * Single-statement SINGULAR or FAIR E1 {@code completeAndClaim} for {@code autoCommit = true} connections;
      * {@code null} means {@code lean_ok = false} (zero writes occurred) and caller should fall back to
      * transactional {@link #completeAndClaim}.
      */
-    @Nullable List<ClaimedRow> completeAndClaimSingularSingleStatement(
+    public @Nullable List<ClaimedRow> completeAndClaimSingularSingleStatement(
         Connection conn,
         long nodeId,
         long[] doneTaskIds,
@@ -644,12 +650,20 @@ public final class PostgresProtocol {
     ) {
         /** System-metadata key holding a batch member's batch id; the push into a batch writes it. */
         static final String BATCH_ID_KEY = "batch_id";
+        /** System meta key holding a FAIR task's fairness key when it is not the identifier. */
+        static final String FAIRNESS_KEY = "fairness_key";
 
         /** This row without its encoded payload, for holding on to after the payload has been decoded. */
         ClaimedRow withoutPayload() {
             return payload == null ? this : new ClaimedRow(
                 taskId, createdAt, identifier, claimToken, failures, contentType, null,
                 headers, systemMeta, parentId, rootId, batchId);
+        }
+
+        /** The key a FAIR topic shares its workers by: the pushed fairness key, or else the identifier. */
+        String fairnessKey() {
+            String key = systemMeta.isEmpty() ? null : systemMeta.get(FAIRNESS_KEY);
+            return key != null ? key : identifier;
         }
 
         /** The batch id in {@code systemMeta}, or null: plain tasks have no system metadata to look in. */

@@ -264,6 +264,31 @@ class VardeProductionConfigAndObservabilityTest {
     }
 
     @Test
+    void perTopicYamlOverridesSetFairOrderingAndItsPerKeyLimit() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            baseRunner(db)
+                .withBean(TunedReportsFast.class, TunedReportsFast::new)
+                .withPropertyValues(
+                    "varde.topics.[reports.fast].ordering=FAIR",
+                    "varde.topics.[reports.fast].max-concurrency-per-key=3"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
+                    TopicOptions opts = engine.registeredTopicOptions("reports.fast");
+                    assertThat(opts.ordering()).isEqualTo(Ordering.FAIR);
+                    assertThat(opts.maxConcurrencyPerKey()).isEqualTo(3);
+                });
+
+            // The limit needs FAIR ordering
+            baseRunner(db)
+                .withBean(TunedReportsFast.class, TunedReportsFast::new)
+                .withPropertyValues("varde.topics.[reports.fast].max-concurrency-per-key=3")
+                .run(ctx -> assertThat(ctx).hasFailed());
+        }
+    }
+
+    @Test
     void mdcHeadersObservationTracingWaitTimerAndQueueGaugesWorkEndToEnd() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             ObservationRegistry obsRegistry = ObservationRegistry.create();

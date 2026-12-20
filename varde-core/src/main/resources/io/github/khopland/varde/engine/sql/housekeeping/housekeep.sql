@@ -24,7 +24,12 @@ ttl AS (
 promoted AS (
     UPDATE varde.run_queue q
     SET state      = 0,
-        lane_shard = CASE WHEN t.ordering = 1 THEN (hashtext(q.identifier) & 63)::smallint ELSE NULL::smallint END
+        lane_shard = CASE t.ordering
+            WHEN 1 THEN (hashtext(q.identifier) & 63)::smallint
+            WHEN 2 THEN (hashtext(COALESCE(q.fairness_key, q.system_meta ->> 'fairness_key', q.identifier)) & 63)::smallint
+        END,
+        fairness_key = CASE WHEN t.ordering = 2
+            THEN COALESCE(q.fairness_key, q.system_meta ->> 'fairness_key', q.identifier) END
     FROM varde.topic t
     WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM due d))
       AND q.task_id <> ALL (ARRAY(SELECT x.task_id FROM ttl x))
@@ -69,7 +74,9 @@ stopped AS (
           SELECT 1 FROM varde.run_queue q WHERE q.node_id = n.id AND q.state = 1
       )
 ),
-misaligned_singular AS (
+-- Ready tasks shaped for another ordering than their topic's (pushed while its settings changed): FIFO tasks have
+-- no lane, SINGULAR tasks a lane and no fairness key, FAIR tasks both. Each probe reads one ready index.
+misaligned_unsharded AS (
     SELECT m.task_id
     FROM varde.topic t
     CROSS JOIN LATERAL (
@@ -83,10 +90,10 @@ misaligned_singular AS (
         LIMIT ?
         FOR UPDATE SKIP LOCKED
     ) m
-    WHERE t.ordering = 1
+    WHERE t.ordering IN (1, 2)
     LIMIT ?
 ),
-misaligned_fifo AS (
+misaligned_singular AS (
     SELECT m.task_id
     FROM varde.topic t
     CROSS JOIN LATERAL (
@@ -95,28 +102,47 @@ misaligned_fifo AS (
         WHERE q.topic_id = t.id
           AND q.state = 0
           AND q.lane_shard IS NOT NULL
+          AND q.fairness_key IS NULL
           AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c))
         ORDER BY q.lane_shard, q.priority DESC, q.task_id ASC
         LIMIT ?
         FOR UPDATE SKIP LOCKED
     ) m
-    WHERE t.ordering = 0
+    WHERE t.ordering IN (0, 2)
     LIMIT ?
 ),
-repaired_singular AS (
-    UPDATE varde.run_queue q
-    SET lane_shard = (hashtext(q.identifier) & 63)::smallint
-    WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_singular m))
-      AND q.state = 0
-      AND q.lane_shard IS NULL
-    RETURNING q.topic_id
+misaligned_fair AS (
+    SELECT m.task_id
+    FROM varde.topic t
+    CROSS JOIN LATERAL (
+        SELECT q.task_id
+        FROM varde.run_queue q
+        WHERE q.topic_id = t.id
+          AND q.state = 0
+          AND q.fairness_key IS NOT NULL
+          AND (q.expires_at IS NULL OR q.expires_at > (SELECT c.tx_now FROM clk c))
+        ORDER BY q.lane_shard, q.fairness_key, q.priority DESC, q.task_id ASC
+        LIMIT ?
+        FOR UPDATE SKIP LOCKED
+    ) m
+    WHERE t.ordering IN (0, 1)
+    LIMIT ?
 ),
-repaired_fifo AS (
+repaired AS (
     UPDATE varde.run_queue q
-    SET lane_shard = NULL
-    WHERE q.task_id = ANY (ARRAY(SELECT m.task_id FROM misaligned_fifo m))
+    SET lane_shard = CASE t.ordering
+            WHEN 1 THEN (hashtext(q.identifier) & 63)::smallint
+            WHEN 2 THEN (hashtext(COALESCE(q.fairness_key, q.system_meta ->> 'fairness_key', q.identifier)) & 63)::smallint
+        END,
+        fairness_key = CASE WHEN t.ordering = 2
+            THEN COALESCE(q.fairness_key, q.system_meta ->> 'fairness_key', q.identifier) END
+    FROM varde.topic t
+    WHERE q.task_id = ANY (ARRAY(
+              SELECT m.task_id FROM misaligned_unsharded m
+              UNION ALL SELECT m.task_id FROM misaligned_singular m
+              UNION ALL SELECT m.task_id FROM misaligned_fair m))
       AND q.state = 0
-      AND q.lane_shard IS NOT NULL
+      AND t.id = q.topic_id
     RETURNING q.topic_id
 ),
 live_nodes AS MATERIALIZED (
@@ -152,8 +178,7 @@ SELECT
     ARRAY(
         SELECT p.topic_id FROM promoted p
         UNION SELECT e.topic_id FROM expired e
-        UNION SELECT r.topic_id FROM repaired_singular r
-        UNION SELECT r.topic_id FROM repaired_fifo r
+        UNION SELECT r.topic_id FROM repaired r
     )                                   AS woken,
     da.ids                                  AS dead_ids,
     da.claims                               AS dead_claims,

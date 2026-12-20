@@ -2,6 +2,7 @@ WITH ctx AS (
     -- No row when the topic is gone: the statement then changes nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
            (t.ordering = 1) AS is_singular,
+           (t.ordering = 2) AS is_fair,
            (t.cancelled_retention_days > 0) AS record_cancelled,
            t.id AS topic_id,
            t.replaceable
@@ -14,7 +15,10 @@ items AS MATERIALIZED (
         nextval('varde.task_id_seq')                                                        AS id,
         ctx.ts_now                                                                          AS created_at,
         u.ident                                                                             AS identifier,
-        CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
+        CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint
+             WHEN ctx.is_fair THEN (hashtext(COALESCE(u.smeta ->> 'fairness_key', u.ident)) & 63)::smallint
+             ELSE NULL::smallint END                                                        AS lane_shard,
+        CASE WHEN ctx.is_fair THEN COALESCE(u.smeta ->> 'fairness_key', u.ident) END        AS fairness_key,
         COALESCE(u.ctype, 'bin')                                                            AS content_type,
         u.payload                                                                           AS payload,
         u.hdrs                                                                              AS headers,
@@ -124,12 +128,12 @@ batch_counts AS (
 ),
 ins_queue AS (
     INSERT INTO varde.run_queue (
-        task_id, created_at, topic_id, lane_shard, identifier,
+        task_id, created_at, topic_id, lane_shard, fairness_key, identifier,
         dedup_key, coalescable, replaceable, state, priority, run_at, expires_at,
         content_type, payload, headers, system_meta, parent_id, root_id, suspend_reason
     )
     SELECT
-        i.id, i.created_at, ?, i.lane_shard, i.identifier,
+        i.id, i.created_at, ?, i.lane_shard, i.fairness_key, i.identifier,
         NULL, false, (SELECT replaceable FROM ctx),
         CASE WHEN i.suspended THEN 3::smallint WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
         i.priority, i.run_at, i.expires_at,

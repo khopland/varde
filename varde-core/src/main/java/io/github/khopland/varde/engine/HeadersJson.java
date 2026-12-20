@@ -40,6 +40,13 @@ final class HeadersJson {
         return sb.toString();
     }
 
+    /** {@code json} (an encoded object, or null for none) with {@code key} set to {@code value}. */
+    static String with(@Nullable String json, String key, String value) {
+        Map<String, String> map = new LinkedHashMap<>(decode(json));
+        map.put(key, value);
+        return encode(map);
+    }
+
     static Map<String, String> decode(@Nullable String json) {
         if (json == null || json.isBlank() || json.equals("{}")) {
             return Map.of();

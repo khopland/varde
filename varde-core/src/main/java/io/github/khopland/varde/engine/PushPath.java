@@ -316,12 +316,20 @@ final class PushPath {
         String suspendReason = suspended && draft.suspendReason() != null
             ? EngineSupport.formatReason(draft.suspendReason())
             : null;
+        String fairnessKey = draft.fairnessKey();
+        @Nullable String meta = systemMetaJson;
+        if (fairnessKey != null && !fairnessKey.equals(draft.identifier())) {
+            // Only a key that is not the identifier needs storing. Every statement that queues a FAIR task reads it
+            // from here, so it survives revives and replays.
+            EngineSupport.validateNoNul(fairnessKey, "fairnessKey");
+            meta = HeadersJson.with(systemMetaJson, PostgresProtocol.ClaimedRow.FAIRNESS_KEY, fairnessKey);
+        }
         PostgresProtocol.EncodedPush encoded = new PostgresProtocol.EncodedPush(
             draft.identifier(),
             codec.contentType(),
             bytes,
             HeadersJson.encodeNullable(draft.headers()),
-            systemMetaJson,
+            meta,
             draft.insertion(),
             draft.priority(),
             draft.dedupKey(),

@@ -47,8 +47,8 @@ final class HousekeepingStore {
      * ({@link #SQL_REQUEUE_DEAD}) is always a later statement with its own {@code READ COMMITTED} snapshot.
      *
      * <p>The shard-repair probes run per topic ({@code LATERAL}) and are ordered like the ready partial indexes
-     * ({@code run_queue_fifo_ready_idx}, {@code run_queue_shard_ready_idx}), so with nothing to repair each
-     * probe is one empty index descent; a bare {@code LIMIT} lets the planner pick a full seq scan instead.
+     * ({@code run_queue_fifo_ready_idx}, {@code run_queue_shard_ready_idx}, {@code run_queue_fair_ready_idx}), so
+     * with nothing to repair each probe is one empty index descent; a bare {@code LIMIT} lets the planner pick a full seq scan instead.
      *
      * <p>Every write locates its rows with {@code ctid = ANY(ARRAY(SELECT tid ...))}, so it stays a Tid Scan
      * under a generic plan instead of a hash join against {@code run_queue}. No two writes touch the same
@@ -62,8 +62,8 @@ final class HousekeepingStore {
      * are excluded by {@code task_id} (promoted rows still count toward the TTL minimum: they keep their
      * {@code expires_at}).
      *
-     * <p>Parameters: 1 offset micros, 2 offset micros, 3 promote limit, 4 TTL limit, 5-6 SINGULAR shard-repair
-     * per-topic and total limits, 7-8 FIFO shard-repair per-topic and total limits, 9 dead-node scan limit.
+     * <p>Parameters: 1 offset micros, 2 offset micros, 3 promote limit, 4 TTL limit, 5-6, 7-8 and 9-10 per-topic and
+     * total limits of the repair of unsharded, SINGULAR-shaped and FAIR-shaped tasks, 11 dead-node scan limit.
      */
     static final String SQL_HOUSEKEEP = Sql.load("housekeeping/housekeep");
     private static final HotPlan.Pinned HOUSEKEEP = HotPlan.pin(SQL_HOUSEKEEP);
@@ -103,6 +103,8 @@ final class HousekeepingStore {
             ps.setInt(7, limit);
             ps.setInt(8, limit);
             ps.setInt(9, limit);
+            ps.setInt(10, limit);
+            ps.setInt(11, limit);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 rs.next();
                 promoted = rs.getInt(1);

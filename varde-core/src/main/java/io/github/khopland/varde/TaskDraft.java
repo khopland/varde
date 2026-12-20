@@ -31,6 +31,7 @@ public final class TaskDraft<T> {
     private final boolean suspended;
     private final @Nullable String suspendReason;
     private final @Nullable Long batchId;
+    private final @Nullable String fairnessKey;
 
     private TaskDraft(Builder<T> b) {
         this.topicName = b.topicName;
@@ -48,6 +49,7 @@ public final class TaskDraft<T> {
         this.suspended = b.suspended;
         this.suspendReason = b.suspendReason;
         this.batchId = b.batchId;
+        this.fairnessKey = b.fairnessKey;
     }
 
     public static <T> TaskDraft<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
@@ -152,6 +154,14 @@ public final class TaskDraft<T> {
     }
 
     /**
+     * The key an {@link Ordering#FAIR} topic shares its workers by, if it is not the identifier; {@code null}
+     * otherwise. See {@link Builder#fairnessKey(String)}.
+     */
+    public @Nullable String fairnessKey() {
+        return fairnessKey;
+    }
+
+    /**
      * A builder pre-filled with this draft's values, for producing a modified copy (for example in a
      * {@link io.github.khopland.varde.extension.PushInterceptor}).
      */
@@ -169,6 +179,7 @@ public final class TaskDraft<T> {
         b.suspended = suspended;
         b.suspendReason = suspendReason;
         b.batchId = batchId;
+        b.fairnessKey = fairnessKey;
         return b;
     }
 
@@ -188,6 +199,7 @@ public final class TaskDraft<T> {
         private boolean suspended;
         private @Nullable String suspendReason;
         private @Nullable Long batchId;
+        private @Nullable String fairnessKey;
 
         private Builder(String topicName, TypeRef<T> payloadType, String identifier) {
             Objects.requireNonNull(topicName, "topicName");
@@ -360,6 +372,20 @@ public final class TaskDraft<T> {
                 throw new IllegalArgumentException("batchId must be > 0");
             }
             this.batchId = batchId;
+            return this;
+        }
+
+        /**
+         * The key an {@link Ordering#FAIR} topic shares its workers by, such as a tenant id (default: the
+         * identifier). Keys with fewer running tasks get a turn first, and
+         * {@link TopicOptions.Builder#maxConcurrencyPerKey(Integer)} limits each key. Topics with another ordering
+         * ignore it. {@code null} goes back to the identifier.
+         */
+        public Builder<T> fairnessKey(@Nullable String fairnessKey) {
+            if (fairnessKey != null && fairnessKey.isBlank()) {
+                throw new IllegalArgumentException("fairnessKey must not be blank");
+            }
+            this.fairnessKey = fairnessKey;
             return this;
         }
 

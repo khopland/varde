@@ -183,6 +183,12 @@ final class TaskCompleter {
     static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED =
         singularOwnedCompleteAndClaimSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
+    /** 1-RTT auto-commit E1 {@code completeAndClaim} for FAIR topics using leased {@code varde.singular_shard} rows. */
+    static final String SQL_COMPLETE_AND_CLAIM_FAIR_OWNED_LEAN = Sql.expand(
+        Sql.load("complete/complete_and_claim_fair_owned_lean"),
+        Map.of("pick_and_claim", TaskClaimer.fairOwnedPickAndClaim(
+            "AND NOT EXISTS (SELECT 1 FROM del d WHERE d.task_id = a.task_id)")));
+
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO);
     private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO_LEAN = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO_LEAN);
@@ -194,6 +200,9 @@ final class TaskCompleter {
         HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER),
         HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED)
     };
+
+    private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FAIR_OWNED_LEAN =
+        HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FAIR_OWNED_LEAN);
 
     private static String singularOwnedCompleteAndClaimSql(LaneBlocking laneBlocking) {
         return Sql.expand(Sql.load("complete/complete_and_claim_singular_owned_lean"), Map.of(
@@ -223,6 +232,14 @@ final class TaskCompleter {
         }
         long offsetMicros = clock.offsetMicros();
         short hint = claimer.orderingHint(topicId);
+        if (hint == 2) {
+            // FAIR claims only run auto-committed (see TaskClaimer#claim): complete here, claim in the worker loop
+            int done = completeBatch(conn, nodeId, topicId, doneTaskIds, doneClaims);
+            if (done < expected) {
+                throw fencedException(expected, done);
+            }
+            return List.of();
+        }
         if (hint == 1) {
             return completeAndClaimSingular(
                 conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
@@ -250,6 +267,9 @@ final class TaskCompleter {
         Short redirectOrdering = res.redirectOrdering();
         if (redirectOrdering != null) {
             claimer.recordOrderingHint(topicId, redirectOrdering);
+            if (redirectOrdering == 2) {
+                return List.of();
+            }
             return claimer.claimSingular(conn, topicId, nodeId, claimLimit, startShard);
         }
         return res.rows();
@@ -455,6 +475,8 @@ final class TaskCompleter {
             long offsetMicros = clock.offsetMicros();
             int perShardLimit = TaskClaimer.ownedPerShardLimit(Math.max(1, claimLimit), checkout.shards().length);
             LaneBlocking hint = claimer.laneBlockingHint(topicId);
+            boolean fair = claimer.orderingHint(topicId) == 2;
+            String cursor = fair ? claimer.fairCursor(topicId) : "";
 
             List<ClaimedRow> rows = new ArrayList<>();
             long ownedMask = 0L;
@@ -465,7 +487,10 @@ final class TaskCompleter {
             boolean leanOk = false;
             short actualLaneBlocking = 0;
 
-            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN[hint.code()], synchronousCommit)) {
+            HotPlan.Pinned statement = fair
+                ? COMPLETE_AND_CLAIM_FAIR_OWNED_LEAN
+                : COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN[hint.code()];
+            try (PreparedStatement ps = HotPlan.prepare(conn, statement, synchronousCommit)) {
                 int idx = 1;
                 ps.setLong(idx++, offsetMicros);
                 ps.setLong(idx++, nodeId);
@@ -478,14 +503,19 @@ final class TaskCompleter {
                 ps.setArray(idx++, conn.createArrayOf("bigint", checkout.epochs()));
                 ps.setInt(idx++, topicId);
                 ps.setLong(idx++, nodeId);
-                ps.setInt(idx++, topicId);
-                ps.setInt(idx++, topicId);
-                ps.setInt(idx++, topicId);
-                ps.setInt(idx++, topicId);
-                idx = TaskClaimer.bindLaneBlockingPredicateParams(ps, idx, topicId, hint);
-                ps.setInt(idx++, perShardLimit);
-                ps.setInt(idx++, Math.max(0, claimLimit));
-                ps.setLong(idx, nodeId);
+                if (fair) {
+                    TaskClaimer.bindFairPickParams(
+                        ps, idx, topicId, cursor, perShardLimit, Math.max(0, claimLimit), nodeId);
+                } else {
+                    ps.setInt(idx++, topicId);
+                    ps.setInt(idx++, topicId);
+                    ps.setInt(idx++, topicId);
+                    ps.setInt(idx++, topicId);
+                    idx = TaskClaimer.bindLaneBlockingPredicateParams(ps, idx, topicId, hint);
+                    ps.setInt(idx++, perShardLimit);
+                    ps.setInt(idx++, Math.max(0, claimLimit));
+                    ps.setLong(idx, nodeId);
+                }
                 try (ResultSet rs = HotPlan.executeQuery(ps)) {
                     while (rs.next()) {
                         rs.getLong(1);
@@ -507,7 +537,7 @@ final class TaskCompleter {
             // The statement finished. Unless it checked ownership below, it says nothing about the leases.
             confirmedMask = checkout.mask();
             claimer.recordSucceededHint(topicId, recordSucceeded);
-            if (actualOrdering == 0 || actualOrdering == 1) {
+            if (actualOrdering >= 0 && actualOrdering <= 2) {
                 claimer.recordOrderingHint(topicId, actualOrdering);
             }
             if (actualOrdering == 1) {
@@ -520,7 +550,13 @@ final class TaskCompleter {
                 // Zero writes occurred; caller falls back to transactional completeAndClaim
                 return null;
             }
-            if (canClaim && actualOrdering == 1) {
+            if (canClaim && actualOrdering == (fair ? 1 : 2) && claimLimit > 0) {
+                // Done tasks were committed; the topic is the other sharded ordering, so claim with that one
+                reclaimAfterHintUpdate = true;
+            } else if (canClaim && fair && actualOrdering == 2) {
+                confirmedMask = ownedMask;
+                claimer.advanceFairCursor(topicId, cursor, rows);
+            } else if (canClaim && !fair && actualOrdering == 1) {
                 if (actualLaneBlocking != hint.code()) {
                     // Done tasks were committed, but owned was gated out due to stale laneBlocking hint.
                     // Release this checkout intact and claim with the healed hint below.
@@ -636,6 +672,10 @@ final class TaskCompleter {
         if (ordering == 0) {
             claimer.recordOrderingHint(topicId, (short) 0);
             return claimer.claimFifoBody(conn, topicId, nodeId, claimLimit);
+        }
+        if (ordering == 2) {
+            claimer.recordOrderingHint(topicId, (short) 2);
+            return List.of();
         }
         claimer.recordLaneBlockingHint(topicId, laneBlocking);
         return claimer.claimSingularFromLockedShards(

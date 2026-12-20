@@ -28,7 +28,7 @@ env:
 jobs:
   tlc:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +39,8 @@ jobs:
             tlc_args: ''
           - config: ShardsLiveness.cfg
             tlc_args: '-lncheck final'
+          - config: ShardsFair.cfg
+            tlc_args: ''
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

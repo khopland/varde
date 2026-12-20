@@ -16,5 +16,6 @@ SET ordering                   = ?,
     dead_letter_auto_revive_ms = ?,
     dead_letter_max_revives    = ?,
     lane_blocking              = ?,
+    max_concurrency_per_key    = ?,
     settings_version           = ?
 WHERE id = ?

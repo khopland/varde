@@ -2,6 +2,7 @@ WITH ctx AS (
     -- No row when the topic is gone: the statement then inserts nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
            (t.ordering = 1) AS is_singular,
+           (t.ordering = 2) AS is_fair,
            t.replaceable
     FROM varde.topic t
     WHERE t.id = ?
@@ -20,7 +21,7 @@ bump AS (
     RETURNING b.batch_id
 )
 INSERT INTO varde.run_queue (
-    task_id, created_at, run_at, topic_id, state, priority, lane_shard, replaceable,
+    task_id, created_at, run_at, topic_id, state, priority, lane_shard, fairness_key, replaceable,
     expires_at, parent_id, root_id, identifier, content_type, payload, headers, system_meta, suspend_reason, batch_id
 )
 SELECT
@@ -30,7 +31,10 @@ SELECT
     ?,
     CASE WHEN v.suspended THEN 3::smallint WHEN v.run_at <= ctx.ts_now THEN 0::smallint ELSE 2::smallint END,
     COALESCE(v.prio, 0::smallint),
-    CASE WHEN ctx.is_singular THEN (hashtext(v.ident) & 63)::smallint ELSE NULL::smallint END,
+    CASE WHEN ctx.is_singular THEN (hashtext(v.ident) & 63)::smallint
+         WHEN ctx.is_fair THEN (hashtext(COALESCE(v.smeta ->> 'fairness_key', v.ident)) & 63)::smallint
+         ELSE NULL::smallint END,
+    CASE WHEN ctx.is_fair THEN COALESCE(v.smeta ->> 'fairness_key', v.ident) END,
     ctx.replaceable,
     v.expires_at,
     v.parent_id,

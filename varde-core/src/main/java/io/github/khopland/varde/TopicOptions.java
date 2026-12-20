@@ -34,9 +34,11 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@code laneBlocking}: head-of-line blocking policy for {@link Ordering#SINGULAR} topics when a task for an
  *       identifier is dead-lettered (and optionally suspended). Must be {@link LaneBlocking#NONE} for
  *       {@link Ordering#FIFO} topics. Stored in {@code varde.topic}.</li>
+ *   <li>{@code maxConcurrencyPerKey}: for {@link Ordering#FAIR} topics, the most tasks of one fairness key that run
+ *       at once across the cluster ({@code null}: no limit). Stored in {@code varde.topic}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
- *       Bump this whenever changing persisted settings (ordering, laneBlocking, replaceable, retry policy, retention,
- *       or dead-letter auto-revive) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
+ *       Bump this whenever changing persisted settings (ordering, laneBlocking, maxConcurrencyPerKey, replaceable, retry
+ *       policy, retention, or dead-letter auto-revive) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
  *   <li>{@code deadLetterAutoRevive}: optional policy for automatically reviving dead-lettered tasks after a delay,
  *       with an optional maximum number of automatic revivals. {@code null} disables automatic revival. Stored in
  *       {@code varde.topic}.</li>
@@ -62,7 +64,8 @@ public record TopicOptions(
     boolean replaceable,
     @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
     @Nullable TopicHealthPolicy healthPolicy,
-    LaneBlocking laneBlocking
+    LaneBlocking laneBlocking,
+    @Nullable Integer maxConcurrencyPerKey
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -79,6 +82,15 @@ public record TopicOptions(
         if (laneBlocking != LaneBlocking.NONE && ordering != Ordering.SINGULAR) {
             throw new IllegalArgumentException(
                 "laneBlocking=" + laneBlocking + " requires Ordering.SINGULAR (got " + ordering + ")");
+        }
+        if (maxConcurrencyPerKey != null) {
+            if (ordering != Ordering.FAIR) {
+                throw new IllegalArgumentException(
+                    "maxConcurrencyPerKey requires Ordering.FAIR (got " + ordering + ")");
+            }
+            if (maxConcurrencyPerKey < 1) {
+                throw new IllegalArgumentException("maxConcurrencyPerKey must be >= 1");
+            }
         }
         if (concurrency < 1) {
             throw new IllegalArgumentException("concurrency must be >= 1");
@@ -98,6 +110,29 @@ public record TopicOptions(
         if (listeningPollInterval.isZero() || listeningPollInterval.isNegative()) {
             throw new IllegalArgumentException("listeningPollInterval must be > 0");
         }
+    }
+
+    /** The options of a topic without {@code maxConcurrencyPerKey}, as before it existed. */
+    public TopicOptions(
+        Ordering ordering,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval,
+        @Nullable Boolean synchronousCommit,
+        @Nullable Boolean startPaused,
+        boolean replaceable,
+        @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
+        @Nullable TopicHealthPolicy healthPolicy,
+        LaneBlocking laneBlocking
+    ) {
+        this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion, batchDeadline,
+            listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive, healthPolicy,
+            laneBlocking, null);
     }
 
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
@@ -130,7 +165,8 @@ public record TopicOptions(
             .replaceable(replaceable)
             .deadLetterAutoRevive(deadLetterAutoRevive)
             .healthPolicy(healthPolicy)
-            .laneBlocking(laneBlocking);
+            .laneBlocking(laneBlocking)
+            .maxConcurrencyPerKey(maxConcurrencyPerKey);
     }
 
     public static final class Builder {
@@ -149,6 +185,7 @@ public record TopicOptions(
         private @Nullable DeadLetterAutoRevive deadLetterAutoRevive;
         private @Nullable TopicHealthPolicy healthPolicy;
         private LaneBlocking laneBlocking = LaneBlocking.NONE;
+        private @Nullable Integer maxConcurrencyPerKey;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -249,6 +286,16 @@ public record TopicOptions(
         }
 
         /**
+         * For {@link Ordering#FAIR} topics: the most tasks of one fairness key ({@link TaskDraft.Builder#fairnessKey})
+         * that run at once across all nodes, or {@code null} for no limit (default). A stored setting: bump
+         * {@link #settingsVersion} when changing it.
+         */
+        public Builder maxConcurrencyPerKey(@Nullable Integer maxConcurrencyPerKey) {
+            this.maxConcurrencyPerKey = maxConcurrencyPerKey;
+            return this;
+        }
+
+        /**
          * Configures automatic revival of dead-lettered tasks after a delay, or {@code null} to disable it
          * (default {@code null}). A stored setting: bump {@link #settingsVersion} when changing it.
          */
@@ -282,7 +329,8 @@ public record TopicOptions(
                 replaceable,
                 deadLetterAutoRevive,
                 healthPolicy,
-                laneBlocking
+                laneBlocking,
+                maxConcurrencyPerKey
             );
         }
     }

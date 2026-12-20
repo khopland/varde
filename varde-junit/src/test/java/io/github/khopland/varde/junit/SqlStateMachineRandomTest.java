@@ -41,6 +41,11 @@ import org.junit.jupiter.api.TestFactory;
  * {@code VardeAdmin.Selector} variants of the admin actions, housekeeping, node loss, pause/resume, and fenced
  * probes with stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
  * {@code dead_letter}, {@code task_outcome}, and node liveness with the model.
+ *
+ * <p>FIFO and SINGULAR claims are predicted exactly. A FAIR claim depends on the node's shard leases and its rotating
+ * key cursor, so the model checks the rules any correct one obeys (see {@code checkFairClaim}) and then applies it;
+ * every row's {@code lane_shard} and {@code fairness_key} is still compared exactly, which covers each path that
+ * requeues or re-inserts a task.
  */
 class SqlStateMachineRandomTest {
 
@@ -58,8 +63,18 @@ class SqlStateMachineRandomTest {
         double multiplier,
         long maxMs,
         int attempts,
-        @Nullable Long budgetMs
+        @Nullable Long budgetMs,
+        @Nullable Integer maxPerKey
     ) {
+        TopicConf(String name, Ordering ordering, LaneBlocking laneBlocking, boolean replaceable, long initialMs,
+                  double multiplier, long maxMs, int attempts, @Nullable Long budgetMs) {
+            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null);
+        }
+
+        boolean fair() {
+            return ordering == Ordering.FAIR;
+        }
+
         TopicOptions toOptions() {
             RetryPolicy rp = new RetryPolicy(
                 Duration.ofMillis(initialMs),
@@ -72,6 +87,7 @@ class SqlStateMachineRandomTest {
             return TopicOptions.builder()
                 .ordering(ordering)
                 .laneBlocking(laneBlocking)
+                .maxConcurrencyPerKey(maxPerKey)
                 .retryPolicy(rp)
                 .succeededRetentionDays(7)
                 .replaceable(replaceable)
@@ -85,8 +101,13 @@ class SqlStateMachineRandomTest {
         new TopicConf("rnd-budget", Ordering.FIFO, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE),
         new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, null),
         new TopicConf("rnd-sing-b", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED, true, MINUTE, 2.0, 4 * MINUTE, 2, null),
-        new TopicConf("rnd-sing", Ordering.SINGULAR, LaneBlocking.NONE, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null)
+        new TopicConf("rnd-sing", Ordering.SINGULAR, LaneBlocking.NONE, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null),
+        new TopicConf("rnd-fair", Ordering.FAIR, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 3, null, 1),
+        new TopicConf("rnd-fair-open", Ordering.FAIR, LaneBlocking.NONE, false, MINUTE, 1.0, MINUTE, 2, 2 * MINUTE, null)
     );
+
+    /** The fairness key a push may name in place of its identifier; it puts several identifiers in one line. */
+    private static final String SHARED_KEY = "g";
 
     /** Paths every CI run must reach, so a change to the generator cannot quietly stop testing them. */
     private static final List<String> REQUIRED_COVERAGE = List.of(
@@ -100,7 +121,9 @@ class SqlStateMachineRandomTest {
         "reschedule.scheduled", "reschedule.ready", "reprioritize", "reprioritize.singular-skipped",
         "bulk.cancel", "bulk.cancel-request", "bulk.run-now", "bulk.revive", "bulk.discard",
         "housekeep.promoted", "housekeep.expired", "housekeep.requeued", "housekeep.node-stopped",
-        "unregister.requeued", "complete-and-claim.ok", "complete-and-claim.rolled-back");
+        "unregister.requeued", "complete-and-claim.ok", "complete-and-claim.rolled-back",
+        "push.fairness-key", "claim.fair", "claim.fair-at-limit", "claim.fair-same-key", "claim.fair-transactional",
+        "complete-and-claim.fair");
 
     private static final Map<String, Integer> COVERAGE = new TreeMap<>();
 
@@ -139,7 +162,7 @@ class SqlStateMachineRandomTest {
     private static List<Long> seeds() {
         String prop = System.getProperty("varde.random.seeds");
         if (prop == null || prop.isBlank()) {
-            return LongStream.rangeClosed(1, 24).boxed().toList();
+            return LongStream.rangeClosed(1, 48).boxed().toList();
         }
         if (prop.startsWith("count:")) {
             int n = Integer.parseInt(prop.substring("count:".length()).trim());
@@ -174,6 +197,8 @@ class SqlStateMachineRandomTest {
         long runAt;
         @Nullable Long expiresAt;
         @Nullable Long firstFailedAt;
+        /** The fairness key the task's system metadata names, if any. */
+        @Nullable String fairnessKey;
 
         Row(long id, int topic, String ident, boolean coalescable, @Nullable String dedup) {
             this.id = id;
@@ -184,9 +209,9 @@ class SqlStateMachineRandomTest {
         }
     }
 
-    private record Dead(long id, int topic, String ident, int claims, int failures) {}
+    private record Dead(long id, int topic, String ident, int claims, int failures, @Nullable String fairnessKey) {}
 
-    private record Outcome(int code, int topic, String ident) {}
+    private record Outcome(int code, int topic, String ident, @Nullable String fairnessKey) {}
 
     private static final class NodeState {
         long expiresAt;
@@ -254,7 +279,7 @@ class SqlStateMachineRandomTest {
                     TopicConf t = TOPICS.get(i);
                     topicIds[i] = protocol.ensureTopic(c, t.name(), t.toOptions());
                 }
-                for (String ident : IDENTS) {
+                for (String ident : Stream.concat(IDENTS.stream(), Stream.of(SHARED_KEY)).toList()) {
                     try (PreparedStatement ps = c.prepareStatement("SELECT hashtext(?) & 63")) {
                         ps.setString(1, ident);
                         try (ResultSet rs = ps.executeQuery()) {
@@ -377,7 +402,7 @@ class SqlStateMachineRandomTest {
                 }
             }
             QueueTarget qt = queueTarget(r -> (r.state == 0 || r.state == 2) && r.priority != priority
-                && TOPICS.get(r.topic).ordering() == Ordering.FIFO);
+                && TOPICS.get(r.topic).ordering() != Ordering.SINGULAR);
             note("reprioritize %s priority=%d".formatted(qt.desc(), priority));
             int got = op(c -> protocol.reprioritize(c, qt.target(), (short) priority).affected());
             for (Row r : qt.rows()) {
@@ -471,6 +496,8 @@ class SqlStateMachineRandomTest {
             String pushDedup = dedup;
             boolean coalesce = pushInsertion == Insertion.COALESCE;
             int priority = rnd.nextInt(4) == 0 ? 1 : 0;
+            String fairnessKey = rnd.nextInt(4) == 0 ? SHARED_KEY : null;
+            String systemMeta = fairnessKey != null ? "{\"fairness_key\": \"" + fairnessKey + "\"}" : "{}";
             long delay = switch (rnd.nextInt(5)) {
                 case 3 -> MINUTE;
                 case 4 -> 3 * MINUTE;
@@ -482,15 +509,15 @@ class SqlStateMachineRandomTest {
                 default -> null;
             };
             String mode = pushDedup != null ? "dedup:" + pushDedup : pushInsertion.name().toLowerCase(java.util.Locale.ROOT);
-            note("push %s %s %s prio=%d delay=%d ttl=%s".formatted(
-                conf.name(), ident, mode, priority, delay, ttl));
+            note("push %s %s %s prio=%d delay=%d ttl=%s key=%s".formatted(
+                conf.name(), ident, mode, priority, delay, ttl, fairnessKey));
 
             Instant virtualNow = baseInstant.plusMillis(now);
             Instant runAtInstant = delay > 0 ? virtualNow.plusMillis(delay) : null;
             Instant expiresAtInstant = ttl != null ? virtualNow.plusMillis(ttl) : null;
 
             long id = op(c -> protocol.pushBatch(c, topicIds[t], List.of(new PostgresProtocol.EncodedPush(
-                ident, "bin", new byte[] { 0 }, "{}", "{}", pushInsertion, (short) priority,
+                ident, "bin", new byte[] { 0 }, "{}", systemMeta, pushInsertion, (short) priority,
                 pushDedup, runAtInstant, expiresAtInstant, null, null, null, null, false, null
             ))).getFirst().taskId());
 
@@ -515,6 +542,7 @@ class SqlStateMachineRandomTest {
                     existing.runAt = Math.min(existing.runAt, runAt);
                     existing.state = existing.runAt <= now ? 0 : 2;
                     existing.expiresAt = expiresAt;
+                    existing.fairnessKey = fairnessKey;
                     hit("push.coalesce-merge");
                     return;
                 }
@@ -530,7 +558,7 @@ class SqlStateMachineRandomTest {
                     .toList();
                 for (Dead d : clearedDead) {
                     dead.remove(d.id());
-                    outcomes.put(d.id(), new Outcome(2, d.topic(), d.ident()));
+                    outcomes.put(d.id(), new Outcome(2, d.topic(), d.ident(), d.fairnessKey()));
                     hit("push.replace-dead");
                 }
                 hit("push.replace");
@@ -549,8 +577,12 @@ class SqlStateMachineRandomTest {
             row.runAt = runAt;
             row.state = runAt <= now ? 0 : 2;
             row.expiresAt = expiresAt;
+            row.fairnessKey = fairnessKey;
             queue.put(id, row);
             hit(row.state == 2 ? "push.delayed" : "push.append");
+            if (fairnessKey != null && conf.fair()) {
+                hit("push.fairness-key");
+            }
         }
 
         private void claim() throws SQLException {
@@ -559,6 +591,13 @@ class SqlStateMachineRandomTest {
             int limit = 1 + rnd.nextInt(3);
             int startShard = rnd.nextInt(64);
             note("claim %s node=%d limit=%d shard=%d".formatted(TOPICS.get(t).name(), node, limit, startShard));
+            if (TOPICS.get(t).fair() && rnd.nextInt(4) != 0) {
+                // FAIR claims run as one auto-committed statement on the node's leased shards
+                List<PostgresProtocol.ClaimedRow> rows = opAutoCommit(c -> protocol.claimSingularSingleStatement(
+                    c, topicIds[t], node, limit, startShard, true));
+                checkFairClaim(t, node, limit, rows == null ? List.of() : rows);
+                return;
+            }
             List<String> got = op(c -> protocol.claim(c, topicIds[t], node, limit, startShard).stream()
                 .sorted(Comparator.comparingLong(PostgresProtocol.ClaimedRow::taskId))
                 .map(r -> r.taskId() + ":" + r.claimToken())
@@ -624,7 +663,7 @@ class SqlStateMachineRandomTest {
                     if (isDead) {
                         hit(kind == 0 && newFailures < conf.attempts() ? "fail.budget" : "fail.dead");
                         queue.remove(row.id);
-                        dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, newFailures));
+                        dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, newFailures, row.fairnessKey));
                         expected.add(row.id + ":true:null");
                     } else {
                         long delayMs;
@@ -818,6 +857,7 @@ class SqlStateMachineRandomTest {
                     expectNewId(newId);
                     dead.remove(d.id());
                     Row row = new Row(newId, d.topic(), d.ident(), false, null);
+                    row.fairnessKey = d.fairnessKey();
                     row.priority = 1;
                     row.runAt = now;
                     queue.put(newId, row);
@@ -827,7 +867,7 @@ class SqlStateMachineRandomTest {
                 expect("discard creates no tasks", List.of(), newIds);
                 for (Dead d : hit) {
                     dead.remove(d.id());
-                    outcomes.put(d.id(), new Outcome(4, d.topic(), d.ident()));
+                    outcomes.put(d.id(), new Outcome(4, d.topic(), d.ident(), d.fairnessKey()));
                     hit(path);
                 }
             }
@@ -869,6 +909,7 @@ class SqlStateMachineRandomTest {
             Outcome o = Objects.requireNonNull(outcomes.get(id));
             expectNewId(got);
             Row row = new Row(got, o.topic(), o.ident(), false, null);
+            row.fairnessKey = o.fairnessKey();
             row.runAt = now;
             queue.put(got, row);
             hit("replay");
@@ -910,7 +951,7 @@ class SqlStateMachineRandomTest {
                 }
                 if (r.leaseRequeues >= Math.max(5, TOPICS.get(r.topic).attempts())) {
                     queue.remove(r.id);
-                    dead.put(r.id, new Dead(r.id, r.topic, r.ident, r.claims, r.failures));
+                    dead.put(r.id, new Dead(r.id, r.topic, r.ident, r.claims, r.failures, r.fairnessKey));
                     hit("housekeep.crash-loop");
                 } else if (r.cancelRequested) {
                     finish(r, 2);
@@ -1005,6 +1046,12 @@ class SqlStateMachineRandomTest {
             int limit = 1 + rnd.nextInt(3);
             int startShard = rnd.nextInt(64);
             note("completeAndClaim %s then claim %s limit=%d shard=%d".formatted(tok, TOPICS.get(t).name(), limit, startShard));
+            // A forged node id cannot lease shards (singular_shard.node_id references varde.node): such a token
+            // goes the transactional way, which fences it before claiming anything
+            if (TOPICS.get(t).fair() && nodes.containsKey(tok.node()) && rnd.nextBoolean()) {
+                completeAndClaimFair(tok, t, limit, startShard);
+                return;
+            }
             @Nullable List<String> got;
             try {
                 got = op(c -> protocol.completeAndClaim(
@@ -1047,7 +1094,12 @@ class SqlStateMachineRandomTest {
             if (limit <= 0 || !isAlive(nodeId) || paused[t]) {
                 return List.of();
             }
-            if (conf.ordering() == Ordering.FIFO) {
+            if (conf.fair()) {
+                // The transactional claim leaves FAIR topics to the auto-committed one (see checkFairClaim)
+                if (ready(t).findAny().isPresent()) {
+                    hit("claim.fair-transactional");
+                }
+            } else if (conf.ordering() == Ordering.FIFO) {
                 for (Row r : ready(t).sorted(CLAIM_ORDER).limit(limit).toList()) {
                     activate(r, nodeId, picked);
                 }
@@ -1097,6 +1149,116 @@ class SqlStateMachineRandomTest {
             return picked.stream().sorted(Comparator.comparingLong(r -> r.id)).map(r -> r.id + ":" + r.claims).toList();
         }
 
+        /**
+         * The fused FAIR {@code completeAndClaim}, as a worker runs it: one auto-committed statement, falling back
+         * to the transactional one (which completes but claims nothing for FAIR) when the lean statement declines.
+         */
+        private void completeAndClaimFair(Token tok, int t, int limit, int startShard) throws SQLException {
+            long[] ids = { tok.id() };
+            int[] claims = { tok.claims() };
+            @Nullable List<PostgresProtocol.ClaimedRow> got;
+            boolean lean = true;
+            try {
+                got = opAutoCommit(c -> protocol.completeAndClaimSingularSingleStatement(
+                    c, tok.node(), ids, claims, topicIds[t], limit, startShard, true));
+                if (got == null) {
+                    lean = false;
+                    got = op(c -> protocol.completeAndClaim(c, tok.node(), ids, claims, topicIds[t], limit, startShard));
+                }
+            } catch (SQLException e) {
+                if (!"P0409".equals(e.getSQLState())) {
+                    throw e;
+                }
+                got = null;
+            }
+            Row row = matching(tok);
+            if (row == null) {
+                expect("fenced complete_and_claim rolls back", null, got == null ? null : claimedTokens(got));
+                hit("complete-and-claim.rolled-back");
+                return;
+            }
+            if (got == null) {
+                fail("complete_and_claim of a live token was fenced");
+                return;
+            }
+            finish(row, 1);
+            hit("complete-and-claim.ok");
+            hit("complete-and-claim.fair");
+            if (lean) {
+                checkFairClaim(t, tok.node(), limit, got);
+            } else {
+                expect("transactional FAIR complete_and_claim claims nothing", List.of(), claimedTokens(got));
+            }
+        }
+
+        /**
+         * FAIR leaves which keys a claim serves to the node's shard leases and its rotating key cursor, so the
+         * model checks what any correct claim must satisfy instead of predicting the rows: each row was ready, a
+         * key's tasks are taken in its own (priority, id) order, no key goes over the limit, and no more than
+         * {@code limit} rows are claimed. It then applies the claim.
+         */
+        private void checkFairClaim(int t, long nodeId, int limit, List<PostgresProtocol.ClaimedRow> rows) {
+            TopicConf conf = TOPICS.get(t);
+            List<String> got = claimedTokens(rows);
+            if (!isAlive(nodeId) || paused[t] || limit <= 0) {
+                expect("FAIR claim on a dead node or paused topic", List.of(), got);
+                return;
+            }
+            Map<String, List<Row>> readyByKey = new TreeMap<>();
+            ready(t).sorted(CLAIM_ORDER).forEach(r -> readyByKey.computeIfAbsent(fairnessKeyOf(r), k -> new ArrayList<>()).add(r));
+            Integer cap = conf.maxPerKey();
+            if (cap != null && readyByKey.keySet().stream().anyMatch(k -> activeFor(t, k) >= cap)) {
+                hit("claim.fair-at-limit");
+            }
+            if (rows.size() > limit) {
+                fail("FAIR claim took " + rows.size() + " rows, limit " + limit + ": " + got);
+            }
+            Map<String, List<Row>> claimedByKey = new TreeMap<>();
+            for (PostgresProtocol.ClaimedRow c : rows) {
+                Row r = queue.get(c.taskId());
+                if (r == null || r.topic != t || r.state != 0) {
+                    fail("FAIR claim took #" + c.taskId() + ", which is not ready in " + conf.name());
+                    return;
+                }
+                if (c.claimToken() != r.claims + 1) {
+                    fail("FAIR claim of #" + r.id + " returned claim token " + c.claimToken() + ", expected " + (r.claims + 1));
+                }
+                claimedByKey.computeIfAbsent(fairnessKeyOf(r), k -> new ArrayList<>()).add(r);
+            }
+            for (Map.Entry<String, List<Row>> e : claimedByKey.entrySet()) {
+                List<Row> mine = e.getValue().stream().sorted(CLAIM_ORDER).toList();
+                List<Row> line = Objects.requireNonNull(readyByKey.get(e.getKey()));
+                expect("FAIR claim takes key " + e.getKey() + "'s tasks in order",
+                    line.subList(0, mine.size()).stream().map(r -> r.id).toList(), mine.stream().map(r -> r.id).toList());
+                if (cap != null && activeFor(t, e.getKey()) + mine.size() > cap) {
+                    fail("FAIR claim put key " + e.getKey() + " over its limit " + cap + ": " + got);
+                }
+                if (activeFor(t, e.getKey()) + mine.size() > 1) {
+                    hit("claim.fair-same-key");
+                }
+            }
+            List<Row> picked = new ArrayList<>();
+            for (PostgresProtocol.ClaimedRow c : rows) {
+                activate(Objects.requireNonNull(queue.get(c.taskId())), nodeId, picked);
+                hit("claim.fair");
+            }
+        }
+
+        private long activeFor(int t, String key) {
+            return queue.values().stream().filter(r -> r.topic == t && r.state == 1 && fairnessKeyOf(r).equals(key)).count();
+        }
+
+        private static String fairnessKeyOf(Row r) {
+            return r.fairnessKey != null ? r.fairnessKey : r.ident;
+        }
+
+        private static List<String> claimedTokens(List<PostgresProtocol.ClaimedRow> rows) {
+            return rows.stream()
+                .sorted(Comparator.comparingLong(PostgresProtocol.ClaimedRow::taskId))
+                .map(r -> r.taskId() + ":" + r.claimToken())
+                .toList();
+        }
+
         private List<Row> singularCandidates(int t, int shard, int limit) {
             LaneBlocking lb = TOPICS.get(t).laneBlocking();
             for (Row q : ready(t).filter(q -> shard(q.ident) == shard).toList()) {
@@ -1141,7 +1303,7 @@ class SqlStateMachineRandomTest {
 
         private void finish(Row r, int outcome) {
             queue.remove(r.id);
-            outcomes.put(r.id, new Outcome(outcome, r.topic, r.ident));
+            outcomes.put(r.id, new Outcome(outcome, r.topic, r.ident, r.fairnessKey));
         }
 
         private boolean isAlive(long nodeId) {
@@ -1160,7 +1322,7 @@ class SqlStateMachineRandomTest {
                     + "dedup_key, lease_requeues, cancel_requested_at IS NOT NULL, "
                     + "(extract(epoch FROM (run_at - ?)) * 1000)::bigint, "
                     + "(extract(epoch FROM (expires_at - ?)) * 1000)::bigint, "
-                    + "(extract(epoch FROM (first_failed_at - ?)) * 1000)::bigint "
+                    + "(extract(epoch FROM (first_failed_at - ?)) * 1000)::bigint, lane_shard, fairness_key "
                     + "FROM varde.run_queue ORDER BY task_id")) {
                 Timestamp baseTs = Timestamp.from(baseInstant);
                 ps.setTimestamp(1, baseTs);
@@ -1171,13 +1333,15 @@ class SqlStateMachineRandomTest {
                     "c" + rs.getInt(5), "f" + rs.getInt(6), "p" + rs.getInt(7), "n" + nullableLong(rs, 8),
                     rs.getBoolean(9) ? "coalescable" : "-", "d" + rs.getString(10),
                     "lr" + rs.getInt(11), rs.getBoolean(12) ? "cancel" : "-", "run" + rs.getLong(13),
-                    "exp" + nullableLong(rs, 14), "ff" + nullableLong(rs, 15)));
+                    "exp" + nullableLong(rs, 14), "ff" + nullableLong(rs, 15), "ls" + nullableLong(rs, 16),
+                    "fk" + rs.getString(17)));
             }
             List<String> modelQueue = queue.values().stream().map(r -> String.join(" ",
                 "#" + r.id, "t" + topicIds[r.topic], r.ident, "s" + r.state, "c" + r.claims, "f" + r.failures,
                 "p" + r.priority, "n" + r.node, r.coalescable ? "coalescable" : "-", "d" + r.dedup,
                 "lr" + r.leaseRequeues, r.cancelRequested ? "cancel" : "-", "run" + r.runAt, "exp" + r.expiresAt,
-                "ff" + r.firstFailedAt)).toList();
+                "ff" + r.firstFailedAt, "ls" + laneShardOf(r), "fk" + (TOPICS.get(r.topic).fair() ? fairnessKeyOf(r) : null)))
+                .toList();
             expect("run_queue", modelQueue, dbQueue);
 
             List<String> dbDead;
@@ -1267,6 +1431,27 @@ class SqlStateMachineRandomTest {
             long id = op(c -> protocol.registerNode(c, "rnd-node", Duration.ofMillis(LEASE_MS)));
             nodes.put(id, new NodeState(now + LEASE_MS));
             return id;
+        }
+
+        private @Nullable Integer laneShardOf(Row r) {
+            return switch (TOPICS.get(r.topic).ordering()) {
+                case FIFO -> null;
+                case SINGULAR -> shard(r.ident);
+                case FAIR -> shard(fairnessKeyOf(r));
+            };
+        }
+
+        /** Runs {@code work} with {@code autoCommit = true}, each statement on its own, at the model's clock. */
+        private <R> R opAutoCommit(SqlWork<R> work) throws SQLException {
+            conn.setAutoCommit(true);
+            Instant dbNow;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT clock_timestamp()");
+                 ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                dbNow = rs.getTimestamp(1).toInstant();
+            }
+            currentOffset = Duration.between(dbNow, baseInstant.plusMillis(now));
+            return work.run(conn);
         }
 
         private <R> R op(SqlWork<R> work) throws SQLException {

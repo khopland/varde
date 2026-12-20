@@ -65,6 +65,12 @@ final class TaskClaimer {
     static final String SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER_AND_SUSPENDED =
         singularBatchSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
+    /** Leases/renews (and optionally steals ready) shards of a FAIR topic; binds like the SINGULAR one. */
+    static final String SQL_ACQUIRE_FAIR_SHARDS = Sql.load("claim/acquire_fair_shards");
+    /** 1-RTT auto-commit FAIR claim on the shards this node has leased. */
+    static final String SQL_CLAIM_FAIR_OWNED_LEAN = Sql.expand(Sql.load("claim/claim_fair_owned_lean"),
+        Map.of("pick_and_claim", fairOwnedPickAndClaim("")));
+
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned CLAIM_FIFO_WITH_CONTEXT = HotPlan.pin(SQL_CLAIM_FIFO_WITH_CONTEXT);
     private static final HotPlan.Pinned CLAIM_FIFO_BODY = HotPlan.pin(SQL_CLAIM_FIFO_BODY);
@@ -76,6 +82,8 @@ final class TaskClaimer {
         HotPlan.pin(SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER),
         HotPlan.pin(SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED)
     };
+    private static final HotPlan.Pinned ACQUIRE_FAIR_SHARDS = HotPlan.pin(SQL_ACQUIRE_FAIR_SHARDS);
+    private static final HotPlan.Pinned CLAIM_FAIR_OWNED_LEAN = HotPlan.pin(SQL_CLAIM_FAIR_OWNED_LEAN);
     private static final HotPlan.Pinned[] CLAIM_SINGULAR_BATCH = new HotPlan.Pinned[] {
         HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH),
         HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER),
@@ -126,6 +134,16 @@ final class TaskClaimer {
             Map.of("lane_blocking_predicates", laneBlockingPredicates(laneBlocking, "o.lane_shard")));
     }
 
+    /**
+     * The end of both 1-RTT FAIR statements, from the {@code owned} CTE to {@code claimed}: the ready keys of each
+     * owned shard after the cursor, their running counts, then each key's first tasks up to its limit, lowest load
+     * first. {@code activeExclusion} leaves out running tasks the statement itself completes.
+     */
+    static String fairOwnedPickAndClaim(String activeExclusion) {
+        return Sql.expand(Sql.load("claim/fragment_fair_owned_pick_and_claim"),
+            Map.of("active_exclusion", activeExclusion));
+    }
+
     /** 1-RTT auto-commit SINGULAR claim on the shards this node has leased. */
     static String singularOwnedClaimSql(LaneBlocking laneBlocking) {
         return Sql.expand(Sql.load("claim/claim_singular_owned_lean"), Map.of(
@@ -142,7 +160,7 @@ final class TaskClaimer {
 
     private final DbClock clock;
     /**
-     * Non-authoritative dispatch hint ({@code topicId -> 0 (FIFO) | 1 (SINGULAR)}).
+     * Non-authoritative dispatch hint ({@code topicId -> 0 (FIFO) | 1 (SINGULAR) | 2 (FAIR)}).
      * Every SQL statement verifies {@code varde.topic.ordering} inside the transaction, so a stale
      * or cross-database hint never affects correctness and self-heals on the first mismatched call.
      */
@@ -151,7 +169,13 @@ final class TaskClaimer {
     private final ConcurrentHashMap<Integer, Boolean> recordSucceededHint = new ConcurrentHashMap<>();
     /** Non-authoritative hint ({@code topicId -> LaneBlocking}) verified by every SINGULAR claim SQL statement. */
     private final ConcurrentHashMap<Integer, LaneBlocking> laneBlockingHint = new ConcurrentHashMap<>();
-    /** Per-(topic, node) SINGULAR shard lease ownership + in-flight same-node serialization masks. */
+    /**
+     * Per FAIR topic: the fairness key a claim's walk over each shard's ready keys starts after. Moving it past the
+     * keys each claim served lets every key have a turn when a shard has more ready keys than one claim looks at.
+     * Local and best effort: it only decides which keys a claim considers, never what it may claim.
+     */
+    private final ConcurrentHashMap<Integer, String> fairCursor = new ConcurrentHashMap<>();
+    /** Per-(topic, node) SINGULAR and FAIR shard lease ownership + in-flight same-node serialization masks. */
     private final ConcurrentHashMap<ShardKey, SingularShardLeases> shardLeases = new ConcurrentHashMap<>();
 
     private record ShardKey(int topicId, long nodeId) {}
@@ -170,6 +194,31 @@ final class TaskClaimer {
 
     void recordOrderingHint(int topicId, short ordering) {
         orderingHint.put(topicId, ordering);
+    }
+
+    String fairCursor(int topicId) {
+        return fairCursor.getOrDefault(topicId, "");
+    }
+
+    /**
+     * Moves the FAIR cursor past the keys a claim from {@code cursor} served: to the last of them in walk order,
+     * which is the greatest key at or before the cursor if the walk wrapped around, else the greatest key.
+     */
+    void advanceFairCursor(int topicId, String cursor, List<ClaimedRow> rows) {
+        String after = null;
+        String wrapped = null;
+        for (ClaimedRow row : rows) {
+            String key = row.fairnessKey();
+            if (key.compareTo(cursor) > 0) {
+                after = after == null || key.compareTo(after) > 0 ? key : after;
+            } else {
+                wrapped = wrapped == null || key.compareTo(wrapped) > 0 ? key : wrapped;
+            }
+        }
+        String next = wrapped != null ? wrapped : after;
+        if (next != null) {
+            fairCursor.put(topicId, next);
+        }
     }
 
     boolean recordSucceededHint(int topicId) {
@@ -222,12 +271,17 @@ final class TaskClaimer {
         if (hint == 1) {
             return claimSingularWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros);
         }
+        if (hint == 2) {
+            // FAIR claims only run as one auto-committed statement (claimSingularSingleStatement): leased shards
+            // stay checked out for exactly that statement, which an explicit transaction would outlive
+            return List.of();
+        }
         return claimFifoWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros);
     }
 
-    /** True when the (non-authoritative) ordering hint says the topic is FIFO, i.e. a claim is one statement. */
+    /** True when the (non-authoritative) ordering hint says the topic is FIFO. */
     boolean isFifoHint(int topicId) {
-        return orderingHint(topicId) != 1;
+        return orderingHint(topicId) == 0;
     }
 
     /**
@@ -271,6 +325,9 @@ final class TaskClaimer {
         Short redirectOrdering = res.redirectOrdering();
         if (redirectOrdering != null && redirectTxNow != null) {
             recordOrderingHint(topicId, redirectOrdering);
+            if (redirectOrdering == 2) {
+                return List.of();
+            }
             return claimSingular(conn, topicId, nodeId, limit, startShard);
         }
         return res.rows();
@@ -356,7 +413,8 @@ final class TaskClaimer {
                 Short[] shards;
                 Long[] epochs;
                 int totalShards;
-                try (PreparedStatement ps = HotPlan.prepare(conn, ACQUIRE_SINGULAR_SHARDS)) {
+                HotPlan.Pinned acquire = orderingHint(topicId) == 2 ? ACQUIRE_FAIR_SHARDS : ACQUIRE_SINGULAR_SHARDS;
+                try (PreparedStatement ps = HotPlan.prepare(conn, acquire)) {
                     ps.setLong(1, offsetMicros);
                     ps.setInt(2, topicId);
                     ps.setLong(3, nodeId);
@@ -490,6 +548,17 @@ final class TaskClaimer {
 
     private record OwnedClaimRes(List<ClaimedRow> rows, boolean canClaim, boolean fallback, long confirmedMask) {}
 
+    /** Binds the parameters of {@link #fairOwnedPickAndClaim} from {@code idx}. */
+    static void bindFairPickParams(
+        PreparedStatement ps, int idx, int topicId, String cursor, int keysPerShard, int limit, long nodeId
+    ) throws SQLException {
+        ps.setInt(idx, topicId);
+        ps.setString(idx + 1, cursor);
+        ps.setInt(idx + 2, keysPerShard);
+        ps.setInt(idx + 3, limit);
+        ps.setLong(idx + 4, nodeId);
+    }
+
     private OwnedClaimRes runSingularOwnedClaim(
         Connection conn,
         int topicId,
@@ -505,15 +574,18 @@ final class TaskClaimer {
             int perShardLimit = ownedPerShardLimit(limit, checkout.shards().length);
             LaneBlocking hint = laneBlockingHint(topicId);
 
-            for (int attempt = 0; attempt < 2; attempt++) {
+            for (int attempt = 0; attempt < 3; attempt++) {
                 List<ClaimedRow> rows = new ArrayList<>();
                 long ownedMask = 0L;
                 boolean canClaim = false;
                 short actualOrdering = -1;
                 boolean recordSucceeded = false;
                 short actualLaneBlocking = 0;
+                boolean fair = orderingHint(topicId) == 2;
+                String cursor = fair ? fairCursor(topicId) : "";
 
-                try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_SINGULAR_OWNED_LEAN[hint.code()], synchronousCommit)) {
+                HotPlan.Pinned statement = fair ? CLAIM_FAIR_OWNED_LEAN : CLAIM_SINGULAR_OWNED_LEAN[hint.code()];
+                try (PreparedStatement ps = HotPlan.prepare(conn, statement, synchronousCommit)) {
                     int idx = 1;
                     ps.setLong(idx++, offsetMicros);
                     ps.setLong(idx++, nodeId);
@@ -522,14 +594,18 @@ final class TaskClaimer {
                     ps.setArray(idx++, conn.createArrayOf("bigint", checkout.epochs()));
                     ps.setInt(idx++, topicId);
                     ps.setLong(idx++, nodeId);
-                    ps.setInt(idx++, topicId);
-                    ps.setInt(idx++, topicId);
-                    ps.setInt(idx++, topicId);
-                    ps.setInt(idx++, topicId);
-                    idx = bindLaneBlockingPredicateParams(ps, idx, topicId, hint);
-                    ps.setInt(idx++, perShardLimit);
-                    ps.setInt(idx++, limit);
-                    ps.setLong(idx, nodeId);
+                    if (fair) {
+                        bindFairPickParams(ps, idx, topicId, cursor, perShardLimit, limit, nodeId);
+                    } else {
+                        ps.setInt(idx++, topicId);
+                        ps.setInt(idx++, topicId);
+                        ps.setInt(idx++, topicId);
+                        ps.setInt(idx++, topicId);
+                        idx = bindLaneBlockingPredicateParams(ps, idx, topicId, hint);
+                        ps.setInt(idx++, perShardLimit);
+                        ps.setInt(idx++, limit);
+                        ps.setLong(idx, nodeId);
+                    }
                     try (ResultSet rs = HotPlan.executeQuery(ps)) {
                         while (rs.next()) {
                             rs.getLong(1);
@@ -553,16 +629,24 @@ final class TaskClaimer {
                     recordOrderingHint(topicId, (short) 0);
                     return new OwnedClaimRes(List.of(), canClaim, true, 0L);
                 }
-                if (actualOrdering != 1 || !canClaim) {
+                if ((actualOrdering == 1 || actualOrdering == 2) && actualOrdering != (fair ? 2 : 1)) {
+                    // The other sharded ordering: both use the same shard leases, so claim again on this checkout
+                    recordOrderingHint(topicId, actualOrdering);
+                    continue;
+                }
+                if (actualOrdering < 1 || !canClaim) {
                     return new OwnedClaimRes(List.of(), false, false, 0L);
                 }
-                if (actualLaneBlocking != hint.code()) {
+                if (!fair && actualLaneBlocking != hint.code()) {
                     LaneBlocking actual = LaneBlocking.fromCode(actualLaneBlocking);
                     recordLaneBlockingHint(topicId, actual);
                     hint = actual;
                     continue;
                 }
                 confirmedMask = ownedMask;
+                if (fair) {
+                    advanceFairCursor(topicId, cursor, rows);
+                }
                 rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
                 return new OwnedClaimRes(rows, true, false, ownedMask);
             }
@@ -617,6 +701,10 @@ final class TaskClaimer {
         if (ordering == 0) {
             recordOrderingHint(topicId, (short) 0);
             return claimFifoBody(conn, topicId, nodeId, limit);
+        }
+        if (ordering == 2) {
+            recordOrderingHint(topicId, (short) 2);
+            return List.of();
         }
         recordLaneBlockingHint(topicId, laneBlocking);
         return claimSingularFromLockedShards(

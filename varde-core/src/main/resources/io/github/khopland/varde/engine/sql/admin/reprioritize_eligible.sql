@@ -1,1 +1,1 @@
-q.state IN (0, 2) AND q.priority <> ?             AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.id = q.topic_id AND t.ordering = 0)
+q.state IN (0, 2) AND q.priority <> ?             AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.id = q.topic_id AND t.ordering <> 1)

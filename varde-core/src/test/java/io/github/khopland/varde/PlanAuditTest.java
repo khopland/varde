@@ -123,6 +123,7 @@ class PlanAuditTest {
                 SELECT 1
                 FROM varde.run_queue q
                 WHERE q.topic_id = ? AND q.lane_shard = ? AND q.state = 0 AND q.lane_shard IS NOT NULL
+                  AND q.fairness_key IS NULL
                 ORDER BY q.priority DESC, q.task_id ASC
                 LIMIT 1
                 """, singularTopic, (short) 3);
@@ -149,6 +150,7 @@ class PlanAuditTest {
                     SELECT q.task_id
                     FROM varde.run_queue q
                     WHERE q.topic_id = ? AND q.lane_shard = ls.shard AND q.state = 0 AND q.lane_shard IS NOT NULL
+                      AND q.fairness_key IS NULL
                       AND NOT (q.identifier = ANY (SELECT a.identifier FROM active_idents a))
                       AND (
                           NOT (SELECT any_waiting FROM has_waiting)
@@ -267,7 +269,7 @@ class PlanAuditTest {
 
             // Fused housekeeping phase 1: every write seeks the primary key (a ctid would miss rows updated since
             // the snapshot); every probe seeks a partial index
-            String housekeepPlan = explain(conn, FusedBackgroundSql.HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500);
+            String housekeepPlan = explain(conn, FusedBackgroundSql.HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500, 500, 500);
             assertThat(housekeepPlan)
                 .contains("run_queue_pkey")
                 .contains("run_queue_sched_idx")

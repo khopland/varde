@@ -13,7 +13,7 @@ you call them from a service that doesn't process the topic.
 | Try a bulk action first | `count`, `preview` |
 | Run work | `runNow`, `reviveDeadLetters`, `reviveWithPayload`, `replay` (a finished task), `resumeSuspended`, `pushRaw` |
 | Hold work | `suspend`, `pause` and `resume` (a whole topic, on every node) |
-| Move work | `reschedule`, `reprioritize` (`FIFO` topics only) |
+| Move work | `reschedule`, `reprioritize` (not on `SINGULAR` topics) |
 | Remove work | `cancel`, `discardDeadLetters` (with optional `reason` and `discardedBy`), `deleteTopic` |
 | Limit work | `setRateLimit`, `clearRateLimit`, `rateLimit`, `rateLimits` |
 | Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `indexStats` |
@@ -63,7 +63,7 @@ override and the cluster-wide rate-limit buckets kept for it. It throws `TopicIn
 registers the topic, while tasks are queued, while a schedule targets it, or while a batch that has not completed
 would push its `onComplete` task to it. Postgres does not know which topics other
 nodes use, so redeploy every node without the topic first: one that still has it cached keeps pushing to the deleted id.
-Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker loop and 64 shard rows if `SINGULAR`.
+Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker loop and 64 shard rows if `SINGULAR` or `FAIR`. To share one topic's workers fairly between tenants, use [`Ordering.FAIR`](tasks.md#fair-ordering) with the tenant as the fairness key.
 
 ## Dashboard (`varde-ui`)
 

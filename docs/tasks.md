@@ -64,7 +64,8 @@ any `dead_letter` rows for the key (recording them as `CANCELLED` with their `la
 Changing `replaceable` is a stored-settings change: bump `settingsVersion` with it.
 
 A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
-or running) and `suspended(reason)`. `pushAll` sends many in one transaction.
+or running), `suspended(reason)` and, for `FAIR` topics, `fairnessKey` (see [fair ordering](#fair-ordering)). `pushAll`
+sends many in one transaction.
 
 **Deduplicating for a time window.** `dedupKey(key, window)` drops every push of the key for `window` after the one that
 went through, even once its task has finished, so at most one task per key and window is enqueued:
@@ -173,8 +174,9 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 
 | Option | Default | Meaning |
 |---|---|---|
-| `ordering` | `FIFO` | `SINGULAR` runs one task per identifier at a time, in order |
+| `ordering` | `FIFO` | `SINGULAR` runs one task per identifier at a time, in order; `FAIR` shares workers fairly between keys |
 | `laneBlocking` | `NONE` | For `SINGULAR` topics: `ON_DEAD_LETTER` or `ON_DEAD_LETTER_AND_SUSPENDED` holds later tasks for a key while an earlier one is dead-lettered (or suspended) |
+| `maxConcurrencyPerKey` | unset | For `FAIR` topics: the most tasks of one key that run at once, across all nodes |
 | `concurrency` | 4 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
@@ -198,15 +200,48 @@ resumes once its blocking tasks are revived, discarded, resumed, cancelled, or c
 id order: if two open transactions push for one key, the later push can commit and run first. The
 [`Ordering`](../varde-core/src/main/java/io/github/khopland/varde/Ordering.java) Javadoc has the full contract.
 
-**Changing stored settings.** Ordering, `laneBlocking`, retry policy, retention, `replaceable` and `deadLetterAutoRevive`
-are stored in `varde.topic`. Bump `settingsVersion`
+**Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention, `replaceable`
+and `deadLetterAutoRevive` are stored in `varde.topic`. Bump `settingsVersion`
 when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
-and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup.
+and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup. Changing the ordering
+moves the topic's queued tasks to the new ordering's lanes in the same transaction, one `UPDATE` over every task of the
+topic, so expect it to take a while on a large backlog.
 
 **Dead-letter auto-revive.** Set `deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofHours(1), 3))` (or
 `forever(delay)`) when a topic's failures are mostly transient downstream outages. Housekeeping revives due dead letters
 once their `dead_at` is past the delay, stops after `maxRevives` automatic revivals, and skips paused topics. Manually
 reviving a dead letter resets its automatic revival count.
+
+### Fair ordering
+
+On a `FIFO` topic, one tenant that pushes 50,000 tasks makes everyone else wait behind them. `Ordering.FAIR` shares the
+workers between fairness keys instead: each claim serves the keys with the fewest running tasks first, so a key with one
+task waiting runs as soon as a worker is free, however long another key's backlog is.
+
+```java
+TopicHandler.forTopic(ReportsTopic.class)
+    .configure(opts -> opts
+        .ordering(Ordering.FAIR)
+        .maxConcurrencyPerKey(2)  // optional: at most 2 tasks per tenant at once, across all nodes
+        .concurrency(16))
+    .handle(task -> reports.render(task.payload()));
+
+varde.topic(ReportsTopic.class).draft("report-981", request)
+    .fairnessKey("tenant-7")      // optional: defaults to the identifier
+    .push();
+```
+
+A task's fairness key is its identifier unless the draft sets `fairnessKey`, which lets many identifiers share one turn,
+such as all of a tenant's reports. The key stays with the task when it is retried, revived or replayed. Without
+`maxConcurrencyPerKey` a key may take every free worker while no other key has work; with it, a key's further tasks
+wait for one of its running tasks to finish, and the other keys use the free workers. Within a key, tasks start in
+priority order, then push order, but several may run at once and finish in any order. For strictly one task per key in
+order, use `SINGULAR`.
+
+`FAIR` topics claim like `SINGULAR` ones, from 64 shards of the key's hash that nodes lease, so the limit holds across
+the cluster without a lock per key. Topics that are not `FAIR` pay nothing for it. A worker of a `FAIR` topic claims in
+its own auto-committed statements; a `completeAndClaim` inside your own transaction completes the tasks and leaves the
+claiming to the worker's next poll.
 
 ## Retention
 

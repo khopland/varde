@@ -200,10 +200,11 @@ public interface VardeAdmin {
     int reschedule(Selector selector, Instant runAt);
 
     /**
-     * Changes the priority of ready or scheduled tasks on {@link Ordering#FIFO} topics (higher runs first, in the
-     * range of {@link TaskDraft.Builder#priority(int)}). Tasks on {@link Ordering#SINGULAR} topics are left alone
-     * and not counted: their per-key order is {@code (priority, task id)}, and changing it under a running claim
-     * could let a later task for a key overtake an earlier one.
+     * Changes the priority of ready or scheduled tasks on {@link Ordering#FIFO} and {@link Ordering#FAIR} topics
+     * (higher runs first, in the range of {@link TaskDraft.Builder#priority(int)}). Tasks on
+     * {@link Ordering#SINGULAR} topics are left alone and not counted: their per-key order is
+     * {@code (priority, task id)}, and changing it under a running claim could let a later task for a key overtake
+     * an earlier one.
      */
     int reprioritize(int priority, long... taskIds);
 

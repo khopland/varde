@@ -99,6 +99,21 @@ final class FeedSeekReplayAndDedupTest {
         pollDue(feed);
     }
 
+    /**
+     * Reads the log feed up to {@code last} and drops what it delivered. It reads two entries a page, and on a busy
+     * machine a page's poll can back off and leave the rest for later, so it polls until the cursor is there.
+     */
+    private void readLogTo(int last) {
+        logSource.add(last);
+        poll("log");
+        String end = Integer.toString(last);
+        for (int attempt = 0; attempt < 10 && !end.equals(feeds.admin().status("log").getFirst().cursor()); attempt++) {
+            retryLater("log");
+        }
+        assertThat(feeds.admin().status("log").getFirst().cursor()).isEqualTo(end);
+        received();
+    }
+
     @Test
     void aSeekDuringTheBackwardScanReadsForwardFromThere() {
         startBackwardScan();
@@ -158,9 +173,7 @@ final class FeedSeekReplayAndDedupTest {
 
     @Test
     void aReplayWaitsWhileItsFeedOrPartitionIsPaused() {
-        logSource.add(5);
-        poll("log");
-        received();
+        readLogTo(5);
 
         feeds.admin().pause("log");
         String id = feeds.admin().replay("log", P, "0", "3");
@@ -183,9 +196,7 @@ final class FeedSeekReplayAndDedupTest {
 
     @Test
     void aPauseFencesAReplayPollAlreadyRunning() {
-        logSource.add(3);
-        poll("log");
-        received();
+        readLogTo(3);
         logSource.onRead = () -> feeds.admin().pause("log");
         String id = feeds.admin().replay("log", P, "0", "3");
         pollDue("log");
@@ -201,9 +212,7 @@ final class FeedSeekReplayAndDedupTest {
 
     @Test
     void theKeeperRunsAReplayWhoseTaskIsGone() {
-        logSource.add(3);
-        poll("log");
-        received();
+        readLogTo(3);
         String id = feeds.admin().replay("log", P, "0", "2");
         assertThat(ext.varde().cancelPending("feed.log", "~replay/" + id)).isEqualTo(1);
 

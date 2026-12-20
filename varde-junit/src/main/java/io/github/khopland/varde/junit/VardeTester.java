@@ -232,6 +232,14 @@ public final class VardeTester implements AutoCloseable {
             }
             boolean hasClaimable = stats.ready() > 0 && primary.testHooks().hasClaimableReadyWork(topicName);
             if (!hasClaimable && stats.active() == 0 && stats.scheduled() == 0) {
+                if (stats.ready() > 0) {
+                    // Ready tasks may have been claimed or completed between admin.stats() and
+                    // hasClaimableReadyWork(); re-read so we never return a stale ready > 0 snapshot.
+                    VardeAdmin.TopicStats recheck = admin.stats(topicName);
+                    if (!recheck.equals(stats)) {
+                        continue;
+                    }
+                }
                 return stats;
             }
             if (hasClaimable && stats.active() == 0) {

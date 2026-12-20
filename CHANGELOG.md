@@ -7,6 +7,53 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- `TaskDraft.Builder.dedupKey(key, window)` deduplicates pushes of a key for a time window, even after the first task
+  has finished: at most one task per key and window is enqueued, and a dropped push returns `DEDUPLICATED` with the id of
+  the task that took the window. Works with `push`, `pushAll` and `varde.on(conn)`; a push that rolls back leaves the key
+  free. Windows live in the new `varde.dedup_window` table, and maintenance deletes ended ones. `dedupKey(key)` is
+  unchanged and never writes there. See [tasks](docs/tasks.md#pushing).
+- Fan-in batches: `varde.batches()` (and `varde.on(conn).batches()`) creates a batch with an `onComplete` task, members
+  join with `TaskDraft.Builder.batch(id)` over as many pushes and transactions as needed, and `seal(id)` lets it
+  complete. The `onComplete` task is pushed exactly once when every member has finished, and reads the counts in
+  `Task.batchSummary()`. Follow-ups pushed by members join their batch, revived dead letters rejoin it, and
+  `pushAll(name, drafts, onComplete)` does it all in one transaction. `get` and `cancel` manage a batch; `VardeAdmin`
+  gains `batches`, `batch` and `cancelBatch`, `/varde/admin/batches` and the dashboard list them. Finished batches are
+  kept for `Varde.Builder.batchRetention` (`varde.batch-retention`, 30 days). Pushes without a batch are unchanged. See
+  [tasks](docs/tasks.md#batches).
+- `Ordering.FAIR` shares a topic's workers fairly between fairness keys, such as tenants: each claim serves the keys
+  with the fewest running tasks first, so one key's backlog of thousands no longer holds back a key with a single task.
+  A task's key is its identifier, or the one set with `TaskDraft.Builder.fairnessKey(key)`.
+  `TopicOptions.Builder.maxConcurrencyPerKey(n)` (`varde.topics.<name>.max-concurrency-per-key`) caps how many tasks of
+  one key run at once across all nodes. It is a stored setting, guarded by `settingsVersion` like the others. A FAIR claim
+  reuses the `SINGULAR` shard leases and is a single auto-committed statement; topics that are not `FAIR` write nothing
+  extra. See [tasks](docs/tasks.md#fair-ordering).
+
+### Changed
+
+- **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations
+  of the interface must add them. `deleteTopic` refuses a topic that a batch which has not completed would push its
+  `onComplete` task to.
+- **Breaking:** `TopicOptions` has a new last component, `maxConcurrencyPerKey`, so code that deconstructs it with a
+  record pattern must add it. The previous canonical constructor is kept, so code that calls it still compiles.
+- `VardeAdmin.reprioritize` now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
+  refused.
+- Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,
+  instead of leaving housekeeping to repair them.
+
+### Schema
+
+- `V005__varde_dedup_window.sql` adds `varde.dedup_window`. `varde.migrate-schema`, the Flyway location and the
+  Liquibase changelog apply it; it does not touch existing tables.
+- `V006__varde_task_batch.sql` adds `varde.task_batch` and a nullable `batch_id` column to `run_queue`, `dead_letter`
+  and `task_outcome`, with a partial index on `run_queue (batch_id)` that holds only batch members. Adding a nullable
+  column without a default rewrites no table.
+- `V007__varde_fair_ordering.sql` allows ordering `2` (`FAIR`) on `varde.topic` and adds its nullable
+  `max_concurrency_per_key`, adds a nullable `fairness_key` column to `run_queue`, and creates two partial indexes that
+  hold only `FAIR` tasks. It rebuilds `run_queue_shard_ready_idx` with a narrower predicate, which blocks writes to
+  `run_queue` while it runs: on a large queue, apply it at a quiet time.
+
 ## [0.2.0] - 2026-12-20
 
 A breaking release. Topics and feeds are defined by handler classes, `varde-workflow` replaces `varde-flow`, and one

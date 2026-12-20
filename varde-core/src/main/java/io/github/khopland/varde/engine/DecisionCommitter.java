@@ -133,6 +133,11 @@ final class DecisionCommitter<T> {
                 allSucceededPlain = false;
                 break;
             }
+            if (rows.get(i).batchId() != null) {
+                // Batch members update their batch in the completion transaction
+                allSucceededPlain = false;
+                break;
+            }
             ActiveTaskHandle<T> h = handles[i];
             if (h != null && (!h.commitHooks().isEmpty() || !h.stagedPushes().isEmpty())) {
                 allSucceededPlain = false;
@@ -405,7 +410,9 @@ final class DecisionCommitter<T> {
     private CommitResult prefetched(List<PostgresProtocol.ClaimedRow> rows, Outcomes outcomes) {
         worker.trackClaimed(rows);
         worker.prefetchedClaims.addAndGet(rows.size());
-        return CommitResult.committed(new NextBatch(rows, rows.isEmpty()), outcomes);
+        // A transaction never claims FAIR tasks (see TaskClaimer#claim), so there empty says nothing about the queue
+        boolean drained = rows.isEmpty() && !engine.protocol.isFairHint(worker.topicId);
+        return CommitResult.committed(new NextBatch(rows, drained), outcomes);
     }
 
     /**
@@ -437,12 +444,17 @@ final class DecisionCommitter<T> {
         // General atomic completion transaction (allowed during graceful drain H3!)
         List<PushPath.PushOutcome> committedPushes = new ArrayList<>();
         Outcomes outcomes = new Outcomes();
+        Map<Long, Long> batchOf = batchMembers(rows);
+        Set<Integer> batchWoken = batchOf.isEmpty() ? Set.of() : new HashSet<>();
         boolean txCommitted = false;
         AtomicReference<List<PostgresProtocol.ClaimedRow>> prefetchHolder = new AtomicReference<>(List.of());
         try {
             engine.tx.inTransactionVoidRetrying(engine.dataSource, true, worker.synchronousCommit, conn -> {
                 committedPushes.clear();
                 outcomes.clear();
+                if (!batchOf.isEmpty()) {
+                    batchWoken.clear();
+                }
                 prefetchHolder.set(List.of());
                 for (int i = 0; i < succeededHandles.size(); i++) {
                     succeededHandles.get(i).truncateStaged(baseStagedCounts[i]);
@@ -562,6 +574,12 @@ final class DecisionCommitter<T> {
                     outcomes.markMoved(ids, engine.protocol.suspendBatchDetailed(conn, engine.nodeId.get(), ids, claims, reasons));
                 }
 
+                if (!batchOf.isEmpty()) {
+                    // After the follow-ups above joined their batches, so a sealed batch cannot complete without them
+                    batchWoken.addAll(engine.protocol.batchStore().applyDeltas(conn,
+                        batchDeltas(batchOf, succeeded, cancelled, filtered, failed, later, suspended, outcomes)));
+                }
+
                 BiPredicate<String, List<Long>> lose = engine.testLoseCommit.get();
                 if (lose != null) {
                     List<Long> batchIds = new ArrayList<>(rows.size());
@@ -594,6 +612,10 @@ final class DecisionCommitter<T> {
         for (PushPath.PushOutcome pushed : committedPushes) {
             engine.pushes.announceCommitted(pushed);
         }
+        if (!batchWoken.isEmpty()) {
+            // onComplete tasks of the batches this commit completed
+            engine.announceTopics(batchWoken);
+        }
 
         Housekeeper.NextDue nextDue = nextDue(outcomes, later);
         if (nextDue != null) {
@@ -603,6 +625,81 @@ final class DecisionCommitter<T> {
             return prefetched(prefetchHolder.get(), outcomes);
         }
         return CommitResult.committed(NextBatch.NONE, outcomes);
+    }
+
+    /** Task id to batch id for the batch members among {@code rows}; empty (and allocation-free) when there are none. */
+    private static Map<Long, Long> batchMembers(List<PostgresProtocol.ClaimedRow> rows) {
+        Map<Long, Long> out = null;
+        for (PostgresProtocol.ClaimedRow row : rows) {
+            Long batchId = row.batchId();
+            if (batchId != null) {
+                if (out == null) {
+                    out = new HashMap<>();
+                }
+                out.put(row.taskId(), batchId);
+            }
+        }
+        return out != null ? out : Map.of();
+    }
+
+    /**
+     * How the batch members of this commit ended, per batch, from what Postgres did: a fenced task changed nothing,
+     * a failure counts only once it is a dead letter (or a pending cancel ended it), and a postponed or suspended
+     * task only when a pending cancel ended it.
+     */
+    private static Map<Long, BatchStore.Delta> batchDeltas(
+        Map<Long, Long> batchOf,
+        List<PostgresProtocol.ClaimedRow> succeeded,
+        List<PostgresProtocol.ClaimedRow> cancelled,
+        List<FilteredItem> filtered,
+        List<FailedItem> failed,
+        List<LaterItem> later,
+        List<SuspendItem> suspended,
+        Outcomes outcomes
+    ) {
+        Map<Long, BatchStore.Delta> deltas = new HashMap<>();
+        for (PostgresProtocol.ClaimedRow row : succeeded) {
+            Long batchId = batchOf.get(row.taskId());
+            if (batchId != null) {
+                deltas.computeIfAbsent(batchId, _ -> new BatchStore.Delta()).succeeded++;
+            }
+        }
+        for (PostgresProtocol.ClaimedRow row : cancelled) {
+            Long batchId = batchOf.get(row.taskId());
+            if (batchId != null && !outcomes.fenced.contains(row.taskId())) {
+                deltas.computeIfAbsent(batchId, _ -> new BatchStore.Delta()).cancelled++;
+            }
+        }
+        for (FilteredItem f : filtered) {
+            Long batchId = batchOf.get(f.taskId());
+            if (batchId != null && !outcomes.fenced.contains(f.taskId())) {
+                deltas.computeIfAbsent(batchId, _ -> new BatchStore.Delta()).filtered++;
+            }
+        }
+        for (FailedItem f : failed) {
+            Long batchId = batchOf.get(f.taskId());
+            PostgresProtocol.FailOutcome fo = outcomes.failed.get(f.taskId());
+            if (batchId != null && fo != null) {
+                if (fo.dead()) {
+                    deltas.computeIfAbsent(batchId, _ -> new BatchStore.Delta()).dead++;
+                } else if (fo.cancelled()) {
+                    deltas.computeIfAbsent(batchId, _ -> new BatchStore.Delta()).cancelled++;
+                }
+            }
+        }
+        for (LaterItem l : later) {
+            Long batchId = batchOf.get(l.taskId());
+            if (batchId != null && outcomes.cancelHonored.contains(l.taskId())) {
+                deltas.computeIfAbsent(batchId, _ -> new BatchStore.Delta()).cancelled++;
+            }
+        }
+        for (SuspendItem s : suspended) {
+            Long batchId = batchOf.get(s.taskId());
+            if (batchId != null && outcomes.cancelHonored.contains(s.taskId())) {
+                deltas.computeIfAbsent(batchId, _ -> new BatchStore.Delta()).cancelled++;
+            }
+        }
+        return deltas;
     }
 
     /** When the first task this commit sent back to the queue is due; null when it sent none. */

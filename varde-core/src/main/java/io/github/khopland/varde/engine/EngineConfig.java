@@ -39,6 +39,7 @@ public record EngineConfig(
     Duration heartbeatInterval,
     Duration nodeLease,
     Duration nodeRetention,
+    Duration batchRetention,
     Duration shutdownDrainTimeout,
     int maxDbInFlight,
     int maxPayloadBytes,

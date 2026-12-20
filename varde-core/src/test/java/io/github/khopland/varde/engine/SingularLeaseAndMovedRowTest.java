@@ -432,7 +432,7 @@ class SingularLeaseAndMovedRowTest {
             runWhileRowsMove(worker, mover, sql, ps -> {
                 ps.setLong(1, 0L);
                 ps.setLong(2, 0L);
-                for (int i = 3; i <= 9; i++) {
+                for (int i = 3; i <= 11; i++) {
                     ps.setInt(i, 100);
                 }
             }, () -> exec(mover, "UPDATE varde.run_queue SET priority = priority + 1 WHERE topic_id = " + topic));

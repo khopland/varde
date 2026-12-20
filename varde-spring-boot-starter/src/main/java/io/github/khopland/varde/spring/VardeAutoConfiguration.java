@@ -75,6 +75,7 @@ public class VardeAutoConfiguration {
             .heartbeatInterval(properties.getHeartbeatInterval())
             .nodeLease(properties.getNodeLease())
             .nodeRetention(properties.getNodeRetention())
+            .batchRetention(properties.getBatchRetention())
             .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
             .maxDbInFlight(properties.getMaxDbInFlight())
             .maxPayloadBytes(properties.getMaxPayloadBytes())

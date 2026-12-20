@@ -47,8 +47,17 @@
 (* contended case. Time is abstract: any waiting task may become due and    *)
 (* any shard lease may expire.                                              *)
 (*                                                                          *)
+(* Ordering.FAIR (Fair = TRUE) runs on the same shard leases and 1-RTT     *)
+(* statements (claim_fair_owned_lean, complete_and_claim_fair_owned_lean):  *)
+(* a claim takes each key's first Cap - active ready tasks from its         *)
+(* snapshot, in any order, and FAIR has no explicit-tx claim (TaskClaimer   *)
+(* .claim returns nothing for it; lock_shards_* only lock shards holding    *)
+(* SINGULAR-shaped ready rows, so they never bump a FAIR shard's epoch).    *)
+(* Waiting retries keep no place and lane blocking does not apply.          *)
+(*                                                                          *)
 (* Properties (Ordering.SINGULAR Javadoc):                                  *)
-(*  - Mutex: at most one active (or being-activated) task per key.          *)
+(*  - Mutex: at most one active (or being-activated) task per key; under    *)
+(*    FAIR, at most Cap (maxConcurrencyPerKey).                             *)
 (*  - ExecMutex, ExecHeld: a live node's execution is the only one for its  *)
 (*    key, and no requeue or stale command takes it from under the node.    *)
 (*  - Order: a claim never takes a task while a task that precedes it in    *)
@@ -76,11 +85,19 @@ CONSTANTS
     ClaimLimit,  \* batch size of one claim
     UseEpoch,    \* TRUE = epoch-fenced 1-RTT protocol; FALSE reproduces the READ COMMITTED race
     LaneBlocking,\* "none" | "dead" | "dead_and_suspended" (varde.topic.lane_blocking)
+    Fair,        \* TRUE = Ordering.FAIR with maxConcurrencyPerKey = Cap; FALSE = Ordering.SINGULAR
+    Cap,         \* maxConcurrencyPerKey of a FAIR topic
     PushesStop,  \* liveness only: the application eventually stops pushing
     None         \* a model value: no lock holder, no node, no pending write
 
 Prios == {0, 1}
 Ids == 1..MaxId
+
+ASSUME Fair \in BOOLEAN /\ Cap \in Nat \ {0}
+ASSUME Fair => LaneBlocking = "none"
+
+\* How many tasks of one key may be active at once
+Limit == IF Fair THEN Cap ELSE 1
 
 \* Each node has a 1-RTT owned-shard worker ("o") and an explicit-tx FOR UPDATE worker ("x"),
 \* allowing same-node concurrency between 1-RTT FOR SHARE and explicit-tx FOR UPDATE claims.
@@ -156,6 +173,17 @@ Eligible(R, D, i) ==
 HeadCandidates(R, D) ==
     LET elig == {i \in DOMAIN R : Eligible(R, D, i)}
     IN {i \in elig : ~\E j \in elig : R[j].key = R[i].key /\ ClaimsBefore(R, j, i)}
+
+\* FAIR (fragment_fair_owned_pick_and_claim): each key's first (priority DESC, task_id ASC) ready tasks,
+\* as many as its limit leaves room for next to its active ones in the snapshot
+FairCandidates(R) ==
+    LET active(k) == Cardinality({a \in DOMAIN R : R[a].key = k /\ R[a].st = "active"})
+    IN {i \in DOMAIN R :
+          /\ R[i].st = "ready"
+          /\ Cardinality({j \in DOMAIN R : R[j].key = R[i].key /\ R[j].st = "ready" /\ ClaimsBefore(R, j, i)})
+                < Cap - active(R[i].key)}
+
+Candidates(R, D) == IF Fair THEN FairCandidates(R) ELSE HeadCandidates(R, D)
 
 RECURSIVE SortCand(_, _)
 SortCand(R, S) ==
@@ -390,7 +418,7 @@ OwnedLockShare(w) ==
                THEN \* EPQ passed on singular_shard! Candidates come from STALE snapshot snap[w]
                     \* (minus d if fused completeAndClaim, since active_idents excludes del).
                     LET snapEff == IF d = None THEN snap[w] ELSE Drop(snap[w], d)
-                        heads == HeadCandidates(snapEff, snapDl[w])
+                        heads == Candidates(snapEff, snapDl[w])
                     IN /\ lock' = IF d = None THEN lock ELSE [lock EXCEPT ![d] = w]
                        /\ shardShLocks' = shardShLocks \cup {w}
                        /\ cand' = [cand EXCEPT ![w] = SortCand(snapEff, heads)]
@@ -424,7 +452,7 @@ OwnedPick(w) ==
        /\ IF t \in DOMAIN rows /\ rows[t].st = "ready" /\ lock[t] = None
              THEN /\ lock' = [lock EXCEPT ![t] = w]
                   /\ picked' = [picked EXCEPT ![w] = picked[w] \cup {t}]
-                  /\ orderBad' = (orderBad \/ OrderViolation(w, t))
+                  /\ orderBad' = (orderBad \/ (~Fair /\ OrderViolation(w, t)))
              ELSE UNCHANGED <<lock, picked, orderBad>>
     /\ UNCHANGED <<rows, dl, settled, nextId, shardVars, alive, crashes,
                    wpc, wExpEpoch, wDone, wDoneClaims, snap, snapDl, ppc, pend, hpc, hsel, running, pushing>>
@@ -459,6 +487,7 @@ OwnedCommit(w) ==
 
 \* Statement 1: FOR UPDATE SKIP LOCKED on singular_shard, setting (node_id, lease_until, epoch = epoch + 1).
 TxLockShard(w) ==
+    /\ ~Fair
     /\ KindOf(w) = "x"
     /\ alive[NodeOf(w)]
     /\ wpc[w] = "idle"
@@ -495,7 +524,7 @@ TxPick(w) ==
        /\ IF t \in DOMAIN rows /\ rows[t].st = "ready" /\ lock[t] = None
              THEN /\ lock' = [lock EXCEPT ![t] = w]
                   /\ picked' = [picked EXCEPT ![w] = picked[w] \cup {t}]
-                  /\ orderBad' = (orderBad \/ OrderViolation(w, t))
+                  /\ orderBad' = (orderBad \/ (~Fair /\ OrderViolation(w, t)))
              ELSE UNCHANGED <<lock, picked, orderBad>>
     /\ UNCHANGED <<rows, dl, settled, nextId, shardVars, alive, crashes,
                    wpc, wExpEpoch, wDone, wDoneClaims, snap, snapDl, ppc, pend, hpc, hsel, running, pushing>>
@@ -733,12 +762,12 @@ TypeOK ==
 
 BeingDeleted == {wDone[w] : w \in {u \in Workers : wpc[u] = "o_scan" /\ wDone[u] /= None}}
 
-\* At most one task per key is active, counting claims that have locked a task and not yet committed
+\* At most one task per key (Cap under FAIR) is active, counting claims that have locked a task and not yet committed
 \* (excluding a row already deleted by `del` inside an in-flight fused completeAndClaim statement).
 Mutex ==
     \A k \in Keys :
         Cardinality({i \in DOMAIN rows :
-            rows[i].key = k /\ ((rows[i].st = "active" /\ i \notin BeingDeleted) \/ i \in AllPicked)}) <= 1
+            rows[i].key = k /\ ((rows[i].st = "active" /\ i \notin BeingDeleted) \/ i \in AllPicked)}) <= Limit
 
 \* Under LaneBlocking /= "none", no task for a key is active (or being activated) while a dead letter
 \* exists for that key.
@@ -758,8 +787,8 @@ SuspendedBlocks ==
             {i \in DOMAIN rows :
                 rows[i].key = k /\ ((rows[i].st = "active" /\ i \notin BeingDeleted) \/ i \in AllPicked)} = {}
 
-\* At most one execution per key on nodes that hold their lease.
-ExecMutex == \A k \in Keys : Cardinality({e \in running : e.key = k}) <= 1
+\* At most one execution per key (Cap under FAIR) on nodes that hold their lease.
+ExecMutex == \A k \in Keys : Cardinality({e \in running : e.key = k}) <= Limit
 
 \* A live node's execution is never taken from under it: its row stays active, on that node, with
 \* that claim count, until the node itself finishes it

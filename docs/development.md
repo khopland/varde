@@ -50,7 +50,7 @@ scripts/ci-local.sh --runs 10 --docker                                        # 
 ## Random state-machine test
 
 `SqlStateMachineRandomTest` runs random operations against a reference model and compares every row. A normal build runs
-24 fixed seeds of 300 steps, a pull request that changes `varde-core` 25 fresh seeds of 2,000, and the nightly job 200. A
+48 fixed seeds of 300 steps, a pull request that changes `varde-core` 25 fresh seeds of 2,000, and the nightly job 200. A
 failure prints the seed and step to replay:
 
 ```bash

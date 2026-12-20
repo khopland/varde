@@ -30,9 +30,11 @@ import org.jspecify.annotations.Nullable;
 final class HousekeepingStore {
 
     private final DbClock clock;
+    private final BatchStore batches;
 
-    HousekeepingStore(DbClock clock) {
+    HousekeepingStore(DbClock clock, BatchStore batches) {
         this.clock = clock;
+        this.batches = batches;
     }
 
     /**
@@ -45,8 +47,8 @@ final class HousekeepingStore {
      * ({@link #SQL_REQUEUE_DEAD}) is always a later statement with its own {@code READ COMMITTED} snapshot.
      *
      * <p>The shard-repair probes run per topic ({@code LATERAL}) and are ordered like the ready partial indexes
-     * ({@code run_queue_fifo_ready_idx}, {@code run_queue_shard_ready_idx}), so with nothing to repair each
-     * probe is one empty index descent; a bare {@code LIMIT} lets the planner pick a full seq scan instead.
+     * ({@code run_queue_fifo_ready_idx}, {@code run_queue_shard_ready_idx}, {@code run_queue_fair_ready_idx}), so
+     * with nothing to repair each probe is one empty index descent; a bare {@code LIMIT} lets the planner pick a full seq scan instead.
      *
      * <p>Every write locates its rows with {@code ctid = ANY(ARRAY(SELECT tid ...))}, so it stays a Tid Scan
      * under a generic plan instead of a hash join against {@code run_queue}. No two writes touch the same
@@ -60,8 +62,8 @@ final class HousekeepingStore {
      * are excluded by {@code task_id} (promoted rows still count toward the TTL minimum: they keep their
      * {@code expires_at}).
      *
-     * <p>Parameters: 1 offset micros, 2 offset micros, 3 promote limit, 4 TTL limit, 5-6 SINGULAR shard-repair
-     * per-topic and total limits, 7-8 FIFO shard-repair per-topic and total limits, 9 dead-node scan limit.
+     * <p>Parameters: 1 offset micros, 2 offset micros, 3 promote limit, 4 TTL limit, 5-6, 7-8 and 9-10 per-topic and
+     * total limits of the repair of unsharded, SINGULAR-shaped and FAIR-shaped tasks, 11 dead-node scan limit.
      */
     static final String SQL_HOUSEKEEP = Sql.load("housekeeping/housekeep");
     private static final HotPlan.Pinned HOUSEKEEP = HotPlan.pin(SQL_HOUSEKEEP);
@@ -90,6 +92,7 @@ final class HousekeepingStore {
         List<Integer> deadClaims = new ArrayList<>();
         List<Long> crashIds = new ArrayList<>();
         List<Integer> crashClaims = new ArrayList<>();
+        Long[] readyBatches;
         try (PreparedStatement ps = HotPlan.prepare(conn, HOUSEKEEP)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, offsetMicros);
@@ -100,6 +103,8 @@ final class HousekeepingStore {
             ps.setInt(7, limit);
             ps.setInt(8, limit);
             ps.setInt(9, limit);
+            ps.setInt(10, limit);
+            ps.setInt(11, limit);
             try (ResultSet rs = HotPlan.executeQuery(ps)) {
                 rs.next();
                 promoted = rs.getInt(1);
@@ -125,7 +130,12 @@ final class HousekeepingStore {
                 Timestamp wake = rs.getTimestamp(7);
                 nextWakeAt = wake != null ? wake.toInstant() : null;
                 serverNow = rs.getTimestamp(8).toInstant();
+                readyBatches = TaskClaimer.readLongArray(rs, 9);
             }
+        }
+        if (readyBatches.length > 0) {
+            // Expired tasks were the last pending members of sealed batches
+            wokenTopics.addAll(batches.completeReady(conn, List.of(readyBatches)));
         }
 
         int requeued = 0;
@@ -143,6 +153,7 @@ final class HousekeepingStore {
                     requeued = rs.getInt(1);
                     addTopics(rs.getArray(2), wokenTopics);
                     reclaimed = rs.getInt(3);
+                    wokenTopics.addAll(batches.completeReady(conn, rs, 4));
                 }
             }
         }
@@ -316,6 +327,18 @@ final class HousekeepingStore {
         String sql = Sql.load("housekeeping/prune_attempt_errors").formatted(LONGEST_OUTCOME_RETENTION);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, Timestamp.from(clock.txNow(conn)));
+            ps.setInt(2, limit);
+            return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Deletes up to {@code limit} ended {@code dedupKey(key, window)} windows, oldest first. Rows another transaction
+     * holds (a push claiming the key again) are skipped, so nodes may prune concurrently. Returns the rows deleted.
+     */
+    int pruneDedupWindows(Connection conn, int limit) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(Sql.load("housekeeping/prune_dedup_windows"))) {
+            ps.setLong(1, clock.offsetMicros());
             ps.setInt(2, limit);
             return ps.executeUpdate();
         }

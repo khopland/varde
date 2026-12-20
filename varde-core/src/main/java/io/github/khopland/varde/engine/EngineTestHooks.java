@@ -88,8 +88,8 @@ public final class EngineTestHooks {
     }
 
     /**
-     * Test hook: deletes every task in {@code run_queue}, {@code dead_letter}, and {@code task_outcome},
-     * and resumes paused topics. Topics and nodes are kept. Callers must hold
+     * Test hook: deletes every task in {@code run_queue}, {@code dead_letter}, and {@code task_outcome}, every batch
+     * and dedup window, and resumes paused topics. Topics and nodes are kept. Callers must hold
      * every topic and wait for {@link #isQuiescent()} first so no worker is mid-claim or mid-commit.
      */
     public void purgeTaskStateForTests() {
@@ -100,6 +100,8 @@ public final class EngineTestHooks {
                 st.execute("DELETE FROM varde.task_outcome");
                 st.execute("DELETE FROM varde.task_attempt_error");
                 st.execute("DELETE FROM varde.rate_limit_bucket");
+                st.execute("DELETE FROM varde.dedup_window");
+                st.execute("DELETE FROM varde.task_batch");
                 return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
             }
         });

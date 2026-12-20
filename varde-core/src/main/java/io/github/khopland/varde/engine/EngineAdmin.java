@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
@@ -548,6 +549,23 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<NodeInfo> nodes() {
         return engine.tx.inAutoCommit(dataSource, queries()::listNodes);
+    }
+
+    @Override
+    public List<BatchInfo> batches(boolean runningOnly, @Nullable Long beforeBatchId, int limit) {
+        checkLimit(limit);
+        return engine.tx.inAutoCommit(dataSource,
+            conn -> engine.protocol.batchStore().list(conn, runningOnly, beforeBatchId, limit));
+    }
+
+    @Override
+    public Optional<BatchInfo> batch(long batchId) {
+        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.batchStore().get(conn, batchId));
+    }
+
+    @Override
+    public boolean cancelBatch(long batchId) {
+        return new EngineBatches(engine, dataSource).cancel(batchId);
     }
 
     @Override

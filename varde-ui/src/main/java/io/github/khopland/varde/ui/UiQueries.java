@@ -15,6 +15,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
@@ -1052,7 +1053,7 @@ final class UiQueries {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String name = rs.getString(1);
-                    String ordering = rs.getShort(2) == 1 ? "SINGULAR" : "FIFO";
+                    String ordering = Ordering.fromCode(rs.getShort(2)).name();
                     rows.add(new UiJson.TopicRow(
                         name,
                         ordering,

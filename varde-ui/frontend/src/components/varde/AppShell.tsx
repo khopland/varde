@@ -3,6 +3,7 @@ import { Link, useRouterState } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Boxes,
   CalendarClock,
   GitBranch,
   KeyRound,
@@ -81,6 +82,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { to: '/flows', label: 'Flows', icon: Workflow, visible: capabilities?.flows ?? false },
     { to: '/feeds', label: 'Feeds', icon: Radio, visible: capabilities?.feeds ?? false },
     { to: '/schedules', label: 'Schedules', icon: CalendarClock, visible: capabilities?.schedules ?? false },
+    { to: '/batches', label: 'Batches', icon: Boxes, visible: true },
     {
       to: '/cluster',
       label: 'Cluster',

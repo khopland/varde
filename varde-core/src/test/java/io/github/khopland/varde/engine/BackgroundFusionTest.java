@@ -394,7 +394,7 @@ class BackgroundFusionTest {
                 String tick = explain(conn, NodeLeaseStore.SQL_TICK, 0L, 30_000L, nodeId);
                 assertThat(tick).contains("run_queue_active_node_idx").doesNotContain("Seq Scan on run_queue");
 
-                String housekeep = explain(conn, HousekeepingStore.SQL_HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500);
+                String housekeep = explain(conn, HousekeepingStore.SQL_HOUSEKEEP, 0L, 0L, 500, 500, 500, 500, 500, 500, 500, 500, 500);
                 assertThat(housekeep)
                     .contains("run_queue_sched_idx")
                     .contains("run_queue_ttl_idx")

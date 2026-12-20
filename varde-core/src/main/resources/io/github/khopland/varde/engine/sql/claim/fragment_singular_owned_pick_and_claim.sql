@@ -8,6 +8,7 @@ shard_candidates AS MATERIALIZED (
           AND q.lane_shard = o.lane_shard
           AND q.state = 0
           AND q.lane_shard IS NOT NULL
+          AND q.fairness_key IS NULL
           AND NOT EXISTS (
               SELECT 1 FROM active_idents ai WHERE ai.identifier = q.identifier
           )

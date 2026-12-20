@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -236,6 +237,27 @@ public class VardeAdminController {
     @GetMapping("/nodes")
     public List<VardeAdmin.NodeInfo> nodes() {
         return admin.nodes();
+    }
+
+    @GetMapping("/batches")
+    public List<BatchInfo> batches(
+        @RequestParam(defaultValue = "false") boolean running,
+        @RequestParam(required = false) @Nullable Long before,
+        @RequestParam(defaultValue = "100") int limit
+    ) {
+        return admin.batches(running, before, limit);
+    }
+
+    @GetMapping("/batches/{batchId}")
+    public ResponseEntity<BatchInfo> batch(@PathVariable long batchId) {
+        return admin.batch(batchId)
+            .map(ResponseEntity::ok)
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @PostMapping("/batches/{batchId}/cancel")
+    public Map<String, Boolean> cancelBatch(@PathVariable long batchId) {
+        return Map.of("cancelled", admin.cancelBatch(batchId));
     }
 
     @GetMapping("/snapshots")

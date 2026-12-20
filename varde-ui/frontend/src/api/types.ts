@@ -42,6 +42,27 @@ export interface SnapshotPoint {
   oldestReadyAgeMs: number;
 }
 
+export type BatchState = 'OPEN' | 'SEALED' | 'COMPLETED' | 'CANCELLED';
+
+/** A fan-in batch (`varde.batches()`): its members' outcomes so far. */
+export interface BatchSummary {
+  batchId: number;
+  name: string;
+  state: BatchState;
+  total: number;
+  pending: number;
+  succeeded: number;
+  deadLettered: number;
+  cancelled: number;
+  filtered: number;
+  expired: number;
+  onCompleteTopic: string | null;
+  onCompleteIdentifier: string | null;
+  createdAt: string;
+  sealedAt: string | null;
+  completedAt: string | null;
+}
+
 export interface NodeSummary {
   nodeId: string;
   lastSeenAt: string;

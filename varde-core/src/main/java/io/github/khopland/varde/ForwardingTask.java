@@ -65,6 +65,16 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public @Nullable Long batchId() {
+        return delegate().batchId();
+    }
+
+    @Override
+    public @Nullable BatchSummary batchSummary() {
+        return delegate().batchSummary();
+    }
+
+    @Override
     public int claimToken() {
         return delegate().claimToken();
     }

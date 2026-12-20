@@ -24,6 +24,7 @@ properties are applied, in `@Order`.
 | `varde.node-lease` | `30s` | How long until other nodes take over a silent node's tasks; at least twice the heartbeat interval |
 | `varde.dedicated-heartbeat-pool` | `true` | Give heartbeats their own two connections |
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
+| `varde.batch-retention` | `30d` | How long batches are kept after they completed or were cancelled |
 | `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers |
 | `varde.reindex-interval` | `1d` | How often bloated `run_queue` indexes are rebuilt concurrently (`0` turns it off); at most one bloated index is rebuilt per pass |
 | `varde.reindex-bloat-threshold` | `0.7` | Estimated dead space at which an index of at least 64 MiB is rebuilt |
@@ -38,7 +39,7 @@ properties are applied, in `@Order`.
 | `varde.defaults.*` | unset | Defaults for every topic, applied before the handler's `configure(...)` |
 | `varde.topics.<name>.*` | unset | Overrides for one topic, applied after it |
 
-Both take `ordering`, `lane-blocking`, `concurrency`, `batch-size`, `batch-deadline`, `poll-interval`, `listening-poll-interval`,
+Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics only), `concurrency`, `batch-size`, `batch-deadline`, `poll-interval`, `listening-poll-interval`,
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
 `jitter`, `max-attempts`, `budget`, `forever`), `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
 `discarded`, `dead-letters`), `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`) and `health.*`

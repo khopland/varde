@@ -5,10 +5,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
@@ -33,14 +35,13 @@ final class PushPath {
         this.engine = engine;
     }
 
-    int cancelPendingOnConnection(Connection conn, String topicName, String identifier) {
+    PostgresProtocol.TopicEffect cancelPendingOnConnection(Connection conn, String topicName, String identifier) {
         try {
-            // No wake-up needed: removing never-claimed tasks never makes other work claimable
             Integer cached = engine.topicIds.get(topicName);
             if (cached != null) {
-                int cancelled = engine.protocol.cancelPending(conn, cached, identifier);
-                if (cancelled > 0) {
-                    return cancelled;
+                PostgresProtocol.TopicEffect effect = engine.protocol.cancelPendingWithWoken(conn, cached, identifier);
+                if (effect.affected() > 0) {
+                    return effect;
                 }
             }
             // Read-only lookup: a topic that was never pushed to has nothing to cancel
@@ -50,9 +51,9 @@ final class PushPath {
                 engine.topicIds.remove(topicName, cached);
             }
             if (topicId == null || topicId.equals(cached)) {
-                return 0;
+                return new PostgresProtocol.TopicEffect(0, Set.of());
             }
-            return engine.protocol.cancelPending(conn, topicId, identifier);
+            return engine.protocol.cancelPendingWithWoken(conn, topicId, identifier);
         } catch (SQLException e) {
             throw new VardeException("Failed to cancel pending tasks on topic " + topicName, e);
         }
@@ -204,7 +205,7 @@ final class PushPath {
             emitPushed(topicName, encoded, pushed.results());
             return new PushOutcome(
                 topicName, pushed.topicId(), List.copyOf(prepared.drafts()), pushed.results(),
-                prepared.hasReady(), prepared.nextDue()
+                prepared.hasReady(), prepared.nextDue(), pushed.extraWokenTopics()
             );
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topicName, e);
@@ -237,10 +238,12 @@ final class PushPath {
         Connection conn, int topicId, List<PostgresProtocol.EncodedPush> encoded, boolean synchronousCommit
     ) throws SQLException {
         List<PushResult> results = new ArrayList<>(encoded.size());
+        Set<Integer> wokenTopics = new HashSet<>();
         for (int from = 0; from < encoded.size(); from += VardeEngine.PUSH_CHUNK_SIZE) {
             int to = Math.min(from + VardeEngine.PUSH_CHUNK_SIZE, encoded.size());
             try {
-                results.addAll(engine.protocol.pushBatch(conn, topicId, encoded.subList(from, to), synchronousCommit));
+                results.addAll(engine.protocol.pushBatch(
+                    conn, topicId, encoded.subList(from, to), synchronousCommit, wokenTopics));
             } catch (TaskPusher.MissingTopicException e) {
                 if (from > 0) {
                     // Earlier chunks already wrote to the topic: only a rollback can undo them
@@ -249,7 +252,7 @@ final class PushPath {
                 throw e;
             }
         }
-        return new EncodedPushResult(topicId, results);
+        return new EncodedPushResult(topicId, results, wokenTopics.isEmpty() ? Set.of() : Set.copyOf(wokenTopics));
     }
 
     <T> EncodedDraft encodeDraft(
@@ -259,6 +262,22 @@ final class PushPath {
         @Nullable Long parentId,
         @Nullable Long rootId,
         @Nullable String systemMetaJson
+    ) {
+        return encodeDraft(topicName, codec, draft, parentId, rootId, systemMetaJson, null);
+    }
+
+    /**
+     * Encodes {@code draft}. {@code parentBatchId} is the batch of the task pushing it from its handler, or null: a
+     * follow-up joining that same batch may do so after the batch was sealed.
+     */
+    <T> EncodedDraft encodeDraft(
+        String topicName,
+        PayloadCodec<T> codec,
+        TaskDraft<T> draft,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        @Nullable String systemMetaJson,
+        @Nullable Long parentBatchId
     ) {
         EngineSupport.validateNoNul(draft.identifier(), "identifier");
         if (draft.insertion() == Insertion.REPLACE || draft.insertion() == Insertion.SUPERSEDE) {
@@ -278,6 +297,10 @@ final class PushPath {
         if (draft.delay() != null && !draft.delay().isZero()) {
             delayMicros = durationToMicros(EngineSupport.clampDelay(draft.delay()));
         }
+        Long dedupWindowMicros = null;
+        if (draft.dedupWindow() != null) {
+            dedupWindowMicros = durationToMicros(EngineSupport.clampDelay(draft.dedupWindow()));
+        }
         Long ttlMicros = null;
         if (draft.ttl() != null) {
             ttlMicros = durationToMicros(EngineSupport.clampDelay(draft.ttl()));
@@ -296,12 +319,20 @@ final class PushPath {
         String suspendReason = suspended && draft.suspendReason() != null
             ? EngineSupport.formatReason(draft.suspendReason())
             : null;
+        String fairnessKey = draft.fairnessKey();
+        @Nullable String meta = systemMetaJson;
+        if (fairnessKey != null && !fairnessKey.equals(draft.identifier())) {
+            // Only a key that is not the identifier needs storing. Every statement that queues a FAIR task reads it
+            // from here, so it survives revives and replays.
+            EngineSupport.validateNoNul(fairnessKey, "fairnessKey");
+            meta = HeadersJson.with(systemMetaJson, PostgresProtocol.ClaimedRow.FAIRNESS_KEY, fairnessKey);
+        }
         PostgresProtocol.EncodedPush encoded = new PostgresProtocol.EncodedPush(
             draft.identifier(),
             codec.contentType(),
             bytes,
             HeadersJson.encodeNullable(draft.headers()),
-            systemMetaJson,
+            meta,
             draft.insertion(),
             draft.priority(),
             draft.dedupKey(),
@@ -312,7 +343,10 @@ final class PushPath {
             delayMicros,
             ttlMicros,
             suspended,
-            suspendReason
+            suspendReason,
+            dedupWindowMicros,
+            draft.batchId(),
+            draft.batchId() != null && draft.batchId().equals(parentBatchId)
         );
         return new EncodedDraft(encoded, ready, due);
     }
@@ -323,7 +357,13 @@ final class PushPath {
     }
 
     <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
-        return executePush(conn, preparePush(staged.drafts(), staged.parentId(), staged.rootId(), staged.systemMeta()));
+        if (staged.parentBatchId() == null) {
+            return executePush(conn, preparePush(staged.drafts(), staged.parentId(), staged.rootId(), staged.systemMeta()));
+        }
+        List<StagedPush<?>> group = List.of(staged);
+        List<PushOutcome> out = new ArrayList<>(1);
+        pushStagedGroup(conn, staged.drafts().getFirst().topicName(), group, out);
+        return out.getFirst();
     }
 
     /**
@@ -390,7 +430,8 @@ final class PushPath {
             EncodedPushResult pushed = pushEncoded(conn, topicName, encoded, true);
             emitPushed(topicName, encoded, pushed.results());
             committedPushes.add(new PushOutcome(
-                topicName, pushed.topicId(), List.copyOf(allDrafts), pushed.results(), hasReady, nextDue
+                topicName, pushed.topicId(), List.copyOf(allDrafts), pushed.results(), hasReady, nextDue,
+                pushed.extraWokenTopics()
             ));
         } catch (SQLException e) {
             throw new VardeException("Failed to push tasks to topic " + topicName, e);
@@ -409,7 +450,7 @@ final class PushPath {
         @Nullable String systemMetaJson = HeadersJson.encodeNullable(staged.systemMeta());
         for (TaskDraft<C> draft : staged.drafts()) {
             EncodedDraft ed = encodeDraft(
-                topicName, codec, draft, staged.parentId(), staged.rootId(), systemMetaJson
+                topicName, codec, draft, staged.parentId(), staged.rootId(), systemMetaJson, staged.parentBatchId()
             );
             hasReady |= ed.ready();
             nextDue = Housekeeper.NextDue.earliest(nextDue, ed.due());
@@ -441,6 +482,9 @@ final class PushPath {
         } else if (outcome.hasReady()) {
             engine.wakeTopic(outcome.topicId());
         }
+        if (!outcome.extraWokenTopics().isEmpty()) {
+            engine.announceTopics(outcome.extraWokenTopics());
+        }
         if (outcome.nextDue() != null) {
             engine.wakeHousekeeperFor(outcome.nextDue());
         }
@@ -469,7 +513,7 @@ final class PushPath {
     record StagedWork(boolean ready, Housekeeper.@Nullable NextDue nextDue) {}
 
     /** The topic id the tasks were written under, which may differ from the cached one, and their results. */
-    record EncodedPushResult(int topicId, List<PushResult> results) {}
+    record EncodedPushResult(int topicId, List<PushResult> results, Set<Integer> extraWokenTopics) {}
 
     record PushOutcome(
         String topicName,
@@ -477,13 +521,15 @@ final class PushPath {
         List<? extends TaskDraft<?>> drafts,
         List<PushResult> results,
         boolean hasReady,
-        Housekeeper.@Nullable NextDue nextDue
+        Housekeeper.@Nullable NextDue nextDue,
+        Set<Integer> extraWokenTopics
     ) {}
 
     static final class StagedPush<C> {
         private final List<TaskDraft<C>> drafts;
         private final long parentId;
         private final long rootId;
+        private final @Nullable Long parentBatchId;
         private final Map<String, String> systemMeta;
         private final VardeObserver.PushScope pushScope;
         private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
@@ -492,12 +538,14 @@ final class PushPath {
             List<TaskDraft<C>> drafts,
             long parentId,
             long rootId,
+            @Nullable Long parentBatchId,
             Map<String, String> systemMeta,
             VardeObserver.PushScope pushScope
         ) {
             this.drafts = drafts;
             this.parentId = parentId;
             this.rootId = rootId;
+            this.parentBatchId = parentBatchId;
             this.systemMeta = systemMeta;
             this.pushScope = pushScope;
         }
@@ -512,6 +560,11 @@ final class PushPath {
 
         long rootId() {
             return rootId;
+        }
+
+        /** The batch of the task that staged this push, or null: its follow-ups may join that batch once sealed. */
+        @Nullable Long parentBatchId() {
+            return parentBatchId;
         }
 
         Map<String, String> systemMeta() {

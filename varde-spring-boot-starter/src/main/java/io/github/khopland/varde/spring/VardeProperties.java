@@ -40,6 +40,8 @@ public class VardeProperties {
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);
     private Duration nodeRetention = Duration.ofDays(7);
+    /** How long finished (completed or cancelled) batches are kept. */
+    private Duration batchRetention = Duration.ofDays(30);
     private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
     private int maxDbInFlight = 16;
     private int maxPayloadBytes = 0;
@@ -137,6 +139,7 @@ public class VardeProperties {
         private @Nullable Boolean startPaused;
         private @Nullable Boolean replaceable;
         private @Nullable LaneBlocking laneBlocking;
+        private @Nullable Integer maxConcurrencyPerKey;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
         private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
@@ -230,6 +233,15 @@ public class VardeProperties {
             this.laneBlocking = laneBlocking;
         }
 
+        /** For {@code FAIR} topics: the most tasks of one fairness key running at once across the cluster. */
+        public @Nullable Integer getMaxConcurrencyPerKey() {
+            return maxConcurrencyPerKey;
+        }
+
+        public void setMaxConcurrencyPerKey(@Nullable Integer maxConcurrencyPerKey) {
+            this.maxConcurrencyPerKey = maxConcurrencyPerKey;
+        }
+
         public RetryOverride getRetry() {
             return retry;
         }
@@ -305,6 +317,9 @@ public class VardeProperties {
             }
             if (laneBlocking != null) {
                 b.laneBlocking(laneBlocking);
+            }
+            if (maxConcurrencyPerKey != null) {
+                b.maxConcurrencyPerKey(maxConcurrencyPerKey);
             }
         }
     }
@@ -797,6 +812,14 @@ public class VardeProperties {
 
     public void setNodeRetention(Duration nodeRetention) {
         this.nodeRetention = nodeRetention;
+    }
+
+    public Duration getBatchRetention() {
+        return batchRetention;
+    }
+
+    public void setBatchRetention(Duration batchRetention) {
+        this.batchRetention = batchRetention;
     }
 
     public Duration getShutdownDrainTimeout() {

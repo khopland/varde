@@ -51,6 +51,7 @@ candidates AS (
                 AND q.lane_shard = ss.lane_shard
                 AND q.state = 0
                 AND q.lane_shard IS NOT NULL
+                AND q.fairness_key IS NULL
                 AND NOT EXISTS (
                     SELECT 1 FROM varde.run_queue a
                     WHERE a.topic_id = q.topic_id
@@ -85,6 +86,7 @@ candidates AS (
               AND q.lane_shard = ss.lane_shard
               AND q.state = 0
               AND q.lane_shard IS NOT NULL
+              AND q.fairness_key IS NULL
             LIMIT 1
         )) ASC,
         ((ss.lane_shard - ? + 64) & 63) ASC

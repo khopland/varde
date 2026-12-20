@@ -16,16 +16,16 @@ del_cancel AS (
     WHERE q.task_id = l.task_id
       AND l.cancelled
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
-              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id, q.batch_id
 ),
 ins_cancel AS (
     INSERT INTO varde.task_outcome (
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, batch_id
     )
     SELECT d.task_id, d.created_at, (SELECT ts_now FROM ctx),
            d.topic_id, d.identifier, 2, d.claims, d.failures,
-           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
+           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id, d.batch_id
     FROM del_cancel d
     JOIN varde.topic t ON t.id = d.topic_id
     WHERE t.cancelled_retention_days > 0

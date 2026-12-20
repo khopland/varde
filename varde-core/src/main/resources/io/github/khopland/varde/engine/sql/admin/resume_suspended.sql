@@ -25,10 +25,12 @@ upd AS (
         run_at         = ?,
         coalescable    = q.coalescable
             AND (q.claims > 0 OR (? AND q.task_id IN (SELECT m.task_id FROM merging m))),
-        lane_shard     = CASE
-            WHEN t.ordering = 1 THEN (hashtext(q.identifier) & 63)::smallint
-            ELSE NULL::smallint
-        END
+        lane_shard     = CASE t.ordering
+            WHEN 1 THEN (hashtext(q.identifier) & 63)::smallint
+            WHEN 2 THEN (hashtext(COALESCE(q.fairness_key, q.system_meta ->> 'fairness_key', q.identifier)) & 63)::smallint
+        END,
+        fairness_key   = CASE WHEN t.ordering = 2
+            THEN COALESCE(q.fairness_key, q.system_meta ->> 'fairness_key', q.identifier) END
     FROM varde.topic t
     WHERE q.task_id IN (SELECT task_id FROM target)
       AND q.state = 3

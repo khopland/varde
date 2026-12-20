@@ -140,10 +140,14 @@ final class Housekeeper {
                 cls[i] = toRequeueClaims.get(i);
             }
             try {
-                int requeued = engine.tx.inTransactionDirect(engine.heartbeatDataSource, conn -> engine.protocol.requeueOrphans(conn, myNodeId, ids, cls));
-                if (requeued > 0) {
-                    VardeEngine.log.warn("Reconciled {} orphaned active task(s) on node {}", requeued, myNodeId);
+                PostgresProtocol.TopicEffect effect = engine.tx.inTransactionDirect(
+                    engine.heartbeatDataSource, conn -> engine.protocol.requeueOrphansWithWoken(conn, myNodeId, ids, cls));
+                if (effect.affected() > 0) {
+                    VardeEngine.log.warn("Reconciled {} orphaned active task(s) on node {}", effect.affected(), myNodeId);
                     engine.wakeAllTopics();
+                }
+                if (!effect.topicIds().isEmpty()) {
+                    engine.announceTopics(effect.topicIds());
                 }
             } catch (RuntimeException e) {
                 VardeEngine.log.debug("Failed to requeue orphaned tasks on node {}: {}", myNodeId, e.getMessage());
@@ -162,6 +166,7 @@ final class Housekeeper {
 
     private volatile @Nullable PlannedWake plannedWake;
     private volatile @Nullable Instant lastAutoReviveAt;
+    private volatile @Nullable Instant lastBatchSweepAt;
 
     /**
      * When the earliest of some newly scheduled tasks is due: at a point in database time, a delay after a
@@ -238,6 +243,7 @@ final class Housekeeper {
                     engine.announceTopics(res.topicIds());
                     if (res.promoted() < 500 && res.expiredTtl() < 500 && res.reclaimed() < 500) {
                         maybeAutoRevive(res.serverNow());
+                        maybeSweepBatches(res.serverNow());
                     }
                 } finally {
                     engine.housekeepExecLock.unlock();
@@ -350,6 +356,11 @@ final class Housekeeper {
         return inBatches(conn -> engine.protocol.pruneAttemptErrors(conn, VardeEngine.PURGE_BATCH));
     }
 
+    /** Deletes ended {@code dedupKey(key, window)} windows. Returns the rows deleted. */
+    public int pruneDedupWindowsOnce() {
+        return inBatches(conn -> engine.protocol.pruneDedupWindows(conn, VardeEngine.PURGE_BATCH));
+    }
+
     /**
      * Runs {@code batch} in its own transaction until it deletes fewer than {@link VardeEngine#PURGE_BATCH} rows or
      * the engine stops. Returns the rows deleted.
@@ -383,6 +394,47 @@ final class Housekeeper {
         } finally {
             engine.housekeepExecLock.unlock();
         }
+    }
+
+    /** Runs {@link #completeReadyBatchesOnce()} at most once a minute. */
+    private void maybeSweepBatches(Instant serverNow) {
+        Instant last = lastBatchSweepAt;
+        if (last != null && !serverNow.isBefore(last) && Duration.between(last, serverNow).toSeconds() < 60) {
+            return;
+        }
+        lastBatchSweepAt = serverNow;
+        try {
+            completeReadyBatchesOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Batch completion sweep failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Completes sealed batches with nothing pending that were left uncompleted (a node stopped between finishing a
+     * batch's last member in an auto-committed statement and completing the batch). Returns the batches completed.
+     */
+    public int completeReadyBatchesOnce() {
+        int total = 0;
+        List<Long> ready;
+        do {
+            ready = engine.tx.inAutoCommit(engine.dataSource,
+                conn -> engine.protocol.batchStore().findReady(conn, VardeEngine.PURGE_BATCH));
+            if (ready.isEmpty()) {
+                break;
+            }
+            List<Long> ids = ready;
+            BatchStore.Completed completed = engine.tx.inAutoCommit(engine.dataSource,
+                conn -> engine.protocol.batchStore().completeReadyCounted(conn, ids));
+            engine.announceTopics(completed.wokenTopics());
+            total += completed.count();
+        } while (ready.size() >= VardeEngine.PURGE_BATCH && !engine.draining.get() && !engine.closed.get());
+        return total;
+    }
+
+    /** Deletes batches that completed or were cancelled longer than the batch retention ago. Returns the rows deleted. */
+    public int pruneFinishedBatchesOnce() {
+        return inBatches(conn -> engine.protocol.batchStore().pruneFinished(conn, engine.batchRetention, VardeEngine.PURGE_BATCH));
     }
 
     private void maybeAutoRevive(Instant serverNow) {
@@ -453,6 +505,21 @@ final class Housekeeper {
             pruneAttemptErrorsOnce();
         } catch (RuntimeException e) {
             VardeEngine.log.warn("Attempt-error prune failed: {}", e.getMessage());
+        }
+        try {
+            pruneDedupWindowsOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Dedup window prune failed: {}", e.getMessage());
+        }
+        try {
+            completeReadyBatchesOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Batch completion sweep failed: {}", e.getMessage());
+        }
+        try {
+            pruneFinishedBatchesOnce();
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Finished batch prune failed: {}", e.getMessage());
         }
     }
 }

@@ -27,7 +27,8 @@ class RateLimitRevisionTest {
     private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
-    private final AdminStore store = new AdminStore(new DbClock(() -> Duration.ZERO));
+    private final AdminStore store = new AdminStore(
+        new DbClock(() -> Duration.ZERO), new BatchStore(new DbClock(() -> Duration.ZERO)));
 
     @BeforeAll
     static void startPostgres() throws Exception {

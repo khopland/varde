@@ -13,9 +13,13 @@ snapshot, `FOR UPDATE SKIP LOCKED` on each key's head, and commit) — shard lea
 steal, and expiry, fail with backoff and `later`, dead letters, promotion, the two-statement fenced
 requeue of a crashed node's tasks, node crashes with late (fenced) commands, and revive and discard.
 
+With `Fair = TRUE` it models `Ordering.FAIR` with `maxConcurrencyPerKey = Cap` instead: the same leases and 1-RTT
+`FOR SHARE` claims, where a claim takes up to `Cap` minus the key's running tasks from each key, and no explicit-transaction
+claim (FAIR has none). `Mutex` and `ExecMutex` then allow `Cap` tasks per key, and `Order` does not apply.
+
 | Property | Meaning |
 |---|---|
-| `Mutex` | At most one task per key is active or being activated |
+| `Mutex` | At most one task per key (`Cap` under `Fair`) is active or being activated |
 | `DeadLetterBlocks` | Under `LaneBlocking /= "none"`, no task for a key is active or being activated while a dead letter exists for that key |
 | `SuspendedBlocks` | Under `LaneBlocking = "dead_and_suspended"`, no task for a key is active or being activated while a suspended task exists for that key |
 | `ExecMutex`, `ExecHeld` | A live node's execution is the only one for its key, and nothing takes it from under the node |
@@ -34,9 +38,11 @@ keeps its key's place, like a backoff), and a never-claimed one is a delayed pus
 curl -fsSL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
 java -cp tla2tools.jar tlc2.TLC -workers auto -config Shards.cfg Shards.tla          # safety, ~4.4M distinct states
 java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ShardsLiveness.cfg Shards.tla  # liveness, ~2.7M distinct states
+java -cp tla2tools.jar tlc2.TLC -workers auto -config ShardsFair.cfg Shards.tla      # FAIR, Cap = 2, three tasks, ~33M distinct states
 ```
 
-`.github/workflows/model.yml` runs both when the model or workflow changes, and weekly.
+`.github/workflows/model.yml` runs all four configs (`ShardsLaneBlocking.cfg` too) when the model or workflow changes,
+and weekly. `ShardsFair.cfg` has ~33M distinct states, about 10 minutes on 6 cores.
 
 ## Counterexamples
 

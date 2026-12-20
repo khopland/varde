@@ -42,6 +42,22 @@ public interface Task<T> {
         return null;
     }
 
+    /**
+     * The batch this task belongs to ({@link TaskDraft.Builder#batch(long)}), or null. A handler adds follow-ups to
+     * the same batch with {@code TaskDraft.builder(...).batch(task.batchId())}; the batch then waits for them too.
+     */
+    default @Nullable Long batchId() {
+        return null;
+    }
+
+    /**
+     * How the members of a completed batch ended, when this task is that batch's {@code onComplete} task
+     * ({@link Batches.Builder#onComplete}); null for any other task.
+     */
+    default @Nullable BatchSummary batchSummary() {
+        return null;
+    }
+
     /** Monotonic claim fencing token; pass to downstream stores or idempotent APIs. */
     int claimToken();
 

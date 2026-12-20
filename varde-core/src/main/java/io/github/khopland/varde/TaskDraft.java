@@ -23,12 +23,15 @@ public final class TaskDraft<T> {
     private final Insertion insertion;
     private final short priority;
     private final @Nullable String dedupKey;
+    private final @Nullable Duration dedupWindow;
     private final @Nullable Duration delay;
     private final @Nullable Instant runAt;
     private final @Nullable Duration ttl;
     private final Map<String, String> headers;
     private final boolean suspended;
     private final @Nullable String suspendReason;
+    private final @Nullable Long batchId;
+    private final @Nullable String fairnessKey;
 
     private TaskDraft(Builder<T> b) {
         this.topicName = b.topicName;
@@ -38,12 +41,15 @@ public final class TaskDraft<T> {
         this.insertion = b.insertion;
         this.priority = b.priority;
         this.dedupKey = b.dedupKey;
+        this.dedupWindow = b.dedupWindow;
         this.delay = b.delay;
         this.runAt = b.runAt;
         this.ttl = b.ttl;
         this.headers = b.headers.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(b.headers));
         this.suspended = b.suspended;
         this.suspendReason = b.suspendReason;
+        this.batchId = b.batchId;
+        this.fairnessKey = b.fairnessKey;
     }
 
     public static <T> TaskDraft<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
@@ -107,6 +113,15 @@ public final class TaskDraft<T> {
         return dedupKey;
     }
 
+    /**
+     * How long {@link #dedupKey()} stays taken after this task's push, whether or not the task has finished by then;
+     * {@code null} when the key only deduplicates against queued and running tasks. See
+     * {@link Builder#dedupKey(String, Duration)}.
+     */
+    public @Nullable Duration dedupWindow() {
+        return dedupWindow;
+    }
+
     public @Nullable Duration delay() {
         return delay;
     }
@@ -133,6 +148,19 @@ public final class TaskDraft<T> {
         return suspendReason;
     }
 
+    /** The batch this task joins, or {@code null}. See {@link Builder#batch(long)}. */
+    public @Nullable Long batchId() {
+        return batchId;
+    }
+
+    /**
+     * The key an {@link Ordering#FAIR} topic shares its workers by, if it is not the identifier; {@code null}
+     * otherwise. See {@link Builder#fairnessKey(String)}.
+     */
+    public @Nullable String fairnessKey() {
+        return fairnessKey;
+    }
+
     /**
      * A builder pre-filled with this draft's values, for producing a modified copy (for example in a
      * {@link io.github.khopland.varde.extension.PushInterceptor}).
@@ -143,12 +171,15 @@ public final class TaskDraft<T> {
         b.insertion = insertion;
         b.priority = priority;
         b.dedupKey = dedupKey;
+        b.dedupWindow = dedupWindow;
         b.delay = delay;
         b.runAt = runAt;
         b.ttl = ttl;
         b.headers.putAll(headers);
         b.suspended = suspended;
         b.suspendReason = suspendReason;
+        b.batchId = batchId;
+        b.fairnessKey = fairnessKey;
         return b;
     }
 
@@ -160,12 +191,15 @@ public final class TaskDraft<T> {
         private Insertion insertion = Insertion.APPEND;
         private short priority = 0;
         private @Nullable String dedupKey;
+        private @Nullable Duration dedupWindow;
         private @Nullable Duration delay;
         private @Nullable Instant runAt;
         private @Nullable Duration ttl;
         private final Map<String, String> headers = new LinkedHashMap<>();
         private boolean suspended;
         private @Nullable String suspendReason;
+        private @Nullable Long batchId;
+        private @Nullable String fairnessKey;
 
         private Builder(String topicName, TypeRef<T> payloadType, String identifier) {
             Objects.requireNonNull(topicName, "topicName");
@@ -224,8 +258,40 @@ public final class TaskDraft<T> {
             return this;
         }
 
+        /**
+         * Drops this push while a task with the same key is queued or running on the topic: the push then returns
+         * {@link PushResult.Status#DEDUPLICATED} with that task's id. Once the task has finished, the key is free
+         * again. {@code null} clears the key (and any {@link #dedupKey(String, Duration) window}).
+         */
         public Builder<T> dedupKey(@Nullable String dedupKey) {
             this.dedupKey = dedupKey;
+            this.dedupWindow = null;
+            return this;
+        }
+
+        /**
+         * Drops every windowed push of the same key on the topic for {@code window} after this one, even once its task
+         * has finished: at most one task per key and window is enqueued. A deduplicated push returns
+         * {@link PushResult.Status#DEDUPLICATED} with the id of the task that took the window. While that task is
+         * still queued or running, it also deduplicates pushes (windowed or plain {@link #dedupKey(String)}) after its
+         * window has ended.
+         *
+         * <p>The window is claimed in the push's transaction: a push that rolls back leaves the key free. Windows
+         * follow Varde's database clock, and housekeeping deletes ended ones.
+         *
+         * @throws IllegalArgumentException if {@code key} is blank or {@code window} is not positive
+         */
+        public Builder<T> dedupKey(String key, Duration window) {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(window, "window");
+            if (key.isBlank()) {
+                throw new IllegalArgumentException("dedupKey must not be blank");
+            }
+            if (window.isZero() || window.isNegative()) {
+                throw new IllegalArgumentException("dedupKey window must be > 0");
+            }
+            this.dedupKey = key;
+            this.dedupWindow = window;
             return this;
         }
 
@@ -293,12 +359,50 @@ public final class TaskDraft<T> {
         }
 
         /**
+         * Adds this task to the batch {@code batchId} (see {@link Varde#batches()}): the batch completes, and pushes
+         * its {@code onComplete} task, once it is sealed and every member has finished. The push fails unless the
+         * batch is open. A handler may also add follow-ups to its own task's batch ({@link Task#batchId()}) after the
+         * batch was sealed: the batch then waits for them as well.
+         *
+         * <p>Batch members are plain appends: a draft with a batch cannot use {@code dedupKey}, {@code COALESCE},
+         * {@code REPLACE} or {@code SUPERSEDE}.
+         */
+        public Builder<T> batch(long batchId) {
+            if (batchId <= 0) {
+                throw new IllegalArgumentException("batchId must be > 0");
+            }
+            this.batchId = batchId;
+            return this;
+        }
+
+        /**
+         * The key an {@link Ordering#FAIR} topic shares its workers by, such as a tenant id (default: the
+         * identifier). Keys with fewer running tasks get a turn first, and
+         * {@link TopicOptions.Builder#maxConcurrencyPerKey(Integer)} limits each key. Topics with another ordering
+         * ignore it. {@code null} goes back to the identifier.
+         */
+        public Builder<T> fairnessKey(@Nullable String fairnessKey) {
+            if (fairnessKey != null && fairnessKey.isBlank()) {
+                throw new IllegalArgumentException("fairnessKey must not be blank");
+            }
+            this.fairnessKey = fairnessKey;
+            return this;
+        }
+
+        /** Takes this task out of any batch set with {@link #batch(long)}. */
+        public Builder<T> noBatch() {
+            this.batchId = null;
+            return this;
+        }
+
+        /**
          * Builds the draft.
          *
          * @throws IllegalArgumentException if the draft combines options that contradict each other:
          *     {@code dedupKey} with {@code COALESCE}, {@code REPLACE}, or {@code SUPERSEDE} (each is its own
          *     answer to "what if such a task is already waiting?"), or {@code suspended} with {@code COALESCE}
-         *     (later pushes could not merge into a suspended task)
+         *     (later pushes could not merge into a suspended task), or a {@code batch} with {@code dedupKey} or
+         *     any insertion other than {@code APPEND}
          */
         public TaskDraft<T> build() {
             if (dedupKey != null && insertion != Insertion.APPEND) {
@@ -308,6 +412,10 @@ public final class TaskDraft<T> {
             if (suspended && insertion == Insertion.COALESCE) {
                 throw new IllegalArgumentException("A suspended task cannot be pushed with COALESCE"
                     + " (topic '" + topicName + "', identifier '" + identifier + "')");
+            }
+            if (batchId != null && (dedupKey != null || insertion != Insertion.APPEND)) {
+                throw new IllegalArgumentException("A batch member must be a plain append, without dedupKey, "
+                    + "COALESCE, REPLACE or SUPERSEDE (topic '" + topicName + "', identifier '" + identifier + "')");
             }
             return new TaskDraft<>(this);
         }

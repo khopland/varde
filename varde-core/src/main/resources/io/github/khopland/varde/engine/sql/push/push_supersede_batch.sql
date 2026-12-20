@@ -2,6 +2,7 @@ WITH ctx AS (
     -- No row when the topic is gone: the statement then changes nothing and the caller resolves the name again
     SELECT (now() + (?::bigint * interval '1 microsecond')) AS ts_now,
            (t.ordering = 1) AS is_singular,
+           (t.ordering = 2) AS is_fair,
            (t.cancelled_retention_days > 0) AS record_cancelled,
            t.id AS topic_id,
            t.replaceable
@@ -14,7 +15,10 @@ items AS MATERIALIZED (
         nextval('varde.task_id_seq')                                                        AS id,
         ctx.ts_now                                                                          AS created_at,
         u.ident                                                                             AS identifier,
-        CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint ELSE NULL::smallint END AS lane_shard,
+        CASE WHEN ctx.is_singular THEN (hashtext(u.ident) & 63)::smallint
+             WHEN ctx.is_fair THEN (hashtext(COALESCE(u.smeta ->> 'fairness_key', u.ident)) & 63)::smallint
+             ELSE NULL::smallint END                                                        AS lane_shard,
+        CASE WHEN ctx.is_fair THEN COALESCE(u.smeta ->> 'fairness_key', u.ident) END        AS fairness_key,
         COALESCE(u.ctype, 'bin')                                                            AS content_type,
         u.payload                                                                           AS payload,
         u.hdrs                                                                              AS headers,
@@ -76,26 +80,44 @@ superseded AS (
     WHERE q.task_id = ANY (ARRAY(SELECT sl.task_id FROM superseded_lock sl))
       AND q.state IN (0, 2)
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
-              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id, q.batch_id
 ),
 ins_superseded AS (
     INSERT INTO varde.task_outcome (
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, batch_id
     )
     SELECT s.task_id, s.created_at, (SELECT ts_now FROM ctx), s.topic_id, s.identifier, 2, s.claims, s.failures,
-           s.content_type, s.payload, s.headers, s.system_meta, s.parent_id, s.root_id
+           s.content_type, s.payload, s.headers, s.system_meta, s.parent_id, s.root_id, s.batch_id
     FROM superseded s
     WHERE (SELECT record_cancelled FROM ctx)
 ),
+-- Batch members only: plain tasks have no batch_id, so this updates nothing for them
+batch_lock AS (
+    SELECT b.batch_id
+    FROM varde.task_batch b
+    WHERE b.batch_id IN (SELECT y.batch_id FROM superseded y WHERE y.batch_id IS NOT NULL)
+    ORDER BY b.batch_id
+    FOR UPDATE
+),
+batch_counts AS (
+    UPDATE varde.task_batch b
+    SET cancelled_count = b.cancelled_count + x.n,
+        pending_count = b.pending_count - x.n
+    FROM batch_lock bl
+    JOIN (SELECT y.batch_id, count(*)::int AS n FROM superseded y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
+      ON x.batch_id = bl.batch_id
+    WHERE b.batch_id = bl.batch_id
+    RETURNING b.batch_id, b.state, b.pending_count
+),
 ins_queue AS (
     INSERT INTO varde.run_queue (
-        task_id, created_at, topic_id, lane_shard, identifier,
+        task_id, created_at, topic_id, lane_shard, fairness_key, identifier,
         dedup_key, coalescable, replaceable, state, priority, run_at, expires_at,
         content_type, payload, headers, system_meta, parent_id, root_id, suspend_reason
     )
     SELECT
-        i.id, i.created_at, ?, i.lane_shard, i.identifier,
+        i.id, i.created_at, ?, i.lane_shard, i.fairness_key, i.identifier,
         NULL, false, (SELECT replaceable FROM ctx),
         CASE WHEN i.suspended THEN 3::smallint WHEN i.run_at <= i.created_at THEN 0::smallint ELSE 2::smallint END,
         i.priority, i.run_at, i.expires_at,
@@ -104,7 +126,7 @@ ins_queue AS (
     FROM items i
     RETURNING task_id
 )
-SELECT i.idx, i.id
+SELECT i.idx, i.id, ARRAY(SELECT bc.batch_id FROM batch_counts bc WHERE bc.state = 1 AND bc.pending_count = 0) AS ready_batches
 FROM items i
 JOIN ins_queue q ON q.task_id = i.id
 ORDER BY i.idx

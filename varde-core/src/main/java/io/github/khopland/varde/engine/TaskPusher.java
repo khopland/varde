@@ -13,6 +13,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
@@ -56,6 +58,15 @@ final class TaskPusher {
     private static final HotPlan.AsyncSql ASYNC_PUSH_DEDUP_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_DEDUP_BATCH);
 
     /**
+     * Single-RTT batched {@code dedupKey(key, window)} push CTE: claims each key's window in
+     * {@code varde.dedup_window} ({@code ON CONFLICT DO UPDATE ... WHERE} the window has ended) and inserts a task
+     * only for the keys it claimed. Only pushes that ask for a window run it.
+     */
+    static final String SQL_PUSH_DEDUP_WINDOW_BATCH = Sql.load("push/push_dedup_window_batch");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_DEDUP_WINDOW_BATCH =
+        HotPlan.AsyncSql.of(SQL_PUSH_DEDUP_WINDOW_BATCH);
+
+    /**
      * Single-RTT batched {@code COALESCE} upsert CTE (input identifiers are pre-collapsed in Java).
      * Upserts {@code run_queue} in canonical ascending {@code identifier} order to avoid cross-transaction
      * deadlocks, updating inline payload/headers on coalesced rows.
@@ -86,35 +97,63 @@ final class TaskPusher {
     private static final int KIND_COALESCE = 2;
     private static final int KIND_REPLACE = 3;
     private static final int KIND_SUPERSEDE = 4;
+    private static final int KIND_DEDUP_WINDOW = 5;
+    private static final int KIND_BATCH = 6;
+
+    /**
+     * Single-RTT append into a batch: counts the new members into {@code varde.task_batch} and inserts them in one
+     * statement, or inserts nothing when the batch does not take tasks now. Only pushes into a batch run it.
+     */
+    static final String SQL_PUSH_BATCH_APPEND = Sql.load("push/push_batch_append");
+    private static final HotPlan.AsyncSql ASYNC_PUSH_BATCH_APPEND = HotPlan.AsyncSql.of(SQL_PUSH_BATCH_APPEND);
 
     private final DbClock clock;
+    private final BatchStore batches;
 
-    TaskPusher(DbClock clock) {
+    TaskPusher(DbClock clock, BatchStore batches) {
         this.clock = clock;
+        this.batches = batches;
     }
 
     /**
      * True when {@link #pushBatch} writes {@code items} with exactly one data-modifying statement (all
-     * items are of one kind: plain appends, {@code dedupKey} pushes, {@code COALESCE} pushes, or
-     * {@code REPLACE} pushes), so the push is atomic on its own and may run with {@code autoCommit = true}.
+     * items are of one kind: plain appends, {@code dedupKey} pushes, {@code COALESCE} pushes, {@code REPLACE} pushes,
+     * or appends into one batch), so the push is atomic on its own and may run with {@code autoCommit = true}.
      * The rare dedup race lookup that may follow is read-only.
      */
     static boolean isSingleStatement(List<EncodedPush> items) {
         if (items.isEmpty()) {
             return false;
         }
-        int kind = kindOf(items.getFirst());
+        EncodedPush first = items.getFirst();
+        int kind = kindOf(first);
+        if (kind == KIND_DEDUP_WINDOW) {
+            // A concurrent plain dedupKey push can beat ins_queue after claimed took dedup_window;
+            // running in a transaction lets us delete the phantom window row atomically before commit.
+            return false;
+        }
         for (int i = 1; i < items.size(); i++) {
-            if (kindOf(items.get(i)) != kind) {
+            EncodedPush item = items.get(i);
+            if (kindOf(item) != kind) {
+                return false;
+            }
+            // One batch statement per batch
+            if (kind == KIND_BATCH && (!java.util.Objects.equals(item.batchId(), first.batchId())
+                || item.batchSealedOk() != first.batchSealedOk())) {
                 return false;
             }
         }
+        // A REPLACE or SUPERSEDE that cancels the last pending members of a sealed batch completes it in a second
+        // statement; in auto-commit, a crash in between leaves it to the maintenance sweep
         return true;
     }
 
     private static int kindOf(EncodedPush item) {
+        if (item.batchId() != null) {
+            return KIND_BATCH;
+        }
         if (item.dedupKey() != null) {
-            return KIND_DEDUP;
+            return item.dedupWindowMicros() != null ? KIND_DEDUP_WINDOW : KIND_DEDUP;
         }
         return switch (item.insertion()) {
             case APPEND -> KIND_APPEND;
@@ -148,6 +187,13 @@ final class TaskPusher {
     List<PushResult> pushBatch(
         Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit
     ) throws SQLException {
+        return pushBatch(conn, topicId, items, synchronousCommit, null);
+    }
+
+    List<PushResult> pushBatch(
+        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit,
+        @Nullable Set<Integer> wokenTopics
+    ) throws SQLException {
         if (items.isEmpty()) {
             return List.of();
         }
@@ -156,7 +202,7 @@ final class TaskPusher {
         // Fast path: single plain append (no JDBC Array allocations)
         if (items.size() == 1) {
             EncodedPush only = items.getFirst();
-            if (only.dedupKey() == null && only.insertion() == Insertion.APPEND) {
+            if (only.dedupKey() == null && only.insertion() == Insertion.APPEND && only.batchId() == null) {
                 return List.of(pushSingleAppend(conn, topicId, only, offsetMicros, synchronousCommit));
             }
         }
@@ -166,7 +212,7 @@ final class TaskPusher {
         boolean allLean = true;
         for (int i = 0; i < items.size(); i++) {
             EncodedPush item = items.get(i);
-            if (item.dedupKey() != null || item.insertion() != Insertion.APPEND) {
+            if (item.dedupKey() != null || item.insertion() != Insertion.APPEND || item.batchId() != null) {
                 allPlainAppend = false;
                 break;
             }
@@ -181,11 +227,19 @@ final class TaskPusher {
         }
 
         PushResult[] results = new PushResult[items.size()];
+        List<Long> readyBatches = new ArrayList<>(0);
         int from = 0;
         while (from < items.size()) {
             int to = segmentEnd(items, from);
-            pushSegment(conn, topicId, items, from, to, offsetMicros, synchronousCommit, results);
+            pushSegment(conn, topicId, items, from, to, offsetMicros, synchronousCommit, results, readyBatches);
             from = to;
+        }
+        if (!readyBatches.isEmpty()) {
+            // A REPLACE or SUPERSEDE cancelled the last pending members of sealed batches
+            Set<Integer> woken = batches.completeReady(conn, readyBatches);
+            if (wokenTopics != null) {
+                wokenTopics.addAll(woken);
+            }
         }
         return Arrays.asList(results);
     }
@@ -198,12 +252,23 @@ final class TaskPusher {
      */
     private static int segmentEnd(List<EncodedPush> items, int from) {
         Map<String, Integer> kindByIdentifier = new HashMap<>();
+        Map<String, Integer> kindByDedupKey = null;
         for (int i = from; i < items.size(); i++) {
             EncodedPush item = items.get(i);
             int kind = kindOf(item);
             Integer earlier = kindByIdentifier.putIfAbsent(item.identifier(), kind);
             if (earlier != null && earlier != kind) {
                 return i;
+            }
+            String dedupKey = item.dedupKey();
+            if (dedupKey != null) {
+                if (kindByDedupKey == null) {
+                    kindByDedupKey = new HashMap<>();
+                }
+                Integer earlierDedup = kindByDedupKey.putIfAbsent(dedupKey, kind);
+                if (earlierDedup != null && earlierDedup != kind) {
+                    return i;
+                }
             }
         }
         return items.size();
@@ -218,14 +283,17 @@ final class TaskPusher {
         int to,
         long offsetMicros,
         boolean synchronousCommit,
-        PushResult[] results
+        PushResult[] results,
+        List<Long> readyBatches
     ) throws SQLException {
         List<IndexedItem> appends = null;
         List<IndexedItem> dedups = null;
         List<IndexedItem> coalesces = null;
         List<IndexedItem> replaces = null;
         List<IndexedItem> supersedes = null;
-        int[] kindOrder = new int[5];
+        List<IndexedItem> windowed = null;
+        List<IndexedItem> batched = null;
+        int[] kindOrder = new int[7];
         int kindCount = 0;
 
         for (int i = from; i < to; i++) {
@@ -237,6 +305,20 @@ final class TaskPusher {
                         kindOrder[kindCount++] = KIND_DEDUP;
                     }
                     dedups.add(new IndexedItem(i, item));
+                }
+                case KIND_DEDUP_WINDOW -> {
+                    if (windowed == null) {
+                        windowed = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_DEDUP_WINDOW;
+                    }
+                    windowed.add(new IndexedItem(i, item));
+                }
+                case KIND_BATCH -> {
+                    if (batched == null) {
+                        batched = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_BATCH;
+                    }
+                    batched.add(new IndexedItem(i, item));
                 }
                 case KIND_COALESCE -> {
                     if (coalesces == null) {
@@ -271,8 +353,8 @@ final class TaskPusher {
 
         for (int k = 0; k < kindCount; k++) {
             try {
-                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces, supersedes,
-                    offsetMicros, synchronousCommit, results);
+                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces, supersedes, windowed,
+                    batched, offsetMicros, synchronousCommit, results, readyBatches);
             } catch (MissingTopicException e) {
                 if (from > 0 || k > 0) {
                     // Earlier statements already wrote to the topic: only a rollback can undo them
@@ -292,9 +374,12 @@ final class TaskPusher {
         @Nullable List<IndexedItem> coalesces,
         @Nullable List<IndexedItem> replaces,
         @Nullable List<IndexedItem> supersedes,
+        @Nullable List<IndexedItem> windowed,
+        @Nullable List<IndexedItem> batched,
         long offsetMicros,
         boolean synchronousCommit,
-        PushResult[] results
+        PushResult[] results,
+        List<Long> readyBatches
     ) throws SQLException {
         switch (kind) {
             case KIND_APPEND -> {
@@ -321,15 +406,21 @@ final class TaskPusher {
                 }
             }
             case KIND_DEDUP -> pushDedupBatch(
-                conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, results);
+                conn, topicId, java.util.Objects.requireNonNull(dedups), offsetMicros, synchronousCommit, false,
+                results);
+            case KIND_DEDUP_WINDOW -> pushDedupBatch(
+                conn, topicId, java.util.Objects.requireNonNull(windowed), offsetMicros, synchronousCommit, true,
+                results);
             case KIND_COALESCE -> pushCoalesceBatch(
                 conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, synchronousCommit, results);
             case KIND_REPLACE -> pushReplaceOrSupersedeBatch(
                 conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, synchronousCommit,
-                ASYNC_PUSH_REPLACE_BATCH, true, results);
+                ASYNC_PUSH_REPLACE_BATCH, true, results, readyBatches);
             case KIND_SUPERSEDE -> pushReplaceOrSupersedeBatch(
                 conn, topicId, java.util.Objects.requireNonNull(supersedes), offsetMicros, synchronousCommit,
-                ASYNC_PUSH_SUPERSEDE_BATCH, false, results);
+                ASYNC_PUSH_SUPERSEDE_BATCH, false, results, readyBatches);
+            case KIND_BATCH -> pushBatchMembers(
+                conn, topicId, java.util.Objects.requireNonNull(batched), offsetMicros, synchronousCommit, results);
             default -> throw new AssertionError("Unknown push partition kind: " + kind);
         }
     }
@@ -441,13 +532,17 @@ final class TaskPusher {
         }
     }
 
-    /** Batched {@code dedupKey} push with deterministic in-batch deduplication (1 RTT in the common case). */
+    /**
+     * Batched {@code dedupKey} push with deterministic in-batch deduplication (1 RTT in the common case). With
+     * {@code windowed}, every item carries a {@code dedupWindowMicros} and the push claims each key's window too.
+     */
     private static void pushDedupBatch(
         Connection conn,
         int topicId,
         List<IndexedItem> items,
         long offsetMicros,
         boolean synchronousCommit,
+        boolean windowed,
         PushResult[] results
     ) throws SQLException {
         Map<String, DedupGroup> byKey = new LinkedHashMap<>();
@@ -474,14 +569,30 @@ final class TaskPusher {
         long[] resolvedIds = new long[n];
         boolean[] insertedFlags = new boolean[n];
         List<Integer> missingLookupIndices = null;
+        List<String> phantomKeys = null;
+        List<Long> phantomTaskIds = null;
         boolean any = false;
 
-        try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_DEDUP_BATCH, synchronousCommit)) {
+        HotPlan.AsyncSql sql = windowed ? ASYNC_PUSH_DEDUP_WINDOW_BATCH : ASYNC_PUSH_DEDUP_BATCH;
+        try (PreparedStatement ps = HotPlan.prepare(conn, sql, synchronousCommit)) {
             ps.setLong(1, offsetMicros);
             ps.setInt(2, topicId);
             int p = columns.bind(conn, ps, 3, dedupKeys);
-            ps.setInt(p++, topicId);
-            ps.setInt(p, topicId);
+            if (windowed) {
+                Long[] windows = new Long[n];
+                for (int i = 0; i < n; i++) {
+                    windows[i] = java.util.Objects.requireNonNull(groups.get(i).winner.dedupWindowMicros());
+                }
+                ps.setArray(p++, conn.createArrayOf("bigint", windows));
+                ps.setInt(p++, topicId); // dedup_window insert
+                ps.setInt(p++, topicId); // queued-task check
+                ps.setInt(p++, topicId); // run_queue insert
+                ps.setInt(p++, topicId); // existing task lookup
+                ps.setInt(p, topicId);   // window lookup
+            } else {
+                ps.setInt(p++, topicId);
+                ps.setInt(p, topicId);
+            }
 
             try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
                 while (rs.next()) {
@@ -497,11 +608,33 @@ final class TaskPusher {
                         }
                         missingLookupIndices.add(idx);
                     }
+                    if (windowed) {
+                        long phantomTaskId = rs.getLong(4);
+                        if (phantomTaskId != 0L) {
+                            if (phantomKeys == null || phantomTaskIds == null) {
+                                phantomKeys = new ArrayList<>();
+                                phantomTaskIds = new ArrayList<>();
+                            }
+                            phantomKeys.add(dedupKeys[idx]);
+                            phantomTaskIds.add(phantomTaskId);
+                        }
+                    }
                 }
             }
         }
 
         requireTopic(topicId, any);
+
+        // Rare concurrent race with a plain dedupKey push: claimed took dedup_window, then ins_queue conflicted on
+        // run_queue_dedup_uq. Remove the uncommitted phantom window row before commit so the key stays clean.
+        if (phantomKeys != null && phantomTaskIds != null) {
+            try (PreparedStatement ps = conn.prepareStatement(Sql.load("push/push_dedup_window_release"))) {
+                ps.setArray(1, conn.createArrayOf("text", phantomKeys.toArray(String[]::new)));
+                ps.setArray(2, conn.createArrayOf("bigint", phantomTaskIds.toArray(Long[]::new)));
+                ps.setInt(3, topicId);
+                ps.executeUpdate();
+            }
+        }
 
         // Rare concurrent race fallback: a peer tx committed the same dedupKey after our statement snapshot started.
         // Re-read those specific keys in a fresh READ COMMITTED snapshot.
@@ -511,10 +644,18 @@ final class TaskPusher {
                 lookupKeys[i] = dedupKeys[missingLookupIndices.get(i)];
             }
             Map<String, Long> found = new HashMap<>();
-            String lookupSql = Sql.load("push/push_dedup_batch_lookup");
+            String lookupSql = windowed
+                ? Sql.load("push/push_dedup_window_lookup")
+                : Sql.load("push/push_dedup_batch_lookup");
             try (PreparedStatement ps = conn.prepareStatement(lookupSql)) {
-                ps.setInt(1, topicId);
-                ps.setArray(2, conn.createArrayOf("text", lookupKeys));
+                if (windowed) {
+                    ps.setArray(1, conn.createArrayOf("text", lookupKeys));
+                    ps.setInt(2, topicId);
+                    ps.setInt(3, topicId);
+                } else {
+                    ps.setInt(1, topicId);
+                    ps.setArray(2, conn.createArrayOf("text", lookupKeys));
+                }
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         found.put(rs.getString(1), rs.getLong(2));
@@ -611,7 +752,8 @@ final class TaskPusher {
         boolean synchronousCommit,
         HotPlan.AsyncSql sql,
         boolean clearsDeadLetters,
-        PushResult[] results
+        PushResult[] results,
+        List<Long> readyBatches
     ) throws SQLException {
         Map<String, ReplaceGroup> byIdent = new LinkedHashMap<>();
         for (IndexedItem ii : items) {
@@ -647,6 +789,10 @@ final class TaskPusher {
                 while (rs.next()) {
                     int idx = rs.getInt(1) - 1;
                     long taskId = rs.getLong(2);
+                    if (!any) {
+                        // Every row carries the same array
+                        readyBatches.addAll(Arrays.asList(TaskClaimer.readLongArray(rs, 3)));
+                    }
                     any = true;
                     ReplaceGroup g = groups.get(idx);
                     PushResult res = new PushResult(taskId, PushResult.Status.ENQUEUED);
@@ -656,6 +802,80 @@ final class TaskPusher {
                 }
             }
             requireTopic(topicId, any);
+        }
+    }
+
+    /**
+     * Pushes batch members, one statement per batch. Each statement counts its members into the batch and inserts
+     * them, or does nothing when the batch takes no tasks now: then nothing was written and the push fails.
+     */
+    private static void pushBatchMembers(
+        Connection conn,
+        int topicId,
+        List<IndexedItem> items,
+        long offsetMicros,
+        boolean synchronousCommit,
+        PushResult[] results
+    ) throws SQLException {
+        // Sort by batchId so multi-batch pushes lock varde.task_batch in canonical ascending batch_id order
+        Map<BatchTarget, List<IndexedItem>> byBatch = new TreeMap<>();
+        for (IndexedItem ii : items) {
+            EncodedPush e = ii.item();
+            byBatch.computeIfAbsent(
+                new BatchTarget(java.util.Objects.requireNonNull(e.batchId()), e.batchSealedOk()),
+                _ -> new ArrayList<>()).add(ii);
+        }
+        boolean wrote = false;
+        for (Map.Entry<BatchTarget, List<IndexedItem>> entry : byBatch.entrySet()) {
+            BatchTarget target = entry.getKey();
+            List<IndexedItem> part = entry.getValue();
+            int n = part.size();
+            PushColumns columns = new PushColumns(n, true);
+            for (int i = 0; i < n; i++) {
+                columns.set(i, part.get(i).item());
+            }
+            int inserted = 0;
+            try (PreparedStatement ps = HotPlan.prepare(conn, ASYNC_PUSH_BATCH_APPEND, synchronousCommit)) {
+                ps.setLong(1, offsetMicros);
+                ps.setInt(2, topicId);
+                ps.setInt(3, n);
+                ps.setInt(4, n);
+                ps.setLong(5, target.batchId());
+                ps.setBoolean(6, target.sealedOk());
+                ps.setInt(7, topicId);
+                columns.bind(conn, ps, 8, null);
+                try (ResultSet rs = HotPlan.executeQuery(conn, ps, synchronousCommit)) {
+                    while (rs.next()) {
+                        results[part.get(inserted).originalIdx()] =
+                            new PushResult(rs.getLong(1), PushResult.Status.ENQUEUED);
+                        inserted++;
+                    }
+                }
+            }
+            if (inserted == 0) {
+                Short state = BatchStore.state(conn, target.batchId());
+                if (state == null) {
+                    throw new IllegalArgumentException("Batch " + target.batchId() + " does not exist");
+                }
+                if (state != 0 && !(state == 1 && target.sealedOk())) {
+                    throw new IllegalStateException("Batch " + target.batchId() + " is "
+                        + io.github.khopland.varde.BatchInfo.State.fromCode(state).name().toLowerCase(java.util.Locale.ROOT)
+                        + " and takes no new tasks");
+                }
+                if (wrote) {
+                    throw new SQLException("Topic " + topicId + " was deleted while pushing to it");
+                }
+                throw new MissingTopicException(topicId);
+            }
+            wrote = true;
+        }
+    }
+
+    private record BatchTarget(long batchId, boolean sealedOk) implements Comparable<BatchTarget> {
+        @Override
+        public int compareTo(BatchTarget other) {
+            int cmp = Long.compare(this.batchId, other.batchId);
+            return cmp != 0 ? cmp : Boolean.compare(this.sealedOk, other.sealedOk);
         }
     }
 

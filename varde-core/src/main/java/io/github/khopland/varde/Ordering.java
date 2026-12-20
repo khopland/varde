@@ -32,7 +32,25 @@ public enum Ordering {
      * <p>Claims are spread over 64 shards of the identifier hash, so different identifiers are claimed in
      * parallel across workers and nodes.
      */
-    SINGULAR((short) 1);
+    SINGULAR((short) 1),
+    /**
+     * Tasks are shared fairly between fairness keys, so a key with a large backlog cannot starve the others.
+     *
+     * <ul>
+     *   <li><b>Fairness key.</b> A task's key is its identifier, or the key set with
+     *       {@link TaskDraft.Builder#fairnessKey(String)}, such as a tenant id.</li>
+     *   <li><b>Turns.</b> Each claim gives the keys with the fewest running tasks a turn first: a key with one task
+     *       waiting runs as soon as a worker is free, however many tasks another key has queued.</li>
+     *   <li><b>Limit.</b> With {@link TopicOptions.Builder#maxConcurrencyPerKey(Integer)}, no more than that many tasks
+     *       of a key run at once across all nodes. Without it, a key may use every free worker when the others have
+     *       nothing waiting.</li>
+     *   <li><b>Order within a key</b> is priority first, then push order, but tasks of a key may run in parallel
+     *       and finish in any order: for one task per key at a time, use {@link #SINGULAR} (or a limit of 1).</li>
+     * </ul>
+     *
+     * <p>Keys hash to the same 64 shards as {@link #SINGULAR} identifiers, and nodes lease shards the same way.
+     */
+    FAIR((short) 2);
 
     private final short code;
 
@@ -48,6 +66,7 @@ public enum Ordering {
         return switch (code) {
             case 0 -> FIFO;
             case 1 -> SINGULAR;
+            case 2 -> FAIR;
             default -> throw new IllegalArgumentException("Unknown ordering code: " + code);
         };
     }

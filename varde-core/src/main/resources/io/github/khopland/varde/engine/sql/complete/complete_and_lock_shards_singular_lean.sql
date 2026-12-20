@@ -17,6 +17,7 @@ ctx AS (
           WHERE q0.topic_id = t.id
             AND q0.state = 0
             AND q0.lane_shard IS NOT NULL
+            AND q0.fairness_key IS NULL
           ORDER BY q0.lane_shard ASC
           LIMIT 1) IS NOT NULL) AS has_ready
     FROM varde.topic t
@@ -67,6 +68,7 @@ locked_shards AS MATERIALIZED (
           AND q.lane_shard = sh.s
           AND q.state = 0
           AND q.lane_shard IS NOT NULL
+          AND q.fairness_key IS NULL
         ORDER BY q.priority DESC, q.task_id ASC
         LIMIT 1
     ) w

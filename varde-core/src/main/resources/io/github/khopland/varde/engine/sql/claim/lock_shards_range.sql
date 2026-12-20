@@ -14,6 +14,7 @@ locked_shards AS MATERIALIZED (
           AND q.lane_shard = sh.s
           AND q.state = 0
           AND q.lane_shard IS NOT NULL
+          AND q.fairness_key IS NULL
         ORDER BY q.priority DESC, q.task_id ASC
         LIMIT 1
     ) w

@@ -5,7 +5,9 @@
 The core's schema is [one DDL script](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
 tables, indexes, constraints, a sequence and a view, with no functions. `varde-recurring`, `varde-feed` and
 `varde-workflow` each add a script of their own (`V002` to `V004`) to the same schema, which `SchemaMigrator` applies
-with the core's when the module is on the class path.
+with the core's when the module is on the class path. Later core scripts take the next free number: `V005` adds
+`dedup_window`, `V006` adds `task_batch`, `V007` adds `FAIR` ordering (a `fairness_key` column and two partial indexes
+on `run_queue`, and `max_concurrency_per_key` on `topic`).
 
 | Table | Holds |
 |---|---|
@@ -13,10 +15,12 @@ with the core's when the module is on the class path.
 | `dead_letter` | Tasks that gave up, kept out of the hot table |
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay |
 | `task_attempt_error` | The latest 20 errors of each task |
+| `dedup_window` | Keys taken by `dedupKey(key, window)` pushes, until their window ends |
+| `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
 | `topic`, `topic_rate_limit` | Stored topic settings and live rate limits |
 | `rate_limit_bucket` | Token buckets of rate limits shared across nodes (`varde-resilience`) |
 | `node` | One row per worker node, with its lease |
-| `singular_shard` | Leases on the 64 shards of each `SINGULAR` topic |
+| `singular_shard` | Leases on the 64 shards of each `SINGULAR` or `FAIR` topic |
 | `maintenance_lock` | Which node runs periodic maintenance |
 | `schema_version` | Which schema scripts have run, the modules' included |
 
@@ -37,11 +41,25 @@ the statements in [`engine/sql`](../varde-core/src/main/resources/io/github/khop
 | `TopicWorker`, `WakeUpBus` | Run handlers, and wake workers across nodes |
 
 **Push.** An append is a plain `INSERT` that takes no locks, so pushes never deadlock each other or hold up completions,
-however slow your transaction is.
+however slow your transaction is. A `dedupKey(key, window)` push also claims its key in `dedup_window` with
+`INSERT ... ON CONFLICT DO UPDATE ... WHERE` the window has ended, in the same statement, and inserts its task only if
+the claim succeeded.
+
+**Batches.** A batch member is a normal row with `batch_id` set, and its push also adds to its batch's `total_count`
+and `pending_count` in the same statement, which fails if the batch is sealed. Every statement that finishes tasks carries
+`batch_id` along, so statements run by housekeeping and admin actions update the counters themselves. When a worker
+commits, it adds up each batch's counters in Java, follow-ups included, and updates them at the end of the transaction,
+locking batch rows in id order. A batch whose `pending_count` reaches 0 after it is sealed moves to completed and pushes its
+`onComplete` task in a single statement. That row lock makes the push happen once. Rows without `batch_id` skip all of it.
 
 **Claim.** `FIFO` workers take ready rows with `SKIP LOCKED`. For `SINGULAR`, identifiers hash to 64 shards that nodes
 lease, and a claim takes the first task of each free key. An `epoch` on each lease rejects claims that were working from
-an old snapshot.
+an old snapshot. `FAIR` topics use the same leases, hashing the fairness key instead of the identifier. A claim walks the
+distinct keys waiting in each leased shard with a loose index scan (a recursive query that seeks from key to key, so a
+key's backlog costs one index lookup however long it is), starting after a cursor that rotates between claims. It counts
+each key's running tasks, takes at most `maxConcurrencyPerKey` minus that from each key, and serves the least busy keys
+first. Leases serialize a shard's claims, which is what keeps the limit across nodes. Only `FAIR` rows have a `fairness_key`, and the `SINGULAR` ready index skips them, so non-FAIR
+topics write nothing extra.
 
 **Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
 and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer
@@ -59,7 +77,8 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
 ## Correctness
 
 - `SqlStateMachineRandomTest` runs random operations and compares every row with a small in-memory model.
-- [`model/Shards.tla`](../model/README.md) is a TLA+ model of `SINGULAR` claims, which checks races between transactions.
+- [`model/Shards.tla`](../model/README.md) is a TLA+ model of `SINGULAR` and `FAIR` claims, which checks races between
+  transactions.
 
 ## Deliberate limits
 
@@ -67,6 +86,7 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
   happen once.
 - **No stored results.** Write results with `task.onCommit`, or push them to the next topic. For results across steps,
   use [`varde-workflow`](workflows.md).
-- **Two orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR` and a task's `priority`.
+- **Three orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR`, `FAIR` and a task's
+  `priority`.
   Traffic control is built on `TopicExtension` instead of on more SQL.
 - **Recent platforms only.** Nothing older than Java 25, Postgres 17, Spring Boot 4 or Jackson 3 is tested.

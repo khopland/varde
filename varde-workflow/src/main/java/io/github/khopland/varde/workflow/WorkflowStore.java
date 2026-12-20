@@ -224,11 +224,10 @@ final class WorkflowStore {
         Map<UUID, Map<String, Event>> eventsByRun = new HashMap<>();
         Map<UUID, Integer> maxOrdinalByRun = new HashMap<>();
         try (Connection conn = dataSource.getConnection()) {
-            conn.setAutoCommit(false);
-            try {
-                try (PreparedStatement ps = conn.prepareStatement(render(ACTIVATE_BATCH))) {
+            return ExtensionJdbc.inTransaction(conn, txConn -> {
+                try (PreparedStatement ps = txConn.prepareStatement(render(ACTIVATE_BATCH))) {
                     ps.setTimestamp(1, Timestamp.from(now));
-                    Array idArray = conn.createArrayOf("uuid", runIds.toArray(UUID[]::new));
+                    Array idArray = txConn.createArrayOf("uuid", runIds.toArray(UUID[]::new));
                     ps.setArray(2, idArray);
                     ps.setString(3, workflowName);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -264,9 +263,9 @@ final class WorkflowStore {
                         actGens[i] = act.generation();
                         i++;
                     }
-                    try (PreparedStatement ps = conn.prepareStatement(render(LOAD_EVENTS_BATCH))) {
-                        Array idArr = conn.createArrayOf("uuid", actIds);
-                        Array genArr = conn.createArrayOf("integer", actGens);
+                    try (PreparedStatement ps = txConn.prepareStatement(render(LOAD_EVENTS_BATCH))) {
+                        Array idArr = txConn.createArrayOf("uuid", actIds);
+                        Array genArr = txConn.createArrayOf("integer", actGens);
                         ps.setArray(1, idArr);
                         ps.setArray(2, genArr);
                         try (ResultSet rs = ps.executeQuery()) {
@@ -297,13 +296,9 @@ final class WorkflowStore {
                         }
                     }
                 }
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            }
+                return new ActivatedBatch(activations, eventsByRun, maxOrdinalByRun);
+            });
         }
-        return new ActivatedBatch(activations, eventsByRun, maxOrdinalByRun);
     }
 
     // ---- Bulk Fenced Checkpointing ----
@@ -352,54 +347,56 @@ final class WorkflowStore {
             durations[i] = w.durationMs();
         }
 
-        Set<UUID> committed = new HashSet<>();
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(render(FENCED_INSERT_EVENTS_BATCH))) {
-            Array[] arrays = new Array[]{
-                conn.createArrayOf("uuid", runIds),
-                conn.createArrayOf("bigint", activations),
-                conn.createArrayOf("integer", generations),
-                conn.createArrayOf("text", stepPaths),
-                conn.createArrayOf("integer", ordinals),
-                conn.createArrayOf("smallint", kinds),
-                conn.createArrayOf("text", names),
-                conn.createArrayOf("smallint", statuses),
-                conn.createArrayOf("integer", attempts),
-                conn.createArrayOf("text", valueTypes),
-                conn.createArrayOf("text", contentTypes),
-                conn.createArrayOf("bytea", payloads),
-                conn.createArrayOf("jsonb", slotsJsons),
-                conn.createArrayOf("jsonb", errorJsons),
-                conn.createArrayOf("integer", durations)
-            };
-            try {
-                for (int i = 0; i < arrays.length; i++) {
-                    ps.setArray(i + 1, arrays[i]);
-                }
-                Timestamp ts = Timestamp.from(now);
-                ps.setTimestamp(16, ts);
-                ps.setTimestamp(17, ts);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        committed.add(rs.getObject("run_id", UUID.class));
+        return ExtensionJdbc.inAutoCommit(dataSource, conn -> {
+            Set<UUID> committed = new HashSet<>();
+            try (PreparedStatement ps = conn.prepareStatement(render(FENCED_INSERT_EVENTS_BATCH))) {
+                Array[] arrays = new Array[]{
+                    conn.createArrayOf("uuid", runIds),
+                    conn.createArrayOf("bigint", activations),
+                    conn.createArrayOf("integer", generations),
+                    conn.createArrayOf("text", stepPaths),
+                    conn.createArrayOf("integer", ordinals),
+                    conn.createArrayOf("smallint", kinds),
+                    conn.createArrayOf("text", names),
+                    conn.createArrayOf("smallint", statuses),
+                    conn.createArrayOf("integer", attempts),
+                    conn.createArrayOf("text", valueTypes),
+                    conn.createArrayOf("text", contentTypes),
+                    conn.createArrayOf("bytea", payloads),
+                    conn.createArrayOf("jsonb", slotsJsons),
+                    conn.createArrayOf("jsonb", errorJsons),
+                    conn.createArrayOf("integer", durations)
+                };
+                try {
+                    for (int i = 0; i < arrays.length; i++) {
+                        ps.setArray(i + 1, arrays[i]);
                     }
-                }
-            } finally {
-                for (Array a : arrays) {
-                    if (a != null) {
-                        a.free();
+                    Timestamp ts = Timestamp.from(now);
+                    ps.setTimestamp(16, ts);
+                    ps.setTimestamp(17, ts);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            committed.add(rs.getObject("run_id", UUID.class));
+                        }
+                    }
+                } finally {
+                    for (Array a : arrays) {
+                        if (a != null) {
+                            a.free();
+                        }
                     }
                 }
             }
-        }
-        return committed;
+            return committed;
+        });
     }
 
     /** Single-run fenced event insert/upsert (used for retries, timers, signals, compensations). */
     void fencedInsertEvent(BatchEventWrite w, Instant now) throws SQLException {
-        try (Connection conn = dataSource.getConnection()) {
+        ExtensionJdbc.inAutoCommit(dataSource, conn -> {
             fencedInsertEvent(conn, w, now);
-        }
+            return Boolean.TRUE;
+        });
     }
 
     void fencedInsertEvent(Connection conn, BatchEventWrite w, Instant now) throws SQLException {

@@ -163,7 +163,7 @@ final class PushPath {
                 throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
             }
         }
-        PayloadCodec<T> codec = resolveCodec(payloadType);
+        PayloadCodec<T> codec = resolveCodec(topicName, payloadType);
         @Nullable String systemMetaJson = HeadersJson.encodeNullable(
             preCapturedSystemMeta != null ? preCapturedSystemMeta : engine.safeCaptureSystemMeta(topicName)
         );
@@ -444,7 +444,7 @@ final class PushPath {
         List<PostgresProtocol.EncodedPush> out
     ) {
         TypeRef<C> payloadType = staged.drafts().getFirst().payloadType();
-        PayloadCodec<C> codec = resolveCodec(payloadType);
+        PayloadCodec<C> codec = resolveCodec(topicName, payloadType);
         boolean hasReady = false;
         Housekeeper.NextDue nextDue = null;
         @Nullable String systemMetaJson = HeadersJson.encodeNullable(staged.systemMeta());
@@ -491,10 +491,10 @@ final class PushPath {
     }
 
     @SuppressWarnings("unchecked")
-    <T> PayloadCodec<T> resolveCodec(TypeRef<T> typeRef) {
-        PayloadCodec<?> codec = engine.codecs.codecFor(typeRef);
+    <T> PayloadCodec<T> resolveCodec(String topicName, TypeRef<T> typeRef) {
+        PayloadCodec<?> codec = engine.codecs.codecFor(topicName, typeRef);
         if (codec == null) {
-            throw new VardeException("No PayloadCodec registered for " + typeRef);
+            throw new VardeException("No PayloadCodec registered for " + typeRef + " on topic '" + topicName + "'");
         }
         return (PayloadCodec<T>) codec;
     }

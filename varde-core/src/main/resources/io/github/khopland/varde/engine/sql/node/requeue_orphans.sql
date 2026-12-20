@@ -47,7 +47,7 @@ requeued AS (
     UPDATE varde.run_queue q
     SET state          = 0,
         node_id        = NULL,
-        lease_requeues = (q.lease_requeues + 1)::smallint
+        lease_requeues = LEAST(q.lease_requeues + 1, 32767)::smallint
     FROM orphan_in u
     WHERE q.task_id = u.id
       AND q.claims  = u.claims

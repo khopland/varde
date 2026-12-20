@@ -9,5 +9,6 @@
                 AND s.lane_shard = {{shard}}
                 AND s.state = 3
                 AND s.lane_shard IS NOT NULL
+                AND s.fairness_key IS NULL
                 AND s.identifier = q.identifier
           )

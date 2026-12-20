@@ -2,7 +2,6 @@ package io.github.khopland.varde.workflow;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -16,6 +15,7 @@ import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 
 import org.jspecify.annotations.Nullable;
 
@@ -166,6 +166,7 @@ final class WorkflowWaiter {
 
             Workflow.Run<I> runView = st.runView(workflowName, stepPath, now);
             try (Connection conn = rt.dataSource().getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
                 conn.setAutoCommit(false);
                 try {
                     rt.store().lockRun(conn, st.runId(), st.activation.activation());
@@ -258,11 +259,13 @@ final class WorkflowWaiter {
                     }
                     st.markParked(deadline);
                 } catch (FenceLostException lost) {
-                    conn.rollback();
+                    ExtensionJdbc.rollbackQuietly(conn, lost);
                     st.markFenceLost();
-                } catch (SQLException e) {
-                    conn.rollback();
-                    throw e;
+                } catch (Throwable t) {
+                    ExtensionJdbc.rollbackQuietly(conn, t);
+                    throw t;
+                } finally {
+                    ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
                 }
             }
         }
@@ -306,6 +309,7 @@ final class WorkflowWaiter {
             }
 
             try (Connection conn = rt.dataSource().getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
                 conn.setAutoCommit(false);
                 try {
                     rt.store().lockRun(conn, st.runId(), st.activation.activation());
@@ -413,11 +417,13 @@ final class WorkflowWaiter {
                     }
                     st.markParked(deadline);
                 } catch (FenceLostException lost) {
-                    conn.rollback();
+                    ExtensionJdbc.rollbackQuietly(conn, lost);
                     st.markFenceLost();
-                } catch (SQLException e) {
-                    conn.rollback();
-                    throw e;
+                } catch (Throwable t) {
+                    ExtensionJdbc.rollbackQuietly(conn, t);
+                    throw t;
+                } finally {
+                    ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
                 }
             }
         }
@@ -471,6 +477,7 @@ final class WorkflowWaiter {
                 UUID candidateId = UUID.randomUUID();
                 Varde.Pusher pusher;
                 try (Connection conn = rt.dataSource().getConnection()) {
+                    boolean prevAuto = conn.getAutoCommit();
                     conn.setAutoCommit(false);
                     try {
                         rt.store().lockRun(conn, st.runId(), st.activation.activation());
@@ -503,12 +510,14 @@ final class WorkflowWaiter {
                         conn.commit();
                         st.recordEvent(w);
                     } catch (FenceLostException lost) {
-                        conn.rollback();
+                        ExtensionJdbc.rollbackQuietly(conn, lost);
                         st.markFenceLost();
                         continue;
-                    } catch (SQLException e) {
-                        conn.rollback();
-                        throw e;
+                    } catch (Throwable t) {
+                        ExtensionJdbc.rollbackQuietly(conn, t);
+                        throw t;
+                    } finally {
+                        ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
                     }
                 }
                 pusher.afterCommit();

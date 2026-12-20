@@ -19,11 +19,19 @@ WITH batch AS (
       ) AS b(run_id, activation, generation, step_path, ordinal, kind, name, status, attempt,
              value_type, content_type, payload, slots_json, error_json, duration_ms)
 ),
+locked AS MATERIALIZED (
+    SELECT r.id, b.activation
+      FROM varde.workflow_run r
+      JOIN (SELECT DISTINCT run_id, activation FROM batch) b ON b.run_id = r.id
+     WHERE r.activation = b.activation
+     ORDER BY r.id ASC
+       FOR UPDATE OF r
+),
 fenced AS (
     UPDATE varde.workflow_run r
        SET updated_at = ?, failed_activations = 0
-      FROM (SELECT DISTINCT run_id, activation FROM batch) b
-     WHERE r.id = b.run_id AND r.activation = b.activation
+      FROM locked l
+     WHERE r.id = l.id AND r.activation = l.activation
     RETURNING r.id
 ),
 inserted AS (

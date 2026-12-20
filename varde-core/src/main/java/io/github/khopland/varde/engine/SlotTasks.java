@@ -148,6 +148,9 @@ final class SlotTasks<T> {
         try {
             batch = prepare(rows, deadline);
         } catch (Throwable t) {
+            if (!worker.gates.isEmpty()) {
+                worker.gates.batchFinished(rows.size());
+            }
             // Nothing runs yet: stop tracking the rows, so orphan reconciliation returns them to the queue
             for (PostgresProtocol.ClaimedRow row : rows) {
                 engine.activeTasks.remove(row.taskId());
@@ -190,7 +193,7 @@ final class SlotTasks<T> {
                 continue;
             }
             try {
-                T payload = row.payload() != null ? worker.codec.decode(row.payload()) : null;
+                T payload = row.payload() != null ? worker.codec.decode(row.payload(), row.contentType()) : null;
                 ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(engine, row, worker.topicName, payload, deadline, true);
                 final int index = i;
                 batch.threads[i] = worker.handlerThreads.newThread(() -> run(batch, index, handle, deadline));
@@ -347,8 +350,8 @@ final class SlotTasks<T> {
     }
 
     private void commitStragglers() {
-        if (!isForced()) {
-            // Clear a deadline or cancel interrupt that arrived as the handler returned
+        if (!engine.closed.get()) {
+            // Clear a deadline, cancel, or forced-stop interrupt so finished handlers can commit during FORCED_STOP_GRACE
             Thread.interrupted();
         }
         while (true) {

@@ -36,6 +36,7 @@ import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -743,6 +744,7 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
             Workflow.Run<I> runView = st.runView(def.name(), stepPath, now);
             long t0 = System.nanoTime();
             try (Connection conn = rt.dataSource().getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
                 conn.setAutoCommit(false);
                 try {
                     rt.store().lockRun(conn, st.runId(), st.activation.activation());
@@ -772,17 +774,19 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
                         st.observedOutcome = WorkflowObserver.ActivationOutcome.RETRIED;
                     }
                 } catch (FenceLostException lost) {
-                    conn.rollback();
+                    ExtensionJdbc.rollbackQuietly(conn, lost);
                     st.markFenceLost();
                 } catch (CheckpointException ce) {
-                    conn.rollback();
+                    ExtensionJdbc.rollbackQuietly(conn, ce);
                     markStuck(rt, st.activation, ce);
                     st.finalDecision = Decision.deadLetter(ce);
                     st.observedOutcome = WorkflowObserver.ActivationOutcome.STUCK;
                 } catch (Throwable err) {
-                    conn.rollback();
+                    ExtensionJdbc.rollbackQuietly(conn, err);
                     ctx.clearExtraSlots(st.runId());
                     handleStepFailure(rt, st, stepPath, err, node.options, node.errorHandler, ctx);
+                } finally {
+                    ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
                 }
             }
         }
@@ -824,9 +828,13 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
         List<Workflow.Run<I>> views = subset.stream().map(st -> st.runView(def.name(), stepPath, now)).toList();
         long t0 = System.nanoTime();
         try (Connection conn = rt.dataSource().getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                for (RunState<I> st : subset) {
+                List<RunState<I>> lockOrder = subset.size() > 1
+                    ? subset.stream().sorted(Comparator.comparing(RunState::runId)).toList()
+                    : subset;
+                for (RunState<I> st : lockOrder) {
                     rt.store().lockRun(conn, st.runId(), st.activation.activation());
                 }
                 Map<UUID, V> results = WorkflowScope.callInWorkflow(() -> node.fn.run(conn, views, ctx));
@@ -868,7 +876,7 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
                 }
                 return true;
             } catch (Throwable err) {
-                conn.rollback();
+                ExtensionJdbc.rollbackQuietly(conn, err);
                 for (RunState<I> st : subset) {
                     ctx.clearExtraSlots(st.runId());
                 }
@@ -886,6 +894,8 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
                     handleStepFailure(rt, single, stepPath, err, node.options, node.errorHandler, ctx);
                 }
                 return true;
+            } finally {
+                ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
             }
         }
     }
@@ -1167,6 +1177,7 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
             }
             Varde.Pusher pusher = null;
             try (Connection conn = rt.dataSource().getConnection()) {
+                boolean prevAuto = conn.getAutoCommit();
                 conn.setAutoCommit(false);
                 try {
                     rt.store().lockRun(conn, st.runId(), st.activation.activation());
@@ -1185,12 +1196,14 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
                     conn.commit();
                     st.recordEvent(w);
                 } catch (FenceLostException lost) {
-                    conn.rollback();
+                    ExtensionJdbc.rollbackQuietly(conn, lost);
                     st.markFenceLost();
                     continue;
-                } catch (SQLException e) {
-                    conn.rollback();
-                    throw e;
+                } catch (Throwable t) {
+                    ExtensionJdbc.rollbackQuietly(conn, t);
+                    throw t;
+                } finally {
+                    ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
                 }
             }
             if (pusher != null) {
@@ -1288,6 +1301,7 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
         Instant dedupCutoff = now.minus(def.options().retention());
         Varde.Pusher pusher;
         try (Connection conn = rt.dataSource().getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
                 boolean ok = rt.store().continueAsNew(
@@ -1301,9 +1315,11 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
                 pusher = rt.varde().on(conn);
                 WorkflowWaiter.enqueueDriverTask(pusher, def.topicName(), st.runId(), StartOptions.defaults(), now);
                 conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
+            } catch (Throwable t) {
+                ExtensionJdbc.rollbackQuietly(conn, t);
+                throw t;
+            } finally {
+                ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
             }
         }
         pusher.afterCommit();
@@ -1535,6 +1551,7 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
         Instant expiresAt = now.plus(def.options().retention());
         Varde.Pusher pusher = null;
         try (Connection conn = rt.dataSource().getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
                 WorkflowStore.FinishedParent fp = rt.store().finish(
@@ -1555,9 +1572,11 @@ final class WorkflowDriver<I, O> implements BatchHandler<String> {
                         fp.parentId(), StartOptions.defaults(), now);
                 }
                 conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
+            } catch (Throwable t) {
+                ExtensionJdbc.rollbackQuietly(conn, t);
+                throw t;
+            } finally {
+                ExtensionJdbc.restoreAutoCommit(conn, prevAuto);
             }
         }
         if (pusher != null) {

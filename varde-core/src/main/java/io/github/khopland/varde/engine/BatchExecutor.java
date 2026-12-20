@@ -43,6 +43,7 @@ final class BatchExecutor<T> {
     /** Runs {@code rows} and commits their decisions, claiming the next batch with them when it can. */
     DecisionCommitter.NextBatch executeAndFinish(List<PostgresProtocol.ClaimedRow> rows, int claimLimit) {
         Batch batch = null;
+        boolean gateReleased = worker.gates.isEmpty();
         try {
             batch = new Batch(rows, worker.emitClaimed(rows));
             batch.createHandles();
@@ -50,11 +51,15 @@ final class BatchExecutor<T> {
             if (batch.runnableCount > 0) {
                 batch.runHandlers();
             }
-            if (!worker.gates.isEmpty()) {
+            if (!gateReleased) {
+                gateReleased = true;
                 worker.gates.batchFinished(rows.size());
             }
             return batch.commit(claimLimit);
         } finally {
+            if (!gateReleased) {
+                worker.gates.batchFinished(rows.size());
+            }
             if (batch != null) {
                 batch.closeStagedPushes();
             }
@@ -107,7 +112,7 @@ final class BatchExecutor<T> {
                     continue;
                 }
                 try {
-                    T payload = row.payload() != null ? worker.codec.decode(row.payload()) : null;
+                    T payload = row.payload() != null ? worker.codec.decode(row.payload(), row.contentType()) : null;
                     ActiveTaskHandle<T> handle = new ActiveTaskHandle<>(
                         engine, row, worker.topicName, payload, deadline, interruptOnCancel);
                     handles[i] = handle;
@@ -147,8 +152,8 @@ final class BatchExecutor<T> {
                         engine.activeTasks.remove(h.id());
                     }
                 }
-                if (!engine.forceShutdown.get() && !worker.workerForceStop.get() && !engine.closed.get()) {
-                    // Clear any deadline/cancel interrupt before committing decisions to Postgres
+                if (!engine.closed.get()) {
+                    // Clear any deadline, cancel, or forced-stop interrupt so decisions can commit during FORCED_STOP_GRACE
                     Thread.interrupted();
                 }
             }

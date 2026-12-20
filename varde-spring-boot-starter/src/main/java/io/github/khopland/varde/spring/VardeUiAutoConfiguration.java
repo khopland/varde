@@ -43,7 +43,8 @@ public class VardeUiAutoConfiguration {
         ObjectProvider<DataSource> defaultDataSource,
         VardeProperties properties,
         VardeUiProperties ui,
-        ObjectProvider<UiBuilderCustomizer> customizers
+        ObjectProvider<UiBuilderCustomizer> customizers,
+        ObjectProvider<VardeUiConfigurer> configurers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         VardeUiServer.Builder builder = VardeUiServer.builder(varde, dataSource)
@@ -61,6 +62,7 @@ public class VardeUiAutoConfiguration {
             });
         }
         customizers.orderedStream().forEach(customizer -> customizer.accept(builder));
+        configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
         return builder.build();
     }
 

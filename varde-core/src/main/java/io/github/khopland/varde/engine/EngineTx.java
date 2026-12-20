@@ -8,6 +8,8 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.VardeException;
 
+import org.jspecify.annotations.Nullable;
+
 /** Connection and transaction helpers: retry on transient errors, roll back on any Throwable, and refuse new work while draining unless allowed. */
 final class EngineTx {
 
@@ -30,10 +32,14 @@ final class EngineTx {
             if (engine.healthReporter.isFenced() || engine.closed.get() || (!allowDuringDrain && engine.draining.get())) {
                 throw new VardeException("Aborted DB retry because node is fenced or closing");
             }
+            boolean[] ambiguousCommit = new boolean[1];
             try {
-                return inTransaction(ds, synchronousCommit, work);
+                return inTransaction(ds, synchronousCommit, work, ambiguousCommit);
             } catch (VardeException e) {
-                if (attempt >= 4 || !TransientSql.isTransient(e) || engine.healthReporter.isFenced() || engine.closed.get()
+                boolean retryable = ambiguousCommit[0]
+                    ? TransientSql.isGuaranteedRolledBack(e)
+                    : TransientSql.isTransient(e);
+                if (attempt >= 4 || !retryable || engine.healthReporter.isFenced() || engine.closed.get()
                     || (!allowDuringDrain && engine.draining.get())) {
                     throw e;
                 }
@@ -51,7 +57,8 @@ final class EngineTx {
      *
      * <p>Only for work that is atomic on its own: exactly one data-modifying SQL statement (optionally
      * followed by read-only statements). Postgres rolls back a failed auto-committed statement as a whole,
-     * so a transient failure leaves nothing behind and the retry is as safe as for a full transaction.
+     * so a known-rolled-back transient failure leaves nothing behind; ambiguous post-send connection drops
+     * ({@code 08*}) are not retried because the statement may have already committed.
      */
     <R> R inAutoCommitRetrying(DataSource ds, boolean allowDuringDrain, SqlWork<R> work) {
         long backoffMs = 25L;
@@ -59,10 +66,14 @@ final class EngineTx {
             if (engine.healthReporter.isFenced() || engine.closed.get() || (!allowDuringDrain && engine.draining.get())) {
                 throw new VardeException("Aborted DB retry because node is fenced or closing");
             }
+            boolean[] ambiguousCommit = new boolean[1];
             try {
-                return inAutoCommit(ds, work);
+                return inAutoCommit(ds, work, ambiguousCommit);
             } catch (VardeException e) {
-                if (attempt >= 4 || !TransientSql.isTransient(e) || engine.healthReporter.isFenced() || engine.closed.get()
+                boolean retryable = ambiguousCommit[0]
+                    ? TransientSql.isGuaranteedRolledBack(e)
+                    : TransientSql.isTransient(e);
+                if (attempt >= 4 || !retryable || engine.healthReporter.isFenced() || engine.closed.get()
                     || (!allowDuringDrain && engine.draining.get())) {
                     throw e;
                 }
@@ -96,11 +107,15 @@ final class EngineTx {
     }
 
     <R> R inTransaction(DataSource ds, boolean synchronousCommit, SqlWork<R> work) {
+        return inTransaction(ds, synchronousCommit, work, null);
+    }
+
+    private <R> R inTransaction(DataSource ds, boolean synchronousCommit, SqlWork<R> work, boolean @Nullable [] ambiguousCommit) {
         boolean acquired = false;
         try {
             engine.dbInFlight.acquire();
             acquired = true;
-            return inTransactionDirect(ds, synchronousCommit, work);
+            return inTransactionDirect(ds, synchronousCommit, work, ambiguousCommit);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new VardeException("Interrupted waiting for DB slot", e);
@@ -112,11 +127,15 @@ final class EngineTx {
     }
 
     <R> R inAutoCommit(DataSource ds, SqlWork<R> work) {
+        return inAutoCommit(ds, work, null);
+    }
+
+    private <R> R inAutoCommit(DataSource ds, SqlWork<R> work, boolean @Nullable [] ambiguousCommit) {
         boolean acquired = false;
         try {
             engine.dbInFlight.acquire();
             acquired = true;
-            return inAutoCommitDirect(ds, work);
+            return inAutoCommitDirect(ds, work, ambiguousCommit);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new VardeException("Interrupted waiting for DB slot", e);
@@ -134,12 +153,19 @@ final class EngineTx {
      * claim and E1 completeAndClaim, single-statement pushes).
      */
     <R> R inAutoCommitDirect(DataSource ds, SqlWork<R> work) {
+        return inAutoCommitDirect(ds, work, null);
+    }
+
+    private <R> R inAutoCommitDirect(DataSource ds, SqlWork<R> work, boolean @Nullable [] ambiguousCommit) {
         try (Connection conn = ds.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             if (!prevAuto) {
                 conn.setAutoCommit(true);
             }
             try {
+                if (ambiguousCommit != null) {
+                    ambiguousCommit[0] = true;
+                }
                 return work.run(conn);
             } finally {
                 if (!prevAuto && !conn.isClosed()) {
@@ -156,14 +182,20 @@ final class EngineTx {
     }
 
     <R> R inTransactionDirect(DataSource ds, SqlWork<R> work) {
-        return inTransactionDirect(ds, true, work);
+        return inTransactionDirect(ds, true, work, null);
+    }
+
+    <R> R inTransactionDirect(DataSource ds, boolean synchronousCommit, SqlWork<R> work) {
+        return inTransactionDirect(ds, synchronousCommit, work, null);
     }
 
     /**
      * C1 fix: catches {@link Throwable} (not just {@link SQLException}) so any {@link RuntimeException}
      * from a {@link CommitHook}, decoder, or observer rolls back cleanly BEFORE restoring autoCommit.
      */
-    <R> R inTransactionDirect(DataSource ds, boolean synchronousCommit, SqlWork<R> work) {
+    private <R> R inTransactionDirect(
+        DataSource ds, boolean synchronousCommit, SqlWork<R> work, boolean @Nullable [] ambiguousCommit
+    ) {
         try (Connection conn = ds.getConnection()) {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
@@ -175,6 +207,9 @@ final class EngineTx {
                     }
                 }
                 R result = work.run(conn);
+                if (ambiguousCommit != null) {
+                    ambiguousCommit[0] = true;
+                }
                 conn.commit();
                 committed = true;
                 return result;

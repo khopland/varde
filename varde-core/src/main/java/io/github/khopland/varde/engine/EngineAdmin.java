@@ -357,7 +357,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload) {
         SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
-        PayloadCodec<T> codec = engine.pushes.resolveCodec(desc.payloadType());
+        PayloadCodec<T> codec = engine.pushes.resolveCodec(desc.name(), desc.payloadType());
         byte[] encoded = newPayload != null ? codec.encode(newPayload) : null;
         if (engine.maxPayloadBytes > 0 && encoded != null && encoded.length > engine.maxPayloadBytes) {
             throw new IllegalArgumentException(
@@ -366,7 +366,7 @@ final class EngineAdmin implements VardeAdmin {
         }
         if (encoded != null) {
             // Round-trip decode check before mutating Postgres
-            codec.decode(encoded);
+            codec.decode(encoded, codec.contentType());
         }
         Optional<PostgresProtocol.NewTask> revived = engine.tx.inTransaction(dataSource, conn -> {
             Integer tid = engine.protocol.findTopicId(conn, desc.name());

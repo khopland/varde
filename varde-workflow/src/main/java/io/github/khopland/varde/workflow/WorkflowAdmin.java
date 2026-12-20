@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.ExtensionJdbc;
 
 import org.jspecify.annotations.Nullable;
 
@@ -189,45 +190,36 @@ public final class WorkflowAdmin {
         WorkflowRuntime rt = workflows.runtime();
         WorkflowAdminStore adminStore = store();
         Instant now = rt.now();
-        Varde.Pusher pusher = null;
-        try (Connection conn = rt.dataSource().getConnection()) {
-            conn.setAutoCommit(false);
-            try {
+        Optional<Varde.Pusher> pusher = ExtensionJdbc.inTransaction(
+            rt.dataSource(), "Failed to terminate run " + runId, conn -> {
                 RunInfo info = adminStore.readRunInfo(runId);
                 if (info == null || !info.status().isOpen()) {
-                    conn.rollback();
-                    return false;
+                    return Optional.empty();
                 }
                 WorkflowDefinition<?, ?> def = workflows.definitionByName(info.workflowName());
                 Duration retention = def != null ? def.options().retention() : WorkflowOptions.DEFAULT_RETENTION;
                 WorkflowStore.FinishedParent fp = adminStore.terminate(conn, runId, reason, now, now.plus(retention));
                 if (fp == null) {
-                    conn.rollback();
-                    return false;
+                    return Optional.empty();
                 }
                 List<WorkflowStore.RunRef> cancelledChildren = rt.store().propagateCancel(conn, runId, reason, now);
-                pusher = rt.varde().on(conn);
+                Varde.Pusher p = rt.varde().on(conn);
                 if (fp.parentId() != null && fp.parentWorkflow() != null && fp.parentStatus() == RunStatus.WAITING) {
                     WorkflowWaiter.enqueueDriverTask(
-                        pusher, WorkflowDefinition.TOPIC_PREFIX + fp.parentWorkflow(),
+                        p, WorkflowDefinition.TOPIC_PREFIX + fp.parentWorkflow(),
                         fp.parentId(), StartOptions.defaults(), now);
                 }
                 for (WorkflowStore.RunRef child : cancelledChildren) {
                     WorkflowWaiter.enqueueDriverTask(
-                        pusher, WorkflowDefinition.TOPIC_PREFIX + child.workflowName(),
+                        p, WorkflowDefinition.TOPIC_PREFIX + child.workflowName(),
                         child.id(), StartOptions.defaults(), now);
                 }
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to terminate run " + runId, e);
+                return Optional.of(p);
+            });
+        if (pusher.isEmpty()) {
+            return false;
         }
-        if (pusher != null) {
-            pusher.afterCommit();
-        }
+        pusher.get().afterCommit();
         return true;
     }
 
@@ -236,14 +228,11 @@ public final class WorkflowAdmin {
         WorkflowRuntime rt = workflows.runtime();
         WorkflowAdminStore adminStore = store();
         Instant now = rt.now();
-        Varde.Pusher pusher = null;
-        try (Connection conn = rt.dataSource().getConnection()) {
-            conn.setAutoCommit(false);
-            try {
+        Optional<Varde.Pusher> pusher = ExtensionJdbc.inTransaction(
+            rt.dataSource(), "Failed to revive run " + runId, conn -> {
                 RunInfo info = adminStore.readRunInfo(runId);
                 if (info == null) {
-                    conn.rollback();
-                    return false;
+                    return Optional.empty();
                 }
                 RunStatus toStatus;
                 if (info.status() == RunStatus.STUCK) {
@@ -251,28 +240,21 @@ public final class WorkflowAdmin {
                 } else if (info.status() == RunStatus.COMPENSATION_FAILED) {
                     toStatus = RunStatus.COMPENSATING;
                 } else {
-                    conn.rollback();
-                    return false;
+                    return Optional.empty();
                 }
                 if (!adminStore.revive(conn, runId, info.status(), toStatus, now)) {
-                    conn.rollback();
-                    return false;
+                    return Optional.empty();
                 }
-                pusher = rt.varde().on(conn);
+                Varde.Pusher p = rt.varde().on(conn);
                 WorkflowWaiter.enqueueDriverTask(
-                    pusher, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
+                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
                     runId, StartOptions.defaults(), now);
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to revive run " + runId, e);
+                return Optional.of(p);
+            });
+        if (pusher.isEmpty()) {
+            return false;
         }
-        if (pusher != null) {
-            pusher.afterCommit();
-        }
+        pusher.get().afterCommit();
         return true;
     }
 
@@ -281,34 +263,30 @@ public final class WorkflowAdmin {
         WorkflowRuntime rt = workflows.runtime();
         WorkflowAdminStore adminStore = store();
         Instant now = rt.now();
-        Varde.Pusher pusher = null;
+        Optional<Varde.Pusher> pusher;
         try (Connection conn = rt.dataSource().getConnection()) {
-            conn.setAutoCommit(false);
-            try {
+            pusher = ExtensionJdbc.inTransaction(conn, txConn -> {
                 RunInfo info = adminStore.readRunInfo(runId);
-                if (info == null || !adminStore.reopenSameGen(conn, runId, now)) {
-                    conn.rollback();
-                    return false;
+                if (info == null || !adminStore.reopenSameGen(txConn, runId, now)) {
+                    return Optional.empty();
                 }
-                adminStore.clearCompensationEvents(conn, runId, info.generation());
-                pusher = rt.varde().on(conn);
+                adminStore.clearCompensationEvents(txConn, runId, info.generation());
+                Varde.Pusher p = rt.varde().on(txConn);
                 WorkflowWaiter.enqueueDriverTask(
-                    pusher, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
+                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
                     runId, StartOptions.defaults(), now);
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            }
+                return Optional.of(p);
+            });
         } catch (SQLException e) {
             if ("23505".equals(e.getSQLState())) {
                 throw new IllegalStateException("Another run already claims its business key", e);
             }
             throw new VardeException("Failed to retry run " + runId + " from failure", e);
         }
-        if (pusher != null) {
-            pusher.afterCommit();
+        if (pusher.isEmpty()) {
+            return false;
         }
+        pusher.get().afterCommit();
         return true;
     }
 
@@ -317,34 +295,30 @@ public final class WorkflowAdmin {
         WorkflowRuntime rt = workflows.runtime();
         WorkflowAdminStore adminStore = store();
         Instant now = rt.now();
-        Varde.Pusher pusher = null;
+        Optional<Varde.Pusher> pusher;
         try (Connection conn = rt.dataSource().getConnection()) {
-            conn.setAutoCommit(false);
-            try {
+            pusher = ExtensionJdbc.inTransaction(conn, txConn -> {
                 RunInfo info = adminStore.readRunInfo(runId);
-                if (info == null || !adminStore.reopenNextGen(conn, runId, now)) {
-                    conn.rollback();
-                    return false;
+                if (info == null || !adminStore.reopenNextGen(txConn, runId, now)) {
+                    return Optional.empty();
                 }
-                adminStore.clearAllState(conn, runId);
-                pusher = rt.varde().on(conn);
+                adminStore.clearAllState(txConn, runId);
+                Varde.Pusher p = rt.varde().on(txConn);
                 WorkflowWaiter.enqueueDriverTask(
-                    pusher, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
+                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
                     runId, StartOptions.defaults(), now);
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            }
+                return Optional.of(p);
+            });
         } catch (SQLException e) {
             if ("23505".equals(e.getSQLState())) {
                 throw new IllegalStateException("Another run already claims its business key", e);
             }
             throw new VardeException("Failed to rerun " + runId + " from start", e);
         }
-        if (pusher != null) {
-            pusher.afterCommit();
+        if (pusher.isEmpty()) {
+            return false;
         }
+        pusher.get().afterCommit();
         return true;
     }
 
@@ -361,43 +335,37 @@ public final class WorkflowAdmin {
         WorkflowRuntime rt = workflows.runtime();
         WorkflowAdminStore adminStore = store();
         Instant now = rt.now();
-        Varde.Pusher pusher = null;
+        Optional<Varde.Pusher> pusher;
         try (Connection conn = rt.dataSource().getConnection()) {
-            conn.setAutoCommit(false);
-            try {
+            pusher = ExtensionJdbc.inTransaction(conn, txConn -> {
                 RunInfo info = adminStore.readRunInfo(runId);
                 if (info == null) {
-                    conn.rollback();
-                    return false;
+                    return Optional.empty();
                 }
-                Integer ordinal = adminStore.findStepOrdinal(conn, runId, info.generation(), stepPath);
+                Integer ordinal = adminStore.findStepOrdinal(txConn, runId, info.generation(), stepPath);
                 if (ordinal == null) {
-                    conn.rollback();
-                    return false;
+                    return Optional.empty();
                 }
-                if (!adminStore.reopenSameGen(conn, runId, now)) {
-                    conn.rollback();
-                    return false;
+                if (!adminStore.reopenSameGen(txConn, runId, now)) {
+                    return Optional.empty();
                 }
-                adminStore.truncateFromOrdinal(conn, runId, info.generation(), ordinal);
-                pusher = rt.varde().on(conn);
+                adminStore.truncateFromOrdinal(txConn, runId, info.generation(), ordinal);
+                Varde.Pusher p = rt.varde().on(txConn);
                 WorkflowWaiter.enqueueDriverTask(
-                    pusher, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
+                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
                     runId, StartOptions.defaults(), now);
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            }
+                return Optional.of(p);
+            });
         } catch (SQLException e) {
             if ("23505".equals(e.getSQLState())) {
                 throw new IllegalStateException("Another run already claims its business key", e);
             }
             throw new VardeException("Failed to reset run " + runId + " to step '" + stepPath + "'", e);
         }
-        if (pusher != null) {
-            pusher.afterCommit();
+        if (pusher.isEmpty()) {
+            return false;
         }
+        pusher.get().afterCommit();
         return true;
     }
 

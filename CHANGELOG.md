@@ -9,6 +9,11 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `PayloadCodec.decode(byte[] bytes, String contentType)` and `PayloadCodecs.codecFor(String topic, TypeRef<?> type)`
+  default methods, letting codecs inspect the persisted `content_type` (for format evolution, compression, or envelope
+  encryption) and select codecs per topic.
+- `VardeUiConfigurer` callback bean in `varde-spring-boot-starter` for customizing the auto-configured
+  `VardeUiServer.Builder` (such as registering a custom `authorizer`).
 - `TopicExtension` ergonomics: `TaskInterceptor.Invocation.proceed(Task<?>)` and
   `BatchInterceptor.Invocation.proceed(List<? extends Task<?>>)` let interceptors pass a decorated `Task` (such as a
   `ForwardingTask`) to downstream interceptors and handlers while enforcing task identity; `TopicExtension.observer()`

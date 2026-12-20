@@ -154,17 +154,25 @@ repaired AS (
       AND t.id = q.topic_id
     RETURNING q.topic_id
 ),
-live_nodes AS MATERIALIZED (
+dead_nodes AS MATERIALIZED (
     SELECT n.id
     FROM varde.node n
-    WHERE n.stopped_at IS NULL
-      AND n.expires_at > (SELECT c.clock_now FROM clk c)
+    WHERE n.stopped_at IS NOT NULL
+       OR n.expires_at <= (SELECT c.clock_now FROM clk c)
 ),
 dead_q AS (
-    SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues
-    FROM varde.run_queue q
-    WHERE q.state = 1
-      AND (q.node_id IS NULL OR q.node_id <> ALL (ARRAY(SELECT ln.id FROM live_nodes ln)))
+    SELECT d.task_id, d.topic_id, d.claims, d.lease_requeues
+    FROM (
+        SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues
+        FROM varde.run_queue q
+        WHERE q.state = 1
+          AND q.node_id IS NULL
+        UNION ALL
+        SELECT q.task_id, q.topic_id, q.claims, q.lease_requeues
+        FROM varde.run_queue q
+        WHERE q.state = 1
+          AND q.node_id = ANY (ARRAY(SELECT dn.id FROM dead_nodes dn))
+    ) d
     LIMIT ?
 ),
 dead AS (

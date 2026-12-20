@@ -412,9 +412,9 @@ final class EngineLifecycle {
     }
 
     <T> void startTopicWorker(int topicId, InternalTopic<T> reg) {
-        PayloadCodec<T> codec = engine.pushes.resolveCodec(reg.payloadType());
-        TopicOptions options = Objects.requireNonNull(reg.options(), "Worker topic requires TopicOptions");
         String topicName = reg.name();
+        PayloadCodec<T> codec = engine.pushes.resolveCodec(topicName, reg.payloadType());
+        TopicOptions options = Objects.requireNonNull(reg.options(), "Worker topic requires TopicOptions");
 
         List<ClaimGate> claimGates = new ArrayList<>();
         List<TaskInterceptor> taskInterceptors = new ArrayList<>();

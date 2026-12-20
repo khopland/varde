@@ -8,5 +8,5 @@ SELECT p.feed_name, p.partition_name, p.cursor_value, p.version, p.paused,
        p.lower_cursor_value, p.upper_cursor_value
 FROM varde.feed_partition p
 LEFT JOIN varde.feed f ON f.feed_name = p.feed_name
-WHERE p.feed_name = ?
+WHERE p.feed_name = ? AND p.replay_id = ''
 ORDER BY p.partition_name ASC

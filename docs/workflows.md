@@ -83,7 +83,7 @@ checkpoint in one bulk fenced transaction and immediately coalesce with runs wai
 | `parallel`, `race`, `forEachParallel`, `mapParallel` | Concurrent durable branches and ordered fan-out/fan-in on virtual threads (`mapParallel` collects results into a `Workflow.Key<List<B>>`) |
 | `child`, `startChild`, `awaitChild` | Linked child workflows |
 | `sameKey`, `push` | Enqueues a Varde task atomically with the checkpoint |
-| `publish`, `clearState` | Updates live queryable state in `varde.workflow_state` |
+| `publish`, `clearState` | Updates live queryable state in `varde.workflow_run.state_json` |
 | `continueAsNew` | Restarts the run in a fresh generation with new input |
 | `apply` | Reusable step fragments |
 

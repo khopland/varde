@@ -27,8 +27,8 @@ import io.github.khopland.varde.engine.SqlSchema;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Plain-SQL persistence for {@code varde.workflow_run}, {@code workflow_event}, {@code workflow_signal},
- * and {@code workflow_state}. Supports both bulk batch operations (for wave-coalescing activations) and
+ * Plain-SQL persistence for {@code varde.workflow_run} (including live state) and {@code workflow_event}
+ * (including inbox signals). Supports both bulk batch operations (for wave-coalescing activations) and
  * single-run transactional operations.
  */
 final class WorkflowStore {
@@ -481,12 +481,12 @@ final class WorkflowStore {
              PreparedStatement ps = conn.prepareStatement(render(FENCED_UPSERT_STATE))) {
             Timestamp ts = Timestamp.from(now);
             ps.setTimestamp(1, ts);
-            ps.setObject(2, runId);
-            ps.setLong(3, activation);
-            ps.setString(4, stateKey);
-            ps.setString(5, contentType);
-            ps.setBytes(6, payload);
-            ps.setTimestamp(7, ts);
+            ps.setString(2, stateKey);
+            ps.setString(3, contentType);
+            ps.setBytes(4, payload);
+            ps.setTimestamp(5, ts);
+            ps.setObject(6, runId);
+            ps.setLong(7, activation);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw new FenceLostException(runId, activation);
@@ -499,9 +499,9 @@ final class WorkflowStore {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(FENCED_DELETE_STATE))) {
             ps.setTimestamp(1, Timestamp.from(now));
-            ps.setObject(2, runId);
-            ps.setLong(3, activation);
-            ps.setString(4, stateKey);
+            ps.setString(2, stateKey);
+            ps.setObject(3, runId);
+            ps.setLong(4, activation);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw new FenceLostException(runId, activation);
@@ -514,8 +514,8 @@ final class WorkflowStore {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(render(READ_STATE))) {
             applyTimeout(ps);
-            ps.setObject(1, runId);
-            ps.setString(2, stateKey);
+            ps.setString(1, stateKey);
+            ps.setObject(2, runId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;

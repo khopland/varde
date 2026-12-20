@@ -106,6 +106,9 @@ class VardeAdminEndpointsTest {
                 "varde.dedicated-heartbeat-pool=false"
             )
             .run(ctx -> {
+                try (var conn = ctx.getBean(DataSource.class).getConnection(); var st = conn.createStatement()) {
+                    st.execute("INSERT INTO varde.topic (name) VALUES ('etag-topic') ON CONFLICT (name) DO NOTHING");
+                }
                 VardeAdminController controller = ctx.getBean(VardeAdminController.class);
                 VardeActuatorEndpoint actuator = ctx.getBean(VardeActuatorEndpoint.class);
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
@@ -332,6 +335,9 @@ class VardeAdminEndpointsTest {
                 "varde.processing.enabled=false"
             )
             .run(ctx -> {
+                try (var conn = ctx.getBean(DataSource.class).getConnection(); var st = conn.createStatement()) {
+                    st.execute("INSERT INTO varde.topic (name) VALUES ('etag-topic') ON CONFLICT (name) DO NOTHING");
+                }
                 VardeAdminController controller = ctx.getBean(VardeAdminController.class);
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
                 String url = "/varde/admin/rate-limits/etag-topic";

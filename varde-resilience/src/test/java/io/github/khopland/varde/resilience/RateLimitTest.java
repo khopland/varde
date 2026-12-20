@@ -442,8 +442,9 @@ class RateLimitTest {
             ext.varde().admin().setRateLimit(RlDbOverrideTopic.class, 5, Duration.ofSeconds(2), 3);
             // Passes the table's checks, but the period does not fit in a long of nanoseconds
             try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-                st.execute("INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst) "
-                    + "VALUES ('a-broken-topic', 1, " + Long.MAX_VALUE + ", 1)");
+                st.execute("INSERT INTO varde.topic (name, rate_limit) VALUES ('a-broken-topic', "
+                    + "'{\"permits\":1,\"per_ms\":" + Long.MAX_VALUE
+                    + ",\"burst\":1,\"revision\":1,\"updated_at\":\"2026-01-01T00:00:00Z\"}'::jsonb)");
             }
 
             limit.refreshOverrides();
@@ -561,7 +562,7 @@ class RateLimitTest {
                 second.start();
                 await(() -> node2Ran.get() == 1, "second node handles the single task");
                 await(() -> limit.available(topicName) == 3, "unused 3 permits are refunded to Postgres");
-                assertThat(secondLimit.available(topicName)).isEqualTo(3);
+                await(() -> secondLimit.available(topicName) == 3, "second node sees the 3 refunded permits");
 
                 // Push 5 more tasks: total burst remaining across the cluster is 3, so at most 3 run immediately
                 for (int i = 0; i < 5; i++) {

@@ -147,7 +147,7 @@ public class VardeTestAutoConfiguration {
                 @Override
                 public List<String> tablesToWipe() {
                     return flows.getIfAvailable() != null
-                        ? List.of("workflow_signal", "workflow_state", "workflow_event", "workflow_run")
+                        ? List.of("workflow_event", "workflow_run")
                         : List.of();
                 }
             };

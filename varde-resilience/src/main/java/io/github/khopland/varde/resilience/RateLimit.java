@@ -697,7 +697,7 @@ public final class RateLimit implements TopicExtension {
         }
 
         /**
-         * Syncs live per-topic (or shared-name) rate-limit overrides from {@code varde.topic_rate_limit} every
+         * Syncs live per-topic rate-limit overrides from {@code varde.topic.rate_limit} every
          * 5 seconds via {@link VardeAdmin#rateLimits()}. Overrides set via {@link VardeAdmin#setRateLimit} take
          * effect across all nodes without restarts; clearing an override reverts to this builder's defaults. Setting
          * or clearing one wakes the topic's deferred workers on every node, and a deferred worker never sleeps past
@@ -707,7 +707,7 @@ public final class RateLimit implements TopicExtension {
             return syncFromDatabase(Duration.ofSeconds(5));
         }
 
-        /** Like {@link #syncFromDatabase()}, polling {@code varde.topic_rate_limit} every {@code refreshEvery}. */
+        /** Like {@link #syncFromDatabase()}, polling {@code varde.topic.rate_limit} every {@code refreshEvery}. */
         public Builder syncFromDatabase(Duration refreshEvery) {
             Objects.requireNonNull(refreshEvery, "refreshEvery");
             if (refreshEvery.isNegative() || refreshEvery.isZero()) {

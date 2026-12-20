@@ -58,6 +58,7 @@ class RateLimitRevisionTest {
     @Test
     void concurrentCreatesExpectingNoOverrideLetOnlyOneWin() throws Exception {
         String topic = "rate-limit-race";
+        ensureTopic(topic);
         try (Connection first = ds.getConnection(); Connection second = ds.getConnection()) {
             first.setAutoCommit(false);
             second.setAutoCommit(false);
@@ -85,7 +86,8 @@ class RateLimitRevisionTest {
 
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(
-                 "SELECT permits, updated_by, revision FROM varde.topic_rate_limit WHERE topic_name = ?")) {
+                 "SELECT (rate_limit->>'permits')::int, rate_limit->>'updated_by', (rate_limit->>'revision')::bigint"
+                     + " FROM varde.topic WHERE name = ?")) {
             ps.setString(1, topic);
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -99,6 +101,7 @@ class RateLimitRevisionTest {
     @Test
     void createExpectingNoOverrideConflictsWithACommittedOne() throws Exception {
         String topic = "rate-limit-existing";
+        ensureTopic(topic);
         try (Connection conn = ds.getConnection()) {
             store.setRateLimit(conn, topic, 10, Duration.ofSeconds(1), 10, "alice", 0L);
             assertThatThrownBy(() -> store.setRateLimit(conn, topic, 5, Duration.ofSeconds(1), 5, "bob", 0L))
@@ -107,6 +110,15 @@ class RateLimitRevisionTest {
                 .isEqualTo(2L);
             assertThat(store.setRateLimit(conn, topic, 6, Duration.ofSeconds(1), 6, null, null).revision())
                 .isEqualTo(3L);
+        }
+    }
+
+    private static void ensureTopic(String name) throws SQLException {
+        try (Connection conn = ds.getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                 "INSERT INTO varde.topic (name) VALUES (?) ON CONFLICT (name) DO NOTHING")) {
+            ps.setString(1, name);
+            ps.executeUpdate();
         }
     }
 

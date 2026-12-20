@@ -9,6 +9,6 @@ public final class WorkflowSchemaScripts implements SchemaScripts {
 
     @Override
     public List<String> scriptNames() {
-        return List.of("V004__varde_workflow.sql");
+        return List.of("V004__varde_workflow.sql", "V010__varde_workflow_consolidation.sql");
     }
 }

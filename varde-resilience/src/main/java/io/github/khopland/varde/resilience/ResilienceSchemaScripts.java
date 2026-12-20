@@ -1,0 +1,14 @@
+package io.github.khopland.varde.resilience;
+
+import java.util.List;
+
+import io.github.khopland.varde.engine.SchemaScripts;
+
+/** The {@code varde-resilience} tables, applied by {@code SchemaMigrator} when this module is on the class path. */
+public final class ResilienceSchemaScripts implements SchemaScripts {
+
+    @Override
+    public List<String> scriptNames() {
+        return List.of("V009__varde_resilience.sql");
+    }
+}

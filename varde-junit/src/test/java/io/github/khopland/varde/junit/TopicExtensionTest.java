@@ -17,12 +17,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import io.github.khopland.varde.BatchContext;
+import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.ForwardingTask;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
@@ -759,6 +763,221 @@ class TopicExtensionTest {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getInt(1)).isZero();
             }
+        }
+    }
+
+    @Test
+    void taskAndBatchInterceptorsCanDecorateTasksViaProceed() {
+        List<String> singlePayloads = new CopyOnWriteArrayList<>();
+        List<String> singleHeaders = new CopyOnWriteArrayList<>();
+        List<String> batchPayloads = new CopyOnWriteArrayList<>();
+        AtomicBoolean onCommitRan = new AtomicBoolean();
+
+        TopicExtension decorator = new TopicExtension() {
+            @Override
+            public String name() {
+                return "decorator";
+            }
+
+            @Override
+            public TaskInterceptor taskInterceptor(String topic, TopicOptions options) {
+                return (task, next) -> next.proceed(new ForwardingTask<String>() {
+                    @Override
+                    protected Task<?> delegate() {
+                        return task;
+                    }
+
+                    @Override
+                    public @Nullable String payload() {
+                        return "wrapped:" + task.payload();
+                    }
+
+                    @Override
+                    public Map<String, String> headers() {
+                        Map<String, String> merged = new LinkedHashMap<>(task.headers());
+                        merged.put("decorated", "yes");
+                        return Map.copyOf(merged);
+                    }
+                });
+            }
+
+            @Override
+            public BatchInterceptor batchInterceptor(String topic, TopicOptions options) {
+                return (batch, next) -> {
+                    List<Task<?>> wrapped = batch.stream()
+                        .<Task<?>>map(task -> new ForwardingTask<String>() {
+                            @Override
+                            protected Task<?> delegate() {
+                                return task;
+                            }
+
+                            @Override
+                            public @Nullable String payload() {
+                                return "batch-wrapped:" + task.payload();
+                            }
+                        })
+                        .toList();
+                    return next.proceed(wrapped);
+                };
+            }
+        };
+
+        try (Harness h = Harness.start(b -> b
+            .extension(decorator)
+            .handler(new ExtIntSingleTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
+                    singlePayloads.add(String.valueOf(task.payload()));
+                    singleHeaders.add(String.valueOf(task.headers().get("decorated")));
+                    task.onCommit(conn -> onCommitRan.set(true));
+                    return Decision.success();
+                }
+            })
+            .handler(new ExtIntBatchTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(1).batchSize(5).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Map<Long, Decision> handle(List<Task<String>> tasks) {
+                    Map<Long, Decision> out = new LinkedHashMap<>();
+                    for (Task<String> t : tasks) {
+                        batchPayloads.add(String.valueOf(t.payload()));
+                        out.put(t.id(), Decision.success());
+                    }
+                    return out;
+                }
+            })
+        )) {
+            h.varde().push(ExtIntSingleTopic.class, "s-1", "hello");
+            h.varde().pushAll(List.of(
+                TaskDraft.of(ExtIntBatchTopic.class, "b-1", "one"),
+                TaskDraft.of(ExtIntBatchTopic.class, "b-2", "two")
+            ));
+
+            h.tester().drain(ExtIntSingleTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(ExtIntBatchTopic.class, Duration.ofSeconds(10));
+
+            assertThat(singlePayloads).containsExactly("wrapped:hello");
+            assertThat(singleHeaders).containsExactly("yes");
+            assertThat(onCommitRan).isTrue();
+            assertThat(batchPayloads).containsExactlyInAnyOrder("batch-wrapped:one", "batch-wrapped:two");
+        }
+    }
+
+    @Test
+    void extensionCanContributeObserverAndBatchContext() {
+        interface ExtTagContext extends BatchContext {
+            String tag();
+        }
+
+        List<String> observedEvents = new CopyOnWriteArrayList<>();
+        List<String> committedByContext = new CopyOnWriteArrayList<>();
+        AtomicReference<@Nullable String> seenTag = new AtomicReference<>();
+        AtomicBoolean otherTopicHasContext = new AtomicBoolean();
+
+        TopicExtension bundle = new TopicExtension() {
+            private volatile String nodeTag = "unset";
+
+            @Override
+            public String name() {
+                return "observer-and-context";
+            }
+
+            @Override
+            public boolean appliesTo(String topic, TopicOptions options) {
+                return "ext-rate-limited".equals(topic);
+            }
+
+            @Override
+            public void onStart(ExtensionContext context) {
+                this.nodeTag = "node-" + context.nodeId();
+            }
+
+            @Override
+            public VardeObserver observer() {
+                return new VardeObserver() {
+                    @Override
+                    public void onEvent(TaskEvent event) {
+                        if (event instanceof TaskEvent.Completed c) {
+                            observedEvents.add("completed:" + c.topic() + ":" + c.run().identifier());
+                        } else if (event instanceof TaskEvent.DeadLettered d) {
+                            observedEvents.add("dead:" + d.topic() + ":" + d.run().identifier());
+                        }
+                    }
+                };
+            }
+
+            @Override
+            public BatchContextRegistration<?> batchContext(String topic, TopicOptions options) {
+                String tag = this.nodeTag;
+                return BatchContextRegistration.of(ExtTagContext.class, (t, tasks) -> new ExtTagContext() {
+                    @Override
+                    public String tag() {
+                        return tag + ":" + t;
+                    }
+
+                    @Override
+                    public void afterCommit(List<? extends Task<?>> succeeded) {
+                        for (Task<?> task : succeeded) {
+                            committedByContext.add(task.identifier());
+                        }
+                    }
+                });
+            }
+        };
+
+        try (Harness h = Harness.start(b -> b
+            .extension(bundle)
+            .handler(new ExtRateLimitedTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(1).batchSize(2).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
+                    seenTag.set(task.context(ExtTagContext.class).tag());
+                    if ("fail-me".equals(task.identifier())) {
+                        return Decision.deadLetter(new RuntimeException("boom"));
+                    }
+                    return Decision.success();
+                }
+            })
+            .handler(new ExtRateUngatedTopic() {
+                @Override
+                public void configure(TopicOptions.Builder o) {
+                    o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
+                }
+
+                @Override
+                public Decision handle(Task<String> task) {
+                    otherTopicHasContext.set(task.findContext(ExtTagContext.class).isPresent());
+                    return Decision.success();
+                }
+            })
+        )) {
+            h.varde().push(ExtRateLimitedTopic.class, "ok-1", "a");
+            h.varde().push(ExtRateLimitedTopic.class, "fail-me", "b");
+            h.varde().push(ExtRateUngatedTopic.class, "other-1", "c");
+
+            h.tester().drain(ExtRateLimitedTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(ExtRateUngatedTopic.class, Duration.ofSeconds(10));
+
+            assertThat(seenTag.get()).startsWith("node-").endsWith(":ext-rate-limited");
+            assertThat(otherTopicHasContext).isFalse();
+            assertThat(committedByContext).containsExactly("ok-1");
+            assertThat(observedEvents).contains(
+                "completed:ext-rate-limited:ok-1",
+                "dead:ext-rate-limited:fail-me",
+                "completed:ext-rate-ungated:other-1"
+            );
         }
     }
 

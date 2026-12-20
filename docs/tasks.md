@@ -330,5 +330,5 @@ when a backfill is running. `health().extensionDiagnostics()` shows current perm
 Each of the three applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
 `.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
 
-To write your own, implement `TopicExtension` (claim gates and interceptors) and test it with `ExtensionHarness` from
-`varde-junit`.
+To write your own, implement `TopicExtension` (claim gates, interceptors, observers and batch contexts) and test it with
+`ExtensionHarness` from `varde-junit`. See [extensions](extensions.md).

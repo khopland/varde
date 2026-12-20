@@ -26,9 +26,11 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Pipeline;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
@@ -417,6 +419,7 @@ final class EngineLifecycle {
         List<ClaimGate> claimGates = new ArrayList<>();
         List<TaskInterceptor> taskInterceptors = new ArrayList<>();
         List<BatchInterceptor> batchInterceptors = new ArrayList<>();
+        List<BatchContextRegistration<?>> extensionBatchContexts = new ArrayList<>();
         for (TopicExtension ext : engine.startedExtensions) {
             if (!ext.appliesTo(topicName, options)) {
                 continue;
@@ -436,37 +439,29 @@ final class EngineLifecycle {
                     batchInterceptors.add(bi);
                 }
             }
+            BatchContextRegistration<?> bc = ext.batchContext(topicName, options);
+            if (bc != null) {
+                extensionBatchContexts.add(bc);
+            }
         }
 
         List<BatchContextRegistration<?>> matchingContexts = new ArrayList<>();
         Map<Class<?>, String> boundBy = new HashMap<>();
-        if (!engine.batchContexts.isEmpty()) {
-            for (BatchContextRegistration<?> ctxReg : engine.batchContexts) {
-                if (!ctxReg.appliesTo(topicName, options)) {
-                    continue;
-                }
-                for (Class<?> type : ctxReg.types()) {
-                    String existing = boundBy.putIfAbsent(type, ctxReg.name());
-                    if (existing != null) {
-                        throw new IllegalStateException(
-                            "Duplicate BatchContext binding for " + type.getName() + " on topic '" + topicName
-                                + "' (registered by '" + existing + "' and '" + ctxReg.name() + "')");
-                    }
-                }
-                matchingContexts.add(ctxReg);
+        for (BatchContextRegistration<?> ctxReg : engine.batchContexts) {
+            if (!ctxReg.appliesTo(topicName, options)) {
+                continue;
             }
+            bindBatchContext(ctxReg, topicName, boundBy, matchingContexts);
+        }
+        for (BatchContextRegistration<?> ctxReg : extensionBatchContexts) {
+            if (!ctxReg.appliesTo(topicName, options)) {
+                continue;
+            }
+            bindBatchContext(ctxReg, topicName, boundBy, matchingContexts);
         }
         if (reg.batchHandler() instanceof Pipeline<T> pipeline) {
             for (BatchContextRegistration<?> ctxReg : pipeline.localContexts()) {
-                for (Class<?> type : ctxReg.types()) {
-                    String existing = boundBy.putIfAbsent(type, ctxReg.name());
-                    if (existing != null) {
-                        throw new IllegalStateException(
-                            "Duplicate BatchContext binding for " + type.getName() + " on topic '" + topicName
-                                + "' (registered by '" + existing + "' and '" + ctxReg.name() + "')");
-                    }
-                }
-                matchingContexts.add(ctxReg);
+                bindBatchContext(ctxReg, topicName, boundBy, matchingContexts);
             }
             for (Class<?> required : pipeline.requiredContexts()) {
                 if (!boundBy.containsKey(required)) {
@@ -494,6 +489,24 @@ final class EngineLifecycle {
         worker.start();
     }
 
+    private static void bindBatchContext(
+        BatchContextRegistration<?> ctxReg,
+        String topicName,
+        Map<Class<?>, String> boundBy,
+        List<BatchContextRegistration<?>> matchingContexts
+    ) {
+        for (Class<?> type : ctxReg.types()) {
+            String existing = boundBy.putIfAbsent(type, ctxReg.name());
+            if (existing != null) {
+                throw new IllegalStateException(
+                    "Duplicate BatchContext binding for " + type.getName() + " on topic '" + topicName
+                        + "' (registered by '" + existing + "' and '" + ctxReg.name() + "')");
+            }
+        }
+        matchingContexts.add(ctxReg);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
     static <T> @Nullable TaskHandler<T> wrapSingleHandler(
         @Nullable TaskHandler<T> handler,
         List<TaskInterceptor> interceptors
@@ -501,15 +514,33 @@ final class EngineLifecycle {
         if (handler == null || interceptors.isEmpty()) {
             return handler;
         }
-        TaskHandler<T> current = handler;
+        TaskHandler current = handler;
         for (int i = interceptors.size() - 1; i >= 0; i--) {
             TaskInterceptor interceptor = interceptors.get(i);
-            TaskHandler<T> next = current;
-            current = task -> interceptor.intercept(task, () -> next.handle(task));
+            TaskHandler next = current;
+            current = task -> interceptor.intercept(task, new TaskInterceptor.Invocation() {
+                @Override
+                public Decision proceed() throws Exception {
+                    return next.handle(task);
+                }
+
+                @Override
+                public Decision proceed(Task<?> replacement) throws Exception {
+                    Objects.requireNonNull(replacement, "replacement");
+                    if (replacement.id() != task.id() || !replacement.topic().equals(task.topic())) {
+                        throw new IllegalArgumentException(
+                            "TaskInterceptor must preserve task id and topic ("
+                                + task.topic() + "#" + task.id() + " -> "
+                                + replacement.topic() + "#" + replacement.id() + ")");
+                    }
+                    return next.handle(replacement);
+                }
+            });
         }
         return current;
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
     static <T> @Nullable BatchHandler<T> wrapBatchHandler(
         @Nullable BatchHandler<T> handler,
         List<BatchInterceptor> interceptors
@@ -517,11 +548,37 @@ final class EngineLifecycle {
         if (handler == null || interceptors.isEmpty()) {
             return handler;
         }
-        BatchHandler<T> current = handler;
+        BatchHandler current = handler;
         for (int i = interceptors.size() - 1; i >= 0; i--) {
             BatchInterceptor interceptor = interceptors.get(i);
-            BatchHandler<T> next = current;
-            current = batch -> interceptor.intercept(batch, () -> next.handle(batch));
+            BatchHandler next = current;
+            current = batch -> interceptor.intercept(batch, new BatchInterceptor.Invocation() {
+                @Override
+                public Map<Long, Decision> proceed() throws Exception {
+                    return next.handle(batch);
+                }
+
+                @Override
+                public Map<Long, Decision> proceed(List<? extends Task<?>> replacement) throws Exception {
+                    Objects.requireNonNull(replacement, "replacement");
+                    if (replacement.size() != batch.size()) {
+                        throw new IllegalArgumentException(
+                            "BatchInterceptor must preserve batch size ("
+                                + batch.size() + " -> " + replacement.size() + ")");
+                    }
+                    for (int j = 0; j < batch.size(); j++) {
+                        Task<?> orig = (Task<?>) batch.get(j);
+                        Task<?> rep = Objects.requireNonNull(replacement.get(j), "replacement task at index " + j);
+                        if (rep.id() != orig.id() || !rep.topic().equals(orig.topic())) {
+                            throw new IllegalArgumentException(
+                                "BatchInterceptor must preserve task identity and order at index " + j + " ("
+                                    + orig.topic() + "#" + orig.id() + " -> "
+                                    + rep.topic() + "#" + rep.id() + ")");
+                        }
+                    }
+                    return next.handle(List.copyOf(replacement));
+                }
+            });
         }
         return current;
     }

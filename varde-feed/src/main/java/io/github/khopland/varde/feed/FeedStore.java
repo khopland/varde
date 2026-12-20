@@ -26,8 +26,8 @@ import io.github.khopland.varde.engine.SqlSchema;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Plain-SQL Postgres persistence for {@code varde.feed}, {@code varde.feed_partition},
- * {@code varde.feed_seen_key}, {@code varde.feed_replay}, and {@code varde.feed_history}. Each statement is a file
+ * Plain-SQL Postgres persistence for {@code varde.feed}, {@code varde.feed_partition} (live partitions and replays),
+ * {@code varde.feed_seen_key}, and {@code varde.feed_history}. Each statement is a file
  * in {@code sql/}.
  */
 final class FeedStore {
@@ -36,7 +36,7 @@ final class FeedStore {
 
     private static final String ENSURE_FEED = sql("ensure_feed");
     private static final String DELETE_ALL_HISTORY = sql("delete_all_history");
-    /** Cascades to {@code feed_partition}, {@code feed_seen_key} and {@code feed_replay}. */
+    /** Cascades to {@code feed_partition} (including replays) and {@code feed_seen_key}. */
     private static final String DELETE_ALL_FEEDS = sql("delete_all_feeds");
     private static final String FIND_FEED = sql("find_feed");
     private static final String DATABASE_NOW = sql("database_now");

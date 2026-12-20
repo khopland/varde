@@ -377,24 +377,18 @@ final class AdminStore {
         }
     }
 
-    private static final String SQL_UPSERT_RATE_LIMIT = """
-        INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at, updated_by, revision)
-        VALUES (?, ?, ?, ?, ?, ?, 1)
-        ON CONFLICT (topic_name) DO UPDATE
-           SET permits = EXCLUDED.permits,
-               per_ms = EXCLUDED.per_ms,
-               burst = EXCLUDED.burst,
-               updated_at = EXCLUDED.updated_at,
-               updated_by = EXCLUDED.updated_by,
-               revision = varde.topic_rate_limit.revision + 1
-        RETURNING topic_name, permits, per_ms, burst, updated_at, updated_by, revision
-        """;
-
-    private static final String SQL_CREATE_RATE_LIMIT = """
-        INSERT INTO varde.topic_rate_limit (topic_name, permits, per_ms, burst, updated_at, updated_by, revision)
-        VALUES (?, ?, ?, ?, ?, ?, 1)
-        ON CONFLICT (topic_name) DO NOTHING
-        RETURNING topic_name, permits, per_ms, burst, updated_at, updated_by, revision
+    private static final String SQL_UPDATE_RATE_LIMIT = """
+        UPDATE varde.topic
+           SET rate_limit = jsonb_strip_nulls(jsonb_build_object(
+                   'permits', ?::int,
+                   'per_ms', ?::bigint,
+                   'burst', ?::int,
+                   'updated_at', to_char(?::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                   'updated_by', ?::text,
+                   'revision', ?::bigint
+               ))
+         WHERE id = ?
+        RETURNING (rate_limit->>'updated_at')::timestamptz
         """;
 
     VardeAdmin.RateLimitOverride setRateLimit(
@@ -416,52 +410,52 @@ final class AdminStore {
         @Nullable String updatedBy,
         @Nullable Long expectedRevision
     ) throws SQLException {
-        if (expectedRevision != null) {
-            long currentRevision = 0L;
-            try (PreparedStatement check = conn.prepareStatement(
-                "SELECT revision FROM varde.topic_rate_limit WHERE topic_name = ? FOR UPDATE")) {
-                check.setString(1, topic);
-                try (ResultSet rs = check.executeQuery()) {
-                    if (rs.next()) {
-                        currentRevision = rs.getLong(1);
-                    }
+        int topicId;
+        long currentRevision = 0L;
+        try (PreparedStatement check = conn.prepareStatement(
+            "SELECT id, (rate_limit->>'revision')::bigint FROM varde.topic WHERE name = ? FOR UPDATE")) {
+            check.setString(1, topic);
+            try (ResultSet rs = check.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalArgumentException("Unknown topic: " + topic);
                 }
-            }
-            if (currentRevision != expectedRevision) {
-                throw new VardeAdmin.RateLimitConflictException(
-                    "Rate limit for topic '" + topic + "' has revision " + currentRevision
-                        + ", expected " + expectedRevision);
+                topicId = rs.getInt(1);
+                long rev = rs.getLong(2);
+                if (!rs.wasNull()) {
+                    currentRevision = rev;
+                }
             }
         }
+        if (expectedRevision != null && currentRevision != expectedRevision) {
+            throw new VardeAdmin.RateLimitConflictException(
+                "Rate limit for topic '" + topic + "' has revision " + currentRevision
+                    + ", expected " + expectedRevision);
+        }
+        long nextRevision = currentRevision + 1L;
         Instant now = clock.txNow(conn);
-        // Expecting no override: the FOR UPDATE above locks nothing when no row exists, so a concurrent create
-        // must lose on the unique key here instead of overwriting the winner.
-        boolean createOnly = expectedRevision != null && expectedRevision == 0L;
-        String sql = createOnly ? SQL_CREATE_RATE_LIMIT : SQL_UPSERT_RATE_LIMIT;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, topic);
-            ps.setInt(2, permits);
-            ps.setLong(3, per.toMillis());
-            ps.setInt(4, burst);
-            ps.setTimestamp(5, Timestamp.from(now));
-            if (updatedBy != null) {
-                ps.setString(6, EngineSupport.formatReason(updatedBy));
+        String formattedUpdatedBy = updatedBy != null ? EngineSupport.formatReason(updatedBy) : null;
+        try (PreparedStatement ps = conn.prepareStatement(SQL_UPDATE_RATE_LIMIT)) {
+            ps.setInt(1, permits);
+            ps.setLong(2, per.toMillis());
+            ps.setInt(3, burst);
+            ps.setTimestamp(4, Timestamp.from(now));
+            if (formattedUpdatedBy != null) {
+                ps.setString(5, formattedUpdatedBy);
             } else {
-                ps.setNull(6, Types.VARCHAR);
+                ps.setNull(5, Types.VARCHAR);
             }
+            ps.setLong(6, nextRevision);
+            ps.setInt(7, topicId);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new VardeAdmin.RateLimitConflictException(
-                        "Rate limit for topic '" + topic + "' was created concurrently, expected none");
-                }
+                rs.next();
                 return new VardeAdmin.RateLimitOverride(
-                    rs.getString(1),
-                    rs.getInt(2),
-                    java.time.Duration.ofMillis(rs.getLong(3)),
-                    rs.getInt(4),
-                    rs.getTimestamp(5).toInstant(),
-                    rs.getString(6),
-                    rs.getLong(7)
+                    topic,
+                    permits,
+                    java.time.Duration.ofMillis(per.toMillis()),
+                    burst,
+                    rs.getTimestamp(1).toInstant(),
+                    formattedUpdatedBy,
+                    nextRevision
                 );
             }
         }
@@ -472,26 +466,30 @@ final class AdminStore {
     }
 
     boolean clearRateLimit(Connection conn, String topic, @Nullable Long expectedRevision) throws SQLException {
-        if (expectedRevision != null) {
-            try (PreparedStatement check = conn.prepareStatement(
-                "SELECT revision FROM varde.topic_rate_limit WHERE topic_name = ? FOR UPDATE")) {
-                check.setString(1, topic);
-                try (ResultSet rs = check.executeQuery()) {
-                    if (!rs.next()) {
-                        return false;
-                    }
-                    long currentRevision = rs.getLong(1);
-                    if (currentRevision != expectedRevision) {
-                        throw new VardeAdmin.RateLimitConflictException(
-                            "Rate limit for topic '" + topic + "' has revision " + currentRevision
-                                + ", expected " + expectedRevision);
-                    }
+        int topicId;
+        long currentRevision;
+        try (PreparedStatement check = conn.prepareStatement(
+            "SELECT id, (rate_limit->>'revision')::bigint FROM varde.topic WHERE name = ? FOR UPDATE")) {
+            check.setString(1, topic);
+            try (ResultSet rs = check.executeQuery()) {
+                if (!rs.next()) {
+                    return false;
+                }
+                topicId = rs.getInt(1);
+                currentRevision = rs.getLong(2);
+                if (rs.wasNull()) {
+                    return false;
                 }
             }
         }
+        if (expectedRevision != null && currentRevision != expectedRevision) {
+            throw new VardeAdmin.RateLimitConflictException(
+                "Rate limit for topic '" + topic + "' has revision " + currentRevision
+                    + ", expected " + expectedRevision);
+        }
         try (PreparedStatement ps = conn.prepareStatement(
-            "DELETE FROM varde.topic_rate_limit WHERE topic_name = ?")) {
-            ps.setString(1, topic);
+            "UPDATE varde.topic SET rate_limit = NULL WHERE id = ? AND rate_limit IS NOT NULL")) {
+            ps.setInt(1, topicId);
             return ps.executeUpdate() > 0;
         }
     }
@@ -563,17 +561,25 @@ final class AdminStore {
             ps.setInt(1, topicId);
             ps.executeUpdate();
         }
-        // Rate-limit rows are keyed by topic name, not id: leave none behind for a later topic of the same name
-        try (PreparedStatement ps = conn.prepareStatement(Sql.load("admin/drop_topic_delete_rate_limit"))) {
-            ps.setString(1, name);
-            ps.executeUpdate();
+        // Bucket rows are keyed by topic name (when varde-resilience is installed): leave none behind for a later topic
+        deleteRateLimitBuckets(conn, name);
+        return Optional.of(new DroppedTopic(topicId, deadLetters));
+    }
+
+    /** Deletes cluster-wide rate-limit bucket rows for a topic when {@code varde-resilience}'s table is present. */
+    private static void deleteRateLimitBuckets(Connection conn, String topicName) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT to_regclass('varde.rate_limit_bucket') IS NOT NULL");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            if (!rs.getBoolean(1)) {
+                return;
+            }
         }
         try (PreparedStatement ps = conn.prepareStatement(Sql.load("admin/drop_topic_delete_rate_limit_buckets"))) {
-            ps.setString(1, name);
-            ps.setString(2, name);
+            ps.setString(1, topicName);
+            ps.setString(2, topicName);
             ps.executeUpdate();
         }
-        return Optional.of(new DroppedTopic(topicId, deadLetters));
     }
 
     /** Names of {@code varde-recurring} schedules targeting a topic; empty when that module's table is absent. */

@@ -99,7 +99,11 @@ public final class EngineTestHooks {
                 st.execute("DELETE FROM varde.dead_letter");
                 st.execute("DELETE FROM varde.task_outcome");
                 st.execute("DELETE FROM varde.task_attempt_error");
-                st.execute("DELETE FROM varde.rate_limit_bucket");
+                try (var rs = st.executeQuery("SELECT to_regclass('varde.rate_limit_bucket') IS NOT NULL")) {
+                    if (rs.next() && rs.getBoolean(1)) {
+                        st.execute("DELETE FROM varde.rate_limit_bucket");
+                    }
+                }
                 st.execute("DELETE FROM varde.dedup_window");
                 st.execute("DELETE FROM varde.task_batch");
                 return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");

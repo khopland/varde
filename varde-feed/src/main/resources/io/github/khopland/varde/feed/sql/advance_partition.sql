@@ -14,5 +14,5 @@ SET cursor_value = ?,
     last_polled_at = ?,
     last_moved_at = CASE WHEN ? > 0 THEN ? ELSE last_moved_at END,
     updated_at = ?
-WHERE feed_name = ? AND partition_name = ? AND version = ? AND NOT paused AND NOT completed
+WHERE feed_name = ? AND partition_name = ? AND replay_id = '' AND version = ? AND NOT paused AND NOT completed
   AND NOT EXISTS (SELECT 1 FROM varde.feed f WHERE f.feed_name = ? AND f.paused)

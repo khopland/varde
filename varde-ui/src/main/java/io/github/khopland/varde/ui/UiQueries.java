@@ -385,7 +385,7 @@ final class UiQueries {
                 SELECT generation, step_path, ordinal, kind, name, status, attempt, value_type,
                        content_type, substring(payload FROM 1 FOR ?), error_json::text, duration_ms, created_at
                   FROM varde.workflow_event
-                 WHERE run_id = ?
+                 WHERE run_id = ? AND generation >= 0
                  ORDER BY generation ASC, ordinal ASC
                  LIMIT 1000
                 """;
@@ -417,10 +417,14 @@ final class UiQueries {
 
             List<FlowStateRow> states = new ArrayList<>();
             String stSql = """
-                SELECT state_key, content_type, substring(payload FROM 1 FOR ?), updated_at
-                  FROM varde.workflow_state
-                 WHERE run_id = ?
-                 ORDER BY state_key ASC
+                SELECT e.key AS state_key,
+                       e.value->>'content_type' AS content_type,
+                       substring(decode(e.value->>'payload_b64', 'base64') FROM 1 FOR ?),
+                       (e.value->>'updated_at')::timestamptz AS updated_at
+                  FROM varde.workflow_run r,
+                       LATERAL jsonb_each(COALESCE(r.state_json, '{}'::jsonb)) AS e(key, value)
+                 WHERE r.id = ?
+                 ORDER BY e.key ASC
                  LIMIT 200
                 """;
             try (PreparedStatement ps = conn.prepareStatement(stSql)) {
@@ -441,11 +445,11 @@ final class UiQueries {
 
             List<FlowSignalRow> signals = new ArrayList<>();
             String sigSql = """
-                SELECT id, signal_name, dedup_key, content_type, substring(payload FROM 1 FOR ?),
-                       received_at, consumed_at, consumed_step_path
-                  FROM varde.workflow_signal
-                 WHERE run_id = ?
-                 ORDER BY id DESC
+                SELECT signal_id, name, dedup_key, content_type, substring(payload FROM 1 FOR ?),
+                       created_at, consumed_at, consumed_step_path
+                  FROM varde.workflow_event
+                 WHERE run_id = ? AND kind = 12
+                 ORDER BY signal_id DESC
                  LIMIT 200
                 """;
             try (PreparedStatement ps = conn.prepareStatement(sigSql)) {
@@ -523,7 +527,7 @@ final class UiQueries {
                          max(last_polled_at) AS last_polled_at,
                          max(last_moved_at) AS last_moved_at
                     FROM varde.feed_partition
-                   %s
+                   WHERE replay_id = ''%s
                    GROUP BY feed_name
               ) p ON p.feed_name = f.feed_name
              %s
@@ -548,7 +552,7 @@ final class UiQueries {
     }
 
     static @Nullable FeedDetail loadFeedDetail(DataSource ds, String feedName) {
-        String summarySql = feedSummarySql("WHERE feed_name = ?", "WHERE f.feed_name = ?");
+        String summarySql = feedSummarySql(" AND feed_name = ?", "WHERE f.feed_name = ?");
         try (Connection conn = ds.getConnection()) {
             FeedSummaryRow summary;
             try (PreparedStatement ps = conn.prepareStatement(summarySql)) {
@@ -568,7 +572,7 @@ final class UiQueries {
                 SELECT partition_name, cursor_value, version, paused, items_ingested, items_rejected,
                        failures, failing_since, last_error, last_polled_at, last_moved_at
                   FROM varde.feed_partition
-                 WHERE feed_name = ?
+                 WHERE feed_name = ? AND replay_id = ''
                  ORDER BY partition_name ASC
                  LIMIT 1000
                 """;
@@ -599,10 +603,10 @@ final class UiQueries {
 
             List<FeedReplayRow> replays = new ArrayList<>();
             String repSql = """
-                SELECT id, partition_name, from_cursor, to_cursor, current_cursor, status,
-                       items_replayed, created_at, finished_at
-                  FROM varde.feed_replay
-                 WHERE feed_name = ?
+                SELECT replay_id, partition_name, lower_cursor_value, upper_cursor_value, cursor_value,
+                       replay_status, items_ingested, created_at, completed_at
+                  FROM varde.feed_partition
+                 WHERE feed_name = ? AND replay_id <> ''
                  ORDER BY created_at DESC
                  LIMIT 50
                 """;
@@ -717,7 +721,7 @@ final class UiQueries {
                 UPDATE varde.feed_partition
                    SET paused = ?, paused_at = CASE WHEN ? THEN now() END, paused_reason = ?, paused_by = ?,
                        version = version + 1, updated_at = now()
-                 WHERE feed_name = ? AND partition_name = ?
+                 WHERE feed_name = ? AND partition_name = ? AND replay_id = ''
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
@@ -741,7 +745,7 @@ final class UiQueries {
             SELECT p.partition_name
               FROM varde.feed_partition p
               JOIN varde.feed f ON f.feed_name = p.feed_name
-             WHERE p.feed_name = ? AND (?::text IS NULL OR p.partition_name = ?)
+             WHERE p.feed_name = ? AND p.replay_id = '' AND (?::text IS NULL OR p.partition_name = ?)
                AND NOT f.paused AND NOT p.paused AND NOT p.completed
                AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.name = ?)
             """;

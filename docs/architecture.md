@@ -2,12 +2,15 @@
 
 ## Tables
 
-The core's schema is [one DDL script](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
-tables, indexes, constraints, a sequence and a view, with no functions. `varde-recurring`, `varde-feed` and
-`varde-workflow` each add a script of their own (`V002` to `V004`) to the same schema, which `SchemaMigrator` applies
-with the core's when the module is on the class path. Later core scripts take the next free number: `V005` adds
-`dedup_window`, `V006` adds `task_batch`, `V007` adds `FAIR` ordering (a `fairness_key` column and two partial indexes
-on `run_queue`, and `max_concurrency_per_key` on `topic`).
+The core's schema starts in [V001](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
+tables, indexes, constraints, a sequence and a view, with no functions. Companion modules (`varde-recurring`,
+`varde-feed`, `varde-workflow`, `varde-resilience`) each add scripts of their own to the same schema, which
+`SchemaMigrator` applies with the core's when the module is on the class path. Later scripts take the next free
+number: `V005` adds `dedup_window`, `V006` adds `task_batch`, `V007` adds `FAIR` ordering (a `fairness_key` column and
+two partial indexes on `run_queue`, and `max_concurrency_per_key` on `topic`), `V008` folds `topic_rate_limit` into
+`topic.rate_limit` and moves `rate_limit_bucket` out of core into `varde-resilience` (`V009`), `V010` folds
+`workflow_state` into `workflow_run.state_json` and `workflow_signal` into `workflow_event`, and `V011` folds
+`feed_replay` into `feed_partition`.
 
 | Table | Holds |
 |---|---|
@@ -17,12 +20,16 @@ on `run_queue`, and `max_concurrency_per_key` on `topic`).
 | `task_attempt_error` | The latest 20 errors of each task |
 | `dedup_window` | Keys taken by `dedupKey(key, window)` pushes, until their window ends |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
-| `topic`, `topic_rate_limit` | Stored topic settings and live rate limits |
-| `rate_limit_bucket` | Token buckets of rate limits shared across nodes (`varde-resilience`) |
+| `topic` | Stored topic settings and live rate-limit overrides (`rate_limit` JSONB) |
 | `node` | One row per worker node, with its lease |
 | `singular_shard` | Leases on the 64 shards of each `SINGULAR` or `FAIR` topic |
 | `maintenance_lock` | Which node runs periodic maintenance |
 | `schema_version` | Which schema scripts have run, the modules' included |
+
+Companion module tables (only created when the module is on the class path): `rate_limit_bucket` (`varde-resilience`),
+`schedule` (`varde-recurring`), `workflow_run` and `workflow_event` (`varde-workflow`), and `feed`, `feed_partition`
+(live partitions and range replays), `feed_seen_key`, `feed_history`, `feed_log`, `feed_log_event` (`varde-feed`,
+where `feed_log` and `feed_log_event` back `PublishedFeed` event logs).
 
 ## Engine
 

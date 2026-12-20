@@ -634,7 +634,7 @@ public interface VardeAdmin {
         OUTCOME
     }
 
-    /** One persisted live rate-limit override from {@code varde.topic_rate_limit}. */
+    /** One persisted live rate-limit override from {@code varde.topic.rate_limit}. */
     record RateLimitOverride(
         String topic,
         int permits,

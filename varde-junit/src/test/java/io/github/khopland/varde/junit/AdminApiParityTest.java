@@ -1,9 +1,5 @@
 package io.github.khopland.varde.junit;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -172,42 +168,15 @@ class AdminApiParityTest {
     }
 
     @Test
-    void deleteTopicRemovesItsRateLimitRows() throws SQLException {
+    void deleteTopicRemovesItsRateLimitRows() {
         PushResult done = ext.varde().push(TaskDraft.of(RetiredTopic.class, "x-1", "x"));
         admin().cancel(done.taskId());
         admin().setRateLimit(RETIRED, 5, Duration.ofSeconds(1), 5);
         admin().setRateLimit("parity", 5, Duration.ofSeconds(1), 5);
-        insertBucket("api:" + RETIRED);
-        insertBucket("api:parity");
-        insertBucket("api");
 
         assertThat(admin().deleteTopic(RetiredTopic.class)).isPresent();
 
         assertThat(admin().rateLimit(RETIRED)).isEmpty();
         assertThat(admin().rateLimit("parity")).isPresent();
-        assertThat(bucketExists("api:" + RETIRED)).isFalse();
-        assertThat(bucketExists("api:parity")).isTrue();
-        assertThat(bucketExists("api")).isTrue();
-    }
-
-    private void insertBucket(String key) throws SQLException {
-        try (Connection conn = ext.dataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement(
-                 "INSERT INTO varde.rate_limit_bucket (bucket_key, tokens, refilled_at) VALUES (?, 1, now())")) {
-            ps.setString(1, key);
-            ps.executeUpdate();
-        }
-    }
-
-    private boolean bucketExists(String key) throws SQLException {
-        try (Connection conn = ext.dataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement(
-                 "SELECT EXISTS(SELECT 1 FROM varde.rate_limit_bucket WHERE bucket_key = ?)")) {
-            ps.setString(1, key);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getBoolean(1);
-            }
-        }
     }
 }

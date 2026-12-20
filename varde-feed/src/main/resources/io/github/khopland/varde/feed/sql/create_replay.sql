@@ -1,3 +1,4 @@
-INSERT INTO varde.feed_replay
-    (id, feed_name, partition_name, from_cursor, to_cursor, current_cursor, version, status, created_at)
-VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+INSERT INTO varde.feed_partition
+    (replay_id, feed_name, partition_name, lower_cursor_value, upper_cursor_value,
+     cursor_value, version, replay_status, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, now())

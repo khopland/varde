@@ -11,6 +11,6 @@ WHERE (feed_name, partition_name, run_scoped, dedup_key) IN (
         LIMIT ?
         FOR UPDATE SKIP LOCKED
     ) old
-    WHERE p.feed_name = ?
+    WHERE p.feed_name = ? AND p.replay_id = ''
     LIMIT ?
 )

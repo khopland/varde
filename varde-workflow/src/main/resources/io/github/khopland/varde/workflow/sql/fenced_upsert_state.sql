@@ -1,12 +1,13 @@
-WITH f AS (
-    UPDATE varde.workflow_run SET updated_at = ?, failed_activations = 0
-     WHERE id = ? AND activation = ?
-    RETURNING id
-)
-INSERT INTO varde.workflow_state (run_id, state_key, content_type, payload, updated_at)
-SELECT f.id, ?, ?, ?, ? FROM f
-ON CONFLICT (run_id, state_key) DO UPDATE
-   SET content_type = EXCLUDED.content_type,
-       payload = EXCLUDED.payload,
-       updated_at = EXCLUDED.updated_at
-RETURNING run_id
+UPDATE varde.workflow_run
+   SET updated_at = ?,
+       failed_activations = 0,
+       state_json = COALESCE(state_json, '{}'::jsonb) || jsonb_build_object(
+           ?::text,
+           jsonb_build_object(
+               'content_type', ?::text,
+               'payload_b64', encode(?::bytea, 'base64'),
+               'updated_at', to_char(?::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+           )
+       )
+ WHERE id = ? AND activation = ?
+RETURNING id

@@ -1,1 +1,1 @@
-DELETE FROM varde.workflow_state WHERE run_id = ?
+UPDATE varde.workflow_run SET state_json = NULL WHERE id = ?

@@ -572,9 +572,16 @@ final class AdminQueries {
 
     List<VardeAdmin.RateLimitOverride> rateLimits(Connection conn) throws SQLException {
         String sql = """
-            SELECT topic_name, permits, per_ms, burst, updated_at, updated_by, revision
-            FROM varde.topic_rate_limit
-            ORDER BY topic_name
+            SELECT name,
+                   (rate_limit->>'permits')::int,
+                   (rate_limit->>'per_ms')::bigint,
+                   (rate_limit->>'burst')::int,
+                   (rate_limit->>'updated_at')::timestamptz,
+                   rate_limit->>'updated_by',
+                   (rate_limit->>'revision')::bigint
+            FROM varde.topic
+            WHERE rate_limit IS NOT NULL
+            ORDER BY name
             """;
         List<VardeAdmin.RateLimitOverride> out = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql);
@@ -588,9 +595,15 @@ final class AdminQueries {
 
     Optional<VardeAdmin.RateLimitOverride> rateLimit(Connection conn, String topic) throws SQLException {
         String sql = """
-            SELECT topic_name, permits, per_ms, burst, updated_at, updated_by, revision
-            FROM varde.topic_rate_limit
-            WHERE topic_name = ?
+            SELECT name,
+                   (rate_limit->>'permits')::int,
+                   (rate_limit->>'per_ms')::bigint,
+                   (rate_limit->>'burst')::int,
+                   (rate_limit->>'updated_at')::timestamptz,
+                   rate_limit->>'updated_by',
+                   (rate_limit->>'revision')::bigint
+            FROM varde.topic
+            WHERE name = ? AND rate_limit IS NOT NULL
             """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, topic);

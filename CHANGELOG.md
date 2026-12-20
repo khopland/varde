@@ -41,6 +41,9 @@ schema; the release's section says what changed and what to do about it.
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,
   instead of leaving housekeeping to repair them.
+- **Breaking:** `VardeAdmin.setRateLimit` now requires the topic to exist in `varde.topic` (throwing
+  `IllegalArgumentException` for unknown topics), because live rate-limit overrides are stored in
+  `varde.topic.rate_limit`.
 
 ### Schema
 
@@ -53,6 +56,18 @@ schema; the release's section says what changed and what to do about it.
   `max_concurrency_per_key`, adds a nullable `fairness_key` column to `run_queue`, and creates two partial indexes that
   hold only `FAIR` tasks. It rebuilds `run_queue_shard_ready_idx` with a narrower predicate, which blocks writes to
   `run_queue` while it runs: on a large queue, apply it at a quiet time.
+- **Breaking (direct SQL consumers):** Schema consolidation reduces the total table count from 25 to 21 across all
+  modules (11 in core-only installs) while migrating existing rows automatically:
+  - `V008__varde_core_consolidation.sql` (`varde-core`) folds `varde.topic_rate_limit` into `varde.topic.rate_limit`
+    (`jsonb`) and drops `varde.topic_rate_limit` and `varde.rate_limit_bucket` from core.
+  - `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket` so core-only installs do not create
+    it.
+  - `V010__varde_workflow_consolidation.sql` (`varde-workflow`) folds `varde.workflow_state` into
+    `varde.workflow_run.state_json` (`jsonb`, preserving `PayloadCodec` bytes) and `varde.workflow_signal` into
+    `varde.workflow_event` (`generation = -1`, `kind = 12`, with partial indexes matching prior plans), reducing
+    `varde-workflow` from 4 tables to 2.
+  - `V011__varde_feed_consolidation.sql` (`varde-feed`) folds `varde.feed_replay` into `varde.feed_partition`
+    (keyed by `(feed_name, partition_name, replay_id)` with partial indexes on `replay_id <> ''`).
 
 ## [0.2.0] - 2026-12-20
 
